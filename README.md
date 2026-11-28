@@ -1,47 +1,195 @@
-# Flash Studio
+<p align="center">
+  <img src="src/FlashStudio/Assets/FlashStudio.png" width="112" alt="Flash Studio logo">
+</p>
 
-[Français](README.fr.md)
+<h1 align="center">Flash Studio</h1>
 
-Flash Studio is a Windows workbench for inspecting, editing and exporting SWF files. It brings a C++20 SWF engine, a WinUI 3 interface and a command-line tool together in one Visual Studio solution.
+<p align="center"><strong>Inspect, edit and convert SWF projects on Windows.</strong></p>
 
-![Creating a class in the ActionScript editor](docs/media/class-workflow.gif)
+<p align="center">
+  <a href="README.fr.md">Lire en français</a> ·
+  <a href="#get-started">Get started</a> ·
+  <a href="#actionscript-and-p-code">ActionScript</a> ·
+  <a href="#resources-and-animation">Resources</a> ·
+  <a href="#convert-to-html5">HTML5</a>
+</p>
 
-## Explore and edit
+Flash Studio puts the code, graphics, audio and timeline of a SWF in one WinUI 3 workspace. Open a single movie to inspect a tag, or open a directory to follow references through a project. Save edits back to SWF, extract its contents for reuse, or convert supported parts into a browser project.
 
-- Browse the resources, tags, frames and nested ActionScript packages of multiple SWFs in separate tabs. Search source, P-code, text, ABC constants and tag names across a document.
-- Use **Open folder** (`Ctrl+Shift+O`) to index the SWFs in a directory and its subdirectories. The workspace lists relative paths and opens each SWF when selected. In code, `Ctrl+click` a quoted SWF path to open the matching local file in a tab. Press `F1` to see the keyboard shortcuts.
-- Read syntax-highlighted ActionScript or inspect AVM1 and AVM2 instructions and raw tag data. In decompiled source, `Ctrl+click` a resolved type to open its class in a tab. Pin classes to keep them on the left of the script tab strip. SWF tabs sit in the title bar.
-- If Flash Studio recognizes obfuscated ActionScript, it offers to clean up the SWF when it opens. Use **Deobfuscate…** in the script toolbar for a selected class or ABC block, or **Edit ABC → Deobfuscate SWF…** for the whole document. The optional simplification step resolves calls to recognized decoders and shortens obfuscated identifiers in the current document.
-- After cleanup, choose **Simplify strings** to replace calls to recognized string decoders with their literal results. Flash Studio evaluates the supported calculations without running the SWF.
-- In **Scripts**, choose **New class** and enter a name such as `demo.tools.Counter`. Edit the generated class in the ActionScript pane, then select **Apply** to compile it into the current SWF. Use **Edit code** for an existing class.
-- An asterisk marks tabs with unsaved changes. Use **Save** to write the current file or **Save as** to choose a new path. Flash Studio asks what to do with unsaved changes when you close a tab or quit and restores the tabs you left open on the next launch.
-- Complete local names, SWF classes and Flash API types with `Ctrl+Space`. Select a class suggestion to add its import when needed. Use `Ctrl+S` to compile. Compiler diagnostics stay with the draft.
-- Open the globe menu to choose **English** or **Français**. Restart the app to apply the saved preference. Use `--language en` or `--language fr` to override it for one launch.
+![Flash Studio’s WinUI 3 workspace with the Orbit Lab sprite and its frame controls](docs/media/workspace.jpg)
 
-## Preview and export
+*Orbit Lab is a synthetic SWF created for the demonstrations on this page.*
 
-- Select a **DefineShape** resource and choose **Edit shape**. Move or resize elements, edit vertices and curve handles, change solid fills and gradients, or draw rectangles, ellipses, lines and polygons. Use **Apply to SWF** to update the document.
-- Edit text fields and single-style static text with embedded glyphs. Replace bitmap images, individual sounds and binary resources. Preview embedded glyph outlines or inspect binary payloads in hexadecimal, including information about any recognized embedded SWF.
+## Get started
 
-![A moving shape exported from a twelve-frame SWF sprite](docs/media/sprite-export.gif)
+1. Download the `FlashStudio-Windows-x64` artifact from a successful **Build Windows** run on GitHub Actions, or [build the solution locally](#build-on-windows).
+2. Extract the archive and run `FlashStudio.exe` from the `FlashStudio` folder. Keep the files beside the executable. The code and shape editors use the Microsoft Edge WebView2 Runtime.
+3. Press **Ctrl+O** to open a SWF, or **Ctrl+Shift+O** to index a folder. Use **Resources** for previews, **Scripts** for code and **Tags** for the SWF structure.
 
-Play, pause and scrub sprite previews at the SWF's frame rate. Export shapes and frames as SVG, PNG, BMP, JPEG or TIFF. Export an animated sprite as GIF, APNG or animated SVG, with an optional output scale such as 400%. Export individual resources, visual batches or an extracted project containing ActionScript, P-code, raw tags and media.
+Flash Studio opens uncompressed SWFs (FWS), zlib-compressed SWFs (CWS) and LZMA-compressed SWFs (ZWS).
 
-Choose **Export → Export as HTML5** to convert the stage, original frame rate, visual effects and supported audio streams into a web project. Each converted SWF gets an HTML page at its original relative path. The stage fits the browser viewport, keeps its aspect ratio and starts automatically. The export contains the converted runtime and assets. Start the included local server with `py -3 serve.py` and find the movie URL in `LISEZ-MOI.txt`, written in the app’s language.
+| I want to… | Start here |
+| --- | --- |
+| Find where a class, message or constant is used | [Workspace and search](#workspace-and-search) |
+| Read or change an ActionScript method | [ActionScript and P-code](#actionscript-and-p-code) |
+| Preview glyphs, inspect bytes or retouch a vector | [Resources and animation](#resources-and-animation) |
+| Extract files, render a frame or export a sprite | [Export formats](#export-formats) |
+| Open a movie or a folder of SWFs in a browser | [Convert to HTML5](#convert-to-html5) |
+| Script repeatable operations | [Command line](#command-line) |
 
-To convert a whole site or library, use **Open folder** and then **Export folder as HTML5** in the Workspace pane. Flash Studio scans subfolders and includes edits from open workspace tabs. For example, `data/skin/7/skin.swf` becomes `data/skin/7/skin.html`. A shared runtime resolves SWF references assembled by ActionScript and loads the converted movies into the same display list. Publish at the site root so that absolute resource URLs retain their original meaning. Games that use HTTP or WebSocket services still need their backend. Local connection settings are in `__flashstudio/network.json`.
+## Workspace and search
 
-When a connected game verifies SWF bytes, `serve.py` retrieves the public originals from the configured backend in memory. To retain custom movie routes across exports, put `flashstudio-movie-routes.json` in the project root. Its keys are the referring SWF paths and its values map requested SWF paths to the converted variants.
+- **Work with several movies.** The title bar holds the open SWF tabs. The **File** menu lists recent files, and the app restores the tabs left open at the end of the previous session.
+- **Open an entire directory.** The workspace indexes subfolders and displays relative paths. In decompiled code, **Ctrl+click** a quoted SWF path to open the matching local file in a new tab.
+- **Search the active SWF.** **Ctrl+Shift+F** searches ActionScript, instructions, text, ABC constants and tag names. Select a scope, enable case matching or a regular expression, then open a result to jump to its location.
+- **Inspect the file structure.** The **Tags** view filters by category or name. Select a tag to inspect its type, offset, size and decoded details, then switch to **Hex** or export the raw payload when you need the exact bytes.
+- **Keep changes in a draft.** Edits to scripts and resources mark the SWF tab with an asterisk. **Save** updates the current file and **Save as** writes to a different path. Closing a modified tab or quitting prompts you to decide what to save.
 
-The offline AS3 compiler links classes across ABC blocks and writes JavaScript to `classes.js`. It supports inheritance, `super`, private fields, static initialization and helper objects. Browser adapters cover supported events, timers and vector drawing. Conversion diagnostics identify methods and Flash APIs that still need porting.
+## ActionScript and P-code
 
-The browser renders the supported Flash `htmlText` tags and handles timeline symbols, display-list ordering, local messages, linked projects, HTTP requests and audio. Use `network.json` to map original HTTP paths under `http` or original `host:port` values to WebSocket endpoints under `sockets`. For a raw TCP service, map the socket to `/__flashstudio_socket/chat` and set `tcp.chat` to an object with `host` and `port`. The bridge in `serve.py` listens on loopback. Remote HTTP services still need to allow the page's origin.
+![Selecting the steer method in Orbit Lab, opening its AVM2 instructions and completing an opcode in the P-code editor](docs/media/code-workflow.gif)
+
+### Read and navigate
+
+The **Scripts** tree groups classes by nested ActionScript package. Open classes in their own tabs and pin the ones you return to. The editor highlights syntax and types. **Ctrl+click** a resolved type to navigate to its class. Click inside a method or select it in **Members** to focus that method before opening **Instructions**.
+
+| View | Use it to |
+| --- | --- |
+| **ActionScript** | Read reconstructed AVM1/AVM2 code, class members and initializers. |
+| **Instructions** | Inspect bytecode and branch targets. In an AVM2 method, edit P-code directly in the syntax-highlighted editor. |
+| **Hex** | Inspect the selected tag’s original bytes. |
+| **Modify ABC** | Edit a string constant, replace an ABC block, clean up a method or deobfuscate the SWF. |
+
+### Edit and recompile AS3
+
+1. Choose **Edit code** on an existing class, or **New class** in **Scripts** and enter a qualified name such as `orbit.tools.Compass`.
+2. Edit in place. **Ctrl+Space** suggests local names, SWF classes and Flash API types. Choosing a class can also insert its import.
+3. Select **Apply** or press **Ctrl+S** in the editor. The compiler reports errors in the draft. After a successful compile, save the modified SWF.
+
+AS3 source editing targets ABC 46.16. Install the optional compiler tools from the [build instructions](#enable-actionscript-compilation). For a method that cannot be reconstructed as source, use **Instructions** to inspect the available bytecode.
+
+### Make obfuscated code easier to read
+
+Flash Studio can propose deobfuscation when it recognizes obfuscation at open time. Run it on a class or ABC block from the script toolbar, or choose **Modify ABC → Deobfuscate SWF…** for the whole movie. The optional simplification step can shorten obfuscated names and replace calls to recognized string decoders with literals. Flash Studio evaluates supported calculations offline.
+
+## Resources and animation
+
+![Selecting the probe shell, changing its solid fill to a linear gradient and showing the curve nodes](docs/media/shape-workflow.gif)
+
+### Edit a vector shape
+
+1. In **Resources → Shapes**, select a DefineShape resource and choose **Edit shape**.
+2. Move or resize elements, adjust vertices and curve handles, and change solid fills or gradients. Draw rectangles, ellipses, lines and polygons.
+3. Choose **Apply to SWF** to update the resource, then save the document.
+
+### Inspect and replace other resources
+
+| Resource | What you can do |
+| --- | --- |
+| **Images** | Zoom into bitmap previews and replace the image with a compatible file. |
+| **Text** | Edit text fields and supported single-style static text with embedded glyphs. |
+| **Fonts** | Browse embedded glyph outlines, filter by character or code point, and inspect font metadata. |
+| **Audio** | Listen to individual sounds and replace supported sound tags. |
+| **Binary data** | Read hexadecimal and text side by side, jump to an offset, inspect recognized embedded SWFs and replace the payload. |
+| **Frames and sprites** | Review the scene, play or pause a sprite and scrub its timeline at the SWF’s frame rate. |
+
+<details>
+<summary><strong>See the font and binary inspectors</strong></summary>
+
+![The Astra Grid glyph grid and its metrics in the light theme](docs/media/font-preview.jpg)
+
+![The Orbit Lab configuration payload displayed as hexadecimal and ASCII](docs/media/binary-preview.jpg)
+
+</details>
+
+### Play and export a sprite
+
+![The Orbit Lab sprite in motion inside the timeline player](docs/media/sprite-preview.gif)
+
+The player shows the current frame and lets you step through frames or loop the sprite. The same sprite can be exported as a standalone animation.
+
+<details>
+<summary><strong>See the exported GIF</strong></summary>
+
+![The Orbit Lab probe moving in a GIF exported by Flash Studio](docs/media/sprite-export.gif)
+
+*This GIF is a direct export of Orbit Lab’s 48-frame sprite at 24 FPS.*
+
+</details>
+
+## Export formats
+
+| Goal | Output |
+| --- | --- |
+| Keep a vector shape or frame | **SVG** |
+| Render a visual for another tool | **PNG, BMP, JPEG or TIFF** |
+| Keep sprite motion | **GIF, APNG or animated SVG** |
+| Work with many visuals at once | **Export visuals in batch** |
+| Inspect or migrate the project | **Export project** with extracted ActionScript, P-code, raw tags and media |
+| Preserve one resource or examine its encoding | **Selected resource** or **Raw tag data** |
+| Analyse one method | **ActionScript**, **disassembly**, **P-code** or a **Graphviz DOT** control-flow graph |
+| Preserve or rebuild the SWF structure | **XML** round-trip, compressed or uncompressed SWF through FlashTool |
+
+When exporting a raster visual or a sprite animation, set its scale in the export dialog. **400%** gives four times the width and height.
+
+## Convert to HTML5
+
+Flash Studio converts supported Flash timelines, assets and ActionScript into JavaScript, SVG and browser resources. The exported page shows the stage at the original aspect ratio against a white background.
+
+| Single SWF | Whole folder |
+| --- | --- |
+| Choose **Export → Export as HTML5…** in the active document. References to linked SWFs that can be resolved in the workspace are converted too. | Choose **Export folder as HTML5…** in the workspace. Select the SWFs to include. **Select all** and **Deselect all** apply to the search results while a filter is active. |
+
+![Filtering data.old in the folder export dialog, deselecting its match and keeping the other three SWFs selected](docs/media/html5-workflow.gif)
+
+*In this example, filtering by `data.old/` lets you exclude an archive folder while preserving the other selections.*
+
+Every converted SWF gets an HTML page at its original relative path. The runtime and assets are grouped under `__flashstudio/`.
+
+```text
+Source                            HTML5 export
+chat/main.swf          ->         chat/main.html
+data/external.swf      ->         data/external.html
+data/skin/7/skin.swf   ->         data/skin/7/skin.html
+```
+
+Run the local server from the exported folder and open the page listed in `LISEZ-MOI.txt`. The guide follows the app’s language.
+
+```powershell
+py -3 serve.py
+```
+
+<details>
+<summary><strong>Linked movies, backend services and conversion coverage</strong></summary>
+
+- The shared runtime resolves references to converted SWFs and loads their content into the display list. Publish at the site root when the original project uses absolute paths.
+- The AS3 converter handles supported classes, inheritance, `super` calls, private members and class initializers. Browser adapters cover supported timeline operations, events, timers, vector drawing, `htmlText`, audio and selected Flash networking APIs.
+- Connected projects still need their backend. Set HTTP routes under `http` and WebSocket routes under `sockets` in `__flashstudio/network.json`. For a raw TCP service, use a route such as `/__flashstudio_socket/chat` with `tcp.chat.host` and `tcp.chat.port`. The bridge listens on loopback.
+- If game logic reads the original SWF bytes, `serve.py` can retrieve the public originals from the configured backend in memory. Keep custom movie routes across exports in `flashstudio-movie-routes.json` at the project root. Each key is the path of the referring SWF and its value maps the requested SWF path to the converted variant.
+- Conversion coverage depends on the movie. Check `LISEZ-MOI.txt` and the browser console for methods, effects or services that require manual porting.
+
+</details>
+
+## Appearance and shortcuts
+
+Open **Settings** to switch between light and dark themes. Choose **English** or **Français** and restart Flash Studio to apply the language, or pass `--language en` or `--language fr` for one launch.
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+O` / `Ctrl+Shift+O` | Open a SWF / open a folder |
+| `Ctrl+Shift+E` | Show or hide the workspace |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Switch SWF tabs |
+| `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Resources / Scripts / Tags |
+| `Ctrl+F` / `Ctrl+Shift+F` | Search the active view / search the SWF |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save / Save as |
+| `Ctrl+W` | Close the active SWF tab |
+| `F1` | About and full shortcut list |
 
 ## Build on Windows
 
-Install Visual Studio 2022 17.14 or Visual Studio 2026 with **Desktop development with C++** and Windows SDK 10.0.26100. Open `FlashStudio.slnx`, select **FlashStudio** as the startup project, and use **x64** or **ARM64** with the matching MSVC tools.
+Use Visual Studio 2022 17.14 or Visual Studio 2026 with **Desktop development with C++** and Windows SDK 10.0.26100. The solution is `FlashStudio.slnx`. It contains **FlashCore** (the C++20 SWF engine), **FlashStudio** (the WinUI 3 interface) and **FlashTool** (the CLI). The solution defines x64 and ARM64 platforms.
 
-From a Visual Studio Developer PowerShell:
+From a Visual Studio Developer PowerShell, build and launch Release x64.
 
 ```powershell
 msbuild FlashStudio.slnx -restore -m -p:Configuration=Release -p:Platform=x64
@@ -49,21 +197,17 @@ $app = ".\artifacts\bin\x64\Release\FlashStudio"
 & "$app\FlashStudio.exe"
 ```
 
-Keep the output directory together when distributing the app. The embedded code editor loads its assets locally and uses the Microsoft Edge WebView2 Runtime.
-
-To build on GitHub Actions, include `[build]` in the message of the last commit you push. The **Build Windows** workflow builds Release x64 and uploads Flash Studio and FlashTool as `FlashStudio-Windows-x64`.
+Include `[build]` in the last commit message you push to run **Build Windows** on GitHub Actions. The build uploads both executables and their output files as `FlashStudio-Windows-x64`. [Workflow](.github/workflows/build-windows.yml)
 
 ### Enable ActionScript compilation
 
-Install Java and download the compiler and Flash API definitions into the output folder:
+Install Java and run the setup script from the repository.
 
 ```powershell
 .\scripts\install-as3-tools.ps1 -ApplicationDirectory $app
 ```
 
-The app looks for `tools/as3/asc.jar` beside the executable. The compiler reads Flash API definitions from `playerglobal.swc` in the same folder, or `builtin.abc` for the core ActionScript types. After setup, editing and compilation work offline. [ActionScript Compiler archive](https://ftp.mozilla.org/pub/js/tamarin/builds/milestones/tamarin-central-01/) · [WebView2 for WinUI 3](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/webview2)
-
-New classes require an ActionScript 3 SWF. Source editing supports ABC 46.16 and preserves the class's superclass, interfaces and modifiers. Inspect **Instructions** for methods the decompiler cannot reconstruct as source.
+The editor looks for `asc.jar` and `playerglobal.swc` or `builtin.abc` in `tools/as3/` beside the executable. After setup, supported AS3 compilation runs locally. [Setup script](scripts/install-as3-tools.ps1)
 
 ## Command line
 
@@ -72,22 +216,30 @@ $flash = ".\artifacts\bin\x64\Release\FlashTool\FlashTool.exe"
 $asc = "$app\tools\as3\asc.jar"
 & $flash info movie.swf
 & $flash search movie.swf 'getServer\w+' --source --regex
-& $flash class-new movie.swf demo.tools.Counter Counter.as movie-with-counter.swf $asc
-& $flash class-edit movie.swf 8 demo.Probe Probe.as edited.swf $asc
+& $flash abc-audit movie.swf 8
+& $flash abc-graph movie.swf 8 12
+& $flash class-new movie.swf orbit.tools.Compass Compass.as movie-with-compass.swf $asc
+& $flash class-edit movie.swf 8 orbit.flight.FlightComputer FlightComputer.as edited.swf $asc
 & $flash sprite-animation movie.swf 127 sprite.gif 4
 & $flash export-project movie.swf extracted
 & $flash export-html5 movie.swf html5-project
-& $flash export-html5 site\chat\chat.swf html5-chat site
+& $flash export-html5-workspace site site-html5
 ```
 
-Tag indices start at zero. HTML5 export returns code 3 when it generates a project with porting notes. Run `FlashTool --help` for the full command list.
+Tag indices start at zero. Sprite scales are multipliers in the CLI. `4` corresponds to **400%**. Single-movie HTML5 export can return code `3` when it writes the project with porting notes. See `FlashTool --help` for the full command list, including XML import/export, class creation, resource replacement and ABC edits.
 
-## Checks
+<details>
+<summary><strong>Run the checks</strong></summary>
 
 ```powershell
 python tests\smoke.py $flash --fixtures artifacts\smoke
 python tests\smoke.py $flash --asc "$app\tools\as3" --fixtures artifacts\smoke-as3
 node tests\editor-completion.mjs
+node tests\shape-geometry.mjs
 ```
 
-The AS3 checks cover class creation, duplicate names, invalid source and recompilation. The sample animation uses a synthetic SWF generated by the smoke suite.
+The checks exercise FWS, CWS and ZWS parsing, malformed inputs, AS3 recompilation, resource formats and HTML5 export. The editor checks cover code completion, navigation and shape geometry.
+
+</details>
+
+[Bundled dependencies](third_party/README.md) · [CodeMirror notices](src/FlashStudio/Editor/vendor/NOTICE.txt)
