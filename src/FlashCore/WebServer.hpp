@@ -14,6 +14,7 @@ import socket
 import struct
 import threading
 import zlib
+from functools import lru_cache
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -27,6 +28,16 @@ NETWORK_FILE = ROOT / "__flashstudio" / "network.json"
 if not NETWORK_FILE.exists():
     NETWORK_FILE = ROOT / "network.json"
 CATALOG_FILE = ROOT / "__flashstudio" / "catalog.json"
+
+
+@lru_cache(maxsize=4)
+def read_json_version(path, modified_ns, size):
+    return json.loads(path.read_text("utf-8"))
+
+
+def read_json(path):
+    version = path.stat()
+    return read_json_version(path, version.st_mtime_ns, version.st_size)
 
 
 def pack_frame(opcode, payload):
@@ -180,7 +191,7 @@ class SiteHandler(SimpleHTTPRequestHandler):
                 c in original for c in "\\\r\n\x00"):
             return self.send_error(404)
         try:
-            movies = json.loads(CATALOG_FILE.read_text("utf-8"))["movies"]
+            movies = read_json(CATALOG_FILE)["movies"]
         except (OSError, ValueError, KeyError):
             return self.send_error(404)
         if original not in movies:
@@ -198,7 +209,7 @@ class SiteHandler(SimpleHTTPRequestHandler):
                 origin and origin not in {f"http://127.0.0.1:{local_port}", f"http://localhost:{local_port}"}):
             return self.send_error(403, "Expected a loopback origin")
         try:
-            port = json.loads(NETWORK_FILE.read_text("utf-8")).get("backendPort")
+            port = read_json(NETWORK_FILE).get("backendPort")
         except (OSError, ValueError, AttributeError):
             port = None
         if type(port) is not int or not 1 <= port <= 65535 or port == self.server.server_port:

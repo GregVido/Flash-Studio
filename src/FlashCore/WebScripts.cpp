@@ -130,6 +130,21 @@ if (target?.width && target.height && $arg1?.width && $arg1.height) {
 }
 )JS");
             }
+            if (type.qualified == "Skin" && display == "floorEvent" &&
+                javascript.body.find(R"(clip.view["firstCamera"]["quality"]["actionVolume"])" ) != std::string::npos)
+                javascript.body.insert(0, R"(if (!clip.view["firstCamera"]) return;)" "\n");
+            if (type.qualified == "bbl.InterfaceUtils" && display == "addUtil")
+            {
+                constexpr std::string_view redraw = R"(clip.view["redrawGrid"]();)";
+                if (const auto offset = javascript.body.find(redraw); offset != std::string::npos)
+                    javascript.body.replace(offset, redraw.size(), R"(clip.updateLayout(clip.view["redrawGrid"]);)");
+            }
+            if (type.qualified == "chatbbl.ChatUtils" && display == "onObjectListChange" &&
+                javascript.body.find(R"(clip.view["getUtilByBddId"])" ) != std::string::npos)
+            {
+                javascript.body.insert(0, "const finishLayout = clip.batchLayout();\ntry {\n");
+                javascript.body += "} finally { finishLayout(); }\n";
+            }
             method.function = function_expression(std::move(javascript));
             translated.insert(*member.method);
         }

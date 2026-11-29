@@ -127,6 +127,7 @@ let movieRoutes = Object.create(null);
 let lazyAssetPaths = [];
 let originalMovies = false;
 const movieRequests = new Map();
+const pendingMovies = new Map();
 const cachedMovieSizes = new WeakMap();
 const movieByteBudget = 24 * 1024 * 1024;
 let cachedMovieBytes = 0;
@@ -708,6 +709,8 @@ function inheritedEvent() {
 
 )JS" R"JS(function changeMask(target, view) {
     const prior = scriptMasks.get(target);
+    const node = displayNodes.get(view);
+    if (prior?.node === node) return;
     if (prior) {
         prior.definition.remove();
         target.removeAttribute(prior.attribute);
@@ -718,7 +721,6 @@ function inheritedEvent() {
         else { maskSources.delete(prior.node); prior.node.style.removeProperty("visibility"); }
         scriptMasks.delete(target);
     }
-    const node = displayNodes.get(view);
     if (!node || node === target || node.contains(target)) return;
     const id = "script-mask-" + (++masks);
     const definition = element("mask", { id, "mask-type": "alpha", maskUnits: "userSpaceOnUse",
@@ -744,7 +746,7 @@ function opaqueClipShape(node) {
     if (!shape || drawing.childElementCount !== 1 || node.childElementCount !== 2 ||
         node.lastElementChild.childElementCount || node.style.filter || node.style.mixBlendMode ||
         node.hasAttribute("mask") || node.hasAttribute("clip-path") || node.hasAttribute("filter") ||
-        node.getAttribute("display") === "none" || Number(node.getAttribute("opacity") ?? 1) !== 1 ||
+        Number(node.getAttribute("opacity") ?? 1) !== 1 ||
         !["path", "rect", "circle", "ellipse"].includes(shape.localName) ||
         !/^#[0-9a-f]{6}$/i.test(shape.getAttribute("fill") ?? "") ||
         Number(shape.getAttribute("fill-opacity") ?? 1) < 1 || shape.getAttribute("stroke") !== "none") return null;
@@ -802,7 +804,11 @@ function updateScriptMasks() {
             if (shape) {
                 const rule = shape.getAttribute("fill-rule");
                 if (rule) entry.graphic.setAttribute("clip-rule", rule);
-            } else entry.graphic.style.removeProperty("visibility");
+            } else {
+                // A Flash mask can be hidden on the display list and still clip its target.
+                entry.graphic.removeAttribute("display");
+                entry.graphic.style.removeProperty("visibility");
+            }
             entry.definition.replaceChildren(entry.graphic);
         }
         if (entry.dirty || !entry.matrix || values.some((value, index) => value !== entry.matrix[index])) {
@@ -1061,9 +1067,13 @@ function eventView(node) {
 }
 
 function displayChildren(container, owner, repaint) {
-    const order = [], suppressed = new Set();
-    let timeline = new Set();
+    const order = [], suppressed = new Set(), removing = new Set();
+    let timeline = new Set(), names;
     const render = repaint ?? (() => reconcileChildren(container, order.map(view => displayNodes.get(view))));
+    const updateBlend = () => {
+        if (blendMasks.has(container) || container.lastElementChild?.hasAttribute("data-flash-composite"))
+            updateBlendMask(container);
+    };
     const checkedIndex = (index, end) => {
         index = Number(index);
         if (!Number.isInteger(index) || index < 0 || index >= end) throw new RangeError("Index d’enfant hors limites.");
@@ -1071,19 +1081,28 @@ function displayChildren(container, owner, repaint) {
     };
     const list = {
         order,
+        invalidateNames() { names = undefined; },
         addChild(view) { return list.addChildAt(view, order.length); },
         addChildAt(view, index) {
             const node = displayNodes.get(view);
             if (!node || node.contains(container)) throw new TypeError("Objet d’affichage incompatible.");
+            view = displayViews.get(node) ?? view;
             index = checkedIndex(index, order.length + 1);
             const previous = displayOwners.get(node);
             if (previous === list) order.splice(order.indexOf(view), 1);
             else if (previous) previous.removeChild(view);
             order.splice(index, 0, view);
+            list.invalidateNames();
             suppressed.delete(view);
             displayParents.set(node, owner);
             displayOwners.set(node, list);
-            render();
+            if (repaint) render();
+            else {
+                const next = displayNodes.get(order[index + 1]) ?? null;
+                if (node.parentNode === container && container.moveBefore) container.moveBefore(node, next);
+                else container.insertBefore(node, next);
+                updateBlend();
+            }
             if (previous !== list) {
                 const clip = authoredClips.get(node);
                 if (clip) {
@@ -1099,22 +1118,32 @@ function displayChildren(container, owner, repaint) {
         },
         removeChild(view) {
             const node = displayNodes.get(view);
-            const index = list.getChildIndex(view);
-            node.dispatchEvent(scriptEvent("removed", true));
-            if (container.isConnected) node.dispatchEvent(scriptEvent("removedFromStage"));
-            order.splice(index, 1);
-            node.remove();
-            untrackScriptedNode(node);
+            view = displayViews.get(node) ?? view;
+            if (removing.has(node)) return view;
+            list.getChildIndex(view);
+            removing.add(node);
+            try {
+                node.dispatchEvent(scriptEvent("removed", true));
+                if (container.isConnected && displayOwners.get(node) === list) node.dispatchEvent(scriptEvent("removedFromStage"));
+            } finally { removing.delete(node); }
+            const index = order.indexOf(view);
+            if (index >= 0) order.splice(index, 1);
+            list.invalidateNames();
             if (timeline.has(view)) suppressed.add(view);
-            displayParents.delete(node);
-            displayOwners.delete(node);
-            render();
+            if (displayOwners.get(node) === list) {
+                node.remove();
+                untrackScriptedNode(node);
+                displayParents.delete(node);
+                displayOwners.delete(node);
+            }
+            if (repaint) render();
+            else updateBlend();
             return view;
         },
         removeChildAt(index) { return list.removeChild(list.getChildAt(index)); },
         getChildAt(index) { return order[checkedIndex(index, order.length)]; },
         getChildIndex(view) {
-            const index = order.indexOf(view);
+            const index = order.indexOf(displayViews.get(displayNodes.get(view)) ?? view);
             if (index < 0) throw new RangeError("L’objet n’est pas un enfant de ce conteneur.");
             return index;
         },
@@ -1122,12 +1151,14 @@ function displayChildren(container, owner, repaint) {
             index = checkedIndex(index, order.length);
             order.splice(list.getChildIndex(view), 1);
             order.splice(index, 0, view);
+            list.invalidateNames();
             render();
         },
         swapChildrenAt(first, second) {
             checkedIndex(first, order.length);
             checkedIndex(second, order.length);
             [order[first], order[second]] = [order[second], order[first]];
+            list.invalidateNames();
             render();
         },
         swapChildren(first, second) { list.swapChildrenAt(list.getChildIndex(first), list.getChildIndex(second)); },
@@ -1135,8 +1166,15 @@ function displayChildren(container, owner, repaint) {
             const node = displayNodes.get(view);
             return Boolean(node && (order.includes(view) || container.contains(node)));
         },
-        getChildByName(name) { return order.find(view => view.name === name) ?? null; },
+        getChildByName(name) {
+            if (!names) {
+                names = new Map();
+                for (const view of order) if (!names.has(view.name)) names.set(view.name, view);
+            }
+            return names.get(name) ?? null;
+        },
         synchronize(current) {
+            list.invalidateNames();
             const present = new Set(current);
             for (let index = order.length - 1; index >= 0; --index) {
                 const view = order[index];
@@ -1407,6 +1445,15 @@ function scriptSprite(kind, offsetX = () => 0, effectChanged) {
         getBounds: target => displayBounds(node, target), getRect: target => displayBounds(node, target),
         localToGlobal: point => transformPoint(point, node, stage),
         globalToLocal: point => transformPoint(point, stage, node),
+    });
+    let name = "";
+    Object.defineProperty(view, "name", {
+        get: () => name,
+        set(value) {
+            if (name === value) return;
+            name = value;
+            displayOwners.get(node)?.invalidateNames();
+        },
     });
     const transform = { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, alpha: 1, visible: true };
     let effects = [], blend = "normal";
@@ -2434,8 +2481,7 @@ function applicationDomain(parent = null) {
     }
 }
 
-function moviePage(raw, url, bundle) {
-    const route = movieRoute(url, bundle);
+function moviePage(raw, url, bundle, route = movieRoute(url, bundle)) {
     if (route) return new URL(route.bundle.slice(1), projectUrl);
     const path = raw.split(/[?#]/)[0];
     const local = Object.entries(bundle.scene.dependencies).find(([source]) => source.split(/[?#]/)[0] === path);
@@ -2454,13 +2500,22 @@ function movieAddress(value, bundle) {
     return url;
 }
 
-async function readMovieSource(scene, page, signal) {
+async function fetchMovieBytes(origin, signal) {
+    const reply = await fetch(new URL("__flashstudio_source" + origin.pathname, projectUrl), { signal });
+    if (!reply.ok) throw new Error("SWF d’origine indisponible (" + reply.status + ") : " + origin.pathname);
+    return new Uint8Array(await reply.arrayBuffer());
+}
+
+async function readMovieSource(scene, page, signal, early) {
     if (!originalMovies || !scene.workspace?.source) return null;
     const origin = new URL(scene.workspace.source, page);
     if (origin.origin !== projectUrl.origin) return null;
-    const reply = await fetch(new URL("__flashstudio_source" + origin.pathname, projectUrl), { signal });
-    if (!reply.ok) throw new Error("SWF d’origine indisponible (" + reply.status + ") : " + origin.pathname);
-    const bytes = new Uint8Array(await reply.arrayBuffer());
+    let bytes;
+    if (early?.origin.href === origin.href) {
+        const result = await early.result;
+        if (result.error) throw result.error;
+        bytes = result.bytes;
+    } else bytes = await fetchMovieBytes(origin, signal);
     if (bytes.length !== scene.byteSize || bytes[0] !== 70 || bytes[1] !== 87 || bytes[2] !== 83 || bytes[3] !== scene.swfVersion)
         throw new Error("Le SWF d’origine diffère du film converti : " + origin.pathname);
     if (scene.workspace.sha256 && globalThis.crypto?.subtle) {
@@ -2542,13 +2597,20 @@ async function preloadLinkedPixels(scene, page) {
     }
 }
 
-async function loadMovie(page, address, domain, original) {
+async function loadMovie(page, address, domain, original, sourcePath) {
     if (page.origin !== documentUrl.origin) throw new Error("Le projet lié doit être sur la même origine.");
     let pending = movieRequests.get(page.href);
     if (pending) {
         movieRequests.delete(page.href);
         movieRequests.set(page.href, pending);
-    } else {
+    } else pending = pendingMovies.get(page.href);
+    if (!pending) {
+        let early;
+        if (!original && originalMovies && sourcePath) {
+            const origin = new URL(sourcePath.slice(1), projectUrl);
+            const result = fetchMovieBytes(origin).then(bytes => ({ bytes }), error => ({ error }));
+            early = { origin, result };
+        }
         pending = Promise.all([
             fetch(new URL("scene.json", page)).then(async response => {
                 if (!response.ok) throw new Error("Scène du projet lié indisponible.");
@@ -2558,7 +2620,7 @@ async function loadMovie(page, address, domain, original) {
             import(new URL("actions.js", page).href),
         ]).then(async ([{ scene, size }, classes, script]) => {
             const lazy = lazyAssetPaths.some(prefix => address.pathname.startsWith(prefix));
-            const source = original ?? readMovieSource(scene, page);
+            const source = original ?? readMovieSource(scene, page, undefined, early);
             const pixels = Promise.all([loadPixelMapImages(scene, page), preloadLinkedPixels(scene, page), loadFonts(scene, page)]);
             let visuals;
             if (script.actions.length || Object.values(scene.clips).some(clip => clip.legacyInitialize))
@@ -2568,15 +2630,16 @@ async function loadMovie(page, address, domain, original) {
             const [bytes] = await Promise.all([source, visuals]);
             return { scene, size, bytes, definitions: classes.definitions, actions: script.actions, domains: new WeakMap(), lazy };
         });
-        movieRequests.set(page.href, pending);
+        pendingMovies.set(page.href, pending);
         pending.then(assets => {
-            if (movieRequests.get(page.href) !== pending) return;
+            pendingMovies.delete(page.href);
             const size = assets.size + (assets.bytes?.byteLength ?? 0);
+            if (size > movieByteBudget) return;
+            movieRequests.set(page.href, pending);
             cachedMovieSizes.set(pending, size);
             cachedMovieBytes += size;
             trimMovieRequests();
-        }, () => { if (movieRequests.get(page.href) === pending) movieRequests.delete(page.href); });
-        trimMovieRequests();
+        }, () => { pendingMovies.delete(page.href); });
     }
     const assets = await pending;
     let bundle = assets.domains.get(domain);
@@ -2638,11 +2701,12 @@ function scriptLoader(owner = mainBundle) {
             const [url, options] = registered ? [registered.url, {}] :
                 browserMedia.requestOptions(request, value => httpAddress(value, owner.source));
             info.url = url.href;
-            const page = registered?.page ?? (!binary && moviePage(raw, url, owner));
+            const route = !binary && movieRoute(url, owner);
+            const page = registered?.page ?? (!binary && moviePage(raw, url, owner, route ?? null));
             event("open");
             if (page) {
                 const domain = context?.applicationDomain ?? applicationDomain(mainDomain);
-                const { bundle, bytes } = await loadMovie(page, url, domain, registered?.original);
+                const { bundle, bytes } = await loadMovie(page, url, domain, registered?.original, route?.source);
                 if (pending !== current) return;
                 info.applicationDomain = domain;
                 info.bytes = movieReference(page, url, bundle.scene, bytes);
@@ -2911,7 +2975,8 @@ const classHooks = {
         return displayTypes.get(value) === type;
     },
     host: (chain, defs, bundle) => {
-        const symbol = bundle?.symbols.get(chain[0]);
+        const symbolOwner = chain.find(name => bundle?.symbols.has(name));
+        const symbol = bundle?.symbols.get(symbolOwner);
         const base = defs[chain.at(-1)]?.base;
         if (base === "flash.display.BitmapData") {
             const pixels = nativeObject("BitmapData", 1, 1, true, 0);
@@ -3170,9 +3235,9 @@ const legacy = createLegacyRuntime({
             if (Object.hasOwn(handlers, name)) return handlers[name];
             if (name === "stage") return stageView;
             if (name === "loaderInfo") return clip?.info ?? owner?.info ?? loaderInfo;
-            if (name === "parent") return displayParents.get(node)?.() ?? (layer?.standalone ? null : owner?.view ?? null);
+            if (name === "parent") return displayParents.get(node)?.() ?? null;
             if (name === "root") return root?.view ?? null;
-            if (name === "name") return layer?.overrides.name ?? layer?.row[4] ?? "";
+            if (name === "name") return layer?.overrides.name ?? layer?.row[4] ?? state.name ?? "";
             if (name === "mask") return scriptMasks.get(node)?.view ?? null;
             if (name === "transform") return appearance;
             if (name === "filters") return effects.slice();
@@ -3206,6 +3271,12 @@ const legacy = createLegacyRuntime({
         },
         set(_, name, value) {
             if (name === "mask") changeMask(node, value);
+            else if (name === "name") {
+                if (layer) layer.overrides.name = value;
+                else state.name = value;
+                displayOwners.get(node)?.invalidateNames();
+                if (owner) owner.namedLayers = null;
+            }
             else if (name === "filters") { effects = Array.isArray(value) ? value.slice() : []; appearance.update(); }
             else if (Object.hasOwn(access, name)) access[name] = value;
             else if (layer?.field && Object.hasOwn(layer.field, name) && name !== "node") layer.field[name] = value;
@@ -3609,7 +3680,10 @@ const legacy = createLegacyRuntime({
             if (old?.row[1] === row[1] && old.row[7] === row[7]) {
                 const previous = old.row;
                 if (previous[5] !== row[5]) changed = true;
-                if (previous[4] !== row[4]) this.namedLayers = null;
+                if (previous[4] !== row[4]) {
+                    this.namedLayers = null;
+                    this.childList.invalidateNames();
+                }
                 old.row = row;
                 const geometryOnly = previous[3] === row[3] && previous[6] === row[6] &&
                     previous[8] === row[8] && previous[9] === row[9] &&
@@ -3777,7 +3851,7 @@ try {
         catalog = Object.create(null);
         const { movies, packages } = await index.json();
         for (const [path, html] of Object.entries(movies)) {
-            const route = { html, bundle: packages[path] };
+            const route = { html, bundle: packages[path], source: path };
             catalog[path.toLowerCase()] ??= route;
             catalog[path] = route;
         }

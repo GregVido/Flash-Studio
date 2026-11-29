@@ -35,7 +35,7 @@ bool flash_event(std::string_view name)
 
 std::vector<std::string_view> scan(std::string_view source)
 {
-    if (source.size() > 32768)
+    if (source.size() > 256 * 1024)
         throw std::runtime_error("Corps ActionScript trop long pour la conversion.");
     std::vector<std::string_view> tokens;
     for (std::size_t i = 0; i < source.size();)
@@ -46,7 +46,8 @@ std::vector<std::string_view> scan(std::string_view source)
             continue;
         if (source.substr(start).starts_with("//"))
         {
-            i = source.find('\n', start);
+            const auto end = source.find('\n', start);
+            i = end == std::string_view::npos ? source.size() : end;
             continue;
         }
         if (first == '"' || first == '\'')
@@ -438,7 +439,8 @@ class Compiler
         if (scope_.static_method && scope_.statics.contains(id))
             return {"clip.staticView[" + json_string(id) + ']', {}, true};
         if (!scope_.static_method && (scope_.fields.contains(id) || scope_.methods.contains(id) ||
-            in(id, {"stage", "parent", "root", "currentFrame", "totalFrames", "addEventListener", "removeEventListener", "dispatchEvent",
+            in(id, {"stage", "parent", "root", "currentFrame", "totalFrames", "currentFrameLabel", "currentLabel", "currentLabels",
+                "addEventListener", "removeEventListener", "dispatchEvent",
                 "play", "stop", "gotoAndPlay", "gotoAndStop", "nextFrame", "prevFrame", "addFrameScript", "loaderInfo", "tabChildren",
                 "numChildren", "addChild", "addChildAt", "removeChild", "removeChildAt", "getChildAt", "getChildByName", "getChildIndex",
                 "setChildIndex", "swapChildren", "swapChildrenAt", "contains", "graphics", "mouseX", "mouseY",

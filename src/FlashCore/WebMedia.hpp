@@ -447,6 +447,11 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
         const view = dispatcher();
         let source = embedded?.url, loader, decodedLength = 0;
         const timing = embedded?.timing;
+        const soundError = (audio, address, detail) => {
+            const url = new URL(address);
+            const reason = detail || audio.error?.message;
+            emit(view, "ioError", { text: "Son illisible : " + url.origin + url.pathname + (reason ? " — " + reason : "") });
+        };
         const release = audio => {
             audio.pause();
             audio.removeAttribute("src");
@@ -482,7 +487,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                 audio.addEventListener("playing", () => { sound.isBuffering = false; }, options);
                 audio.addEventListener("error", () => {
                     sound.isBuffering = false;
-                    emit(view, "ioError", { text: "Son introuvable : " + source });
+                    if (!state.playing) soundError(audio, source);
                 }, { ...options, once: true });
                 audio.src = source;
             },
@@ -529,7 +534,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                 });
                 const playMedia = () => {
                     if (stopped || audio) return;
-                    const reuse = loader && !loader.playing && loader.audio.src === url.href;
+                    const reuse = loader && !loader.playing && !loader.audio.error && loader.audio.src === url.href;
                     audio = reuse ? loader.audio : new Audio(url.href);
                     if (reuse) loader.playing = true;
                     mediaVolumes.set(channel, syncMediaVolume);
@@ -540,17 +545,16 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                         audio.play().catch(error => {
                             if (stopped) return;
                             if (error.name === "NotAllowedError") { blockedAudio.set(channel, play); return; }
+                            soundError(audio, url.href, error.message);
                             channel.stop();
-                            emit(view, "ioError", { text: error.message });
                         });
                     };
                     if (offset && audio.readyState >= 1) seek();
                     else if (offset) audio.addEventListener("loadedmetadata", seek, { once: true });
                     audio.addEventListener("error", () => {
                         if (stopped) return;
-                        const alreadyReported = loader?.audio === audio;
+                        soundError(audio, url.href);
                         channel.stop();
-                        if (!alreadyReported) emit(view, "ioError", { text: "Son introuvable : " + url.href });
                     }, { once: true });
                     const next = () => {
                         if (stopped) return;
@@ -573,7 +577,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                         const last = Math.round(Math.min(bound, end > 0 ? skip + end / 1000 : bound) * buffer.sampleRate) / buffer.sampleRate;
                         decodedLength = Math.max(0, bound - skip) * 1000;
                         duration = last - first;
-                        if (!(duration > 0)) { playMedia(); return; }
+                        if (!(duration > 0)) { finish(); return; }
                         const source = context.createBufferSource();
                         source.buffer = buffer;
                         source.loop = remaining > 0;

@@ -7,6 +7,7 @@ namespace flash::web
 inline constexpr std::string_view class_runtime = R"JS(const owns = (object, key) => Object.hasOwn(object, key);
 const classNames = new WeakMap();
 const methodReceivers = new WeakMap();
+let queuedLayout;
 export const convertedClassName = value => classNames.get(value);
 export const convertedMethodReceiver = value => methodReceivers.get(value)?.deref();
 
@@ -249,6 +250,19 @@ export class ConvertedClasses {
             native: (name, ...args) => this.#hooks.native(name, ...args),
             nativeClass: name => this.#hooks.nativeClass(name),
             nativeSymbol: name => this.#hooks.nativeSymbol(name),
+            batchLayout() {
+                if (queuedLayout) return () => {};
+                queuedLayout = new Set();
+                return () => {
+                    const callbacks = queuedLayout;
+                    queuedLayout = undefined;
+                    for (const callback of callbacks) callback();
+                };
+            },
+            updateLayout(callback) {
+                if (queuedLayout) queuedLayout.add(callback);
+                else callback();
+            },
             sortOn,
             construct: (value, ...args) => Reflect.construct(value, args),
             dynamicType: (value, type, cast) => {
