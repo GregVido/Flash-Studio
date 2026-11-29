@@ -266,6 +266,30 @@ def check(exe, folder, asc=None):
     assert direct_network["backendPort"] == 36000 and direct_network["projectMovieRoutes"]
     assert (direct_batch / "params.xml").is_file() and not (direct_batch / "test").exists()
 
+    native_project = folder / "native-server"
+    native_site = native_project / "bblsite"
+    (native_site / "chat").mkdir(parents=True)
+    (native_site / "data" / "fx").mkdir(parents=True)
+    shutil.copyfile(animation, native_site / "chat" / "chat.swf")
+    (native_site / "chat" / "params.php").write_text("<?php // Dynamic socket configuration ?>", encoding="utf-8")
+    (native_project / ".env").write_text('BBL_WEBSOCKET_PORT="12304" # browser mode\nSECRET=private-value\n', encoding="utf-8")
+    (native_project / "compose.yaml").write_text(
+        "services:\n  site:\n    ports: ['127.0.0.1:8080:80']\n    volumes:\n      - ./bblsite:/var/www/html:ro\n"
+        "  game:\n    ports: ['127.0.0.1:12301:${BBL_WEBSOCKET_PORT:-12301}']\n"
+        "  legend:\n    ports: ['127.0.0.1:12305:${BBL_WEBSOCKET_PORT:-12301}']\n",
+        encoding="utf-8",
+    )
+    native_export = folder / "html5-native-site"
+    run("export-html5-workspace", native_site, native_export)
+    native_network = (native_export / "__flashstudio" / "network.json").read_text("utf-8")
+    assert "private-value" not in native_network
+    assert json.loads(native_network) == {
+        "http": {}, "tcp": {}, "backendPort": 8080, "parameters": {"SESSION": "0"},
+        "lazyAssetPaths": ["/data/fx/", "/data.old/fx/"],
+        "sockets": {f"{host}:{port}": f"ws://127.0.0.1:{port}/"
+                    for host in ("127.0.0.1", "localhost") for port in (12301, 12305)},
+    }
+
     web_demo = folder / "html5-demo"
     assert "points de portage" in run("export-html5", path, web_demo, ok=False)
     scene = json.loads((web_demo / WEB_BUNDLE / "scene.json").read_text(encoding="utf-8"))

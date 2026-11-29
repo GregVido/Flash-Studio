@@ -2564,6 +2564,16 @@ function decodeRaster(image) {
     return ready;
 }
 
+function preloadMapFrame(scene, page, source) {
+    if (!/(?:^|\/)data(?:\.old)?\/map\//i.test(source.pathname)) return;
+    // Maps can expose their scenery through a linked Map class rather than the document timeline.
+    const roots = [0];
+    for (const [id, clip] of Object.entries(scene.clips))
+        if (clip.type === "Map") roots.push(Number(id));
+    const urls = timelineAssetUrls(scene, page, roots, new Set(), 1);
+    return Promise.all(Array.from(urls, url => decodeRaster(rasterImage(url)).catch(() => {})));
+}
+
 function preloadBitmapSources(scene, definitions, page) {
     const realms = new Map();
     const renders = name => {
@@ -2621,7 +2631,8 @@ async function loadMovie(page, address, domain, original, sourcePath) {
         ]).then(async ([{ scene, size }, classes, script]) => {
             const lazy = lazyAssetPaths.some(prefix => address.pathname.startsWith(prefix));
             const source = original ?? readMovieSource(scene, page, undefined, early);
-            const pixels = Promise.all([loadPixelMapImages(scene, page), preloadLinkedPixels(scene, page), loadFonts(scene, page)]);
+            const pixels = Promise.all([preloadMapFrame(scene, page, address), loadPixelMapImages(scene, page),
+                preloadLinkedPixels(scene, page), loadFonts(scene, page)]);
             let visuals;
             if (script.actions.length || Object.values(scene.clips).some(clip => clip.legacyInitialize))
                 visuals = Promise.all([pixels, ...Object.values(scene.assets).filter(asset => asset.url).map(asset =>
@@ -3844,7 +3855,8 @@ try {
         fetch(new URL("network.json", import.meta.url)).catch(() => null),
         fetch(new URL("catalog.json", import.meta.url)).catch(() => null),
     ]);
-    const bitmapSources = Promise.all([preloadBitmapSources(data, definitions, bundleUrl), loadPixelMapImages(data, bundleUrl),
+    const bitmapSources = Promise.all([preloadMapFrame(data, bundleUrl, documentUrl),
+        preloadBitmapSources(data, definitions, bundleUrl), loadPixelMapImages(data, bundleUrl),
         preloadLinkedPixels(data, bundleUrl), loadFonts(data, bundleUrl)]);
     const [network, index] = await configuration;
     if (index?.ok) {
@@ -4461,10 +4473,50 @@ void scan_web_folder(const std::filesystem::path& folder, std::vector<std::files
         incomplete_folders.push_back(folder.filename());
 }
 
+struct ComposeNetwork
+{
+    std::string backend;
+    std::set<std::string> socket_ports;
+};
+
+ComposeNetwork local_bbl_network(const std::filesystem::path& public_root)
+{
+    const auto project = public_root.parent_path();
+    auto compose = read_small_text(project / "compose.yaml");
+    if (compose.empty()) compose = read_small_text(project / "compose.yml");
+    const auto mount = "./" + utf8_path(public_root.filename()) + ":/var/www/html:";
+    if (compose.find(mount) == std::string::npos || compose.find("BBL_WEBSOCKET_PORT") == std::string::npos)
+        return {};
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(public_root / "chat/params.php", error))
+        return {};
+
+    const auto port_number = [](const std::string& text)
+    {
+        const auto value = std::stoi(text);
+        return value > 0 && value <= 65535 ? std::to_string(value) : std::string{};
+    };
+    const std::regex web_port(R"rx(['"](?:127\.0\.0\.1|localhost):([0-9]{1,5}):80['"])rx");
+    std::smatch match;
+    if (!std::regex_search(compose, match, web_port)) return {};
+    ComposeNetwork result{port_number(match[1].str()), {}};
+    if (result.backend.empty()) return {};
+
+    // Only inspect the setting for the build flag. The environment file may also contain server credentials.
+    const auto settings = read_small_text(project / ".env");
+    const std::regex enabled(R"rx((?:^|\n)[ \t]*(?:export[ \t]+)?BBL_WEBSOCKET_PORT[ \t]*=[ \t]*(['"]?)([0-9]{1,5})\1[ \t]*(?:#[^\r\n]*)?(?:\r?\n|$))rx");
+    if (!std::regex_search(settings, match, enabled) || port_number(match[2].str()).empty()) return result;
+
+    const std::regex socket_port(R"rx(['"](?:127\.0\.0\.1|localhost):([0-9]{1,5}):\$\{BBL_WEBSOCKET_PORT:-[0-9]{1,5}\}['"])rx");
+    for (auto it = std::sregex_iterator(compose.begin(), compose.end(), socket_port); it != std::sregex_iterator{}; ++it)
+        if (const auto port = port_number((*it)[1].str()); !port.empty()) result.socket_ports.insert(port);
+    return result;
+}
+
 std::string workspace_network(const std::filesystem::path& project, const std::filesystem::path& public_root,
     bool project_movie_routes)
 {
-    std::string sockets;
+    std::map<std::string, std::string> endpoints;
     std::string backend = "null";
     std::smatch match;
     const auto app = read_small_text(project / "app.js");
@@ -4480,7 +4532,6 @@ std::string workspace_network(const std::filesystem::path& project, const std::f
     if (std::regex_search(service, std::regex(R"(\bUSE_WEBSOCKET\s*:\s*true\b)")))
     {
         const std::regex socket_config(R"rx(<socket\s+port="([0-9]{1,5})"\s+host="(localhost|127\.0\.0\.1)"\s*/?>)rx");
-        std::map<std::string, std::string> endpoints;
         for (const auto* filename : {"params.xml", "chat/params.xml"})
         {
             const auto parameters = read_small_text(public_root / filename);
@@ -4499,16 +4550,24 @@ std::string workspace_network(const std::filesystem::path& project, const std::f
                 endpoints.emplace(address, "ws://" + address + "/");
             }
         }
-        for (const auto& [address, endpoint] : endpoints)
+    }
+    const auto compose = local_bbl_network(public_root);
+    if (!compose.backend.empty()) backend = compose.backend;
+    for (const auto& port : compose.socket_ports)
+        for (const auto* host : {"127.0.0.1:", "localhost:"})
         {
-            if (!sockets.empty())
-                sockets += ',';
-            sockets += web::json_string(address) + ':' + web::json_string(endpoint);
+            const auto address = host + port;
+            endpoints.insert_or_assign(address, "ws://127.0.0.1:" + port + '/');
         }
+    std::string sockets;
+    for (const auto& [address, endpoint] : endpoints)
+    {
+        if (!sockets.empty()) sockets += ',';
+        sockets += web::json_string(address) + ':' + web::json_string(endpoint);
     }
     const auto launch = read_small_text(public_root / "index.html");
-    const auto guest = std::regex_search(launch, std::regex(R"rx(\bconst\s+session\s*=\s*["']0["'])rx")) &&
-        std::regex_search(launch, std::regex(R"(\bSESSION\s*:\s*session\b)"));
+    const auto guest = !compose.backend.empty() || (std::regex_search(launch, std::regex(R"rx(\bconst\s+session\s*=\s*["']0["'])rx")) &&
+        std::regex_search(launch, std::regex(R"(\bSESSION\s*:\s*session\b)")));
     const auto parameters = guest ? ",\"parameters\":{\"SESSION\":\"0\"}" : "";
     std::error_code error;
     const auto effects = guest && std::filesystem::is_directory(public_root / "data" / "fx", error) ?

@@ -6,8 +6,10 @@ namespace flash::web
 {
 inline constexpr std::string_view local_server = R"PY(import argparse
 import base64
+import gzip
 import hashlib
 import http.client
+import io
 import json
 import lzma
 import socket
@@ -81,6 +83,7 @@ def unpack_movie(data):
 
 class SiteHandler(SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=ROOT, **kwargs)
@@ -89,9 +92,33 @@ class SiteHandler(SimpleHTTPRequestHandler):
         super().send_response(code, message)
         path = urlsplit(self.path).path
         if code in (200, 304) and path.startswith("/__flashstudio/assets/"):
+            if path.endswith(".svg"):
+                self.send_header("Vary", "Accept-Encoding")
             name = Path(path).stem
             if len(name) == 64 and all(char in "0123456789abcdef" for char in name):
                 self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+
+    def send_head(self):
+        asset = urlsplit(self.path).path
+        encodings = {value.strip().lower() for value in self.headers.get("Accept-Encoding", "").split(",")}
+        if (asset.startswith("/__flashstudio/assets/") and asset.endswith(".svg") and "gzip" in encodings
+                and "Range" not in self.headers and "If-Modified-Since" not in self.headers):
+            path = Path(self.translate_path(self.path))
+            try:
+                original = path.stat()
+                if 8192 <= original.st_size <= 4 * 1024 * 1024:
+                    body = gzip.compress(path.read_bytes(), compresslevel=1, mtime=0)
+                    if len(body) < original.st_size:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "image/svg+xml")
+                        self.send_header("Content-Encoding", "gzip")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Last-Modified", self.date_time_string(original.st_mtime))
+                        self.end_headers()
+                        return io.BytesIO(body)
+            except OSError:
+                pass
+        return super().send_head()
 
     def handle(self):
         try:
