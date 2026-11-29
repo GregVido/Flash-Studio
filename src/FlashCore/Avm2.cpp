@@ -1093,7 +1093,9 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
     auto direct_calls = direct_receiver_calls(instructions, multinames_, control_entries,
         static_cast<unsigned>(argument_count + 1));
     const bool own_scope = instructions.size() >= 2 && instructions[0].op == 0xD0 && instructions[1].op == 0x30;
-    const auto scope_start = own_scope ? std::size_t{2} : 0;
+    auto scope_start = own_scope ? std::size_t{2} : 0;
+    while (scope_start < instructions.size() && instructions[scope_start].op >= 0xEF && instructions[scope_start].op <= 0xF1)
+        ++scope_start;
     std::optional<unsigned> activation;
     if (instructions.size() >= scope_start + 4 && instructions[scope_start].op == 0x57 &&
         instructions[scope_start + 1].op == 0x2A && instructions[scope_start + 3].op == 0x30)

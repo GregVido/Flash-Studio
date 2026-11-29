@@ -12,6 +12,8 @@ import http.client
 import io
 import json
 import lzma
+import os
+import re
 import socket
 import struct
 import threading
@@ -81,7 +83,23 @@ def unpack_movie(data):
     return b"FWS" + data[3:8] + body
 
 
-class SiteHandler(SimpleHTTPRequestHandler):
+class MediaSlice:
+    def __init__(self, stream, remaining):
+        self.stream = stream
+        self.remaining = remaining
+
+    def read(self, size):
+        block = self.stream.read(min(size, self.remaining))
+        if self.remaining and not block:
+            raise ConnectionError("Truncated media")
+        self.remaining -= len(block)
+        return block
+
+    def close(self):
+        self.stream.close()
+
+
+)PY" R"PY(class SiteHandler(SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True
 
@@ -100,6 +118,10 @@ class SiteHandler(SimpleHTTPRequestHandler):
 
     def send_head(self):
         asset = urlsplit(self.path).path
+        if Path(asset).suffix.lower() in {".mp3", ".wav", ".ogg", ".m4a", ".mp4", ".webm"}:
+            requested = re.fullmatch(r"bytes=([0-9]{0,20})-([0-9]{0,20})", self.headers.get("Range", "").strip())
+            if requested and any(requested.groups()) and "If-Range" not in self.headers and "If-Modified-Since" not in self.headers:
+                return self.send_media_range(*requested.groups())
         encodings = {value.strip().lower() for value in self.headers.get("Accept-Encoding", "").split(",")}
         if (asset.startswith("/__flashstudio/assets/") and asset.endswith(".svg") and "gzip" in encodings
                 and "Range" not in self.headers and "If-Modified-Since" not in self.headers):
@@ -119,6 +141,34 @@ class SiteHandler(SimpleHTTPRequestHandler):
             except OSError:
                 pass
         return super().send_head()
+
+    def send_media_range(self, start, end):
+        path = Path(self.translate_path(self.path))
+        try:
+            stream = path.open("rb")
+        except OSError:
+            return super().send_head()
+        original = os.fstat(stream.fileno())
+        size = original.st_size
+        first = int(start) if start else max(0, size - int(end))
+        last = min(int(end), size - 1) if start and end else size - 1
+        if first > last:
+            stream.close()
+            self.send_response(416)
+            self.send_header("Content-Range", f"bytes */{size}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return None
+        stream.seek(first)
+        length = last - first + 1
+        self.send_response(206)
+        self.send_header("Content-Type", self.guess_type(str(path)))
+        self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Last-Modified", self.date_time_string(original.st_mtime))
+        self.end_headers()
+        return MediaSlice(stream, length)
 
     def handle(self):
         try:
@@ -253,6 +303,10 @@ class SiteHandler(SimpleHTTPRequestHandler):
         ) if name in self.headers}
         if movie_source:
             headers.pop("If-Modified-Since", None)
+        else:
+            for name in ("Range", "If-Range"):
+                if name in self.headers:
+                    headers[name] = self.headers[name]
         remote = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         try:
             remote.request(self.command, movie_source or self.path, self.rfile.read(size) if size else None, headers)
@@ -284,12 +338,18 @@ class SiteHandler(SimpleHTTPRequestHandler):
             for key, value in response.getheaders():
                 if key.lower() not in ignore:
                     self.send_header(key, value)
-            self.send_header("Connection", "close")
+            length = response.getheader("Content-Length")
+            if not response.chunked and length is not None and length.isascii() and length.isdecimal():
+                self.send_header("Content-Length", length)
+            else:
+                self.send_header("Connection", "close")
+                self.close_connection = True
             self.end_headers()
-            self.close_connection = True
             if self.command != "HEAD":
                 while block := response.read(65536):
                     self.wfile.write(block)
+                if response.length:
+                    self.close_connection = True
         except (OSError, http.client.HTTPException):
             self.close_connection = True
         finally:

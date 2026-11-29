@@ -422,7 +422,14 @@ function appendHtml(target, html, sheet, emit, multiline, resolveFont) {
 }
 )JS" R"JS(
 const xmlObjects = new WeakMap();
+let xmlErrorNamespace;
 export const isXml = (value, kind) => xmlObjects.has(value) && (kind === "XMLList" || xmlObjects.get(value).kind === "XML");
+
+function separateXmlAttributes(source) {
+    const markup = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(?![!?/])(?:"[^"]*"|'[^']*'|[^<>"'])*>/g;
+    return source.replace(markup, tag => tag[1] === "!" || tag[1] === "?" ? tag :
+        tag.replace(/("[^"]*"|'[^']*')(?=[^\s="'<>/]+\s*=)/g, "$1 "));
+}
 
 export function scriptXml(value, kind = "XML") {
     if (isXml(value, kind)) return value;
@@ -430,9 +437,20 @@ export function scriptXml(value, kind = "XML") {
     const source = String(value ?? "");
     const wrapped = kind === "XMLList";
     if (/<!DOCTYPE/i.test(source)) throw new SyntaxError("Type de document XML non pris en charge.");
-    const document = parser.parseFromString(wrapped ? "<entries>" + source + "</entries>" :
-        (source.trim() || "<empty/>"), "application/xml");
-    if (document.getElementsByTagName("parsererror").length) throw new SyntaxError("XML ActionScript invalide.");
+    const xml = wrapped ? "<entries>" + source + "</entries>" : (source.trim() || "<empty/>");
+    const invalid = document => {
+        if (!document.getElementsByTagName("parsererror").length) return false;
+        if (xmlErrorNamespace === undefined)
+            xmlErrorNamespace = parser.parseFromString("<", "application/xml").getElementsByTagName("parsererror")[0]?.namespaceURI ?? null;
+        return document.getElementsByTagNameNS(xmlErrorNamespace, "parsererror").length > 0;
+    };
+    let document = parser.parseFromString(xml, "application/xml");
+    if (invalid(document)) {
+        // Flash accepts adjacent quoted attributes. Retain the original string for callers that hash it.
+        const separated = separateXmlAttributes(xml);
+        if (xml === separated || invalid(document = parser.parseFromString(separated, "application/xml")))
+            throw new SyntaxError("XML ActionScript invalide.");
+    }
     return xmlView(wrapped ? [...document.documentElement.childNodes] : [document.documentElement], kind);
 }
 
@@ -448,6 +466,7 @@ function xmlView(nodes, kind = "XMLList") {
         length: () => nodes.length,
         toString: text, toXMLString: serialized, valueOf: text,
         children: () => xmlView(nodes.flatMap(node => [...(node.childNodes ?? [])])),
+        elements: (name = "*") => xmlView(matching(String(name))),
         child: name => xmlView(matching(String(name))),
         attribute: name => xmlView(attrs(String(name))),
         attributes: () => xmlView(attrs("*")),

@@ -89,6 +89,34 @@ WebScope class_scope(const AbcClass& type, const Classes& classes, const std::se
     return scope;
 }
 
+void wait_for_test_map_assets(std::string& body)
+{
+    constexpr std::string_view first_initializer = R"((clip.view["lfx"] = clip.create("fx.FxLoader"));)";
+    constexpr std::string_view request = R"JS((clip.view["externalLoader"] = clip.create("bbl.ExternalLoader"));
+clip.view["externalLoader"]["addEventListener"]("onReady", clip.view["onExternalReady"], false, 0, true);
+clip.view["externalLoader"]["load"]();
+)JS";
+    const auto start = body.find(first_initializer);
+    const auto load = body.find(request, start);
+    if (start == std::string::npos || load == std::string::npos ||
+        body.find(R"(clip.create("TestMapCamera"))", start) >= load)
+        return;
+
+    body.erase(load, request.size());
+    body.insert(start, "const startCamera = () => {\n");
+    body += R"JS(};
+const externalLoader = clip.create("bbl.ExternalLoader");
+clip.view["externalLoader"] = externalLoader;
+const resourcesReady = () => {
+    externalLoader.removeEventListener("onReady", resourcesReady);
+    startCamera();
+    clip.view["onExternalReady"](null);
+};
+externalLoader.addEventListener("onReady", resourcesReady);
+externalLoader.load();
+)JS";
+}
+
 WebClass compile_class(const AbcModule& abc, const AbcClass& type, WebScope scope,
     ExportReport& report, std::set<unsigned>& translated)
 {
@@ -109,6 +137,55 @@ WebClass compile_class(const AbcModule& abc, const AbcClass& type, WebScope scop
             if (!abc.methods().at(*member.method).code_size)
                 return method;
             auto javascript = compile_as3(source, scope);
+            if (type.qualified == "TestMap_fla.MainTimeline" && display == "frame1")
+                wait_for_test_map_assets(javascript.body);
+            if (scope.types.contains("TestMap_fla.MainTimeline"))
+            {
+                if (type.qualified == "ui.PopupItemAdv" && display == "verifiPosition")
+                {
+                    javascript.body = R"JS(const area = clip.view.system.areaLimit;
+const inset = 12;
+clip.view.x = Math.max(area.left + inset, Math.min(clip.view.x, area.right - clip.view.width - inset));
+clip.view.y = Math.max(area.top + inset, Math.min(clip.view.y, area.bottom - clip.view.height - 20 - inset));
+)JS";
+                }
+                if (type.qualified == "PopupApplication" && display == "frame4")
+                {
+                    constexpr std::string_view initial_skin = R"((clip.view["demoSkin"]["skinId"] = 0);)";
+                    if (const auto offset = javascript.body.find(initial_skin); offset != std::string::npos)
+                        javascript.body.replace(offset, initial_skin.size(), R"JS(const initialSkin = clip.nativeSymbol("workspaceSkinId")();
+clip.view["vs_persoid"]["value"] = initialSkin;
+clip.view["demoSkin"]["skinId"] = initialSkin;)JS");
+                }
+            }
+            if (type.qualified == "Map" && (display == "onInitMap" || display == "onStartMap"))
+            {
+                // TestMap supports local map transitions without a server transport.
+                constexpr std::string_view transport_check = R"JS(if (clip.view["camera"]["haveBlablaland"]())
+{
+    (clip.view["transport"] = clip.view["camera"]["blablaland"]["getTransportById"]()JS";
+                if (const auto offset = javascript.body.find(transport_check); offset != std::string::npos)
+                    javascript.body.insert(offset + 4, R"(clip.view["camera"]["blablaland"] && )");
+            }
+            if (type.qualified == "map.mapContent.irwish.Scene" && display == "init" &&
+                javascript.body.find(R"(clip.view["fxLoader"]["loadFx"](24);)") != std::string::npos)
+            {
+                // The show waits for a server-selected track before signalling readiness.
+                javascript.body.insert(0, R"JS(const camera = clip.view.map.camera;
+if (!camera.blablaland && camera.root?.isTestMap) {
+    clip.view.dispatchEvent(clip.event("Event", "onFxReady"));
+    return;
+}
+)JS");
+            }
+            if (display == "dispose" &&
+                javascript.body.find(R"(clip.view["fxLoader"]["removeEventListener"]("onFxLoaded",)") != std::string::npos)
+            {
+                // The map can close between requesting the effect and its completion event.
+                constexpr std::string_view dispose_effect = R"(clip.view["fxManager"]["dispose"]();)";
+                if (const auto offset = javascript.body.find(dispose_effect); offset != std::string::npos)
+                    javascript.body.replace(offset, dispose_effect.size(), R"(clip.view["fxManager"]?.["dispose"]();)");
+            }
             if (type.qualified == "Scene" && display == "enterF" &&
                 javascript.body.find("clip.view[\"curZic\"]") != std::string::npos)
             {
@@ -118,6 +195,37 @@ WebClass compile_class(const AbcModule& abc, const AbcClass& type, WebScope scop
                     javascript.body.replace(offset, collision.size(),
                         R"(clip.view["camera"]?.["currentMap"]?.["physic"]?.["surfaceMap"]?.["sceneColid"])");
             }
+            if (type.qualified == "map.LightEffect" && scope.fields.contains("lastUnColorTransform"))
+            {
+                constexpr std::string_view redraw = R"(clip.nativeSymbol("redrawAmbientLighting")(clip.self);)";
+                if (display == "redraw")
+                {
+                    constexpr std::string_view inverse = R"((clip.view["lastUnColorTransform"] = )";
+                    const auto offset = javascript.body.find(inverse);
+                    const auto end = javascript.body.find(");\n", offset);
+                    if (end != std::string::npos)
+                        javascript.body.replace(end + 3, std::string::npos, std::string(redraw) + "\n");
+                }
+                else if (display == "clearAllItem")
+                    javascript.body = "clip.view.itemList.length = 0;\n" + std::string(redraw) + "\n";
+                else if (display == "removeItemByTarget")
+                {
+                    constexpr std::string_view reset = R"(($arg1["transform"]["colorTransform"] = clip.native("ColorTransform"));)";
+                    const auto offset = javascript.body.find(reset);
+                    const auto end = javascript.body.rfind("return;");
+                    if (end != std::string::npos &&
+                        javascript.body.find(R"(clip.view["itemList"]["splice"]()") != std::string::npos)
+                    {
+                        javascript.body.insert(end, std::string(redraw) + "\n");
+                        if (offset != std::string::npos && offset < end)
+                            javascript.body.erase(offset, reset.size());
+                    }
+                }
+            }
+            if (type.qualified == "map.LightEffectItem" && display == "redraw" &&
+                javascript.body.find(R"(clip.view["system"]["lastUnColorTransform"])") != std::string::npos)
+                javascript.body = R"JS(clip.nativeSymbol("redrawAmbientLighting")(clip.view.system);
+)JS";
             if (type.qualified == "map.RainEffectItem" && display == "addPass" &&
                 javascript.body.find(R"(clip.view["contentBmd"]["copyPixels"]($arg1, $arg1["rect"],)") != std::string::npos)
             {

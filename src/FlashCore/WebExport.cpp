@@ -1308,8 +1308,106 @@ function filterEffect(effect) {
 )JS" R"JS(let colorFilterSequence = 0;
 const directionalFilters = new Set();
 const identityFilterAxes = { a: 1, b: 0, c: 0, d: 1 };
+const objectFilters = new WeakMap(), ambientNodes = new WeakMap(), ambientSystems = new WeakMap();
 
-function filterAxes(node, cache) {
+function updateNodeFilter(node) {
+    const own = objectFilters.get(node);
+    const ambient = ambientNodes.get(node);
+    const filters = ambient ? [own ?? node.getAttribute("filter"), ambient.url].filter(Boolean).join(" ") : own;
+    if (filters) node.style.filter = filters;
+    else node.style.removeProperty("filter");
+}
+
+function setObjectFilter(node, url) {
+    if (url) objectFilters.set(node, url);
+    else objectFilters.delete(node);
+    updateNodeFilter(node);
+}
+
+function applyAmbientBranches(state) {
+    const { roots, excluded } = state;
+    // Apply light below shared ancestors so protected colors never pass through a clamped inverse filter.
+    const split = new Set();
+    for (const node of excluded) {
+        const path = [];
+        for (let parent = node.parentElement; parent && parent !== stage; parent = parent.parentElement) {
+            if (excluded.has(parent)) break;
+            path.push(parent);
+            if (roots.has(parent)) {
+                for (const branch of path) split.add(branch);
+                break;
+            }
+        }
+    }
+    const next = new Set();
+    const visit = node => {
+        if (excluded.has(node)) return;
+        if (!split.has(node)) { next.add(node); return; }
+        for (const child of node.children) visit(child);
+    };
+    for (const node of roots) visit(node);
+    for (const node of state.nodes) {
+        if (next.has(node) || ambientNodes.get(node) !== state) continue;
+        ambientNodes.delete(node);
+        updateNodeFilter(node);
+    }
+    for (const node of next) {
+        if (ambientNodes.get(node) === state) continue;
+        ambientNodes.set(node, state);
+        updateNodeFilter(node);
+    }
+    state.nodes = next;
+    if (split.size !== state.split.size || [...split].some(node => !state.split.has(node))) {
+        state.observer.disconnect();
+        for (const node of split) state.observer.observe(node, { childList: true });
+        state.split = split;
+    }
+}
+
+function redrawAmbientLighting(system) {
+    const items = system.itemList;
+    let state = ambientSystems.get(items);
+    const color = system.lastColorTransform;
+    if (!items.length || !color) {
+        if (state) {
+            state.roots.clear();
+            state.excluded.clear();
+            applyAmbientBranches(state);
+            state.filter.remove();
+            ambientSystems.delete(items);
+        }
+        return;
+    }
+    if (!state) {
+        const id = "ambient-" + (++colorFilterSequence);
+        const filter = element("filter", { id, "color-interpolation-filters": "sRGB",
+            x: "-100%", y: "-100%", width: "300%", height: "300%" });
+        const transfer = element("feComponentTransfer");
+        const channels = [..."RGB"].map(name => element("feFunc" + name, { type: "linear" }));
+        transfer.append(...channels);
+        filter.append(transfer);
+        symbols.append(filter);
+        state = { filter, channels, url: "url(#" + id + ")", nodes: new Set(), split: new Set(),
+            values: [], observer: new MutationObserver(() => applyAmbientBranches(state)) };
+        ambientSystems.set(items, state);
+    }
+    for (const [index, name] of ["red", "green", "blue"].entries()) {
+        const slope = color[name + "Multiplier"], intercept = color[name + "Offset"] / 255;
+        if (state.values[index * 2] !== slope) state.channels[index].setAttribute("slope", slope);
+        if (state.values[index * 2 + 1] !== intercept) state.channels[index].setAttribute("intercept", intercept);
+        state.values[index * 2] = slope;
+        state.values[index * 2 + 1] = intercept;
+    }
+    state.roots = new Set();
+    state.excluded = new Set();
+    for (const item of items) {
+        const node = displayNodes.get(item.target);
+        if (node) (item.invertLight ? state.excluded : state.roots).add(node);
+    }
+    applyAmbientBranches(state);
+}
+
+)JS" R"JS(function filterAxes(node, cache) {
     if (!node || node === stage) return identityFilterAxes;
     const known = cache.get(node);
     if (known) return known;
@@ -1339,12 +1437,11 @@ function displayTransform(node, effects = () => [], staticChild = false) {
     const put = url => {
         if (applied === url) return;
         applied = url;
-        if (url) node.style.filter = url;
-        else node.style.removeProperty("filter");
+        setObjectFilter(node, url);
     };
     const clear = () => {
         if (!reusable) return;
-        reusable.target?.style.removeProperty("filter");
+        if (reusable.target) setObjectFilter(reusable.target, null);
         colorFilters.unregister(reusable.filter);
         reusable.filter.remove();
         reusable = null;
@@ -1409,7 +1506,7 @@ function displayTransform(node, effects = () => [], staticChild = false) {
                 symbols.append(filter);
                 colorFilters.register(node, filter, filter);
                 reusable = { filter, transfer, channels, url: "url(#" + id + ")", values: [], target, sourceId };
-                if (target) target.style.filter = reusable.url;
+                if (target) setObjectFilter(target, reusable.url);
             }
             reusable.channels.forEach((channel, index) => {
                 if (transform[index] !== reusable.values[index]) channel.setAttribute("slope", transform[index] / 256);
@@ -2867,6 +2964,16 @@ function trackLockKeys(event) {
 for (const type of ["keydown", "keyup", "pointerdown"]) stage.addEventListener(type, trackLockKeys, true);
 
 const nativeSymbols = {
+    redrawAmbientLighting,
+    workspaceSkinId() {
+        let first = Infinity;
+        for (const path in catalog) {
+            const match = /^\/data\/skin\/(\d+)\/skin\.swf$/i.exec(path);
+            if (match) first = Math.min(first, Number(match[1]));
+            if (first === 0) break;
+        }
+        return Number.isFinite(first) ? first : 0;
+    },
     BitmapDataChannel: { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8 },
     BitmapFilterType: { INNER: "inner", OUTER: "outer", FULL: "full" },
     DisplacementMapFilterMode: { WRAP: "wrap", CLAMP: "clamp", IGNORE: "ignore", COLOR: "color" },
@@ -3069,13 +3176,12 @@ function makeBundle(scene, actions, definitions, page, address = page) {
 }
 function bundleNative(bundle, name, args) {
     if (name === "Loader") return scriptLoader(bundle);
-    const address = value => httpAddress(value, bundle.source);
     let value;
     if (name === "URLLoader")
-        value = browserMedia.urlLoader(args[0], address,
+        value = browserMedia.urlLoader(args[0], httpAddress,
             (request, url) => moviePage(String(request?.url ?? request), url, bundle),
             async (page, url, scene, signal) => movieReference(page, url, scene, await readMovieSource(scene, page, signal)));
-    else if (name === "Sound") value = browserMedia.sound(args[0], address);
+    else if (name === "Sound") value = browserMedia.sound(args[0]);
     else return nativeObject(name, ...args);
     displayTypes.set(value, name);
     return value;
@@ -3090,7 +3196,7 @@ const loaderInfo = Object.assign(eventView(loaderNode), {
 displayViews.set(loaderNode, loaderInfo);
 const stageView = Object.assign(Object.create(null), eventView(stage));
 stageView.loaderInfo = loaderInfo;
-let stageQuality = "high", focusRequest;
+let stageQuality = "high", stageFrameRate, focusRequest;
 stageView.contains = view => {
     const node = displayNodes.get(view);
     return Boolean(node && stage.contains(node));
@@ -3117,7 +3223,13 @@ Object.defineProperties(stageView, {
     mouseY: { get: () => positionIn(stage).y },
     stageWidth: { get: () => data.viewBox[2] / 20 },
     stageHeight: { get: () => data.viewBox[3] / 20 },
-    frameRate: { get: () => data.fps },
+    frameRate: {
+        get: () => stageFrameRate ?? data.fps,
+        set: value => {
+            const rate = Number(value);
+            if (Number.isFinite(rate)) stageFrameRate = Math.max(0.01, Math.min(1000, rate));
+        },
+    },
 });
 displayViews.set(stage, stageView);
 displayNodes.set(stageView, stage);
@@ -3584,8 +3696,12 @@ const legacy = createLegacyRuntime({
             [...color.slice(0, 3), Math.round(overrides.alpha * 256), ...color.slice(4, 7), 0];
         if (transform) authoredTints.set(node, transform);
         else authoredTints.delete(node);
-        if (transform || effects?.length) put("filter", svgFilter(transform, effects ?? []));
-        else if (node.hasAttribute("filter")) node.removeAttribute("filter");
+        const filter = transform || effects?.length ? svgFilter(transform, effects ?? []) : null;
+        if (filter !== node.getAttribute("filter")) {
+            if (filter) node.setAttribute("filter", filter);
+            else node.removeAttribute("filter");
+            if (ambientNodes.has(node)) updateNodeFilter(node);
+        }
         layer.opacity = transform ? 1 : overrides.alpha ?? row[3];
         put("opacity", layer.opacity);
         this.updateLayerBlend(layer);
@@ -3801,7 +3917,8 @@ const frameDispatch = [];
 function animate(time) {
     requestAnimationFrame(animate);
     if (running) {
-        const interval = 1000 / data.fps;
+        const movieStep = 1000 / data.fps;
+        const interval = 1000 / stageView.frameRate;
         accumulated = Math.min(accumulated + Math.min(time - previous, 100), Math.max(100, interval));
         // Spread catch-up work across paints after a long main-thread task.
         const workLimit = accumulated >= 2 * interval ? performance.now() + 8 : Infinity;
@@ -3826,7 +3943,7 @@ function animate(time) {
                 if (!clip.started || clip.detached) clip.start();
                 if (clip?.animated) {
                     const movieInterval = 1000 / clip.bundle.scene.fps;
-                    clip.time = (clip.time ?? 0) + interval;
+                    clip.time = (clip.time ?? 0) + movieStep;
                     while (clip.time + 0.01 >= movieInterval) {
                         clip.tick();
                         clip.time -= movieInterval;
