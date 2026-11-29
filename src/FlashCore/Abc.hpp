@@ -83,6 +83,7 @@ public:
     std::optional<std::string> source_problem(unsigned method) const;
     bool declares_classes(unsigned method) const;
     Bytes replace_method(unsigned method, std::string_view pcode) const;
+    Bytes replace_method_string(unsigned method, std::string_view original_literal, std::string_view text) const;
     Bytes replace_string(unsigned index, std::string_view utf8) const;
     std::size_t obfuscated_methods() const;
     AbcDeobfuscation deobfuscate(std::optional<std::size_t> type = {}) const;

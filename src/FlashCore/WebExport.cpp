@@ -240,12 +240,14 @@ function rasterImage(url) {
     return image;
 }
 
+const pixelMapLayers = new Set(["surfaceMap", "environmentMap", "collision"]);
+
 function loadPixelMapImages(scene, page) {
     const roots = new Set();
     for (const clip of Object.values(scene.clips))
         for (const [rows] of clip.frames)
             for (const row of rows)
-                if (row[4] === "surfaceMap" || row[4] === "environmentMap") roots.add(row[1]);
+                if (pixelMapLayers.has(row[4])) roots.add(row[1]);
     const visited = new Set(), pending = [];
     const visit = id => {
         if (visited.has(id)) return;
@@ -768,6 +770,11 @@ function updateScriptMasks() {
         }
         if (!target.isConnected) continue;
         const siblings = target.parentNode === entry.node.parentNode;
+        const targetTransform = siblings && target.getAttribute("transform");
+        const sourceTransform = siblings && entry.node.getAttribute("transform");
+        // A common parent cancels out of the relative transform.
+        if (siblings && entry.siblings && !entry.dirty &&
+            targetTransform === entry.targetTransform && sourceTransform === entry.sourceTransform) continue;
         const destination = siblings ? DOMMatrix.fromMatrix(localDisplayMatrix(target)) : toStage(target);
         const source = siblings ? localDisplayMatrix(entry.node) : toStage(entry.node);
         const relative = destination.inverse().multiply(source);
@@ -798,6 +805,9 @@ function updateScriptMasks() {
             entry.graphic.setAttribute("transform", "matrix(" + values.join(" ") + ")");
             entry.matrix = values;
         }
+        entry.siblings = siblings;
+        entry.targetTransform = targetTransform;
+        entry.sourceTransform = sourceTransform;
         entry.dirty = false;
     }
 }
@@ -1474,8 +1484,8 @@ class BitmapData {
             width > 8192 || height > 8192 || width * height > 0x1000000)
             throw new RangeError("Dimensions BitmapData invalides.");
         if (this.context && transparent !== this.transparent) this.canvas = document.createElement("canvas");
-        this.canvas.width = width;
-        this.canvas.height = height;
+        this.pixelWidth = this.canvas.width = width;
+        this.pixelHeight = this.canvas.height = height;
         this.context = this.canvas.getContext("2d", { alpha: transparent, willReadFrequently: true });
         this.transparent = transparent;
         if (image) {
@@ -1487,8 +1497,8 @@ class BitmapData {
             this.pristine = this.transparent && color >>> 24 === 0;
         }
     }
-    get width() { return this.canvas.width; }
-    get height() { return this.canvas.height; }
+    get width() { return this.pixelWidth; }
+    get height() { return this.pixelHeight; }
     get rect() { return new Rectangle(0, 0, this.width, this.height); }
     imageUrl() { return this.linkedUrl || (this.maskImage ??= this.canvas.toDataURL()); }
     lock() { this.locked = true; }
@@ -1505,15 +1515,17 @@ class BitmapData {
             else this.listeners.delete(observer);
         }
     }
-    getPixel32(x, y) {
+    readPixel(x, y, includeAlpha) {
         x = Math.trunc(x); y = Math.trunc(y);
-        if (x < 0 || y < 0 || x >= this.width || y >= this.height) return 0;
-        this.sample ??= this.context.getImageData(0, 0, this.width, this.height).data;
-        const pixel = (y * this.width + x) * 4;
-        const data = this.sample;
-        return ((data[pixel + 3] << 24) | (data[pixel] << 16) | (data[pixel + 1] << 8) | data[pixel + 2]) >>> 0;
+        const { pixelWidth: width, pixelHeight: height } = this;
+        if (!(x >= 0 && y >= 0 && x < width && y < height)) return 0;
+        const data = this.sample ??= this.context.getImageData(0, 0, width, height).data;
+        const pixel = (y * width + x) * 4;
+        const rgb = (data[pixel] << 16) | (data[pixel + 1] << 8) | data[pixel + 2];
+        return includeAlpha ? ((data[pixel + 3] << 24) | rgb) >>> 0 : rgb;
     }
-    getPixel(x, y) { return this.getPixel32(x, y) & 0xffffff; }
+    getPixel(x, y) { return this.readPixel(x, y, false); }
+    getPixel32(x, y) { return this.readPixel(x, y, true); }
     setPixel(x, y, rgb) {
         x = Math.trunc(x); y = Math.trunc(y);
         if (x < 0 || y < 0 || x >= this.width || y >= this.height) return;
@@ -1539,8 +1551,8 @@ class BitmapData {
         return copy;
     }
     dispose() {
-        this.canvas.width = 0;
-        this.canvas.height = 0;
+        this.pixelWidth = this.canvas.width = 0;
+        this.pixelHeight = this.canvas.height = 0;
         this.update();
         this.listeners.clear();
     }
@@ -1729,10 +1741,13 @@ class BitmapData {
         const pixels = source?.canvas ?? source?.bitmapData?.canvas;
         const node = displayNodes.get(source);
         if (!pixels && !node) throw new TypeError("Surface BitmapData ou DisplayObject attendue.");
-        const resources = !pixels && this.pristine && !color && !blend ? {} : null;
-        this.paint(pixels, node, matrix, blend, clip, smoothing, resources);
-        if (color) this.colorTransform(clip ?? this.rect, color);
-        else this.update();
+        const resources = !pixels && this.pristine && (!blend || blend === "normal") ? {} : null;
+        const tint = color && [color.redMultiplier * 256, color.greenMultiplier * 256, color.blueMultiplier * 256,
+            color.alphaMultiplier * 256, color.redOffset, color.greenOffset, color.blueOffset, color.alphaOffset];
+        const pixelMap = !this.transparent && !pixels && !smoothing && stageView.quality === "low" &&
+            pixelMapLayers.has(source.name);
+        this.paintSource(pixels, node, matrix, tint, blend, clip, smoothing, pixelMap, resources);
+        this.update();
         if (resources?.waiting?.size) {
             const snapshot = cloneBitmapDisplay(node), target = new WeakRef(this), revision = this.revision;
             const transform = matrix && { ...matrix }, bounds = clip && { ...clip };
@@ -1740,13 +1755,37 @@ class BitmapData {
                 const bitmap = target.deref();
                 if (!bitmap || bitmap.revision !== revision) return;
                 bitmap.context.clearRect(0, 0, bitmap.width, bitmap.height);
-                bitmap.paint(null, snapshot, transform, null, bounds, smoothing);
+                bitmap.paintSource(null, snapshot, transform, tint, blend, bounds, smoothing, pixelMap);
                 bitmap.update();
             }).catch(scriptProblem);
         }
     }
-    paint(pixels, node, matrix, blend, clip, smoothing, resources) {
-        const context = this.context;
+    paintSource(pixels, node, matrix, tint, blend, clip, smoothing, pixelMap, resources) {
+        if (!tint || (tint[0] === 256 && tint[1] === 256 && tint[2] === 256 && tint[3] === 256 &&
+            !tint[4] && !tint[5] && !tint[6] && !tint[7])) {
+            this.paint(pixels, node, matrix, blend, clip, smoothing, resources);
+            return;
+        }
+        // ColorTransform belongs to the source. Empty pixels must not recolor the destination.
+        const solid = solidTint(tint), crisp = solid && pixelMap;
+        const gpuTint = solid && !crisp, pool = gpuTint ? solidTintSurfaces : tintSurfaces;
+        const surface = pool.pop() ?? document.createElement("canvas");
+        const width = this.width, height = this.height;
+        if (surface.width !== width) surface.width = width;
+        if (surface.height !== height) surface.height = height;
+        const context = surface.getContext("2d", { willReadFrequently: !gpuTint });
+        try {
+            context.resetTransform();
+            context.globalAlpha = 1;
+            context.clearRect(0, 0, width, height);
+            this.paint(pixels, node, matrix, null, null, smoothing, resources, context);
+            tintPixels(context, width, height, tint, gpuTint, crisp);
+            this.paint(surface, null, null, blend, clip, false);
+        } finally {
+            if (width * height <= 262144 && pool.length < 4) pool.push(surface);
+        }
+    }
+    paint(pixels, node, matrix, blend, clip, smoothing, resources, context = this.context) {
         if (pixels && !clip && (!blend || blend === "normal") &&
             (!matrix || (!matrix.b && !matrix.c && matrix.a > 0 && matrix.d > 0))) {
             const previous = context.imageSmoothingEnabled;
@@ -1823,6 +1862,42 @@ function displacePixels(context, source, rect, effect) {
 
 const tintSurfaces = [], solidTintSurfaces = [];
 
+function solidTint(tint) {
+    return tint[0] === 0 && tint[1] === 0 && tint[2] === 0 && tint[3] === 256 && tint[7] === 0;
+}
+
+function tintPixels(context, width, height, tint, solid, crisp = false) {
+    if (solid) {
+        context.save();
+        context.resetTransform();
+        context.globalAlpha = 1;
+        context.fillStyle = "rgb(" + tint[4] + " " + tint[5] + " " + tint[6] + ")";
+        context.globalCompositeOperation = "source-in";
+        context.fillRect(0, 0, width, height);
+        context.restore();
+        return;
+    }
+    const image = context.getImageData(0, 0, width, height), data = image.data;
+    if (crisp) {
+        // Physics scripts compare exact RGB keys. Sample coverage at the pixel centre.
+        const [red, green, blue] = tint.slice(4);
+        for (let offset = 0; offset < data.length; offset += 4) {
+            data[offset] = red;
+            data[offset + 1] = green;
+            data[offset + 2] = blue;
+            data[offset + 3] = data[offset + 3] >= 128 ? 255 : 0;
+        }
+        context.putImageData(image, 0, 0);
+        return;
+    }
+    for (let offset = 0; offset < data.length; offset += 4) {
+        if (!data[offset + 3]) continue;
+        for (let channel = 0; channel < 4; ++channel)
+            data[offset + channel] = data[offset + channel] * tint[channel] / 256 + tint[channel + 4];
+    }
+    context.putImageData(image, 0, 0);
+}
+
 function paintTinted(node, context, tint, resources) {
     const box = localDisplayBounds(node), matrix = context.getTransform();
     const measured = box.width > 0 && box.height > 0;
@@ -1832,7 +1907,7 @@ function paintTinted(node, context, tint, resources) {
     const width = bounds ? Math.min(context.canvas.width, Math.ceil(bounds.right)) - left : context.canvas.width;
     const height = bounds ? Math.min(context.canvas.height, Math.ceil(bounds.bottom)) - top : context.canvas.height;
     if (!(width > 0 && height > 0)) return;
-    const solid = tint[0] === 0 && tint[1] === 0 && tint[2] === 0 && tint[3] === 256 && tint[7] === 0;
+    const solid = solidTint(tint);
     const pool = solid ? solidTintSurfaces : tintSurfaces;
     const surface = pool.pop() ?? document.createElement("canvas");
     if (surface.width !== width) surface.width = width;
@@ -1845,22 +1920,7 @@ function paintTinted(node, context, tint, resources) {
         paint.imageSmoothingEnabled = context.imageSmoothingEnabled;
         paint.setTransform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e - left, matrix.f - top);
         paintDisplayContents(node, paint, resources);
-        if (solid) {
-            paint.resetTransform();
-            paint.globalAlpha = 1;
-            paint.fillStyle = "rgb(" + tint[4] + " " + tint[5] + " " + tint[6] + ")";
-            paint.globalCompositeOperation = "source-in";
-            paint.fillRect(0, 0, width, height);
-            paint.globalCompositeOperation = "source-over";
-        } else {
-            const image = paint.getImageData(0, 0, width, height), data = image.data;
-            for (let offset = 0; offset < data.length; offset += 4) {
-                if (!data[offset + 3]) continue;
-                for (let channel = 0; channel < 4; ++channel)
-                    data[offset + channel] = data[offset + channel] * tint[channel] / 256 + tint[channel + 4];
-            }
-            paint.putImageData(image, 0, 0);
-        }
+        tintPixels(paint, width, height, tint, solid);
         context.resetTransform();
         context.drawImage(surface, left, top);
     } finally {
@@ -1897,7 +1957,9 @@ function paintDisplay(node, context, root = false, resources) {
     } finally { context.restore(); }
 }
 
-function paintDisplayContents(node, context, resources) {
+const vectorPaths = new WeakMap();
+
+)JS" R"JS(function paintDisplayContents(node, context, resources) {
         const value = name => Number(node.getAttribute(name) ?? 0);
         switch (node.localName) {
         case "use": {
@@ -1925,10 +1987,21 @@ function paintDisplayContents(node, context, resources) {
         case "rect":
         case "circle":
         case "ellipse": {
-            const shape = new Path2D(node.getAttribute("d") ?? "");
-            if (node.localName === "rect") shape.rect(value("x"), value("y"), value("width"), value("height"));
-            if (node.localName === "circle") shape.arc(value("cx"), value("cy"), value("r"), 0, 2 * Math.PI);
-            if (node.localName === "ellipse") shape.ellipse(value("cx"), value("cy"), value("rx"), value("ry"), 0, 0, 2 * Math.PI);
+            let shape;
+            if (node.localName === "path") {
+                const commands = node.getAttribute("d") ?? "";
+                let entry = vectorPaths.get(node);
+                if (entry?.commands !== commands) {
+                    entry = { commands, shape: new Path2D(commands) };
+                    vectorPaths.set(node, entry);
+                }
+                shape = entry.shape;
+            } else {
+                shape = new Path2D();
+                if (node.localName === "rect") shape.rect(value("x"), value("y"), value("width"), value("height"));
+                else if (node.localName === "circle") shape.arc(value("cx"), value("cy"), value("r"), 0, 2 * Math.PI);
+                else shape.ellipse(value("cx"), value("cy"), value("rx"), value("ry"), 0, 0, 2 * Math.PI);
+            }
             const fill = node.getAttribute("fill") ?? "black", stroke = node.getAttribute("stroke");
             const alpha = context.globalAlpha;
             if (fill !== "none") {
@@ -3467,10 +3540,14 @@ const legacy = createLegacyRuntime({
             const old = this.layers.get(row[0]);
             if (old?.row === row) continue;
             if (old?.row[1] === row[1] && old.row[7] === row[7]) {
-                if (old.row[5] !== row[5]) changed = true;
-                if (old.row[4] !== row[4]) this.namedLayers = null;
+                const previous = old.row;
+                if (previous[5] !== row[5]) changed = true;
+                if (previous[4] !== row[4]) this.namedLayers = null;
                 old.row = row;
-                this.update(old);
+                const geometryOnly = previous[3] === row[3] && previous[6] === row[6] &&
+                    previous[8] === row[8] && previous[9] === row[9] &&
+                    previous[10] === row[10] && previous[11] === row[11];
+                this.update(old, geometryOnly);
             } else {
                 old?.child?.detach();
                 const layer = this.makeLayer(row);
@@ -3625,7 +3702,8 @@ try {
         fetch(new URL("network.json", import.meta.url)).catch(() => null),
         fetch(new URL("catalog.json", import.meta.url)).catch(() => null),
     ]);
-    const bitmapSources = Promise.all([preloadBitmapSources(data, definitions, bundleUrl), preloadLinkedPixels(data, bundleUrl), loadFonts(data, bundleUrl)]);
+    const bitmapSources = Promise.all([preloadBitmapSources(data, definitions, bundleUrl), loadPixelMapImages(data, bundleUrl),
+        preloadLinkedPixels(data, bundleUrl), loadFonts(data, bundleUrl)]);
     const [network, index] = await configuration;
     if (index?.ok) {
         catalog = Object.create(null);

@@ -15,7 +15,26 @@ const color = value => {
     return hex ? "#" + hex.padStart(6, "0") : css;
 };
 
-const embeddedFonts = new Map(), namedFonts = new Map();
+const embeddedFonts = new Map(), namedFonts = new Map(), embeddedLineHeights = new Map();
+
+function embeddedMetrics(bytes) {
+    if (bytes.byteLength < 12) return null;
+    const table = new DataView(bytes);
+    let units = 0, ascent = 0, descent = 0;
+    const count = Math.min(table.getUint16(4), Math.floor((bytes.byteLength - 12) / 16));
+    for (let i = 0; i < count; ++i) {
+        const entry = 12 + i * 16, tag = table.getUint32(entry), start = table.getUint32(entry + 8);
+        const length = table.getUint32(entry + 12);
+        if (start + length > bytes.byteLength) continue;
+        if (tag === 0x68656164 && length >= 20) units = table.getUint16(start + 18); // head
+        if (tag === 0x68686561 && length >= 8) { // hhea
+            ascent = table.getInt16(start + 4);
+            descent = -table.getInt16(start + 6);
+        }
+    }
+    return units && ascent > 0 && descent >= 0 ? [ascent / units, descent / units] : null;
+}
+
 export function loadFonts(scene, page) {
     const faces = [...Object.values(scene.fonts ?? {}), ...Object.values(scene.fontClasses ?? {})];
     return Promise.all(faces.filter(face => face.url).map(face => {
@@ -25,11 +44,23 @@ export function loadFonts(scene, page) {
             const family = "flash-embedded-" + embeddedFonts.size;
             const weight = face.fontStyle.toLowerCase().includes("bold") ? "bold" : "normal";
             const style = face.fontStyle.toLowerCase().includes("italic") ? "italic" : "normal";
-            const font = new FontFace(family, "url(" + JSON.stringify(url) + ")", { weight, style });
-            entry = { family, ready: font.load().then(() => {
+            const ready = fetch(url).then(response => {
+                if (!response.ok) throw new Error("Police indisponible.");
+                return response.arrayBuffer();
+            }).then(async bytes => {
+                const metrics = embeddedMetrics(bytes);
+                const descriptors = { weight, style };
+                if (metrics) {
+                    descriptors.ascentOverride = 100 * metrics[0] + "%";
+                    descriptors.descentOverride = 100 * metrics[1] + "%";
+                    descriptors.lineGapOverride = "0%";
+                }
+                const font = await new FontFace(family, bytes, descriptors).load();
                 document.fonts.add(font);
+                if (metrics) embeddedLineHeights.set(family, metrics[0] + metrics[1]);
                 fontHeights.clear();
-            }).catch(() => {}) };
+            }).catch(() => {});
+            entry = { family, ready };
             embeddedFonts.set(url, entry);
         }
         if (face.fontName) namedFonts.set(face.fontName.toLowerCase() + ":" + face.fontStyle, entry.family);
@@ -110,6 +141,8 @@ function fontSpec(style) {
 }
 
 function fontHeight(style) {
+    const embedded = embeddedLineHeights.get(style.fontFamily.split(",", 1)[0]);
+    if (embedded) return embedded * parseFloat(style.fontSize);
     const spec = fontSpec(style);
     if (!fontHeights.has(spec)) {
         measureContext.font = spec;

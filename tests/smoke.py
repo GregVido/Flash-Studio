@@ -313,6 +313,48 @@ def check(exe, folder, asc=None):
             console.log = value => trace.push(value);
             actions[0](clip);
             assert.deepEqual(trace, [9, 4]);
+
+            const {mediaAdapters} = await load("__flashstudio/media.js");
+            globalThis.location = new URL("https://preview.example/");
+            const events = [], players = [];
+            globalThis.Audio = class extends EventTarget {
+                constructor() { super(); players.push(this); this.playCount = 0; }
+                play() { ++this.playCount; return Promise.resolve(); }
+                pause() {}
+                load() {}
+                removeAttribute() { this.src = ""; }
+                fire(type) { this.dispatchEvent(new Event(type)); }
+            };
+            const media = mediaAdapters({
+                dispatcher: () => ({}), emit: (_view, type) => events.push(type),
+                resolve: path => new URL(path, location),
+            });
+            const radio = media.sound("https://radio.example/live");
+            const channel = radio.play();
+            const live = players[0];
+            assert.equal(players.length, 1);
+            assert.equal(live.playCount, 1);
+            live.duration = Infinity;
+            live.fire("loadedmetadata");
+            live.fire("canplay");
+            live.fire("waiting");
+            live.fire("canplay");
+            assert.deepEqual(events, []);
+            assert.equal(radio.isBuffering, false);
+            channel.stop();
+            assert.equal(live.src, "");
+
+            media.sound("/finite.mp3");
+            const finite = players[1];
+            finite.duration = 10;
+            let end = 2;
+            finite.buffered = { length: 1, start: () => 0, end: () => end };
+            finite.fire("canplay");
+            assert.deepEqual(events, []);
+            end = 10;
+            finite.fire("progress");
+            finite.fire("canplaythrough");
+            assert.deepEqual(events, ["complete"]);
         """], cwd=web_legacy, capture_output=True, timeout=15)
         assert script_result.returncode == 0, script_result.stderr.decode("utf-8", "replace")
 
@@ -705,6 +747,7 @@ def check(exe, folder, asc=None):
     public class Panel {
         public function Panel(label:String = "") {}
         public function value():String { return "first"; }
+        public function shared():String { return "first"; }
         public function make():* {
             var result:* = new Panel("copy");
             return result;
@@ -732,7 +775,21 @@ def check(exe, folder, asc=None):
             return next(line.split("\t", 1)[0] for line in run("abc-list", film, "1").splitlines()
                         if "\tdemo.Panel\tfunction value():String\t" in line)
 
-        assert value_method(created) == value_method(edited)
+        original_value_method = value_method(created)
+        assert original_value_method == value_method(edited)
+
+        # The editor starts from the decompiled class. A literal edit must keep
+        # all original method IDs and leave other users of the same string alone.
+        literal_edit = folder / "Literal edit.swf"
+        changed_source = created_source.replace('return "first";', 'return "https://radio.example/é";', 1)
+        source.write_bytes(changed_source.replace("\n", "\r\n").encode("utf-8-sig"))
+        run("class-edit", created, "1", "demo.Panel", source, literal_edit, folder / "missing" / "asc.jar")
+        assert run("abc-class", literal_edit, "1", "0") == changed_source
+        for row in run("abc-list", created, "1").splitlines():
+            parts = row.split("\t")
+            if parts[0].isdigit() and parts[0] != original_value_method:
+                assert run("abc-pcode", literal_edit, "1", parts[0]) == run("abc-pcode", created, "1", parts[0])
+
         source.write_text("package demo { public class Panel { @@@ } }", encoding="utf-8")
         run("class-edit", created, "1", "demo.Panel", source, rejected, asc / "asc.jar", ok=False)
         assert not rejected.exists()

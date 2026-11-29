@@ -22,12 +22,6 @@ constexpr std::wstring_view editor_host = L"as3-editor.flashstudio.local";
 constexpr std::wstring_view editor_url = L"https://as3-editor.flashstudio.local/index.html";
 const wchar_t* editor_hint() { return tr(L"Ctrl+Espace pour les suggestions · Ctrl+S pour enregistrer"); }
 
-bool has_fallback_bodies(std::string_view source)
-{
-    return source.find("Corps AVM2 non reconstruit") != std::string_view::npos ||
-        source.find("Initialiseur statique non reconstruit") != std::string_view::npos;
-}
-
 }
 
 std::filesystem::path Workspace::editor_assets()
@@ -720,8 +714,6 @@ fire_and_forget Workspace::save_editor_source(std::string source)
     {
         session->saving = true;
         set_editor_state(tr(method ? L"Assemblage et validation du P-code…" : L"Compilation et validation du bloc ABC…"));
-        if (script && has_fallback_bodies(source))
-            throw std::runtime_error("Replace the fallback blocks in the source before compiling.");
         if (script && !find_class_compiler(true))
         {
             session->saving = false;
@@ -746,9 +738,14 @@ fire_and_forget Workspace::save_editor_source(std::string source)
                     edited = std::make_shared<flash::Movie>(flash::replace_abc(*session->movie, method->tag, abc));
             }
             else
-                edited = std::make_shared<flash::Movie>(script->type ?
+            {
+                auto result = script->type ?
                     flash::compile_as3_class(*session->movie, script->tag, qualified, source, compiler, french) :
-                    flash::add_as3_class(*session->movie, qualified, source, compiler, french));
+                    flash::add_as3_class(*session->movie, qualified, source, compiler, french);
+                unchanged = script->type && std::ranges::equal(result.uncompressed(), session->movie->uncompressed());
+                if (!unchanged)
+                    edited = std::make_shared<flash::Movie>(std::move(result));
+            }
             if (edited)
                 rows = index_rows(*edited);
         }

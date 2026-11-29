@@ -382,6 +382,7 @@ public:
     std::optional<std::string> source_problem(unsigned method) const;
     const std::vector<unsigned>* class_script(unsigned method) const;
     Bytes replace_method(unsigned method, std::string_view assembly) const;
+    Bytes replace_method_string(unsigned method, std::string_view original_literal, std::string_view text) const;
     Bytes replace_string(unsigned index, std::string_view text) const;
     std::size_t obfuscated_methods() const;
     void collect_obfuscated_names(SymbolNames& symbols, SymbolNames* classes = nullptr) const;
@@ -420,6 +421,7 @@ private:
     StringDecoder string_decoder(unsigned method, std::map<unsigned, StringTable> tables) const;
     std::size_t rewrite_string_calls(std::vector<Instruction>& code, const Body& body, StringDecoders& decoders,
         std::map<std::string, unsigned, std::less<>>& pool, std::vector<std::string>& added) const;
+    Bytes append_string_constants(ByteView updated, std::span<const std::string> added) const;
 
     ByteView bytes_;
     unsigned major_{}, minor_{};
@@ -2800,6 +2802,47 @@ Bytes Abc::replace_method(unsigned method, std::string_view assembly) const
     return result;
 }
 
+Bytes Abc::replace_method_string(unsigned method, std::string_view original_literal, std::string_view text) const
+{
+    if (strings_.size() >= 100'000 || text.size() > 1024 || (!text.empty() &&
+        !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0)))
+        return {};
+
+    const auto& original = body(method);
+    std::vector<Instruction> instructions;
+    std::optional<std::size_t> match;
+    Reader code(original.code);
+    while (code.remaining())
+    {
+        auto item = decode(code);
+        if (item.op == 0x2C)
+        {
+            const auto& value = at(strings_, static_cast<unsigned>(item.args[0]));
+            if (value.size() <= 1024 && quote(value) == original_literal)
+            {
+                if (match)
+                    return {};
+                match = instructions.size();
+            }
+        }
+        instructions.push_back(std::move(item));
+    }
+    if (!match)
+        return {};
+
+    // A shared constant can also be used in other methods, traits and namespaces.
+    // Append a new entry and relocate branches and exception ranges using the assembler.
+    instructions[*match].args[0] = static_cast<unsigned>(strings_.size());
+    const auto updated = assemble_method(render_pcode(original, instructions, Output{}));
+    validate(method, updated, 1);
+    Bytes result;
+    append(result, bytes_.first(original.begin));
+    write_method_code(result, updated);
+    append(result, bytes_.subspan(original.traits));
+    const std::array added{std::string(text)};
+    return append_string_constants(result, added);
+}
+
 std::size_t Abc::obfuscated_methods() const
 {
     return static_cast<std::size_t>(std::ranges::count_if(bodies_, [&](const Body& body)
@@ -3318,20 +3361,23 @@ AbcDeobfuscation Abc::deobfuscate(std::optional<std::size_t> type, StringDecoder
     if (copied)
         append(result.bytes, bytes_.subspan(copied));
     if (copied && !added.empty())
+        result.bytes = append_string_constants(result.bytes, added);
+    return result;
+}
+
+Bytes Abc::append_string_constants(ByteView updated, std::span<const std::string> added) const
+{
+    Bytes result;
+    append(result, updated.first(strings_begin_));
+    put_u30(result, static_cast<unsigned>(strings_.size() + added.size()));
+    const auto first = strings_.size() > 1 ? string_ranges_[1].first : strings_end_;
+    append(result, updated.subspan(first, strings_end_ - first));
+    for (const auto& string : added)
     {
-        Bytes updated;
-        append(updated, bytes_.first(strings_begin_));
-        put_u30(updated, static_cast<unsigned>(strings_.size() + added.size()));
-        const auto first = strings_.size() > 1 ? string_ranges_[1].first : strings_end_;
-        append(updated, bytes_.subspan(first, strings_end_ - first));
-        for (const auto& string : added)
-        {
-            put_u30(updated, static_cast<unsigned>(string.size()));
-            append(updated, {reinterpret_cast<const std::uint8_t*>(string.data()), string.size()});
-        }
-        append(updated, ByteView(result.bytes).subspan(strings_end_));
-        result.bytes = std::move(updated);
+        put_u30(result, static_cast<unsigned>(string.size()));
+        append(result, {reinterpret_cast<const std::uint8_t*>(string.data()), string.size()});
     }
+    append(result, updated.subspan(strings_end_));
     return result;
 }
 
@@ -3658,6 +3704,10 @@ std::string AbcModule::flow_graph(unsigned method) const { return state_->progra
 std::optional<std::string> AbcModule::source_problem(unsigned method) const { return state_->program.source_problem(method); }
 bool AbcModule::declares_classes(unsigned method) const { return state_->program.class_script(method) != nullptr; }
 Bytes AbcModule::replace_method(unsigned method, std::string_view pcode) const { return state_->program.replace_method(method, pcode); }
+Bytes AbcModule::replace_method_string(unsigned method, std::string_view original_literal, std::string_view text) const
+{
+    return state_->program.replace_method_string(method, original_literal, text);
+}
 Bytes AbcModule::replace_string(unsigned index, std::string_view utf8) const { return state_->program.replace_string(index, utf8); }
 std::size_t AbcModule::obfuscated_methods() const { return state_->program.obfuscated_methods(); }
 AbcDeobfuscation AbcModule::deobfuscate(std::optional<std::size_t> type) const { return state_->program.deobfuscate(type); }

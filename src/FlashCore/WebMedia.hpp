@@ -445,8 +445,13 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
 
     function sound(request, address, embedded) {
         const view = dispatcher();
-        let source = embedded?.url, probe, decodedLength = 0;
+        let source = embedded?.url, loader, decodedLength = 0;
         const timing = embedded?.timing;
+        const release = audio => {
+            audio.pause();
+            audio.removeAttribute("src");
+            audio.load();
+        };
         const sound = Object.assign(view, {
             isBuffering: false,
             load(request) {
@@ -455,23 +460,39 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                 decodedLength = 0;
                 const [url] = requestOptions(request, address);
                 source = url.href;
-                probe = new Audio();
-                const current = probe;
+                const audio = new Audio(), events = new AbortController();
+                const state = loader = { audio, events, playing: false, complete: false, live: false };
+                const options = { signal: events.signal };
                 sound.isBuffering = true;
-                current.preload = "auto";
-                current.addEventListener("canplay", () => {
-                    if (current !== probe) return;
+                audio.preload = "auto";
+                const checkDownload = () => {
+                    if (audio.duration === Infinity) state.live = true;
+                    if (state.live || state.complete || !(audio.duration > 0) || !Number.isFinite(audio.duration)) return;
+                    const buffered = audio.buffered;
+                    // A playable buffer is only the beginning of a download, especially for a live radio.
+                    if (buffered.length === 1 && buffered.start(0) <= 0.02 && buffered.end(0) >= audio.duration - 0.02) {
+                        state.complete = true;
+                        emit(view, "complete");
+                    }
+                };
+                for (const type of ["loadedmetadata", "durationchange", "progress", "suspend", "canplaythrough"])
+                    audio.addEventListener(type, checkDownload, options);
+                audio.addEventListener("canplay", () => { sound.isBuffering = false; checkDownload(); }, options);
+                audio.addEventListener("waiting", () => { sound.isBuffering = true; }, options);
+                audio.addEventListener("playing", () => { sound.isBuffering = false; }, options);
+                audio.addEventListener("error", () => {
                     sound.isBuffering = false;
-                    emit(view, "complete");
-                }, { once: true });
-                current.addEventListener("error", () => {
-                    if (current === probe) { sound.isBuffering = false; emit(view, "ioError", { text: "Son introuvable : " + source }); }
-                }, { once: true });
-                current.src = source;
-                current.load();
+                    emit(view, "ioError", { text: "Son introuvable : " + source });
+                }, { ...options, once: true });
+                audio.src = source;
             },
             close() {
-                if (probe) { probe.pause(); probe.removeAttribute("src"); probe.load(); probe = null; }
+                if (loader) {
+                    const state = loader;
+                    loader = null;
+                    state.events.abort();
+                    if (!state.playing) release(state.audio);
+                }
                 sound.isBuffering = false;
             },
             play(start = 0, loops = 0, transform = new SoundTransform(), end = 0) {
@@ -486,7 +507,10 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                 channel.stop = () => {
                     if (stopped) return;
                     stopped = true;
-                    if (audio) { audio.pause(); audio.removeAttribute("src"); audio.load(); }
+                    if (audio) {
+                        if (loader?.audio === audio) sound.close();
+                        release(audio);
+                    }
                     if (loop) { loop.disconnect(); gain.disconnect(); loop.stop(); }
                     channels.delete(channel);
                     mediaVolumes.delete(channel);
@@ -504,8 +528,10 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                     } },
                 });
                 const playMedia = () => {
-                    if (stopped) return;
-                    audio = new Audio(url.href);
+                    if (stopped || audio) return;
+                    const reuse = loader && !loader.playing && loader.audio.src === url.href;
+                    audio = reuse ? loader.audio : new Audio(url.href);
+                    if (reuse) loader.playing = true;
                     mediaVolumes.set(channel, syncMediaVolume);
                     syncMediaVolume();
                     const seek = () => { audio.currentTime = offset; };
@@ -518,7 +544,14 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                             emit(view, "ioError", { text: error.message });
                         });
                     };
-                    if (offset) audio.addEventListener("loadedmetadata", seek, { once: true });
+                    if (offset && audio.readyState >= 1) seek();
+                    else if (offset) audio.addEventListener("loadedmetadata", seek, { once: true });
+                    audio.addEventListener("error", () => {
+                        if (stopped) return;
+                        const alreadyReported = loader?.audio === audio;
+                        channel.stop();
+                        if (!alreadyReported) emit(view, "ioError", { text: "Son introuvable : " + url.href });
+                    }, { once: true });
                     const next = () => {
                         if (stopped) return;
                         if (remaining-- > 0) { seek(); play(); }
@@ -560,7 +593,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
         });
         Object.defineProperties(sound, {
             length: { get: () => decodedLength || (embedded && timing?.[0] ? timing[1] / timing[0] * 1000 :
-                Number.isFinite(probe?.duration) ? probe.duration * 1000 : 0) },
+                Number.isFinite(loader?.audio.duration) ? loader.audio.duration * 1000 : 0) },
             url: { get: () => source ?? null },
         });
         if (request) sound.load(request);

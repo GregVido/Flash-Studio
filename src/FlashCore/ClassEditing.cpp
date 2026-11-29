@@ -262,11 +262,85 @@ std::optional<ClassLocation> class_location(const Movie& movie, std::string_view
     return match;
 }
 
+std::string normalized_source(std::string_view source)
+{
+    if (source.starts_with("\xEF\xBB\xBF"))
+        source.remove_prefix(3);
+    std::string result;
+    result.reserve(source.size());
+    for (std::size_t i = 0; i < source.size(); ++i)
+        if (source[i] != '\r' || i + 1 == source.size() || source[i + 1] != '\n')
+            result += source[i];
+    return result;
+}
+
+Bytes edit_string_literal(const AbcModule& abc, std::size_t type, const AbcClassSource& original, std::string_view source)
+{
+    const std::string_view before(original.text);
+    const auto difference = static_cast<std::size_t>(std::ranges::mismatch(before, source).in1 - before.begin());
+    const auto line = 1 + static_cast<std::size_t>(std::ranges::count(before.substr(0, difference), '\n'));
+    const auto& members = abc.classes()[type].members;
+    for (std::size_t i = 0; i < members.size(); ++i)
+    {
+        const auto& member = members[i];
+        const auto range = original.members[i];
+        // A declaration may contain default arguments or a folded static initializer.
+        if (!member.method || member.declaration.empty() || line <= range.first_line + 1 || line >= range.past_last_line)
+            continue;
+
+        const auto previous_newline = difference ? before.rfind('\n', difference - 1) : std::string_view::npos;
+        const auto line_start = previous_newline == std::string_view::npos ? 0 : previous_newline + 1;
+        const auto line_end = before.find('\n', line_start);
+        for (auto start = line_start; start < difference && start < line_end; ++start)
+        {
+            // Leave lines containing comments, regular expressions or other quoting to the compiler.
+            if (before[start] == '/' || before[start] == '\'')
+                return {};
+            if (before[start] != '"')
+                continue;
+
+            auto end = start + 1;
+            for (; end < line_end && before[end] != '"'; ++end)
+                if (before[end] == '\\')
+                    ++end;
+            if (end >= line_end)
+                return {};
+            if (difference > end)
+            {
+                start = end;
+                continue;
+            }
+
+            const auto suffix = before.substr(end);
+            if (source.size() <= start + suffix.size() || !source.ends_with(suffix))
+                return {};
+            const auto value = source.substr(start + 1, source.size() - start - 1 - suffix.size());
+            if (value.find_first_of("\"\\\r\n") != std::string_view::npos)
+                return {};
+            try
+            {
+                auto edited = abc.replace_method_string(*member.method, before.substr(start, end - start + 1), value);
+                if (!edited.empty() && AbcModule(edited).decompile_class(type).text == source)
+                    return edited;
+            }
+            catch (const std::runtime_error&) {}
+            return {};
+        }
+        break;
+    }
+    return {};
+}
+
 Bytes compile(const Movie& movie, const std::optional<ClassLocation>& editing, std::string_view name,
     std::string_view source, const std::filesystem::path& compiler, bool french)
 {
     if (source.empty() || source.size() > 1024 * 1024)
         throw std::runtime_error("The class source must contain between 1 byte and 1 MiB.");
+    if (source.find("Corps AVM2 non reconstruit") != std::string_view::npos ||
+        source.find("Initialiseur statique non reconstruit") != std::string_view::npos)
+        throw std::runtime_error(french ?
+            "Un bloc ActionScript non reconstruit empêche la recompilation de la classe. Modifiez ce bloc dans Instructions." :
+            "An unreconstructed ActionScript block prevents recompiling the class. Edit it in Instructions.");
     const auto file = class_file(name).filename();
     const TemporaryDirectory work;
     write_text(work.path / file, source);
@@ -344,8 +418,18 @@ Movie compile_as3_class(const Movie& movie, std::size_t tag, std::string_view na
     if (!location || location->tag != tag)
         throw std::runtime_error("The selected class was not found in the requested ABC.");
     const auto abc = abc_bytecode(movie, tag);
+    const AbcModule previous(abc);
+    if (source.size() <= 1024 * 1024)
+    {
+        const auto original = previous.decompile_class(location->index);
+        const auto edited = normalized_source(source);
+        if (edited == original.text)
+            return movie;
+        if (const auto updated = edit_string_literal(previous, location->index, original, edited); !updated.empty())
+            return replace_abc(movie, tag, updated);
+    }
     const auto compiled = compile(movie, location, name, source, compiler, french);
-    const AbcModule previous(abc), replacement(compiled);
+    const AbcModule replacement(compiled);
     if (previous.classes()[location->index].declaration != replacement.classes()[0].declaration)
         throw std::runtime_error("Class editing requires the original superclass, interfaces and class modifiers.");
     const auto& old_class = previous.classes()[location->index];
