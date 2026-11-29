@@ -2363,6 +2363,16 @@ class Rectangle {
     clone() { return new Rectangle(this.x, this.y, this.width, this.height); }
     contains(x, y) { return x >= this.left && x < this.right && y >= this.top && y < this.bottom; }
     containsPoint(point) { return this.contains(point.x, point.y); }
+    intersects(rectangle) {
+        return Math.min(this.right, rectangle.right) > Math.max(this.left, rectangle.left) &&
+            Math.min(this.bottom, rectangle.bottom) > Math.max(this.top, rectangle.top);
+    }
+    intersection(rectangle) {
+        const left = Math.max(this.left, rectangle.left), top = Math.max(this.top, rectangle.top);
+        const width = Math.min(this.right, rectangle.right) - left;
+        const height = Math.min(this.bottom, rectangle.bottom) - top;
+        return width > 0 && height > 0 ? new Rectangle(left, top, width, height) : new Rectangle();
+    }
     offset(x, y) { this.x += x; this.y += y; }
 }
 
