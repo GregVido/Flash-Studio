@@ -139,7 +139,7 @@ const pixelMapImages = new Map();
 const defined = new Map();
 const assetsById = new Map();
 const clonedAssetUses = Symbol("clonedAssetUses");
-let assetSequence = 0, rasterBytes = 0;
+let assetSequence = 0, rasterBytes = 0, lastRasterUrl;
 const decodedRasterBudget = 96 * 1024 * 1024;
 const assetUsers = new FinalizationRegistry(entry => {
     if (--entry.users !== 0) return;
@@ -213,8 +213,11 @@ function cloneDisplay(node) {
 function rasterImage(url) {
     const cached = rasterImages.get(url);
     if (cached) {
-        rasterImages.delete(url);
-        rasterImages.set(url, cached);
+        if (lastRasterUrl !== url) {
+            rasterImages.delete(url);
+            rasterImages.set(url, cached);
+            lastRasterUrl = url;
+        }
         return cached.image;
     }
     const image = new Image(), entry = { image, bytes: 0 };
@@ -235,6 +238,7 @@ function rasterImage(url) {
         if (rasterImages.get(url) === entry) rasterImages.delete(url);
     }, { once: true });
     rasterImages.set(url, entry);
+    lastRasterUrl = url;
     image.src = url;
     trim();
     return image;
@@ -1264,10 +1268,36 @@ function filterEffect(effect) {
 }
 
 )JS" R"JS(let colorFilterSequence = 0;
+const directionalFilters = new Set();
+const identityFilterAxes = { a: 1, b: 0, c: 0, d: 1 };
+
+function filterAxes(node, cache) {
+    if (!node || node === stage) return identityFilterAxes;
+    const known = cache.get(node);
+    if (known) return known;
+    const parent = filterAxes(node.parentElement, cache);
+    const {a, b, c, d} = localDisplayMatrix(node);
+    const axes = {
+        a: parent.a * a + parent.c * b, b: parent.b * a + parent.d * b,
+        c: parent.a * c + parent.c * d, d: parent.b * c + parent.d * d,
+    };
+    cache.set(node, axes);
+    return axes;
+}
+
+function refreshDirectionalFilters() {
+    if (!directionalFilters.size) return;
+    const cache = new WeakMap();
+    for (const reference of directionalFilters) {
+        const refresh = reference.deref();
+        if (refresh) refresh(cache);
+        else directionalFilters.delete(reference);
+    }
+}
 const colorFilters = new FinalizationRegistry(filter => filter.remove());
 
 function displayTransform(node, effects = () => [], staticChild = false) {
-    let color, reusable, applied;
+    let color, reusable, applied, directionReference, direction, filterTint, filterEffects;
     const put = url => {
         if (applied === url) return;
         applied = url;
@@ -1281,6 +1311,22 @@ function displayTransform(node, effects = () => [], staticChild = false) {
         reusable.filter.remove();
         reusable = null;
     };
+    const refresh = (cache, force = false) => {
+        if (!node.isConnected && !force) return;
+        const {a, b, c, d} = filterAxes(node, cache);
+        const next = Math.abs(b) <= 1e-6 && Math.abs(c) <= 1e-6 ? (a < 0 ? 1 : 0) | (d < 0 ? 2 : 0) : 0;
+        if (!force && direction === next) return;
+        direction = next;
+        // AS3 measures shadow displacement in stage axes. SVG mirrors it with the clip.
+        const corrected = direction ? filterEffects.map(effect => {
+            if (effect[0] !== 2 || !(effect[3] || effect[4])) return effect;
+            const result = effect.slice();
+            if (direction & 1) result[3] = -result[3];
+            if (direction & 2) result[4] = -result[4];
+            return result;
+        }) : filterEffects;
+        put(svgFilter(filterTint, corrected));
+    };
     const update = () => {
         const rendered = effects().map(filterEffect).filter(Boolean);
         let transform = color ? [color.redMultiplier * 256, color.greenMultiplier * 256, color.blueMultiplier * 256,
@@ -1288,6 +1334,21 @@ function displayTransform(node, effects = () => [], staticChild = false) {
         if (transform?.every((value, index) => value === (index < 4 ? 256 : 0))) transform = null;
         if (transform) bitmapTints.set(node, transform);
         else bitmapTints.delete(node);
+        if (rendered.some(effect => effect[0] === 2 && (effect[3] || effect[4]))) {
+            clear();
+            filterTint = transform;
+            filterEffects = rendered;
+            if (!directionReference) {
+                directionReference = new WeakRef(refresh);
+                directionalFilters.add(directionReference);
+            }
+            refresh(new WeakMap(), true);
+            return;
+        }
+        if (directionReference) {
+            directionalFilters.delete(directionReference);
+            directionReference = filterTint = filterEffects = null;
+        }
         if (transform && !rendered.length) {
             // A tint on a one-layer symbol can follow its authored effect in the same filter.
             const child = staticChild && node.childElementCount === 1 && transform[3] === 256 && transform[7] === 0 ?
@@ -1957,7 +2018,7 @@ function paintDisplay(node, context, root = false, resources) {
     } finally { context.restore(); }
 }
 
-const vectorPaths = new WeakMap();
+const vectorPaths = new WeakMap(), rasterAddresses = new WeakMap();
 
 )JS" R"JS(function paintDisplayContents(node, context, resources) {
         const value = name => Number(node.getAttribute(name) ?? 0);
@@ -1970,7 +2031,13 @@ const vectorPaths = new WeakMap();
         }
         case "image": {
             const href = node.getAttribute("href");
-            const url = href?.startsWith(localAssetPrefix) ? href : new URL(href, documentUrl).href;
+            if (!href) break;
+            let address = rasterAddresses.get(node);
+            if (address?.href !== href) {
+                address = { href, url: href.startsWith(localAssetPrefix) ? href : new URL(href, documentUrl).href };
+                rasterAddresses.set(node, address);
+            }
+            const { url } = address;
             const crisp = stageView.quality === "low" ? pixelMapImages.get(url)?.image : null;
             const image = crisp?.naturalWidth ? crisp : rasterImage(url);
             if (image.complete && image.naturalWidth) context.drawImage(image, value("x"), value("y"), value("width"), value("height"));
@@ -3689,6 +3756,7 @@ function animate(time) {
     for (const draw of pendingBitmapDraws) draw();
     pendingBitmapDraws.clear();
     if (activeScriptMasks.size) updateScriptMasks();
+    refreshDirectionalFilters();
 }
 
 try {
