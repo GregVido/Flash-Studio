@@ -2295,7 +2295,10 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0x70: case 0x85:
             {
                 const auto value = stack.pop();
-                stack.push(value.starts_with('"') && value.ends_with('"') ? value : "String(" + value + ')');
+                if (op == 0x85 && (value == "null" || value == "undefined"))
+                    stack.push("null");
+                else
+                    stack.push(value.starts_with('"') && value.ends_with('"') ? value : "String(" + value + ')');
                 break;
             }
             case 0x73: case 0x83: stack.push("int(" + stack.pop_as3_value() + ')'); break;

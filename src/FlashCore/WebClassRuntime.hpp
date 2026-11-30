@@ -11,6 +11,14 @@ let queuedLayout;
 export const convertedClassName = value => classNames.get(value);
 export const convertedMethodReceiver = value => methodReceivers.get(value)?.deref();
 
+const objectMethods = {
+    valueOf: Object.prototype.valueOf,
+    toString() {
+        const name = classNames.get(this);
+        return name ? "[object " + name.slice(name.lastIndexOf(".") + 1) + "]" : Object.prototype.toString.call(this);
+    },
+};
+
 const nativeBases = new Set(["", "Object", "flash.events.Event", "flash.events.EventDispatcher", "flash.display.DisplayObject",
     "flash.display.InteractiveObject", "flash.display.DisplayObjectContainer", "flash.display.Sprite", "flash.display.MovieClip",
     "flash.display.SimpleButton", "flash.display.Shape", "flash.display.Loader", "flash.display.Bitmap", "flash.display.BitmapData",
@@ -187,7 +195,8 @@ export class ConvertedClasses {
         const view = new Proxy(target, {
             construct: (_, args) => this.create(record.name, args),
             has: (target, key) => Reflect.has(target, key) || Boolean(find(key)) ||
-                owns(record.dynamic, key) || (record.host != null && key in record.host),
+                owns(record.dynamic, key) || (record.host != null && key in record.host) ||
+                (!record.staticAccess && owns(objectMethods, key)),
             get: (_, key) => {
                 if (key === Symbol.hasInstance && record.staticAccess) return value => registry.isType(value, record.name);
                 if (typeof key !== "string") return undefined;
@@ -208,6 +217,8 @@ export class ConvertedClasses {
                 }
                 if (owns(record.dynamic, key)) return record.dynamic[key];
                 const value = record.host?.[key];
+                if (value === undefined && !record.staticAccess && owns(objectMethods, key) && !(record.host && key in record.host))
+                    return objectMethods[key];
                 if (record.sealed && !record.staticAccess && value === undefined &&
                     !(record.host && key in record.host) && key !== "then")
                     throw new ReferenceError("Propriété ActionScript introuvable : " + record.name + "." + key);

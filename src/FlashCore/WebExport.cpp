@@ -125,7 +125,7 @@ let data, root, mainBundle, catalog, running = false, previous = 0, accumulated 
 let sockets = Object.create(null), httpRoutes = Object.create(null);
 let movieRoutes = Object.create(null);
 let lazyAssetPaths = [];
-let originalMovies = false;
+let originalMovies = false, requireOriginalMovies = false;
 const movieRequests = new Map();
 const pendingMovies = new Map();
 const cachedMovieSizes = new WeakMap();
@@ -2608,9 +2608,15 @@ function movieAddress(value, bundle) {
 }
 
 async function fetchMovieBytes(origin, signal) {
-    const reply = await fetch(new URL("__flashstudio_source" + origin.pathname, projectUrl), { signal });
-    if (!reply.ok) throw new Error("SWF d’origine indisponible (" + reply.status + ") : " + origin.pathname);
-    return new Uint8Array(await reply.arrayBuffer());
+    try {
+        const reply = await fetch(new URL("__flashstudio_source" + origin.pathname, projectUrl), { signal });
+        if (reply.ok) return new Uint8Array(await reply.arrayBuffer());
+        if (!requireOriginalMovies && [404, 410, 502, 503, 504].includes(reply.status)) return null;
+        throw new Error("SWF d’origine indisponible (" + reply.status + ") : " + origin.pathname);
+    } catch (error) {
+        if (!requireOriginalMovies && !signal?.aborted && error instanceof TypeError) return null;
+        throw error;
+    }
 }
 
 async function readMovieSource(scene, page, signal, early) {
@@ -2623,6 +2629,7 @@ async function readMovieSource(scene, page, signal, early) {
         if (result.error) throw result.error;
         bytes = result.bytes;
     } else bytes = await fetchMovieBytes(origin, signal);
+    if (!bytes) return null;
     if (bytes.length !== scene.byteSize || bytes[0] !== 70 || bytes[1] !== 87 || bytes[2] !== 83 || bytes[3] !== scene.swfVersion)
         throw new Error("Le SWF d’origine diffère du film converti : " + origin.pathname);
     if (scene.workspace.sha256 && globalThis.crypto?.subtle) {
@@ -4014,7 +4021,8 @@ try {
             } catch (error) { scriptProblem(error); }
         }
         movieRoutes = Object.assign(Object.create(null), movieRoutes, config.movieRoutes);
-        originalMovies = config.originalMovieBytes === true || (config.originalMovieBytes !== false &&
+        requireOriginalMovies = config.originalMovieBytes === true;
+        originalMovies = requireOriginalMovies || (config.originalMovieBytes !== false &&
             Number.isInteger(config.backendPort) && config.backendPort > 0 && config.backendPort <= 65535 &&
             ["127.0.0.1", "localhost"].includes(location.hostname));
         lazyAssetPaths = Array.isArray(config.lazyAssetPaths) ?
