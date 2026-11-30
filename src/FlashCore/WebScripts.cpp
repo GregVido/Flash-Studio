@@ -195,6 +195,18 @@ if (!camera.blablaland && camera.root?.isTestMap) {
                     javascript.body.replace(offset, collision.size(),
                         R"(clip.view["camera"]?.["currentMap"]?.["physic"]?.["surfaceMap"]?.["sceneColid"])");
             }
+            if (type.qualified == "Walker" && type.base == "ActionManager" && display == "start" &&
+                scope.fields.contains("onFloor") && scope.fields.contains("walk"))
+            {
+                constexpr std::string_view jump = R"(clip.view["setAction"]("action_10");)";
+                constexpr std::string_view start = "clip.superView[\"start\"]();\n";
+                if (javascript.body.starts_with(start) && javascript.body.find(jump, start.size()) == start.size())
+                {
+                    // The superclass performs a simulation step that can land the enemy before start returns.
+                    javascript.body.replace(start.size(), jump.size(), R"JS(if (!clip.view.onFloor) clip.view.setAction("action_10");
+else if (clip.view.walk && clip.view.curAction === "action_0") clip.view.setAction("action_1");)JS");
+                }
+            }
             if (type.qualified == "fx.UserFx" && display == "executeFXMessage")
             {
                 constexpr std::string_view update = R"(($local9["newOne"] = $arg5);)";
