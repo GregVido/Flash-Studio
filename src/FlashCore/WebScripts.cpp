@@ -195,6 +195,23 @@ if (!camera.blablaland && camera.root?.isTestMap) {
                     javascript.body.replace(offset, collision.size(),
                         R"(clip.view["camera"]?.["currentMap"]?.["physic"]?.["surfaceMap"]?.["sceneColid"])");
             }
+            if (type.qualified == "fx.UserFx" && display == "executeFXMessage")
+            {
+                constexpr std::string_view update = R"(($local9["newOne"] = $arg5);)";
+                constexpr std::string_view dispatch = R"(if ($local9["newOne"]))";
+                const auto before = javascript.body.find(update);
+                const auto after = javascript.body.find(dispatch, before);
+                if (after != std::string::npos)
+                {
+                    // Vehicles and mounts can receive a new model in the same effect slot.
+                    javascript.body.replace(after, dispatch.size(), R"JS(const mountChanged = previousMountSkin !== null && previousMountSkin !== $local9.skinIdValue;
+        if (mountChanged) $local9.dispose();
+        if ($local9.newOne || mountChanged))JS");
+                    javascript.body.insert(before, R"JS(const previousMountSkin = ($arg3 === 10 || $arg3 === 16) && $local9.cameraIconToRemove && $local9.skinId
+            ? $local9.skinIdValue : null;
+        )JS");
+                }
+            }
             if (type.qualified == "map.LightEffect" && scope.fields.contains("lastUnColorTransform"))
             {
                 constexpr std::string_view redraw = R"(clip.nativeSymbol("redrawAmbientLighting")(clip.self);)";
