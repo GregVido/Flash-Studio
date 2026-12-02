@@ -1010,6 +1010,30 @@ std::string timeline_json(const Movie& movie, std::optional<std::size_t> sprite,
 }
 }
 
+static std::string solid_color_property(const ShapeDrawing& drawing)
+{
+    unsigned fill = 0;
+    for (const auto& edge : drawing.edges)
+    {
+        if (edge.stroke)
+            return {};
+        if (edge.fill0 == edge.fill1)
+            continue;
+        if (edge.fill0 && edge.fill1)
+            return {};
+        const auto side = edge.fill0 ? edge.fill0 : edge.fill1;
+        if (fill && side != fill)
+            return {};
+        fill = side;
+    }
+    if (!fill)
+        return {};
+    const auto& paint = drawing.fills.at(fill);
+    if (paint.type || paint.color[3] != 255)
+        return {};
+    return std::format(",\"solidColor\":{}", (paint.color[0] << 16) | (paint.color[1] << 8) | paint.color[2]);
+}
+
 std::string export_timeline(const Movie& movie, const std::filesystem::path& destination, ExportReport& report,
     std::vector<std::string>& actions, const std::map<unsigned, ScriptAsset>& scripts,
     const std::function<std::string(const Asset&)>& share_visual)
@@ -1057,9 +1081,16 @@ std::string export_timeline(const Movie& movie, const std::filesystem::path& des
                 visual.insert(id);
                 continue;
             }
-            auto asset = tag.code == 11 || tag.code == 33 ? std::optional{text_svg(movie, index)} :
-                is_editable_shape(tag.code) ? std::optional{shape_svg(read_shape_drawing(tag.code, movie.data(index)), &movie)} :
-                extract(movie, index);
+            std::string solid_color;
+            std::optional<Asset> asset;
+            if (is_editable_shape(tag.code))
+            {
+                const auto drawing = read_shape_drawing(tag.code, movie.data(index));
+                solid_color = solid_color_property(drawing);
+                asset = shape_svg(drawing, &movie);
+            }
+            else
+                asset = tag.code == 11 || tag.code == 33 ? std::optional{text_svg(movie, index)} : extract(movie, index);
             if (!asset && (tag.code == 10 || tag.code == 48 || tag.code == 75))
             {
                 if (tag.code != 10)
@@ -1124,7 +1155,7 @@ std::string export_timeline(const Movie& movie, const std::filesystem::path& des
                 if (tag.category == Category::images)
                     if (const auto found = scripts.find(id); found != scripts.end() && !found->second.type.empty())
                         type = ",\"type\":" + json_string(found->second.type);
-                entry(assets, id, "{\"url\":" + json_string(path) + view + type + '}');
+                entry(assets, id, "{\"url\":" + json_string(path) + view + type + solid_color + '}');
                 visual.insert(id);
             }
         }
@@ -1157,9 +1188,9 @@ std::string export_timeline(const Movie& movie, const std::filesystem::path& des
                     ++report.files;
                 }
                 const auto& [x1, x2, y1, y2] = drawing.bounds;
-                assets += ',' + json_string(key) + std::format(":{{\"url\":{},\"bounds\":[{},{},{},{}]}}",
+                assets += ',' + json_string(key) + std::format(":{{\"url\":{},\"bounds\":[{},{},{},{}]{}}}",
                     json_string(path), x1, y1, std::max<std::int64_t>(20, std::int64_t{x2} - x1),
-                    std::max<std::int64_t>(20, std::int64_t{y2} - y1));
+                    std::max<std::int64_t>(20, std::int64_t{y2} - y1), solid_color_property(drawing));
             }
             catch (const std::exception& error)
             {

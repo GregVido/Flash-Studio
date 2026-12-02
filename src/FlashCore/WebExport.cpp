@@ -136,7 +136,6 @@ let bundleSequence = 0;
 const rasterImages = new Map();
 const rasterDecodes = new WeakMap();
 const linkedPixels = new WeakMap();
-const pixelMapImages = new Map();
 const defined = new Map();
 const assetsById = new Map();
 const clonedAssetUses = Symbol("clonedAssetUses");
@@ -155,6 +154,8 @@ const pendingBitmapDraws = new Set();
 const unnamedLayers = new Map();
 const bitmapTints = new WeakMap();
 const authoredTints = new WeakMap();
+const solidAssetColors = new WeakMap();
+const solidColorTint = color => [0, 0, 0, 256, (color >> 16) & 255, (color >> 8) & 255, color & 255, 0];
 const bitmapSurfaces = new WeakMap();
 const bitmapPatterns = new WeakMap();
 const playbackEpoch = performance.now();
@@ -180,6 +181,8 @@ function asset(id, bundle) {
     if (!entry) {
         const [x, y, width, height] = definition.bounds;
         const node = element("image", { href, x, y, width, height });
+        const color = definition.solidColor;
+        if (color !== undefined) solidAssetColors.set(node, color);
         node.id = "asset-" + assetSequence++;
         entry = { key, node, users: 0 };
         defined.set(key, entry);
@@ -243,43 +246,6 @@ function rasterImage(url) {
     image.src = url;
     trim();
     return image;
-}
-
-const pixelMapLayers = new Set(["surfaceMap", "environmentMap", "collision"]);
-
-function loadPixelMapImages(scene, page) {
-    const roots = new Set();
-    for (const clip of Object.values(scene.clips))
-        for (const [rows] of clip.frames)
-            for (const row of rows)
-                if (pixelMapLayers.has(row[4])) roots.add(row[1]);
-    const visited = new Set(), pending = [];
-    const visit = id => {
-        if (visited.has(id)) return;
-        visited.add(id);
-        const clip = scene.clips[id];
-        if (clip) for (const [rows] of clip.frames) for (const row of rows) visit(row[1]);
-        const asset = scene.assets[id]?.url;
-        if (!asset?.endsWith(".svg")) return;
-        const address = new URL(asset, page).href;
-        let raster = pixelMapImages.get(address);
-        if (!raster) {
-            const image = new Image();
-            const ready = fetch(address).then(async response => {
-                if (!response.ok) return;
-                const svg = (await response.text()).replace(/<svg(?=[\s>])/, '<svg shape-rendering="crispEdges"');
-                const objectUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
-                try { image.src = objectUrl; await image.decode(); }
-                finally { URL.revokeObjectURL(objectUrl); }
-            }).catch(() => {});
-            raster = { image, ready };
-            pixelMapImages.set(address, raster);
-            if (pixelMapImages.size > 128) pixelMapImages.delete(pixelMapImages.keys().next().value);
-        }
-        pending.push(raster.ready);
-    };
-    for (const id of roots) visit(id);
-    return Promise.all(pending);
 }
 
 )JS" R"JS(function svgFilter(transform, effects, units = 20) {
@@ -511,7 +477,7 @@ function makeButton(definition, node, parent, ancestry) {
 
 )JS" R"JS(const timelineMethods = new Set(["play", "stop", "gotoAndPlay", "gotoAndStop", "nextFrame", "prevFrame", "addFrameScript"]);
 const coordinates = new Set(["x", "y", "alpha", "scaleX", "scaleY", "rotation"]);
-const visualProperties = new Set([...coordinates, "visible", "text", "buttonMode", "name", "blendMode"]);
+const visualProperties = new Set([...coordinates, "visible", "text", "name", "blendMode"]);
 const blendModes = { add: "plus-lighter", layer: "isolate", hardlight: "hard-light" };
 function displayBlend(node, mode) {
     const composite = mode === "alpha" || mode === "erase";
@@ -908,7 +874,6 @@ function property(layer, name) {
     case "blendMode": return layer.row[10] === "plus-lighter" ? "add" : layer.row[10] === "isolate" ? "layer" :
         layer.row[10] === "hard-light" ? "hardlight" : layer.row[10] || "normal";
     case "text": return layer.field?.text ?? "";
-    case "buttonMode": return false;
     }
 }
 
@@ -1219,13 +1184,18 @@ function graphics(container) {
     const color = value => "#" + (Number(value) & 0xffffff).toString(16).padStart(6, "0");
     const attributes = () => ({ fill, "fill-opacity": fillAlpha, stroke, "stroke-opacity": strokeAlpha,
         "stroke-width": strokeWidth * 20 });
-    const add = (kind, values) => container.append(element(kind, { ...attributes(), ...values }));
+    const add = (kind, values = {}) => {
+        const node = element(kind, { ...attributes(), ...values });
+        if (fill.startsWith("#") && Number(fillAlpha) === 1 && stroke === "none")
+            solidAssetColors.set(node, Number.parseInt(fill.slice(1), 16));
+        container.append(node);
+        return node;
+    };
     const point = (px, py) => [Number(px) * 20, Number(py) * 20].join(" ");
     const draw = command => {
         if (!path) {
             commands = "M " + point(x, y);
-            path = element("path", attributes());
-            container.append(path);
+            path = add("path");
         }
         commands += " " + command;
         path.setAttribute("d", commands);
@@ -1308,105 +1278,6 @@ function filterEffect(effect) {
 )JS" R"JS(let colorFilterSequence = 0;
 const directionalFilters = new Set();
 const identityFilterAxes = { a: 1, b: 0, c: 0, d: 1 };
-const objectFilters = new WeakMap(), ambientNodes = new WeakMap(), ambientSystems = new WeakMap();
-
-function updateNodeFilter(node) {
-    const own = objectFilters.get(node);
-    const ambient = ambientNodes.get(node);
-    const filters = ambient ? [own ?? node.getAttribute("filter"), ambient.url].filter(Boolean).join(" ") : own;
-    if (filters) node.style.filter = filters;
-    else node.style.removeProperty("filter");
-}
-
-function setObjectFilter(node, url) {
-    if (url) objectFilters.set(node, url);
-    else objectFilters.delete(node);
-    updateNodeFilter(node);
-}
-
-function applyAmbientBranches(state) {
-    const { roots, excluded } = state;
-    // Apply light below shared ancestors so protected colors never pass through a clamped inverse filter.
-    const split = new Set();
-    for (const node of excluded) {
-        const path = [];
-        for (let parent = node.parentElement; parent && parent !== stage; parent = parent.parentElement) {
-            if (excluded.has(parent)) break;
-            path.push(parent);
-            if (roots.has(parent)) {
-                for (const branch of path) split.add(branch);
-                break;
-            }
-        }
-    }
-    const next = new Set();
-    const visit = node => {
-        if (excluded.has(node)) return;
-        if (!split.has(node)) { next.add(node); return; }
-        for (const child of node.children) visit(child);
-    };
-    for (const node of roots) visit(node);
-    for (const node of state.nodes) {
-        if (next.has(node) || ambientNodes.get(node) !== state) continue;
-        ambientNodes.delete(node);
-        updateNodeFilter(node);
-    }
-    for (const node of next) {
-        if (ambientNodes.get(node) === state) continue;
-        ambientNodes.set(node, state);
-        updateNodeFilter(node);
-    }
-    state.nodes = next;
-    if (split.size !== state.split.size || [...split].some(node => !state.split.has(node))) {
-        state.observer.disconnect();
-        for (const node of split) state.observer.observe(node, { childList: true });
-        state.split = split;
-    }
-}
-
-function redrawAmbientLighting(system) {
-    const items = system.itemList;
-    let state = ambientSystems.get(items);
-    const color = system.lastColorTransform;
-    if (!items.length || !color) {
-        if (state) {
-            state.roots.clear();
-            state.excluded.clear();
-            applyAmbientBranches(state);
-            state.filter.remove();
-            ambientSystems.delete(items);
-        }
-        return;
-    }
-    if (!state) {
-        const id = "ambient-" + (++colorFilterSequence);
-        const filter = element("filter", { id, "color-interpolation-filters": "sRGB",
-            x: "-100%", y: "-100%", width: "300%", height: "300%" });
-        const transfer = element("feComponentTransfer");
-        const channels = [..."RGB"].map(name => element("feFunc" + name, { type: "linear" }));
-        transfer.append(...channels);
-        filter.append(transfer);
-        symbols.append(filter);
-        state = { filter, channels, url: "url(#" + id + ")", nodes: new Set(), split: new Set(),
-            values: [], observer: new MutationObserver(() => applyAmbientBranches(state)) };
-        ambientSystems.set(items, state);
-    }
-    for (const [index, name] of ["red", "green", "blue"].entries()) {
-        const slope = color[name + "Multiplier"], intercept = color[name + "Offset"] / 255;
-        if (state.values[index * 2] !== slope) state.channels[index].setAttribute("slope", slope);
-        if (state.values[index * 2 + 1] !== intercept) state.channels[index].setAttribute("intercept", intercept);
-        state.values[index * 2] = slope;
-        state.values[index * 2 + 1] = intercept;
-    }
-    state.roots = new Set();
-    state.excluded = new Set();
-    for (const item of items) {
-        const node = displayNodes.get(item.target);
-        if (node) (item.invertLight ? state.excluded : state.roots).add(node);
-    }
-    applyAmbientBranches(state);
-}
-
 )JS" R"JS(function filterAxes(node, cache) {
     if (!node || node === stage) return identityFilterAxes;
     const known = cache.get(node);
@@ -1437,11 +1308,11 @@ function displayTransform(node, effects = () => [], staticChild = false) {
     const put = url => {
         if (applied === url) return;
         applied = url;
-        setObjectFilter(node, url);
+        node.style.filter = url ?? "";
     };
     const clear = () => {
         if (!reusable) return;
-        if (reusable.target) setObjectFilter(reusable.target, null);
+        if (reusable.target) reusable.target.style.removeProperty("filter");
         colorFilters.unregister(reusable.filter);
         reusable.filter.remove();
         reusable = null;
@@ -1506,7 +1377,7 @@ function displayTransform(node, effects = () => [], staticChild = false) {
                 symbols.append(filter);
                 colorFilters.register(node, filter, filter);
                 reusable = { filter, transfer, channels, url: "url(#" + id + ")", values: [], target, sourceId };
-                if (target) setObjectFilter(target, reusable.url);
+                if (target) target.style.filter = reusable.url;
             }
             reusable.channels.forEach((channel, index) => {
                 if (transform[index] !== reusable.values[index]) channel.setAttribute("slope", transform[index] / 256);
@@ -1527,6 +1398,15 @@ function displayTransform(node, effects = () => [], staticChild = false) {
         get colorTransform() { return color ?? new ColorTransform(); },
         set colorTransform(value) { color = value; update(); },
         update,
+    };
+}
+
+function spriteCursor(node) {
+    let buttonMode = false, useHandCursor = true;
+    const update = () => { node.style.cursor = buttonMode ? (useHandCursor ? "pointer" : "default") : ""; };
+    return {
+        buttonMode: { get: () => buttonMode, set: value => { buttonMode = Boolean(value); update(); } },
+        useHandCursor: { get: () => useHandCursor, set: value => { useHandCursor = Boolean(value); update(); } },
     };
 }
 
@@ -1585,7 +1465,6 @@ function scriptSprite(kind, offsetX = () => 0, effectChanged) {
         mask: { get: () => scriptMasks.get(node)?.view ?? null, set: value => changeMask(node, value) },
         mouseX: { get: () => positionIn(node).x },
         mouseY: { get: () => positionIn(node).y },
-        buttonMode: { get: () => node.style.cursor === "pointer", set: value => { node.style.cursor = value ? "pointer" : ""; } },
         mouseEnabled: {
             get: () => access.mouseEnabled, set: value => { access.mouseEnabled = value; },
         },
@@ -1605,6 +1484,7 @@ function scriptSprite(kind, offsetX = () => 0, effectChanged) {
             displayBlend(node, blendModes[blend] ?? blend);
         } },
     });
+    if (kind === "Sprite" || kind === "MovieClip") Object.defineProperties(view, spriteCursor(node));
     if (kind === "MovieClip") Object.assign(view, {
         currentFrame: 1, totalFrames: 1, currentLabels: [], currentLabel: null, currentFrameLabel: null, stop() {}, play() {},
     });
@@ -1671,7 +1551,6 @@ function scriptTimer(initialDelay, initialRepeats = 0) {
     return "rgba(" + [value >>> 16 & 255, value >>> 8 & 255, value & 255, opaque ? 1 : (value >>> 24) / 255].join(",") + ")";
 }
 
-const tiledBitmaps = new WeakMap();
 
 class BitmapData {
     constructor(width, height, transparent = true, color = 0xffffffff) {
@@ -1910,23 +1789,6 @@ class BitmapData {
         this.context.drawImage(pixels, x, y, rect.width, rect.height, target.x, target.y, rect.width, rect.height);
         this.update();
     }
-    tilePixels(source, x, y) {
-        if (!source?.width || !source.height || !this.width || !this.height || source === this) return false;
-        let cached = tiledBitmaps.get(source);
-        if (cached?.revision !== source.revision) {
-            const pattern = this.context.createPattern(source.canvas, "repeat");
-            if (!pattern) return false;
-            cached = { revision: source.revision, pattern };
-            tiledBitmaps.set(source, cached);
-        }
-        this.context.save();
-        this.context.translate(x, y);
-        this.context.fillStyle = cached.pattern;
-        this.context.fillRect(-x, -y, this.width, this.height);
-        this.context.restore();
-        this.update();
-        return true;
-    }
     copyChannel(source, rect, target, sourceChannel, targetChannel) {
         const channels = [1, 2, 4, 8];
         const readChannel = channels.indexOf(sourceChannel), writeChannel = channels.indexOf(targetChannel);
@@ -1943,15 +1805,18 @@ class BitmapData {
         this.update();
     }
     draw(source, matrix = null, color = null, blend = null, clip = null, smoothing = false) {
+        this.drawWithQuality(source, matrix, color, blend, clip, smoothing, stageView.quality);
+    }
+    drawWithQuality(source, matrix = null, color = null, blend = null, clip = null, smoothing = false, quality = null) {
         const pixels = source?.canvas ?? source?.bitmapData?.canvas;
         const node = displayNodes.get(source);
         if (!pixels && !node) throw new TypeError("Surface BitmapData ou DisplayObject attendue.");
-        const resources = !pixels && this.pristine && (!blend || blend === "normal") ? {} : null;
         const tint = color && [color.redMultiplier * 256, color.greenMultiplier * 256, color.blueMultiplier * 256,
             color.alphaMultiplier * 256, color.redOffset, color.greenOffset, color.blueOffset, color.alphaOffset];
-        const pixelMap = !this.transparent && !pixels && !smoothing && stageView.quality === "low" &&
-            pixelMapLayers.has(source.name);
-        this.paintSource(pixels, node, matrix, tint, blend, clip, smoothing, pixelMap, resources);
+        const lowQuality = !pixels && (quality ?? stageView.quality) === "low";
+        const trackPending = this.pristine && (!blend || blend === "normal");
+        const resources = !pixels && (lowQuality || trackPending) ? { lowQuality, trackPending } : null;
+        this.paintSource(pixels, node, matrix, tint, blend, clip, smoothing, resources);
         this.update();
         if (resources?.waiting?.size) {
             const snapshot = cloneBitmapDisplay(node), target = new WeakRef(this), revision = this.revision;
@@ -1960,20 +1825,19 @@ class BitmapData {
                 const bitmap = target.deref();
                 if (!bitmap || bitmap.revision !== revision) return;
                 bitmap.context.clearRect(0, 0, bitmap.width, bitmap.height);
-                bitmap.paintSource(null, snapshot, transform, tint, blend, bounds, smoothing, pixelMap);
+                bitmap.paintSource(null, snapshot, transform, tint, blend, bounds, smoothing, { lowQuality });
                 bitmap.update();
             }).catch(scriptProblem);
         }
     }
-    paintSource(pixels, node, matrix, tint, blend, clip, smoothing, pixelMap, resources) {
+    paintSource(pixels, node, matrix, tint, blend, clip, smoothing, resources) {
         if (!tint || (tint[0] === 256 && tint[1] === 256 && tint[2] === 256 && tint[3] === 256 &&
             !tint[4] && !tint[5] && !tint[6] && !tint[7])) {
             this.paint(pixels, node, matrix, blend, clip, smoothing, resources);
             return;
         }
         // ColorTransform belongs to the source. Empty pixels must not recolor the destination.
-        const solid = solidTint(tint), crisp = solid && pixelMap;
-        const gpuTint = solid && !crisp, pool = gpuTint ? solidTintSurfaces : tintSurfaces;
+        const gpuTint = solidTint(tint), pool = gpuTint ? solidTintSurfaces : tintSurfaces;
         const surface = pool.pop() ?? document.createElement("canvas");
         const width = this.width, height = this.height;
         if (surface.width !== width) surface.width = width;
@@ -1984,7 +1848,7 @@ class BitmapData {
             context.globalAlpha = 1;
             context.clearRect(0, 0, width, height);
             this.paint(pixels, node, matrix, null, null, smoothing, resources, context);
-            tintPixels(context, width, height, tint, gpuTint, crisp);
+            tintPixels(context, width, height, tint, gpuTint);
             this.paint(surface, null, null, blend, clip, false);
         } finally {
             if (width * height <= 262144 && pool.length < 4) pool.push(surface);
@@ -2083,19 +1947,8 @@ function tintPixels(context, width, height, tint, solid, crisp = false) {
         return;
     }
     const image = context.getImageData(0, 0, width, height), data = image.data;
-    if (crisp) {
-        // Physics scripts compare exact RGB keys. Sample coverage at the pixel centre.
-        const [red, green, blue] = tint.slice(4);
-        for (let offset = 0; offset < data.length; offset += 4) {
-            data[offset] = red;
-            data[offset + 1] = green;
-            data[offset + 2] = blue;
-            data[offset + 3] = data[offset + 3] >= 128 ? 255 : 0;
-        }
-        context.putImageData(image, 0, 0);
-        return;
-    }
     for (let offset = 0; offset < data.length; offset += 4) {
+        if (crisp) data[offset + 3] = data[offset + 3] >= 128 ? 255 : 0;
         if (!data[offset + 3]) continue;
         for (let channel = 0; channel < 4; ++channel)
             data[offset + channel] = data[offset + channel] * tint[channel] / 256 + tint[channel + 4];
@@ -2103,7 +1956,7 @@ function tintPixels(context, width, height, tint, solid, crisp = false) {
     context.putImageData(image, 0, 0);
 }
 
-function paintTinted(node, context, tint, resources) {
+function paintTinted(node, context, tint, resources, crisp = false) {
     const box = localDisplayBounds(node), matrix = context.getTransform();
     const measured = box.width > 0 && box.height > 0;
     const bounds = measured && transformedBounds(box, matrix);
@@ -2112,7 +1965,7 @@ function paintTinted(node, context, tint, resources) {
     const width = bounds ? Math.min(context.canvas.width, Math.ceil(bounds.right)) - left : context.canvas.width;
     const height = bounds ? Math.min(context.canvas.height, Math.ceil(bounds.bottom)) - top : context.canvas.height;
     if (!(width > 0 && height > 0)) return;
-    const solid = solidTint(tint);
+    const solid = !crisp && solidTint(tint);
     const pool = solid ? solidTintSurfaces : tintSurfaces;
     const surface = pool.pop() ?? document.createElement("canvas");
     if (surface.width !== width) surface.width = width;
@@ -2125,7 +1978,7 @@ function paintTinted(node, context, tint, resources) {
         paint.imageSmoothingEnabled = context.imageSmoothingEnabled;
         paint.setTransform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e - left, matrix.f - top);
         paintDisplayContents(node, paint, resources);
-        tintPixels(paint, width, height, tint, solid);
+        tintPixels(paint, width, height, tint, solid, crisp);
         context.resetTransform();
         context.drawImage(surface, left, top);
     } finally {
@@ -2138,6 +1991,8 @@ function cloneBitmapDisplay(node) {
     const transfer = (source, destination) => {
         const tint = bitmapTints.get(source) ?? authoredTints.get(source);
         if (tint) bitmapTints.set(destination, tint);
+        const solid = solidAssetColors.get(source);
+        if (solid !== undefined) solidAssetColors.set(destination, solid);
         const bitmap = bitmapSurfaces.get(source);
         if (bitmap) bitmapSurfaces.set(destination, bitmap);
         for (let i = 0; i < source.children.length; ++i) transfer(source.children[i], destination.children[i]);
@@ -2157,7 +2012,10 @@ function paintDisplay(node, context, root = false, resources) {
         }
         if (!root) context.globalAlpha *= Number(node.getAttribute("opacity") ?? 1);
         const tint = bitmapTints.get(node) ?? authoredTints.get(node);
-        if (tint) paintTinted(node, context, tint, resources);
+        const solid = resources?.lowQuality ? solidAssetColors.get(node) : undefined;
+        // Rasterizing through a premultiplied surface can change an edge's RGB even after alpha is quantized.
+        if (solid !== undefined) paintTinted(node, context, solidColorTint(solid), resources, true);
+        else if (tint) paintTinted(node, context, tint, resources);
         else paintDisplayContents(node, context, resources);
     } finally { context.restore(); }
 }
@@ -2181,11 +2039,9 @@ const vectorPaths = new WeakMap(), rasterAddresses = new WeakMap();
                 address = { href, url: href.startsWith(localAssetPrefix) ? href : new URL(href, documentUrl).href };
                 rasterAddresses.set(node, address);
             }
-            const { url } = address;
-            const crisp = stageView.quality === "low" ? pixelMapImages.get(url)?.image : null;
-            const image = crisp?.naturalWidth ? crisp : rasterImage(url);
+            const image = rasterImage(address.url);
             if (image.complete && image.naturalWidth) context.drawImage(image, value("x"), value("y"), value("width"), value("height"));
-            else if (!image.complete && resources) (resources.waiting ??= new Set()).add(image);
+            else if (!image.complete && resources?.trackPending) (resources.waiting ??= new Set()).add(image);
             break;
         }
         case "foreignObject": {
@@ -2678,17 +2534,8 @@ function decodeRaster(image) {
     return ready;
 }
 
-function preloadMapFrame(scene, page, source) {
-    if (!/(?:^|\/)data(?:\.old)?\/map\//i.test(source.pathname)) return;
-    // Maps can expose their scenery through a linked Map class rather than the document timeline.
-    const roots = [0];
-    for (const [id, clip] of Object.entries(scene.clips))
-        if (clip.type === "Map") roots.push(Number(id));
-    const urls = timelineAssetUrls(scene, page, roots, new Set(), 1);
-    return Promise.all(Array.from(urls, url => decodeRaster(rasterImage(url)).catch(() => {})));
-}
-
-function preloadBitmapSources(scene, definitions, page) {
+function preloadVisuals(scene, definitions, page, lazy = false) {
+    const urls = lazy ? new Set() : timelineAssetUrls(scene, page, [0], new Set(), 1);
     const realms = new Map();
     const renders = name => {
         if (!realms.has(name)) {
@@ -2699,7 +2546,7 @@ function preloadBitmapSources(scene, definitions, page) {
         return realms.get(name);
     };
     const roots = Object.entries(scene.clips).filter(([, clip]) => clip.type && renders(clip.type)).map(([id]) => Number(id));
-    const urls = timelineAssetUrls(scene, page, roots);
+    timelineAssetUrls(scene, page, roots).forEach(url => urls.add(url));
     return Promise.all(Array.from(urls, url => decodeRaster(rasterImage(url)).catch(() => {})));
 }
 
@@ -2745,13 +2592,12 @@ async function loadMovie(page, address, domain, original, sourcePath) {
         ]).then(async ([{ scene, size }, classes, script]) => {
             const lazy = lazyAssetPaths.some(prefix => address.pathname.startsWith(prefix));
             const source = original ?? readMovieSource(scene, page, undefined, early);
-            const pixels = Promise.all([preloadMapFrame(scene, page, address), loadPixelMapImages(scene, page),
-                preloadLinkedPixels(scene, page), loadFonts(scene, page)]);
+            const pixels = Promise.all([preloadLinkedPixels(scene, page), loadFonts(scene, page)]);
             let visuals;
             if (script.actions.length || Object.values(scene.clips).some(clip => clip.legacyInitialize))
                 visuals = Promise.all([pixels, ...Object.values(scene.assets).filter(asset => asset.url).map(asset =>
                     decodeRaster(rasterImage(new URL(asset.url, page).href)).catch(() => {}))]);
-            else visuals = Promise.all([pixels, preloadBitmapSources(scene, classes.definitions, page)]);
+            else visuals = Promise.all([pixels, preloadVisuals(scene, classes.definitions, page, lazy)]);
             const [bytes] = await Promise.all([source, visuals]);
             return { scene, size, bytes, definitions: classes.definitions, actions: script.actions, domains: new WeakMap(), lazy };
         });
@@ -2981,16 +2827,6 @@ function trackLockKeys(event) {
 for (const type of ["keydown", "keyup", "pointerdown"]) stage.addEventListener(type, trackLockKeys, true);
 
 const nativeSymbols = {
-    redrawAmbientLighting,
-    workspaceSkinId() {
-        let first = Infinity;
-        for (const path in catalog) {
-            const match = /^\/data\/skin\/(\d+)\/skin\.swf$/i.exec(path);
-            if (match) first = Math.min(first, Number(match[1]));
-            if (first === 0) break;
-        }
-        return Number.isFinite(first) ? first : 0;
-    },
     BitmapDataChannel: { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8 },
     BitmapFilterType: { INNER: "inner", OUTER: "outer", FULL: "full" },
     DisplacementMapFilterMode: { WRAP: "wrap", CLAMP: "clamp", IGNORE: "ignore", COLOR: "color" },
@@ -2999,6 +2835,8 @@ const nativeSymbols = {
     Endian: { BIG_ENDIAN: "bigEndian", LITTLE_ENDIAN: "littleEndian" },
     StageScaleMode: { NO_SCALE: "noScale", EXACT_FIT: "exactFit", SHOW_ALL: "showAll", NO_BORDER: "noBorder" },
     StageAlign: { TOP: "T", BOTTOM: "B", LEFT: "L", RIGHT: "R", TOP_LEFT: "TL", TOP_RIGHT: "TR", BOTTOM_LEFT: "BL", BOTTOM_RIGHT: "BR" },
+    StageQuality: { LOW: "low", MEDIUM: "medium", HIGH: "high", BEST: "best", HIGH_8X8: "8x8", HIGH_8X8_LINEAR: "8x8linear",
+        HIGH_16X16: "16x16", HIGH_16X16_LINEAR: "16x16linear" },
     BlendMode: { NORMAL: "normal", LAYER: "layer", MULTIPLY: "multiply", SCREEN: "screen", LIGHTEN: "lighten", DARKEN: "darken",
         DIFFERENCE: "difference", ADD: "add", SUBTRACT: "subtract", INVERT: "invert", ALPHA: "alpha", ERASE: "erase", OVERLAY: "overlay", HARDLIGHT: "hardlight" },
     Mouse: { show: () => stage.removeAttribute("data-flash-hide-cursor"), hide: () => stage.setAttribute("data-flash-hide-cursor", "") },
@@ -3361,6 +3199,7 @@ const legacy = createLegacyRuntime({
 
 )JS" R"JS(function displayView(owner, clip, layer, node) {
     const state = Object.create(null), handlers = eventView(node), bound = new Map();
+    if (clip) Object.defineProperties(state, spriteCursor(node));
     let effects = [];
     const single = clip?.data.frames.length === 1 && clip.data.frames[0][0];
     const appearance = displayTransform(node, () => effects, single?.length === 1 && Boolean(single[0][9]?.length));
@@ -3717,12 +3556,10 @@ const legacy = createLegacyRuntime({
         if (filter !== node.getAttribute("filter")) {
             if (filter) node.setAttribute("filter", filter);
             else node.removeAttribute("filter");
-            if (ambientNodes.has(node)) updateNodeFilter(node);
         }
         layer.opacity = transform ? 1 : overrides.alpha ?? row[3];
         put("opacity", layer.opacity);
         this.updateLayerBlend(layer);
-        if (overrides.buttonMode !== undefined) node.style.cursor = overrides.buttonMode ? "pointer" : "";
         put("display", (overrides.visible ?? row[6]) ? "inline" : "none");
     }
 
@@ -3989,13 +3826,14 @@ try {
         fetch(new URL("network.json", import.meta.url)).catch(() => null),
         fetch(new URL("catalog.json", import.meta.url)).catch(() => null),
     ]);
-    const bitmapSources = Promise.all([preloadMapFrame(data, bundleUrl, documentUrl),
-        preloadBitmapSources(data, definitions, bundleUrl), loadPixelMapImages(data, bundleUrl),
+    const bitmapSources = Promise.all([preloadVisuals(data, definitions, bundleUrl),
         preloadLinkedPixels(data, bundleUrl), loadFonts(data, bundleUrl)]);
     const [network, index] = await configuration;
+    let hasMovieRoutes = false;
     if (index?.ok) {
         catalog = Object.create(null);
-        const { movies, packages } = await index.json();
+        const { movies, packages, projectMovieRoutes } = await index.json();
+        hasMovieRoutes = projectMovieRoutes === true;
         for (const [path, html] of Object.entries(movies)) {
             const route = { html, bundle: packages[path], source: path };
             catalog[path.toLowerCase()] ??= route;
@@ -4008,18 +3846,18 @@ try {
     mainDomain.install(mainBundle.classes);
     loaderInfo.url = mainBundle.source.href;
     loaderInfo.loaderURL = loaderInfo.url;
+    const config = network?.ok ? await network.json() : {};
+    if (hasMovieRoutes || config.projectMovieRoutes) {
+        try {
+            const routes = await fetch(new URL("movie-routes.json", import.meta.url));
+            if (!routes.ok) throw new Error("movie-routes.json : HTTP " + routes.status);
+            movieRoutes = await routes.json();
+        } catch (error) { scriptProblem(error); }
+    }
     if (network?.ok) {
-        const config = await network.json();
         sockets = Object.assign(Object.create(null), Object.fromEntries(
             Object.entries(config.sockets ?? {}).map(([key, endpoint]) => [key.trim().toLowerCase(), endpoint])));
         httpRoutes = config.http ?? httpRoutes;
-        if (config.projectMovieRoutes) {
-            try {
-                const routes = await fetch(new URL("movie-routes.json", import.meta.url));
-                if (!routes.ok) throw new Error("movie-routes.json : HTTP " + routes.status);
-                movieRoutes = await routes.json();
-            } catch (error) { scriptProblem(error); }
-        }
         movieRoutes = Object.assign(Object.create(null), movieRoutes, config.movieRoutes);
         requireOriginalMovies = config.originalMovieBytes === true;
         originalMovies = requireOriginalMovies || (config.originalMovieBytes !== false &&
@@ -4488,7 +4326,7 @@ void write_movie_page(const std::filesystem::path& root, const WebRoute& route, 
 }
 
 void write_web_catalog(const std::filesystem::path& root, const std::filesystem::path& entry,
-    const std::map<std::string, WebRoute>& routes)
+    const std::map<std::string, WebRoute>& routes, bool project_movie_routes)
 {
     std::string pages, bundles;
     for (const auto& [path, target] : routes)
@@ -4503,11 +4341,13 @@ void write_web_catalog(const std::filesystem::path& root, const std::filesystem:
         bundles += key + web::json_string(url_path(web_path(target.bundle)) + "/");
     }
     const auto start = entry.empty() ? "" : url_path(web_path(entry));
-    write_text(root / "__flashstudio/catalog.json", "{\n  \"entry\": " + web::json_string(start) + ",\n  \"movies\": {\n" +
+    const auto project_routes = project_movie_routes ? "  \"projectMovieRoutes\": true,\n" : "";
+    write_text(root / "__flashstudio/catalog.json", "{\n  \"entry\": " + web::json_string(start) + ",\n" + project_routes + "  \"movies\": {\n" +
         pages + "\n  },\n  \"packages\": {\n" + bundles + "\n  }\n}\n");
 }
 
-void write_web_runtime(const std::filesystem::path& root, std::string_view network)
+bool write_web_runtime(const std::filesystem::path& root, const std::filesystem::path& source,
+    const std::filesystem::path& project = {})
 {
     const auto shared = root / "__flashstudio";
     std::filesystem::create_directories(shared);
@@ -4516,8 +4356,20 @@ void write_web_runtime(const std::filesystem::path& root, std::string_view netwo
     write_text(shared / "text.js", web::text_runtime);
     write_text(shared / "media.js", web::media_runtime);
     write_text(shared / "avm1.js", web::avm1_runtime);
-    write_text(shared / "network.json", network);
+    const auto settings = [&](const char* name)
+    {
+        auto text = source.empty() ? std::string{} : read_small_text(source / name);
+        if (text.empty() && !project.empty() && project != source)
+            text = read_small_text(project / name);
+        return text;
+    };
+    const auto network = settings("flashstudio-network.json");
+    write_text(shared / "network.json", network.empty() ? "{\n  \"http\": {},\n  \"sockets\": {},\n  \"tcp\": {}\n}\n" : network);
     write_text(root / "serve.py", web::local_server);
+    const auto movie_routes = settings("flashstudio-movie-routes.json");
+    if (!movie_routes.empty())
+        write_text(shared / "movie-routes.json", movie_routes);
+    return !movie_routes.empty();
 }
 
 void write_web_guide(const std::filesystem::path& root, const std::filesystem::path& entry, WebLanguage language,
@@ -4589,8 +4441,7 @@ void scan_web_folder(const std::filesystem::path& folder, std::vector<std::files
         if (item.is_directory(error))
         {
             std::error_code marker_error;
-            if (path == skip || name == "node_modules" || name == "ruffle" ||
-                name == "__flashstudio" || name.starts_with('.') ||
+            if (path == skip || name == "__flashstudio" || name.starts_with('.') ||
                 std::filesystem::is_regular_file(path / "__flashstudio" / "catalog.json", marker_error))
                 walker.disable_recursion_pending();
             continue;
@@ -4601,114 +4452,12 @@ void scan_web_folder(const std::filesystem::path& folder, std::vector<std::files
         const auto relative = path.lexically_relative(folder);
         if (extension == ".swf")
             movies.try_emplace(web_path(relative), path);
-        else if (public_files && public_asset(extension))
+        else if (public_files && name != "flashstudio-network.json" && name != "flashstudio-movie-routes.json" &&
+            public_asset(extension))
             public_files->push_back(relative);
     }
     if (error)
         incomplete_folders.push_back(folder.filename());
-}
-
-struct ComposeNetwork
-{
-    std::string backend;
-    std::set<std::string> socket_ports;
-};
-
-ComposeNetwork local_bbl_network(const std::filesystem::path& public_root)
-{
-    const auto project = public_root.parent_path();
-    auto compose = read_small_text(project / "compose.yaml");
-    if (compose.empty()) compose = read_small_text(project / "compose.yml");
-    const auto mount = "./" + utf8_path(public_root.filename()) + ":/var/www/html:";
-    if (compose.find(mount) == std::string::npos || compose.find("BBL_WEBSOCKET_PORT") == std::string::npos)
-        return {};
-    std::error_code error;
-    if (!std::filesystem::is_regular_file(public_root / "chat/params.php", error))
-        return {};
-
-    const auto port_number = [](const std::string& text)
-    {
-        const auto value = std::stoi(text);
-        return value > 0 && value <= 65535 ? std::to_string(value) : std::string{};
-    };
-    const std::regex web_port(R"rx(['"](?:127\.0\.0\.1|localhost):([0-9]{1,5}):80['"])rx");
-    std::smatch match;
-    if (!std::regex_search(compose, match, web_port)) return {};
-    ComposeNetwork result{port_number(match[1].str()), {}};
-    if (result.backend.empty()) return {};
-
-    // Only inspect the setting for the build flag. The environment file may also contain server credentials.
-    const auto settings = read_small_text(project / ".env");
-    const std::regex enabled(R"rx((?:^|\n)[ \t]*(?:export[ \t]+)?BBL_WEBSOCKET_PORT[ \t]*=[ \t]*(['"]?)([0-9]{1,5})\1[ \t]*(?:#[^\r\n]*)?(?:\r?\n|$))rx");
-    if (!std::regex_search(settings, match, enabled) || port_number(match[2].str()).empty()) return result;
-
-    const std::regex socket_port(R"rx(['"](?:127\.0\.0\.1|localhost):([0-9]{1,5}):\$\{BBL_WEBSOCKET_PORT:-[0-9]{1,5}\}['"])rx");
-    for (auto it = std::sregex_iterator(compose.begin(), compose.end(), socket_port); it != std::sregex_iterator{}; ++it)
-        if (const auto port = port_number((*it)[1].str()); !port.empty()) result.socket_ports.insert(port);
-    return result;
-}
-
-std::string workspace_network(const std::filesystem::path& project, const std::filesystem::path& public_root,
-    bool project_movie_routes)
-{
-    std::map<std::string, std::string> endpoints;
-    std::string backend = "null";
-    std::smatch match;
-    const auto app = read_small_text(project / "app.js");
-    const auto config = read_small_text(project / "config.json");
-    const std::regex web_port(R"rx("webServerPort"\s*:\s*([0-9]{1,5})\b)rx");
-    if (app.find("config.webServerPort") != std::string::npos && std::regex_search(config, match, web_port))
-    {
-        const auto port = std::stoi(match[1].str());
-        if (port > 0 && port <= 65535)
-            backend = std::to_string(port);
-    }
-    const auto service = read_small_text(project / "assets" / "bbl" / "GlobalProperties.js");
-    if (std::regex_search(service, std::regex(R"(\bUSE_WEBSOCKET\s*:\s*true\b)")))
-    {
-        const std::regex socket_config(R"rx(<socket\s+port="([0-9]{1,5})"\s+host="(localhost|127\.0\.0\.1)"\s*/?>)rx");
-        for (const auto* filename : {"params.xml", "chat/params.xml"})
-        {
-            const auto parameters = read_small_text(public_root / filename);
-            if (!std::regex_search(parameters, match, socket_config))
-                continue;
-            const auto base = std::stoi(match[1].str());
-            if (base < 1 || base > 65535)
-                continue;
-            const auto host = match[2].str();
-            for (unsigned offset = 0; offset < 16 && base + offset <= 65535; ++offset)
-            {
-                const auto port = std::to_string(base + offset);
-                if (offset && app.find("GlobalProperties.DEFAULT_PORT + " + std::to_string(offset) + ",") == std::string::npos)
-                    continue;
-                const auto address = host + ":" + port;
-                endpoints.emplace(address, "ws://" + address + "/");
-            }
-        }
-    }
-    const auto compose = local_bbl_network(public_root);
-    if (!compose.backend.empty()) backend = compose.backend;
-    for (const auto& port : compose.socket_ports)
-        for (const auto* host : {"127.0.0.1:", "localhost:"})
-        {
-            const auto address = host + port;
-            endpoints.insert_or_assign(address, "ws://127.0.0.1:" + port + '/');
-        }
-    std::string sockets;
-    for (const auto& [address, endpoint] : endpoints)
-    {
-        if (!sockets.empty()) sockets += ',';
-        sockets += web::json_string(address) + ':' + web::json_string(endpoint);
-    }
-    const auto launch = read_small_text(public_root / "index.html");
-    const auto guest = !compose.backend.empty() || (std::regex_search(launch, std::regex(R"rx(\bconst\s+session\s*=\s*["']0["'])rx")) &&
-        std::regex_search(launch, std::regex(R"(\bSESSION\s*:\s*session\b)")));
-    const auto parameters = guest ? ",\"parameters\":{\"SESSION\":\"0\"}" : "";
-    std::error_code error;
-    const auto effects = guest && std::filesystem::is_directory(public_root / "data" / "fx", error) ?
-        ",\"lazyAssetPaths\":[\"/data/fx/\",\"/data.old/fx/\"]" : "";
-    const auto routes = project_movie_routes ? ",\"projectMovieRoutes\":true" : "";
-    return "{\"http\":{},\"sockets\":{" + sockets + "},\"tcp\":{},\"backendPort\":" + backend + parameters + effects + routes + "}\n";
 }
 
 void reuse_workspace_movie(const std::filesystem::path& root, const WorkspaceMovie& original, const WorkspaceMovie& job)
@@ -4766,8 +4515,8 @@ ExportReport export_html5(const Movie& movie, const std::filesystem::path& desti
     routes.try_emplace(web_path(original), WebRoute{entry, main_bundle});
     for (const auto& [key, route] : routes)
         write_movie_page(packages.destination, route, route.page == entry ? std::string(title) : utf8_path(route.page.stem()), language);
-    write_web_runtime(packages.destination, "{\n  \"http\": {},\n  \"sockets\": {},\n  \"tcp\": {}\n}\n");
-    write_web_catalog(packages.destination, entry, routes);
+    const auto project_routes = write_web_runtime(packages.destination, packages.root);
+    write_web_catalog(packages.destination, entry, routes, project_routes);
     const auto english = language == WebLanguage::english;
     auto details = english ? std::format("{} conversion issues reported. See the browser console for runtime diagnostics.\n", report.failed) :
         std::format("{} points de portage signalés.\n", report.failed);
@@ -4856,8 +4605,8 @@ WebWorkspaceReport export_html5_workspace(const WebWorkspacePlan& plan, const st
             continue;
         for (const auto& route : movie.routes)
             aliases.emplace(route, jobs.size());
-        const auto entry = std::ranges::find(movie.routes, "/chat/app.swf");
-        const auto& url = entry == movie.routes.end() ? movie.routes.front() : *entry;
+        const auto& source_root = inside(plan.public_root, movie.path) ? plan.public_root : plan.root;
+        const auto url = inside(source_root, movie.path) ? web_path(movie.path.lexically_relative(source_root)) : movie.routes.front();
         const auto original = inside(plan.root, movie.path) ? movie.path.lexically_relative(plan.root) :
             std::filesystem::path(std::u8string(url.begin(), url.end())).relative_path();
         const auto page = film_page(original);
@@ -4885,10 +4634,7 @@ WebWorkspaceReport export_html5_workspace(const WebWorkspacePlan& plan, const st
             details += (english ? "- Could not copy " : "- Copie impossible pour ") + utf8_path(relative) + '\n';
     }
 
-    const auto movie_routes = read_small_text(plan.project / "flashstudio-movie-routes.json");
-    write_web_runtime(output, workspace_network(plan.project, plan.public_root, !movie_routes.empty()));
-    if (!movie_routes.empty())
-        write_text(shared / "movie-routes.json", movie_routes);
+    const auto project_routes = write_web_runtime(output, plan.root, plan.project);
 
     struct Result { std::size_t omissions{}; std::string error; };
     std::vector<Result> results(jobs.size());
@@ -4972,7 +4718,6 @@ WebWorkspaceReport export_html5_workspace(const WebWorkspacePlan& plan, const st
     std::map<std::string, WebRoute> routes;
     const auto selected = preferred.empty() ? std::filesystem::path{} : normalized_path(preferred);
     std::size_t start = jobs.size();
-    unsigned start_priority = 0;
     for (const auto& [url, index] : aliases)
     {
         const auto& job = jobs[index];
@@ -4980,14 +4725,6 @@ WebWorkspaceReport export_html5_workspace(const WebWorkspacePlan& plan, const st
         if (!result.error.empty())
             continue;
         routes.emplace(url, WebRoute{job.page, std::filesystem::path("__flashstudio") / job.package});
-        const auto key = ascii_lower(url);
-        const unsigned priority = key == "/chat/app.swf" ? 5 : job.path == selected ? 4 : key == "/app.swf" ||
-            key == "/main.swf" || key == "/chat.swf" ? 3 : job.path.parent_path() == plan.public_root ? 2 : 1;
-        if (priority > start_priority)
-        {
-            start = index;
-            start_priority = priority;
-        }
     }
     for (std::size_t index = 0; index < jobs.size(); ++index)
     {
@@ -5002,6 +4739,9 @@ WebWorkspaceReport export_html5_workspace(const WebWorkspacePlan& plan, const st
         }
         else
         {
+            if (start == jobs.size() || job.path == selected ||
+                (jobs[start].path != selected && std::ranges::distance(job.page) < std::ranges::distance(jobs[start].page)))
+                start = index;
             ++report.converted;
             if (result.omissions)
             {
@@ -5012,7 +4752,7 @@ WebWorkspaceReport export_html5_workspace(const WebWorkspacePlan& plan, const st
         }
     }
     const auto entry = start == jobs.size() ? std::filesystem::path{} : jobs[start].page;
-    write_web_catalog(output, entry, routes);
+    write_web_catalog(output, entry, routes, project_routes);
     const auto summary = english ?
         std::format("{} SWFs exported, including {} with conversion issues. {} failed.\n\n", report.converted, report.partial, report.failed) :
         std::format("{} SWF exportés, dont {} avec des points de portage. {} échecs.\n\n", report.converted, report.partial, report.failed);

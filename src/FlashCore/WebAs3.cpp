@@ -416,7 +416,7 @@ class Compiler
         if (flash_event(id) && eat("."))
             return {"clip.eventName(" + json_string(name()) + ')'};
         if (in(id, {"URLRequestMethod", "URLLoaderDataFormat", "Endian", "SoundMixer", "Security", "SecurityDomain",
-            "StageScaleMode", "StageAlign", "TextFieldType", "TextFieldAutoSize", "BlendMode", "Mouse", "Keyboard", "navigateToURL", "getTimer",
+            "StageScaleMode", "StageAlign", "StageQuality", "TextFieldType", "TextFieldAutoSize", "BlendMode", "Mouse", "Keyboard", "navigateToURL", "getTimer",
             "BitmapFilterType", "DisplacementMapFilterMode",
             "ApplicationDomain", "getDefinitionByName", "getQualifiedClassName", "Capabilities", "ExternalInterface", "SharedObject", "BitmapDataChannel"}))
             return {"clip.nativeSymbol(" + json_string(id) + ')'};
@@ -445,7 +445,7 @@ class Compiler
                 "numChildren", "addChild", "addChildAt", "removeChild", "removeChildAt", "getChildAt", "getChildByName", "getChildIndex",
                 "setChildIndex", "swapChildren", "swapChildrenAt", "contains", "graphics", "mouseX", "mouseY",
                 "getBounds", "getRect", "localToGlobal", "globalToLocal",
-                "cacheAsBitmap", "mouseEnabled", "mouseChildren", "buttonMode", "x", "y", "alpha", "visible",
+                "cacheAsBitmap", "mouseEnabled", "mouseChildren", "buttonMode", "useHandCursor", "x", "y", "alpha", "visible",
                 "width", "height", "scaleX", "scaleY", "rotation", "filters", "blendMode", "transform",
                 "connect", "close", "connected", "flush", "bytesAvailable", "bytesPending", "endian", "send"})))
             return {"clip.view[" + json_string(id) + ']', {}, true};
@@ -848,8 +848,6 @@ public:
 
 WebFunction compile_as3(std::string_view source, const WebScope& scope)
 {
-    if (source.find("Corps AVM2 non reconstruit.") != std::string_view::npos)
-        throw std::runtime_error("Corps AVM2 non reconstruit par le décompilateur.");
     return Compiler(source, scope).run();
 }
 }

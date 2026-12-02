@@ -75,7 +75,7 @@ public:
     const std::vector<AbcMethod>& methods() const noexcept;
     const std::vector<AbcClass>& classes() const noexcept;
     const std::vector<std::string>& strings() const noexcept;
-    std::string decompile(unsigned method) const;
+    std::string decompile(unsigned method, bool strict = false) const;
     AbcClassSource decompile_class(std::size_t index) const;
     std::string disassemble(unsigned method) const;
     std::string pcode(unsigned method, bool simplify = false) const;

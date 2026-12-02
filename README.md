@@ -164,7 +164,7 @@ py -3 serve.py
 
 - The shared runtime resolves references to converted SWFs and loads their content into the display list. Publish at the site root when the original project uses absolute paths.
 - The AS3 converter handles supported classes, inheritance, `super` calls, private members and class initializers. Browser adapters cover supported timeline operations, events, timers, vector drawing, `htmlText`, audio and selected Flash networking APIs.
-- Connected projects still need their backend. Set HTTP routes under `http` and WebSocket routes under `sockets` in `__flashstudio/network.json`. For a raw TCP service, use a route such as `/__flashstudio_socket/chat` with `tcp.chat.host` and `tcp.chat.port`. The bridge listens on loopback.
+- Connected projects still need their backend. To keep public settings across exports, put `flashstudio-network.json` in the source root. The exporter copies it to `__flashstudio/network.json`. Configure HTTP routes under `http`, WebSocket routes under `sockets`, and the local HTTP backend port under `backendPort`. For a raw TCP service, use a route such as `/__flashstudio_socket/game` with `tcp.game.host` and `tcp.game.port`. The bridge listens on loopback.
 - If game logic reads the original SWF bytes, `serve.py` can retrieve the public originals from the configured backend in memory. Keep custom movie routes across exports in `flashstudio-movie-routes.json` at the project root. Each key is the path of the referring SWF and its value maps the requested SWF path to the converted variant.
 - Conversion coverage depends on the movie. Check `LISEZ-MOI.txt` and the browser console for methods, effects or services that require manual porting.
 

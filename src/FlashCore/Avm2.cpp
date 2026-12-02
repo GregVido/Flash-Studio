@@ -376,7 +376,7 @@ class Abc
 public:
     explicit Abc(ByteView bytes);
     std::string render(bool source) const;
-    std::string render(unsigned method, bool source) const;
+    std::string render(unsigned method, bool source, bool strict = false) const;
     std::string pcode(unsigned method, bool simplify = false) const;
     std::string flow_graph(unsigned method) const;
     std::optional<std::string> source_problem(unsigned method) const;
@@ -411,7 +411,7 @@ private:
     void assembly(const Body& body, Output& out) const;
     void source(const Body& body, Output& out, SourceNames* names = nullptr, std::string_view static_owner = {},
         const CapturedVariables* captured = nullptr, unsigned nesting = 0) const;
-    void render_body(const Body& body, bool as_source, Output& out) const;
+    void render_body(const Body& body, bool as_source, Output& out, bool strict = false) const;
     void validate(unsigned method, const AssembledMethod& assembled, std::size_t added_strings = 0) const;
     std::string render_pcode(const Body& body, std::span<const Instruction> instructions, Output out) const;
     const Body& body(unsigned method) const;
@@ -3401,7 +3401,7 @@ Bytes Abc::replace_string(unsigned index, std::string_view text) const
     return result;
 }
 
-void Abc::render_body(const Body& body, bool as_source, Output& out) const
+void Abc::render_body(const Body& body, bool as_source, Output& out, bool strict) const
 {
     if (!as_source)
     {
@@ -3423,6 +3423,8 @@ void Abc::render_body(const Body& body, bool as_source, Output& out) const
     }
     catch (const std::runtime_error& error)
     {
+        if (strict)
+            throw;
         out.add(std::format("    // Reconstruction indisponible : {}\n", error.what()));
         std::string instructions;
         try { instructions = pcode(body.method); }
@@ -3444,7 +3446,7 @@ void Abc::render_body(const Body& body, bool as_source, Output& out) const
     out.add("}\n\n");
 }
 
-std::string Abc::render(unsigned method, bool as_source) const
+std::string Abc::render(unsigned method, bool as_source, bool strict) const
 {
     Output out;
     if (!at(body_by_method_, method))
@@ -3460,7 +3462,7 @@ std::string Abc::render(unsigned method, bool as_source) const
             }
             return std::move(declarations).take();
         }
-    render_body(body(method), as_source, out);
+    render_body(body(method), as_source, out, strict);
     return std::move(out).take();
 }
 
@@ -3701,7 +3703,7 @@ unsigned AbcModule::minor_version() const noexcept { return state_->program.mino
 const std::vector<AbcMethod>& AbcModule::methods() const noexcept { return state_->methods; }
 const std::vector<AbcClass>& AbcModule::classes() const noexcept { return state_->program.classes(); }
 const std::vector<std::string>& AbcModule::strings() const noexcept { return state_->program.strings(); }
-std::string AbcModule::decompile(unsigned method) const { return state_->program.render(method, true); }
+std::string AbcModule::decompile(unsigned method, bool strict) const { return state_->program.render(method, true, strict); }
 AbcClassSource AbcModule::decompile_class(std::size_t index) const { return state_->program.render_class(index); }
 std::string AbcModule::disassemble(unsigned method) const { return state_->program.render(method, false); }
 std::string AbcModule::pcode(unsigned method, bool simplify) const { return state_->program.pcode(method, simplify); }

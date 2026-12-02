@@ -178,6 +178,7 @@ def check(exe, folder, asc=None):
     frames = scene["clips"]["7"]["frames"]
     assert len(frames) == 12 and frames[11][0][0][2] == [1, 0, 0, 1, 3520, 0]
     assert (web / WEB_BUNDLE / scene["assets"]["10"]["url"]).is_file()
+    assert scene["assets"]["10"]["solidColor"] == 0xffba72
     original = (web / WEB_BUNDLE / "scene.json").read_bytes()
     run("export-html5", animation, web, ok=False)
     assert (web / WEB_BUNDLE / "scene.json").read_bytes() == original
@@ -217,6 +218,9 @@ def check(exe, folder, asc=None):
         '});\napp.listen(config.webServerPort);\n', encoding="utf-8")
     (web_root / "params.xml").write_text("<config/>", encoding="utf-8")
     (web_folder / "config.json").write_text('{"webServerPort":36000,"secret":"must stay private"}', encoding="utf-8")
+    network = {"backendPort": 36000, "sockets": {"localhost:9000": "ws://localhost:9000/"},
+               "parameters": {"preview": "true"}, "lazyAssetPaths": ["/data/fx/"]}
+    (web_folder / "flashstudio-network.json").write_text(json.dumps(network), encoding="utf-8")
     routes = {"/chat/app.swf": {"/data/fx/asset.swf": "/data/skin/7/peau & #.swf"}}
     (web_folder / "flashstudio-movie-routes.json").write_text(json.dumps(routes), encoding="utf-8")
     web_batch = folder / "html5-workspace"
@@ -257,38 +261,29 @@ def check(exe, folder, asc=None):
     (previous_export / "__flashstudio" / "catalog.json").write_text("{}", encoding="utf-8")
     (previous_export / "old.css").write_text("body {}", encoding="utf-8")
     direct_batch = folder / "html5-direct-htdocs"
-    run("export-html5-workspace", web_root, direct_batch)
+    preferred = web_root / "data" / "fx" / "asset.swf"
+    run("export-html5-workspace", web_root, direct_batch, preferred)
     direct_index = json.loads((direct_batch / "__flashstudio" / "catalog.json").read_text("utf-8"))
-    assert direct_index["entry"] == "/chat/app_original.html"
+    assert direct_index["entry"] == "/data/fx/asset.html"
+    assert direct_index["movies"]["/chat/app.swf"] == "/chat/app_original.html"
+    assert direct_index["projectMovieRoutes"]
     assert direct_index["movies"]["/data/fx/asset.swf"] == "/data/fx/asset.html"
     assert unquote(direct_index["movies"]["/data/skin/7/peau & #.swf"]) == "/data/skin/7/peau & #.html"
     direct_network = json.loads((direct_batch / "__flashstudio" / "network.json").read_text("utf-8"))
-    assert direct_network["backendPort"] == 36000 and direct_network["projectMovieRoutes"]
+    assert direct_network == network
+    assert not (direct_batch / "flashstudio-network.json").exists()
     assert (direct_batch / "params.xml").is_file() and not (direct_batch / "test").exists()
 
-    native_project = folder / "native-server"
-    native_site = native_project / "bblsite"
-    (native_site / "chat").mkdir(parents=True)
-    (native_site / "data" / "fx").mkdir(parents=True)
-    shutil.copyfile(animation, native_site / "chat" / "chat.swf")
-    (native_site / "chat" / "params.php").write_text("<?php // Dynamic socket configuration ?>", encoding="utf-8")
-    (native_project / ".env").write_text('BBL_WEBSOCKET_PORT="12304" # browser mode\nSECRET=private-value\n', encoding="utf-8")
-    (native_project / "compose.yaml").write_text(
-        "services:\n  site:\n    ports: ['127.0.0.1:8080:80']\n    volumes:\n      - ./bblsite:/var/www/html:ro\n"
-        "  game:\n    ports: ['127.0.0.1:12301:${BBL_WEBSOCKET_PORT:-12301}']\n"
-        "  legend:\n    ports: ['127.0.0.1:12305:${BBL_WEBSOCKET_PORT:-12301}']\n",
-        encoding="utf-8",
-    )
-    native_export = folder / "html5-native-site"
-    run("export-html5-workspace", native_site, native_export)
-    native_network = (native_export / "__flashstudio" / "network.json").read_text("utf-8")
-    assert "private-value" not in native_network
-    assert json.loads(native_network) == {
-        "http": {}, "tcp": {}, "backendPort": 8080, "parameters": {"SESSION": "0"},
-        "lazyAssetPaths": ["/data/fx/", "/data.old/fx/"],
-        "sockets": {f"{host}:{port}": f"ws://127.0.0.1:{port}/"
-                    for host in ("127.0.0.1", "localhost") for port in (12301, 12305)},
-    }
+    generic_site = folder / "generic-site"
+    (generic_site / "ruffle").mkdir(parents=True)
+    shutil.copyfile(animation, generic_site / "ruffle" / "fixture.swf")
+    (generic_site / "index.html").write_text('<script>const session = "0"; embed({ SESSION: session });</script>',
+                                             encoding="utf-8")
+    generic_export = folder / "html5-generic-site"
+    run("export-html5-workspace", generic_site, generic_export)
+    default_network = json.loads((generic_export / "__flashstudio" / "network.json").read_text("utf-8"))
+    assert default_network == {"http": {}, "tcp": {}, "sockets": {}}
+    assert (generic_export / "ruffle" / "fixture.html").is_file()
 
     web_demo = folder / "html5-demo"
     assert "points de portage" in run("export-html5", path, web_demo, ok=False)
@@ -569,6 +564,33 @@ def check(exe, folder, asc=None):
         empty_as3 = folder / "Empty AS3.swf"
         empty_body = class_header + tag(69, b"\x08\x00\x00\x00") + tag(1) + tag(0)
         empty_as3.write_bytes(swf(b"CWS", empty_body, zlib.compress(empty_body)))
+        # A name formerly used by the converter must have the same semantics as any other name.
+        fallback_text = b"Corps AVM2 non reconstruit."
+        literal = "x" * len(fallback_text)
+        methods = []
+        for class_name in ("Skin", "Example"):
+            source = folder / f"{class_name}.as"
+            source.write_text(f"""package {{
+    public class {class_name} {{
+        public var firstCamera:Object;
+        public function floorEvent():* {{ return firstCamera.quality.actionVolume; }}
+        public function message():String {{ return "{literal}"; }}
+    }}
+}}""", encoding="utf-8")
+            named_movie = folder / f"{class_name}.swf"
+            run("class-new", empty_as3, class_name, source, named_movie, asc / "asc.jar")
+            named_body = zlib.decompress(named_movie.read_bytes()[8:])
+            assert named_body.count(literal.encode()) == 1
+            named_body = named_body.replace(literal.encode(), fallback_text)
+            named_movie.write_bytes(swf(b"CWS", named_body, zlib.compress(named_body)))
+            compiled = folder / f"{class_name}.js"
+            run("export-html5-classes", named_movie, compiled)
+            method = compiled.read_text("utf-8").split('["floorEvent"]:', 1)[1]
+            assert "error: null" in method and '["actionVolume"]' in method
+            assert '["message"]: { hidden: false, error: null' in method
+            assert fallback_text.decode() in method
+            methods.append(method)
+        assert methods[0] == methods[1]
         if (asc / "playerglobal.swc").exists():
             base_source = folder / "WebBase.as"
             base_source.write_text("""package demo {
@@ -595,8 +617,10 @@ def check(exe, folder, asc=None):
             run("class-new", web_base, "demo.WebHelper", helper_source, web_helper, asc / "asc.jar")
             scene_source = folder / "WebScene.as"
             scene_source.write_text("""package demo {
+    import flash.display.BitmapData;
     import flash.display.SimpleButton;
     import flash.display.Sprite;
+    import flash.display.StageQuality;
     import flash.display.Loader;
     import flash.events.Event;
     import flash.events.MouseEvent;
@@ -629,10 +653,14 @@ def check(exe, folder, asc=None):
         override protected function measure():int { return super.measure() + tally; }
         private function firstFrame():void {
             stop();
+            buttonMode = true;
+            useHandCursor = false;
             var graphic:Sprite = new Sprite();
             graphic.graphics.beginFill(0x339966, 0.8);
             graphic.graphics.drawRect(2, 3, 9, 7);
             graphic.graphics.endFill();
+            var sample:BitmapData = new BitmapData(16, 16, true, 0);
+            sample.drawWithQuality(graphic, null, null, null, null, false, StageQuality.LOW);
             rich.x = NaN;
             addChildAt(new SimpleButton(graphic, graphic, graphic, graphic), getChildIndex(rich));
             addEventListener(MouseEvent.CLICK, clicked);
@@ -755,6 +783,8 @@ def check(exe, folder, asc=None):
             assert 'clip.eventName("CLICK")' in javascript and 'clip.create("demo.WebHelper"' in javascript, javascript
             assert 'clip.native("Sprite")' in javascript and 'clip.native("Timer", 10, 1)' in javascript
             assert 'clip.native("SimpleButton"' in javascript
+            assert 'clip.view["useHandCursor"] = false' in javascript
+            assert '["drawWithQuality"](' in javascript and 'clip.nativeSymbol("StageQuality")["LOW"]' in javascript
             assert '["loadBytes"](' in javascript and 'clip.cast(' in javascript
             assert 'clip.asType(null, "TextEvent")' in javascript and 'clip.event("TextEvent", "onFatalAlert")' in javascript
             assert 'clip.cast($arg1, "TextEvent")' in javascript and 'clip.eventName("LINK")' in javascript
