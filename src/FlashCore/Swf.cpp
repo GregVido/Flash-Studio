@@ -124,9 +124,15 @@ Movie Movie::open(const std::filesystem::path& path)
     return decode(bytes, std::move(bytes));
 }
 
+Movie Movie::open_for_conversion(const std::filesystem::path& path)
+{
+    auto bytes = read_file(path);
+    return decode(bytes, std::move(bytes), true);
+}
+
 Movie Movie::parse(ByteView bytes) { return decode(bytes); }
 
-Movie Movie::decode(ByteView bytes, Bytes&& owned)
+Movie Movie::decode(ByteView bytes, Bytes&& owned, bool recover)
 {
     if (bytes.size() < 8 || bytes[1] != 'W' || bytes[2] != 'S' ||
         (bytes[0] != 'F' && bytes[0] != 'C' && bytes[0] != 'Z'))
@@ -145,6 +151,7 @@ Movie Movie::decode(ByteView bytes, Bytes&& owned)
     header.version = bytes[3];
     header.stored_size = bytes.size();
     header.expanded_size = size;
+    std::string inflate_failure;
     if (header.compression == 'F')
     {
         input.take(size - 8);
@@ -162,7 +169,18 @@ Movie Movie::decode(ByteView bytes, Bytes&& owned)
         std::ranges::copy(bytes.first(8), movie.bytes_.begin());
         auto body = std::span{movie.bytes_}.subspan(8);
         if (header.compression == 'C')
-            inflate_zlib(input.take(input.remaining()), body);
+        {
+            const auto compressed = input.take(input.remaining());
+            try { inflate_zlib(compressed, body); }
+            catch (const std::runtime_error& error)
+            {
+                if (!recover)
+                    throw;
+                inflate_failure = error.what();
+                try { movie.bytes_.resize(8 + recover_zlib_body(compressed, body)); }
+                catch (const std::runtime_error&) { throw std::runtime_error(inflate_failure); }
+            }
+        }
         else
         {
             const auto packed_size = input.u32();
@@ -186,12 +204,39 @@ Movie Movie::decode(ByteView bytes, Bytes&& owned)
     header.frames_per_second = fields.u16() / 256.0;
     header.frame_count = fields.u16();
     movie.tag_offset_ = 8 + fields.position();
-    movie.read_tags(movie.tag_offset_, movie.bytes_.size(), {}, 0);
+    const auto decoded_size = movie.bytes_.size();
+    const auto usable_size = movie.read_tags(movie.tag_offset_, decoded_size, {}, 0, !inflate_failure.empty());
+    if (!inflate_failure.empty())
+    {
+        const auto frames = std::ranges::count_if(movie.tags_, [](const Tag& tag) { return !tag.parent && tag.code == 1; });
+        if (!frames || frames > UINT16_MAX)
+            throw std::runtime_error(inflate_failure + " Aucun nombre valide d’images complètes n’a été récupéré.");
+        const auto declared_frames = header.frame_count;
+        const auto recovered_end = !movie.tags_.empty() && movie.tags_.back().code == 0 && !movie.tags_.back().parent;
+        movie.bytes_.resize(usable_size);
+        if (!recovered_end)
+        {
+            if (usable_size > max_file_size - 2 || movie.tags_.size() == 250'000)
+                throw std::runtime_error(inflate_failure);
+            put16(movie.bytes_, 0);
+            movie.tags_.push_back({0, Category::timeline, usable_size, usable_size + 2, 0, {}, {}, {}, movie.tags_.size() + 1});
+        }
+        header.frame_count = static_cast<unsigned>(frames);
+        header.expanded_size = movie.bytes_.size();
+        for (unsigned index = 0; index < 4; ++index)
+            movie.bytes_[4 + index] = static_cast<std::uint8_t>(header.expanded_size >> (index * 8));
+        movie.bytes_[movie.tag_offset_ - 2] = static_cast<std::uint8_t>(frames);
+        movie.bytes_[movie.tag_offset_ - 1] = static_cast<std::uint8_t>(frames >> 8);
+        movie.recovery_notice_ = std::format(
+            "Récupération du SWF CWS : {} {} images complètes récupérées sur {} annoncées, {} octets finaux ignorés.",
+            inflate_failure, frames, declared_frames, decoded_size - usable_size);
+    }
     movie.resolve_names();
     return movie;
 }
 
-void Movie::read_tags(std::size_t start, std::size_t end, std::optional<std::size_t> parent, unsigned depth)
+std::size_t Movie::read_tags(std::size_t start, std::size_t end, std::optional<std::size_t> parent, unsigned depth,
+    bool recover_tail)
 {
     if (depth > 64)
         throw std::runtime_error("Trop de niveaux de sprites imbriqués.");
@@ -201,32 +246,44 @@ void Movie::read_tags(std::size_t start, std::size_t end, std::optional<std::siz
         if (tags_.size() == 250'000)
             throw std::runtime_error("Ce SWF dépasse la limite de 250 000 tags.");
         const auto header_offset = start + input.position();
-        const auto record = input.u16();
-        const auto code = static_cast<unsigned>(record >> 6);
-        const auto short_size = static_cast<unsigned>(record & 63);
-        const auto size = short_size == 63 ? input.u32() : short_size;
-        const auto offset = start + input.position();
-        const auto payload = input.take(size);
-        const auto& type = type_for(code);
         const auto index = tags_.size();
-        Tag tag{code, type.category, header_offset, offset, size, parent, {}, {}, index + 1};
-        if (type.character && payload.size() >= 2)
-            tag.character_id = Reader(payload).u16();
-        tags_.push_back(std::move(tag));
-        if (code == 0)
+        try
         {
-            if (size != 0)
+            const auto record = input.u16();
+            const auto code = static_cast<unsigned>(record >> 6);
+            const auto short_size = static_cast<unsigned>(record & 63);
+            const auto size = short_size == 63 ? input.u32() : short_size;
+            const auto offset = start + input.position();
+            const auto payload = input.take(size);
+            if (code == 0 && size != 0)
                 throw std::runtime_error("Tag End invalide.");
-            return;
+            if (recover_tail && code == 1 && size != 0)
+                throw std::runtime_error("Tag ShowFrame invalide.");
+            const auto& type = type_for(code);
+            Tag tag{code, type.category, header_offset, offset, size, parent, {}, {}, index + 1};
+            if (type.character && payload.size() >= 2)
+                tag.character_id = Reader(payload).u16();
+            tags_.push_back(std::move(tag));
+            if (code == 0)
+                return start + input.position();
+            if (code == 39)
+            {
+                if (size < 4)
+                    throw std::runtime_error("En-tête DefineSprite tronqué.");
+                read_tags(offset + 4, offset + size, index, depth + 1);
+                tags_[index].next_sibling = tags_.size();
+            }
         }
-        if (code == 39)
+        catch (const std::runtime_error&)
         {
-            if (size < 4)
-                throw std::runtime_error("En-tête DefineSprite tronqué.");
-            read_tags(offset + 4, offset + size, index, depth + 1);
-            tags_[index].next_sibling = tags_.size();
+            if (!recover_tail)
+                throw;
+            tags_.resize(index);
+            return header_offset;
         }
     }
+    if (recover_tail)
+        return end;
     throw std::runtime_error("Le flux SWF ne contient pas de tag End.");
 }
 

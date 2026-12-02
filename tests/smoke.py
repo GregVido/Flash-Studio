@@ -172,6 +172,7 @@ def check(exe, folder, asc=None):
     web = folder / "html5-sprite"
     run("export-html5", animation, web)
     assert list(web.rglob("*.html")) == [web / animation.with_suffix(".html").name]
+    assert not (web / "export-html5.log").exists()
     scene = json.loads((web / WEB_BUNDLE / "scene.json").read_text(encoding="utf-8"))
     assert scene["fps"] == 2 and scene["viewBox"] == [0, 0, 12800, 7200]
     assert scene["clips"]["0"]["frames"][0][0][0][1] == 7
@@ -180,7 +181,15 @@ def check(exe, folder, asc=None):
     assert (web / WEB_BUNDLE / scene["assets"]["10"]["url"]).is_file()
     assert scene["assets"]["10"]["solidColor"] == 0xffba72
     original = (web / WEB_BUNDLE / "scene.json").read_bytes()
-    run("export-html5", animation, web, ok=False)
+    refused = subprocess.run([exe, "export-html5", animation, web], capture_output=True,
+                             text=True, encoding="utf-8", timeout=15)
+    assert refused.returncode == 1 and "Journal d’export : " in refused.stderr
+    fallback = Path(refused.stderr.rsplit("Journal d’export : ", 1)[1].strip()).resolve()
+    assert fallback.parent == Path(tempfile.gettempdir()).resolve()
+    assert fallback.name.startswith("FlashStudio-export-html5-") and fallback.suffix == ".log"
+    assert "Préparer le dossier de sortie" in fallback.read_text("utf-8")
+    fallback.unlink()
+    assert not (web / "export-html5.log").exists()
     assert (web / WEB_BUNDLE / "scene.json").read_bytes() == original
 
     morph = folder / "Morph.swf"
@@ -284,6 +293,59 @@ def check(exe, folder, asc=None):
     default_network = json.loads((generic_export / "__flashstudio" / "network.json").read_text("utf-8"))
     assert default_network == {"http": {}, "tcp": {}, "sockets": {}}
     assert (generic_export / "ruffle" / "fixture.html").is_file()
+
+    mixed_site = folder / "mixed-site"
+    mixed_site.mkdir()
+    shutil.copyfile(animation, mixed_site / "valid.swf")
+    shutil.copyfile(path, mixed_site / "partial.swf")
+    damaged = mixed_site / "document endommagé.swf"
+    sprite_body = animation.read_bytes()[8:]
+    encoded = zlib.compress(sprite_body)
+    damaged_swf = swf(b"CWS", sprite_body, encoded[:-1] + bytes([encoded[-1] ^ 1]))
+    damaged.write_bytes(damaged_swf)
+    run("info", damaged, ok=False)
+    truncated = mixed_site / "chronologie tronquée.swf"
+    original_header = rectangle(880, 880) + struct.pack("<HH", 24 * 256, 3)
+    # Two frames are intact. The next tag announces more bytes than the decoded body contains.
+    prefix = original_header + shape() + tag(1) + tag(1)
+    truncated_body = prefix + tag(87, b"\x01\x00\x00\x00\x00\x00\x80")[:-1]
+    truncated.write_bytes(swf(b"CWS", truncated_body + b"\x00", zlib.compress(truncated_body)))
+    broken = mixed_site / "flux illisible.swf"
+    broken.write_bytes(swf(b"CWS", sprite_body, encoded[:4]))
+    mixed_export = folder / "html5-mixed"
+    result = run("export-html5-workspace", mixed_site, mixed_export, ok=False)
+    assert "4 SWF exportés, 3 avec des points de portage, 1 échecs" in result
+    log = (mixed_export / "export-html5.log").read_text("utf-8")
+    assert "[Échec] Ouvrir le SWF · /flux illisible.swf" in log
+    assert "[Points de portage] /document endommagé.swf" in log and "Somme de contrôle zlib (Adler-32) incorrecte" in log
+    assert "2 images complètes récupérées sur 3 annoncées" in log
+    assert "[Points de portage] /partial.swf" in log
+    assert "export-html5.log" in (mixed_export / "LISEZ-MOI.txt").read_text("utf-8")
+    assert (mixed_export / "valid.html").is_file() and (mixed_export / "partial.html").is_file()
+    assert (mixed_export / "document endommagé.html").is_file()
+    assert not (mixed_export / "flux illisible.html").exists()
+    mixed_index = json.loads((mixed_export / "__flashstudio/catalog.json").read_text("utf-8"))
+    assert mixed_index["recoveredSources"] == ["/chronologie tronquée.swf", "/document endommagé.swf"]
+    recovered_package = mixed_export / mixed_index["packages"]["/chronologie tronquée.swf"].lstrip("/")
+    recovered_scene = json.loads((recovered_package / "scene.json").read_text("utf-8"))
+    assert recovered_scene["recoveredSource"] and len(recovered_scene["clips"]["0"]["frames"]) == 2
+    original_package = mixed_export / mixed_index["packages"]["/valid.swf"].lstrip("/")
+    original_scene = json.loads((original_package / "scene.json").read_text("utf-8"))
+    assert "recoveredSource" not in original_scene
+    assert json.loads((mixed_export / "__flashstudio/network.json").read_text("utf-8")) == default_network
+    assert damaged.read_bytes() == damaged_swf
+    single_failure = folder / "html5-damaged"
+    explicit_network = {"http": {}, "tcp": {}, "sockets": {}, "backendPort": 8081}
+    (mixed_site / "flashstudio-network.json").write_text(json.dumps(explicit_network), encoding="utf-8")
+    run("export-html5", broken, single_failure, ok=False)
+    single_log = (single_failure / "export-html5.log").read_text("utf-8")
+    assert "Export interrompu." in single_log and "[Échec] Ouvrir le SWF" in single_log
+    assert json.loads((single_failure / "__flashstudio/network.json").read_text("utf-8")) == explicit_network
+    empty_source = folder / "empty-site"
+    empty_source.mkdir()
+    empty_export = folder / "html5-empty-site"
+    run("export-html5-workspace", empty_source, empty_export, ok=False)
+    assert json.loads((empty_export / "__flashstudio/network.json").read_text("utf-8")) == default_network
 
     web_demo = folder / "html5-demo"
     assert "points de portage" in run("export-html5", path, web_demo, ok=False)

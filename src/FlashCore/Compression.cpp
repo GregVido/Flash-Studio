@@ -2,6 +2,7 @@
 #include "Compression.hpp"
 
 #include <cstdlib>
+#include <format>
 
 #define Z_SOLO
 #define ZLIB_CONST
@@ -23,27 +24,45 @@ z_stream stream_for(ByteView input)
     stream.avail_in = static_cast<uInt>(input.size());
     return stream;
 }
-void inflate_checked(ByteView data, std::span<std::uint8_t> output, int window_bits)
+std::size_t inflate_checked(ByteView data, std::span<std::uint8_t> output, int window_bits, bool recover = false)
 {
     if (output.size() > max_file_size)
         throw std::runtime_error("Flux zlib trop volumineux.");
     auto stream = stream_for(data);
     if (inflateInit2(&stream, window_bits) != Z_OK)
         throw std::runtime_error("Impossible d’initialiser zlib.");
+    struct Cleanup
+    {
+        z_stream& stream;
+        ~Cleanup() { inflateEnd(&stream); }
+    } cleanup{stream};
+    if (recover && inflateValidate(&stream, 0) != Z_OK)
+        throw std::runtime_error("Impossible de lire la structure du flux zlib.");
     std::uint8_t dummy{};
     stream.next_out = output.empty() ? &dummy : output.data();
     stream.avail_out = static_cast<uInt>(std::max<std::size_t>(1, output.size()));
     const auto result = inflate(&stream, Z_FINISH);
-    const auto consumed = stream.total_in, produced = stream.total_out;
-    inflateEnd(&stream);
-    if (result != Z_STREAM_END || consumed != data.size() || produced != output.size())
-        throw std::runtime_error("Flux zlib invalide, tronqué ou de taille inattendue.");
+    if (result != Z_STREAM_END || stream.total_in != data.size() || (!recover && stream.total_out != output.size()) ||
+        stream.total_out > output.size())
+    {
+        const auto detail = std::string_view(stream.msg ? stream.msg : "");
+        const auto reason = detail == "incorrect data check" ? "Somme de contrôle zlib (Adler-32) incorrecte" :
+            detail.empty() ? "Flux zlib invalide, tronqué ou de taille inattendue" : detail;
+        throw std::runtime_error(std::format("{} (statut zlib {}, {} octets lus sur {}, {} octets décompressés sur {}).",
+            reason, result, stream.total_in, data.size(), stream.total_out, output.size()));
+    }
+    return stream.total_out;
 }
 }
 
 void inflate_zlib(ByteView data, std::span<std::uint8_t> output)
 {
     inflate_checked(data, output, MAX_WBITS);
+}
+
+std::size_t recover_zlib_body(ByteView data, std::span<std::uint8_t> output)
+{
+    return inflate_checked(data, output, MAX_WBITS, true);
 }
 
 Bytes inflate_zip_entry(ByteView data, std::size_t expected_size)

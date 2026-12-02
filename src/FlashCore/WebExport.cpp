@@ -2476,7 +2476,7 @@ async function fetchMovieBytes(origin, signal) {
 }
 
 async function readMovieSource(scene, page, signal, early) {
-    if (!originalMovies || !scene.workspace?.source) return null;
+    if (!originalMovies || !scene.workspace?.source || scene.recoveredSource) return null;
     const origin = new URL(scene.workspace.source, page);
     if (origin.origin !== projectUrl.origin) return null;
     let bytes;
@@ -3832,10 +3832,11 @@ try {
     let hasMovieRoutes = false;
     if (index?.ok) {
         catalog = Object.create(null);
-        const { movies, packages, projectMovieRoutes } = await index.json();
+        const { movies, packages, projectMovieRoutes, recoveredSources = [] } = await index.json();
+        const recovered = new Set(recoveredSources);
         hasMovieRoutes = projectMovieRoutes === true;
         for (const [path, html] of Object.entries(movies)) {
-            const route = { html, bundle: packages[path], source: path };
+            const route = { html, bundle: packages[path], source: recovered.has(path) ? null : path };
             catalog[path.toLowerCase()] ??= route;
             catalog[path] = route;
         }
@@ -3958,6 +3959,7 @@ struct WorkspaceMovie
 struct WebRoute
 {
     std::filesystem::path page, bundle;
+    bool recovered = false;
 };
 
 std::string method_value(const web::WebMethod& method)
@@ -4065,6 +4067,85 @@ std::filesystem::path normalized_path(const std::filesystem::path& path)
     return error ? std::filesystem::absolute(path).lexically_normal() : canonical;
 }
 
+struct Html5ExportLog
+{
+    Html5ExportLog(const std::filesystem::path& input, const std::filesystem::path& output, WebLanguage language)
+        : source(input), destination(output), english(language == WebLanguage::english) {}
+
+    template<class Process>
+    auto run(Process process)
+    {
+        try
+        {
+            step = english ? "Prepare output folder" : "Préparer le dossier de sortie";
+            destination = normalized_path(destination);
+            if (std::filesystem::exists(destination) &&
+                (!std::filesystem::is_directory(destination) || !std::filesystem::is_empty(destination)))
+                throw std::runtime_error(english ? "Choose an empty output folder." :
+                    "Choisissez un dossier vide pour créer le projet exporté.");
+            std::filesystem::create_directories(destination);
+            ready = true;
+            step = english ? "Write network configuration" : "Écrire la configuration réseau";
+            std::filesystem::create_directories(destination / "__flashstudio");
+            write_text(destination / "__flashstudio/network.json", "{\n  \"http\": {},\n  \"sockets\": {},\n  \"tcp\": {}\n}\n");
+            return process();
+        }
+        catch (const std::exception& error)
+        {
+            details += std::format("{} {}\n  {}\n", english ? "[Failed]" : "[Échec]", step, error.what());
+            const auto journal = write(english ? "Export interrupted." : "Export interrompu.");
+            if (journal.empty())
+                throw;
+            throw std::runtime_error(std::format("{}\n{} {}", error.what(), english ? "Export log:" : "Journal d’export :",
+                utf8_path(journal)));
+        }
+    }
+
+    void note_errors(const ExportReport& report)
+    {
+        for (const auto& error : report.errors)
+            details += "  - " + error + '\n';
+        if (report.failed > report.errors.size())
+            details += std::format("  - {} {}.\n", report.failed - report.errors.size(),
+                english ? "further diagnostics" : "autres diagnostics");
+    }
+
+    std::filesystem::path write(std::string_view summary) const
+    {
+        if (details.empty())
+            return {};
+        const auto text = std::format("{}\n{} {}\n{} {}\n\n{}\n\n{}",
+            english ? "Flash Studio HTML5 export log" : "Journal d’export HTML5 Flash Studio",
+            english ? "Source:" : "Source :", utf8_path(source), english ? "Destination:" : "Destination :",
+            utf8_path(destination), summary, details);
+        if (ready)
+        {
+            try
+            {
+                const auto path = destination / "export-html5.log";
+                write_text(path, text);
+                return path;
+            }
+            catch (const std::exception&) {}
+        }
+        try
+        {
+            static std::atomic_uint sequence{};
+            const auto path = std::filesystem::temp_directory_path() /
+                std::format(L"FlashStudio-export-html5-{}-{}-{}.log", GetCurrentProcessId(), GetTickCount64(), ++sequence);
+            write_text(path, text);
+            return path;
+        }
+        catch (const std::exception&) { return {}; }
+    }
+
+    std::filesystem::path source, destination;
+    bool english;
+    std::string_view step;
+    std::string details;
+    bool ready = false;
+};
+
 std::filesystem::path resolve_swf(const std::filesystem::path& root, const std::filesystem::path& source, std::string_view value)
 {
     if (root.empty() || source.empty() || value.find(':') != std::string_view::npos)
@@ -4100,6 +4181,8 @@ ExportReport write_package(const Movie& movie, const std::filesystem::path& sour
     const auto destination = packages.destination / relative;
     std::filesystem::create_directories(destination);
     ExportReport report;
+    if (!movie.recovery_notice().empty())
+        web::omission(report, movie.recovery_notice());
     std::set<std::string> references;
     const auto scripts = web::movie_scripts(movie, report, workspace_url.empty() ? &references : nullptr);
     std::string links = "{";
@@ -4125,7 +4208,7 @@ ExportReport write_package(const Movie& movie, const std::filesystem::path& sour
                 found = packages.converted.emplace(path, target).first;
                 try
                 {
-                    const auto child = Movie::open(path);
+                    const auto child = Movie::open_for_conversion(path);
                     if (child.header().expanded_size > 2 * max_file_size - packages.expanded)
                         throw std::runtime_error("Budget dépassé pour l’ensemble des SWF liés.");
                     packages.expanded += child.header().expanded_size;
@@ -4154,6 +4237,8 @@ ExportReport write_package(const Movie& movie, const std::filesystem::path& sour
     auto scene = web::export_timeline(movie, destination, report, actions, scripts.clips, share_visual);
     scene.pop_back();
     scene += ",\"swfVersion\":" + std::to_string(movie.header().version);
+    if (!movie.recovery_notice().empty())
+        scene += ",\"recoveredSource\":true";
     scene += ",\"dependencies\":" + links + "}";
     std::string audio_classes = "{", font_classes = "{", fonts = "{";
     std::map<unsigned, std::string> font_assets;
@@ -4328,7 +4413,7 @@ void write_movie_page(const std::filesystem::path& root, const WebRoute& route, 
 void write_web_catalog(const std::filesystem::path& root, const std::filesystem::path& entry,
     const std::map<std::string, WebRoute>& routes, bool project_movie_routes)
 {
-    std::string pages, bundles;
+    std::string pages, bundles, recovered_sources;
     for (const auto& [path, target] : routes)
     {
         const auto key = "    " + web::json_string(path) + ": ";
@@ -4339,11 +4424,34 @@ void write_web_catalog(const std::filesystem::path& root, const std::filesystem:
         }
         pages += key + web::json_string(url_path(web_path(target.page)));
         bundles += key + web::json_string(url_path(web_path(target.bundle)) + "/");
+        if (target.recovered)
+        {
+            if (!recovered_sources.empty())
+                recovered_sources += ", ";
+            recovered_sources += web::json_string(path);
+        }
     }
     const auto start = entry.empty() ? "" : url_path(web_path(entry));
     const auto project_routes = project_movie_routes ? "  \"projectMovieRoutes\": true,\n" : "";
+    const auto recovered = recovered_sources.empty() ? std::string{} : "  \"recoveredSources\": [" + recovered_sources + "],\n";
     write_text(root / "__flashstudio/catalog.json", "{\n  \"entry\": " + web::json_string(start) + ",\n" + project_routes + "  \"movies\": {\n" +
-        pages + "\n  },\n  \"packages\": {\n" + bundles + "\n  }\n}\n");
+        pages + "\n  },\n" + recovered + "  \"packages\": {\n" + bundles + "\n  }\n}\n");
+}
+
+std::string export_setting(const std::filesystem::path& source, const std::filesystem::path& project, const char* name)
+{
+    auto text = source.empty() ? std::string{} : read_small_text(source / name);
+    if (text.empty() && !project.empty() && project != source)
+        text = read_small_text(project / name);
+    return text;
+}
+
+void apply_web_network(Html5ExportLog& log, const std::filesystem::path& source, const std::filesystem::path& project = {})
+{
+    log.step = log.english ? "Write network configuration" : "Écrire la configuration réseau";
+    const auto network = export_setting(source, project, "flashstudio-network.json");
+    if (!network.empty())
+        write_text(log.destination / "__flashstudio/network.json", network);
 }
 
 bool write_web_runtime(const std::filesystem::path& root, const std::filesystem::path& source,
@@ -4356,27 +4464,21 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     write_text(shared / "text.js", web::text_runtime);
     write_text(shared / "media.js", web::media_runtime);
     write_text(shared / "avm1.js", web::avm1_runtime);
-    const auto settings = [&](const char* name)
-    {
-        auto text = source.empty() ? std::string{} : read_small_text(source / name);
-        if (text.empty() && !project.empty() && project != source)
-            text = read_small_text(project / name);
-        return text;
-    };
-    const auto network = settings("flashstudio-network.json");
-    write_text(shared / "network.json", network.empty() ? "{\n  \"http\": {},\n  \"sockets\": {},\n  \"tcp\": {}\n}\n" : network);
     write_text(root / "serve.py", web::local_server);
-    const auto movie_routes = settings("flashstudio-movie-routes.json");
+    const auto movie_routes = export_setting(source, project, "flashstudio-movie-routes.json");
     if (!movie_routes.empty())
         write_text(shared / "movie-routes.json", movie_routes);
     return !movie_routes.empty();
 }
 
 void write_web_guide(const std::filesystem::path& root, const std::filesystem::path& entry, WebLanguage language,
-    std::string_view details)
+    std::string_view details, const std::filesystem::path& log)
 {
     const auto link = entry.empty() ? std::string{} : "http://127.0.0.1:8000" + url_path(web_path(entry));
-    const auto guide = language == WebLanguage::english ?
+    const auto english = language == WebLanguage::english;
+    const auto journal = log.empty() ? std::string{} : std::format("{} {}\n", english ? "Export log:" : "Journal d’export :",
+        utf8_path(log.parent_path() == root ? log.filename() : log));
+    const auto guide = english ?
         std::format("Flash Studio HTML5 export\n\n"
             "Run py -3 serve.py in this folder to start the local server.\n"
             "Main movie: {}\n\n"
@@ -4386,7 +4488,7 @@ void write_web_guide(const std::filesystem::path& root, const std::filesystem::p
             "Publish the whole export at the website root to preserve absolute resource URLs.\n"
             "Projects using HTTP or WebSocket services still need their backend.\n"
             "Local connection settings: __flashstudio/network.json\n"
-            "Click the stage to enable sound if the browser blocks autoplay.\n\n{}", link, details) :
+            "Click the stage to enable sound if the browser blocks autoplay.\n{}\n{}", link, journal, details) :
         std::format("Export HTML5 Flash Studio\n\n"
             "Exécutez py -3 serve.py dans ce dossier pour démarrer le serveur local.\n"
             "Film principal : {}\n\n"
@@ -4396,7 +4498,7 @@ void write_web_guide(const std::filesystem::path& root, const std::filesystem::p
             "Publiez l’export entier à la racine du site pour conserver les URL absolues des ressources.\n"
             "Les projets utilisant des services HTTP ou WebSocket ont toujours besoin de leur serveur.\n"
             "Réglages de connexion locale : __flashstudio/network.json\n"
-            "Cliquez sur la scène pour activer le son si le navigateur bloque la lecture automatique.\n\n{}", link, details);
+            "Cliquez sur la scène pour activer le son si le navigateur bloque la lecture automatique.\n{}\n{}", link, journal, details);
     write_text(root / "LISEZ-MOI.txt", guide);
 }
 
@@ -4480,6 +4582,56 @@ void reuse_workspace_movie(const std::filesystem::path& root, const WorkspaceMov
     }
     write_text(to / "scene.json", scene);
 }
+ExportReport export_html5_movie(const Movie* provided, std::string_view title, const std::filesystem::path& workspace,
+    WebLanguage language, Html5ExportLog& log)
+{
+    const auto input = log.source.empty() ? std::filesystem::path{} : normalized_path(log.source);
+    auto root = workspace.empty() ? input.parent_path() : normalized_path(workspace);
+    if (!input.empty() && !inside(root, input))
+        root = input.parent_path();
+    apply_web_network(log, root);
+    log.step = log.english ? "Open SWF" : "Ouvrir le SWF";
+    std::optional<Movie> opened;
+    if (!provided)
+        opened.emplace(Movie::open_for_conversion(input));
+    const auto& movie = provided ? *provided : *opened;
+    log.step = log.english ? "Convert movie and dependencies" : "Convertir le film et ses dépendances";
+    Packages packages{std::move(root), log.destination, {}};
+    const std::filesystem::path main_bundle = "__flashstudio/movies/00001";
+    packages.expanded = movie.header().expanded_size;
+    if (!input.empty())
+        packages.converted.emplace(input, main_bundle);
+    const auto original = input.empty() ? std::filesystem::path("movie.swf") : input.lexically_relative(packages.root);
+    const auto entry = film_page(original);
+    auto report = write_package(movie, input, main_bundle, packages);
+    if (report.failed)
+    {
+        log.details += std::format("{} {}\n", log.english ? "[Porting notes]" : "[Points de portage]", utf8_path(entry));
+        log.note_errors(report);
+    }
+    log.step = log.english ? "Write HTML5 pages and runtime" : "Écrire les pages et le moteur HTML5";
+    std::map<std::string, WebRoute> routes;
+    for (const auto& [path, bundle] : packages.converted)
+    {
+        const auto relative = path.lexically_relative(packages.root);
+        routes.emplace(web_path(relative), WebRoute{film_page(relative), bundle});
+    }
+    routes.insert_or_assign(web_path(original), WebRoute{entry, main_bundle, !movie.recovery_notice().empty()});
+    for (const auto& [key, route] : routes)
+        write_movie_page(packages.destination, route, route.page == entry ? std::string(title) : utf8_path(route.page.stem()), language);
+    const auto project_routes = write_web_runtime(packages.destination, packages.root);
+    write_web_catalog(packages.destination, entry, routes, project_routes);
+    const auto summary = std::format("{} {}.\n", report.failed, log.english ? "porting notes" : "points de portage signalés");
+    auto details = summary;
+    if (!log.english)
+        for (const auto& error : report.errors)
+            details += "- " + error + '\n';
+    log.step = log.english ? "Write export reports" : "Écrire les rapports d’export";
+    report.log_file = log.write(summary);
+    write_web_guide(packages.destination, entry, language, details, report.log_file);
+    report.files += routes.size() + 9 + !report.log_file.empty();
+    return report;
+}
 }
 
 std::string html5_classes(const Movie& movie)
@@ -4491,41 +4643,15 @@ std::string html5_classes(const Movie& movie)
 ExportReport export_html5(const Movie& movie, const std::filesystem::path& destination, std::string_view title,
     const std::filesystem::path& source, const std::filesystem::path& workspace, WebLanguage language)
 {
-    if (std::filesystem::exists(destination) &&
-        (!std::filesystem::is_directory(destination) || !std::filesystem::is_empty(destination)))
-        throw std::runtime_error("Choisissez un dossier vide pour créer le projet exporté.");
-    const auto input = source.empty() ? std::filesystem::path{} : normalized_path(source);
-    auto root = workspace.empty() ? input.parent_path() : normalized_path(workspace);
-    if (!input.empty() && !inside(root, input))
-        root = input.parent_path();
-    Packages packages{std::move(root), std::filesystem::absolute(destination), {}};
-    const std::filesystem::path main_bundle = "__flashstudio/movies/00001";
-    packages.expanded = movie.header().expanded_size;
-    if (!input.empty())
-        packages.converted.emplace(input, main_bundle);
-    const auto original = input.empty() ? std::filesystem::path("movie.swf") : input.lexically_relative(packages.root);
-    const auto entry = film_page(original);
-    auto report = write_package(movie, input, main_bundle, packages);
-    std::map<std::string, WebRoute> routes;
-    for (const auto& [path, bundle] : packages.converted)
-    {
-        const auto relative = path.lexically_relative(packages.root);
-        routes.emplace(web_path(relative), WebRoute{film_page(relative), bundle});
-    }
-    routes.try_emplace(web_path(original), WebRoute{entry, main_bundle});
-    for (const auto& [key, route] : routes)
-        write_movie_page(packages.destination, route, route.page == entry ? std::string(title) : utf8_path(route.page.stem()), language);
-    const auto project_routes = write_web_runtime(packages.destination, packages.root);
-    write_web_catalog(packages.destination, entry, routes, project_routes);
-    const auto english = language == WebLanguage::english;
-    auto details = english ? std::format("{} conversion issues reported. See the browser console for runtime diagnostics.\n", report.failed) :
-        std::format("{} points de portage signalés.\n", report.failed);
-    if (!english)
-        for (const auto& error : report.errors)
-            details += "- " + error + '\n';
-    write_web_guide(packages.destination, entry, language, details);
-    report.files += routes.size() + 9;
-    return report;
+    Html5ExportLog log(source, destination, language);
+    return log.run([&] { return export_html5_movie(&movie, title, workspace, language, log); });
+}
+
+ExportReport export_html5_file(const std::filesystem::path& source, const std::filesystem::path& destination,
+    const std::filesystem::path& workspace, WebLanguage language)
+{
+    Html5ExportLog log(source, destination, language);
+    return log.run([&] { return export_html5_movie(nullptr, utf8_path(source.stem()), workspace, language, log); });
 }
 
 WebWorkspacePlan plan_html5_workspace(const std::filesystem::path& root, const WebMovieOverrides& open_movies)
@@ -4572,27 +4698,18 @@ WebWorkspacePlan plan_html5_workspace(const std::filesystem::path& root, const W
     return plan;
 }
 
-WebWorkspaceReport export_html5_workspace(const std::filesystem::path& root, const std::filesystem::path& destination,
-    const std::filesystem::path& preferred, const WebMovieOverrides& open_movies,
-    const std::function<void(std::size_t, std::size_t)>& progress, WebLanguage language)
+namespace
 {
-    const auto plan = plan_html5_workspace(root, open_movies);
-    std::vector<std::size_t> selection(plan.movies.size());
-    for (std::size_t index = 0; index < selection.size(); ++index)
-        selection[index] = index;
-    return export_html5_workspace(plan, destination, selection, preferred, progress, language);
-}
-
-WebWorkspaceReport export_html5_workspace(const WebWorkspacePlan& plan, const std::filesystem::path& destination,
-    std::span<const std::size_t> selection, const std::filesystem::path& preferred,
-    const std::function<void(std::size_t, std::size_t)>& progress, WebLanguage language)
+WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::span<const std::size_t> selection,
+    const std::filesystem::path& preferred, const std::function<void(std::size_t, std::size_t)>& progress,
+    WebLanguage language, Html5ExportLog& log)
 {
+    const auto& output = log.destination;
+    const auto english = log.english;
+    apply_web_network(log, plan.root, plan.project);
+    log.step = english ? "Prepare SWF selection" : "Préparer la sélection de SWF";
     if (selection.empty())
-        throw std::runtime_error("Aucun SWF à exporter dans ce dossier.");
-    const auto output = normalized_path(destination);
-    if (std::filesystem::exists(output) &&
-        (!std::filesystem::is_directory(output) || !std::filesystem::is_empty(output)))
-        throw std::runtime_error("Choisissez un dossier vide pour créer le projet exporté.");
+        throw std::runtime_error(english ? "No SWF files to export in this folder." : "Aucun SWF à exporter dans ce dossier.");
 
     std::vector<WorkspaceMovie> jobs;
     std::map<std::string, std::size_t> aliases;
@@ -4617,10 +4734,14 @@ WebWorkspaceReport export_html5_workspace(const WebWorkspacePlan& plan, const st
             std::format("movies/{:05}", jobs.size() + 1), movie.edited});
     }
 
-    const auto english = language == WebLanguage::english;
     std::string details;
     for (const auto& path : plan.incomplete_folders)
-        details += (english ? "- Could not scan all of " : "- Parcours incomplet de ") + utf8_path(path) + '\n';
+    {
+        const auto warning = (english ? "Could not scan all of " : "Parcours incomplet de ") + utf8_path(path) + '\n';
+        log.details += (english ? "[Warning] " : "[Avertissement] ") + warning;
+        details += "- " + warning;
+    }
+    log.step = english ? "Copy assets and write the HTML5 runtime" : "Copier les ressources et écrire le moteur HTML5";
     const auto shared = output / "__flashstudio";
     std::filesystem::create_directories(shared);
     for (const auto& relative : plan.public_files)
@@ -4631,18 +4752,30 @@ WebWorkspaceReport export_html5_workspace(const WebWorkspacePlan& plan, const st
         if (!error)
             std::filesystem::copy_file(plan.public_root / relative, target, std::filesystem::copy_options::skip_existing, error);
         if (error)
-            details += (english ? "- Could not copy " : "- Copie impossible pour ") + utf8_path(relative) + '\n';
+        {
+            const auto warning = (english ? "Could not copy " : "Copie impossible pour ") + utf8_path(relative) + '\n';
+            log.details += (english ? "[Warning] " : "[Avertissement] ") + warning + "  " + error.message() + '\n';
+            details += "- " + warning;
+        }
     }
 
     const auto project_routes = write_web_runtime(output, plan.root, plan.project);
 
-    struct Result { std::size_t omissions{}; std::string error; };
+    struct Result
+    {
+        ExportReport conversion;
+        const ExportReport* reused{};
+        std::string error;
+        std::string_view step;
+        bool recovered = false;
+    };
     std::vector<Result> results(jobs.size());
     std::atomic_size_t next{};
     std::size_t done{};
     std::mutex progress_lock, visual_lock, packages_lock;
     std::map<std::array<UCHAR, 32>, std::shared_future<std::size_t>> converted;
     std::filesystem::create_directories(shared / "assets");
+    log.step = english ? "Convert selected SWFs" : "Convertir les SWF sélectionnés";
     const auto convert = [&]
     {
         while (true)
@@ -4652,12 +4785,16 @@ WebWorkspaceReport export_html5_workspace(const WebWorkspacePlan& plan, const st
                 break;
             const auto& job = jobs[index];
             auto& result = results[index];
+            result.step = english ? "Open SWF" : "Ouvrir le SWF";
             try
             {
-                const auto movie = job.edited ? job.edited : std::make_shared<const Movie>(Movie::open(job.path));
+                const auto movie = job.edited ? job.edited : std::make_shared<const Movie>(Movie::open_for_conversion(job.path));
+                result.recovered = !movie->recovery_notice().empty();
+                result.step = english ? "Convert movie and dependencies" : "Convertir le film et ses dépendances";
                 const auto signature = asset_digest(movie->uncompressed());
                 std::promise<std::size_t> owner;
                 std::shared_future<std::size_t> previous;
+                if (!result.recovered)
                 {
                     const std::scoped_lock lock(packages_lock);
                     const auto [found, first] = converted.try_emplace(signature);
@@ -4669,30 +4806,32 @@ WebWorkspaceReport export_html5_workspace(const WebWorkspacePlan& plan, const st
                 const auto write = [&]
                 {
                     Packages packages{plan.project, shared, {}, 0, 0, &visual_lock};
-                    return write_package(*movie, job.path, job.package, packages, url_path(job.url), digest_text(signature)).failed;
+                    return write_package(*movie, job.path, job.package, packages, url_path(job.url), digest_text(signature));
                 };
                 if (previous.valid())
                 {
                     const auto original = previous.get();
                     if (original == jobs.size())
-                        result.omissions = write();
+                        result.conversion = write();
                     else
                     {
+                        result.step = english ? "Reuse exported assets" : "Réutiliser les ressources exportées";
                         reuse_workspace_movie(shared, jobs[original], job);
-                        result.omissions = results[original].omissions;
+                        result.reused = &results[original].conversion;
                     }
                 }
                 else
                 {
-                    try { result.omissions = write(); }
+                    try { result.conversion = write(); }
                     catch (...) { owner.set_value(jobs.size()); throw; }
                     owner.set_value(index);
                 }
+                result.step = english ? "Write HTML5 page" : "Écrire la page HTML5";
                 write_movie_page(output, {job.page, std::filesystem::path("__flashstudio") / job.package},
                     utf8_path(job.path.stem()), language);
             }
             catch (const std::exception& error) { result.error = error.what(); }
-            catch (...) { result.error = "Erreur inconnue."; }
+            catch (...) { result.error = english ? "Unknown error." : "Erreur inconnue."; }
             if (progress)
             {
                 const std::scoped_lock lock(progress_lock);
@@ -4724,18 +4863,22 @@ WebWorkspaceReport export_html5_workspace(const WebWorkspacePlan& plan, const st
         const auto& result = results[index];
         if (!result.error.empty())
             continue;
-        routes.emplace(url, WebRoute{job.page, std::filesystem::path("__flashstudio") / job.package});
+        routes.emplace(url, WebRoute{job.page, std::filesystem::path("__flashstudio") / job.package, result.recovered});
     }
     for (std::size_t index = 0; index < jobs.size(); ++index)
     {
         const auto& result = results[index];
         const auto& job = jobs[index];
+        const auto& conversion = result.reused ? *result.reused : result.conversion;
         if (!result.error.empty())
         {
             ++report.failed;
             details += "- " + job.url + (english ? " · export failed\n" : " · échec de l’export\n");
             if (!english)
                 details += "  " + result.error + '\n';
+            log.details += std::format("{} {} · {}\n  {} {}\n  {} {}\n  {}\n", english ? "[Failed]" : "[Échec]",
+                result.step, job.url, english ? "Source:" : "Source :", utf8_path(job.path),
+                english ? "Planned page:" : "Page prévue :", utf8_path(job.page), result.error);
         }
         else
         {
@@ -4743,20 +4886,50 @@ WebWorkspaceReport export_html5_workspace(const WebWorkspacePlan& plan, const st
                 (jobs[start].path != selected && std::ranges::distance(job.page) < std::ranges::distance(jobs[start].page)))
                 start = index;
             ++report.converted;
-            if (result.omissions)
+            if (conversion.failed)
             {
                 ++report.partial;
-                details += std::format("- {} · {}{}\n", utf8_path(job.page), result.omissions,
+                details += std::format("- {} · {}{}\n", utf8_path(job.page), conversion.failed,
                     english ? " conversion issues" : " points de portage");
+                log.details += std::format("{} {} → {}\n", english ? "[Porting notes]" : "[Points de portage]",
+                    job.url, utf8_path(job.page));
+                log.note_errors(conversion);
             }
         }
     }
     const auto entry = start == jobs.size() ? std::filesystem::path{} : jobs[start].page;
+    log.step = english ? "Write export reports and catalog" : "Écrire les rapports d’export et le catalogue";
     write_web_catalog(output, entry, routes, project_routes);
     const auto summary = english ?
         std::format("{} SWFs exported, including {} with conversion issues. {} failed.\n\n", report.converted, report.partial, report.failed) :
         std::format("{} SWF exportés, dont {} avec des points de portage. {} échecs.\n\n", report.converted, report.partial, report.failed);
-    write_web_guide(output, entry, language, summary + details);
+    report.log_file = log.write(summary);
+    write_web_guide(output, entry, language, summary + details, report.log_file);
     return report;
+}
+}
+
+WebWorkspaceReport export_html5_workspace(const std::filesystem::path& root, const std::filesystem::path& destination,
+    const std::filesystem::path& preferred, const WebMovieOverrides& open_movies,
+    const std::function<void(std::size_t, std::size_t)>& progress, WebLanguage language)
+{
+    Html5ExportLog log(root, destination, language);
+    return log.run([&]
+    {
+        log.step = log.english ? "Scan source folder" : "Parcourir le dossier source";
+        const auto plan = plan_html5_workspace(root, open_movies);
+        std::vector<std::size_t> selection(plan.movies.size());
+        for (std::size_t index = 0; index < selection.size(); ++index)
+            selection[index] = index;
+        return export_html5_selection(plan, selection, preferred, progress, language, log);
+    });
+}
+
+WebWorkspaceReport export_html5_workspace(const WebWorkspacePlan& plan, const std::filesystem::path& destination,
+    std::span<const std::size_t> selection, const std::filesystem::path& preferred,
+    const std::function<void(std::size_t, std::size_t)>& progress, WebLanguage language)
+{
+    Html5ExportLog log(plan.root, destination, language);
+    return log.run([&] { return export_html5_selection(plan, selection, preferred, progress, language, log); });
 }
 }

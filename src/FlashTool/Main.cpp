@@ -200,11 +200,11 @@ int wmain(int argc, wchar_t** argv)
         }
         else if ((argc == 4 || argc == 5) && command == L"export-html5")
         {
-            const auto movie = flash::Movie::open(argv[2]);
-            const auto source = std::filesystem::path(argv[2]);
-            const auto report = flash::export_html5(movie, argv[3], utf8(source.stem().wstring()), source,
+            const auto report = flash::export_html5_file(argv[2], argv[3],
                 argc == 5 ? std::filesystem::path(argv[4]) : std::filesystem::path{});
             std::cout << std::format("Projet HTML5 : {} fichiers et {} points de portage (LISEZ-MOI.txt).\n", report.files, report.failed);
+            if (!report.log_file.empty())
+                std::cout << "Journal d’export : " << utf8(report.log_file.wstring()) << '\n';
             return report.failed ? 3 : 0;
         }
         else if ((argc == 4 || argc == 5) && command == L"export-html5-workspace")
@@ -217,6 +217,8 @@ int wmain(int argc, wchar_t** argv)
                 });
             std::cout << std::format("{} SWF exportés, {} avec des points de portage, {} échecs.\n",
                 report.converted, report.partial, report.failed);
+            if (!report.log_file.empty())
+                std::cout << "Journal d’export : " << utf8(report.log_file.wstring()) << '\n';
             return report.failed ? 3 : 0;
         }
         else if (argc == 4 && command == L"abc-list")

@@ -167,6 +167,8 @@ py -3 serve.py
 - Les projets connectés ont toujours besoin de leur serveur. Pour conserver les réglages publics entre les exports, placez `flashstudio-network.json` à la racine des sources. L’exporteur le copie dans `__flashstudio/network.json`. Configurez les routes HTTP sous `http`, les routes WebSocket sous `sockets` et le port du serveur HTTP local sous `backendPort`. Pour un service TCP brut, utilisez une route comme `/__flashstudio_socket/game` avec `tcp.game.host` et `tcp.game.port`. Le pont écoute sur la boucle locale.
 - Si le jeu lit les octets SWF d’origine, `serve.py` peut récupérer les originaux publics en mémoire auprès du serveur configuré. Conservez les chemins personnalisés entre les exports dans `flashstudio-movie-routes.json` à la racine du projet. Chaque clé désigne le SWF qui demande la ressource. Sa valeur associe le chemin demandé à une variante convertie.
 - La couverture dépend du film. Consultez `LISEZ-MOI.txt` et la console du navigateur pour identifier les méthodes, les effets ou les services à porter manuellement.
+- Les exports avec des échecs, des avertissements ou des points de portage génèrent `export-html5.log`. Le journal indique le fichier source, l’étape en échec et le diagnostic. Si le dossier de sortie est inaccessible, Flash Studio indique le chemin du journal temporaire.
+- L’exporteur peut récupérer les images complètes d’un CWS quand le flux est lisible malgré une somme de contrôle ou une longueur incorrecte. Le journal indique la partie récupérée. Le fichier réseau est écrit dès la préparation du dossier, même si aucun film ne peut être converti.
 
 </details>
 

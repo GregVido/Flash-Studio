@@ -2151,7 +2151,9 @@ fire_and_forget Workspace::export_folder_html5()
     flash::WebWorkspaceReport report;
     try
     {
-        for (unsigned sequence = 2; !std::filesystem::create_directory(target); ++sequence)
+        std::error_code directory_error;
+        // The HTML5 exporter records destination failures, including when it cannot write there.
+        for (unsigned sequence = 2; !std::filesystem::create_directory(target, directory_error) && !directory_error; ++sequence)
             target = *destination / std::format(L"{}-{}", name, sequence);
         report = flash::export_html5_workspace(plan, target, selection, selected, [dispatcher, lifetime](auto done, auto total)
         {
@@ -2170,8 +2172,16 @@ fire_and_forget Workspace::export_folder_html5()
     if (!failure.empty())
         status(failure, true);
     else
-        status(format_message(L"Espace HTML5 exporté dans {} · {} films · {} à compléter · {} échecs",
-            target.wstring(), report.converted, report.partial, report.failed), report.failed != 0);
+    {
+        auto message = format_message(L"Espace HTML5 exporté dans {} · {} films · {} à compléter · {} échecs",
+            target.wstring(), report.converted, report.partial, report.failed);
+        if (!report.log_file.empty())
+        {
+            const auto& log = report.log_file;
+            message += format_message(L" · Journal {}", (log.parent_path() == target ? log.filename() : log).wstring());
+        }
+        status(message, report.failed != 0);
+    }
 }
 
 fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, bool html5)
@@ -2201,8 +2211,11 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
     flash::ExportReport report;
     try
     {
-        for (unsigned sequence = 2; !std::filesystem::create_directory(target); ++sequence)
+        std::error_code directory_error;
+        for (unsigned sequence = 2; !std::filesystem::create_directory(target, directory_error) && !directory_error; ++sequence)
             target = *destination / std::format(L"{}-{}", name, sequence);
+        if (directory_error && !html5)
+            throw std::filesystem::filesystem_error("create_directory", target, directory_error);
         report = html5 ? flash::export_html5(*movie, target, to_string(hstring(title)), source, folder, locale) :
             !visual_format.empty() ? flash::export_visuals(*movie, target, visual_format) :
             project ? flash::export_project(*movie, target) : flash::export_all(*movie, target);
@@ -2216,8 +2229,17 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
     if (!failure.empty())
         status(failure, true);
     else if (html5)
-        status(format_message(L"Projet HTML5 exporté dans {} · {} points de portage · LISEZ-MOI.txt",
-            target.wstring(), report.failed), report.failed != 0);
+    {
+        auto message = format_message(L"Projet HTML5 exporté dans {} · {} points de portage", target.wstring(), report.failed);
+        if (report.log_file.empty())
+            message += L" · LISEZ-MOI.txt";
+        else
+        {
+            const auto& log = report.log_file;
+            message += format_message(L" · Journal {}", (log.parent_path() == target ? log.filename() : log).wstring());
+        }
+        status(message, report.failed != 0);
+    }
     else
         status(format_message(L"{} fichiers exportés dans {} · {} tags en échec", report.files,
             target.filename().wstring(), report.failed), report.failed != 0);

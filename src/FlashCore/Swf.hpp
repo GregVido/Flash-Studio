@@ -50,6 +50,7 @@ class Movie
 {
 public:
     static Movie open(const std::filesystem::path& path);
+    static Movie open_for_conversion(const std::filesystem::path& path);
     static Movie parse(ByteView bytes);
     static Movie import_xml(ByteView xml);
 
@@ -58,6 +59,7 @@ public:
     ByteView data(std::size_t index) const;
     std::optional<std::size_t> character(unsigned id) const;
     const std::optional<std::string>& document_class() const noexcept { return document_class_; }
+    const std::string& recovery_notice() const noexcept { return recovery_notice_; }
     ByteView uncompressed() const noexcept { return bytes_; }
     Bytes compressed() const;
     std::string export_xml() const;
@@ -69,8 +71,9 @@ public:
     Movie replace_sound(std::size_t index, const std::filesystem::path& audio) const;
 
 private:
-    static Movie decode(ByteView bytes, Bytes&& owned = {});
-    void read_tags(std::size_t start, std::size_t end, std::optional<std::size_t> parent, unsigned depth);
+    static Movie decode(ByteView bytes, Bytes&& owned = {}, bool recover = false);
+    std::size_t read_tags(std::size_t start, std::size_t end, std::optional<std::size_t> parent, unsigned depth,
+        bool recover_tail = false);
     void resolve_names();
 
     Header header_{};
@@ -79,6 +82,7 @@ private:
     std::vector<Tag> tags_;
     std::unordered_map<unsigned, std::size_t> characters_;
     std::optional<std::string> document_class_;
+    std::string recovery_notice_;
 };
 
 struct Asset
@@ -119,6 +123,7 @@ struct ExportReport
     std::size_t files = 0;
     std::size_t failed = 0;
     std::vector<std::string> errors;
+    std::filesystem::path log_file;
 };
 
 unsigned frame_count(const Movie& movie, std::optional<std::size_t> sprite = {});
@@ -135,10 +140,13 @@ enum class WebLanguage { french, english };
 ExportReport export_html5(const Movie& movie, const std::filesystem::path& destination, std::string_view title,
     const std::filesystem::path& source = {}, const std::filesystem::path& workspace = {},
     WebLanguage language = WebLanguage::french);
+ExportReport export_html5_file(const std::filesystem::path& source, const std::filesystem::path& destination,
+    const std::filesystem::path& workspace = {}, WebLanguage language = WebLanguage::french);
 std::string html5_classes(const Movie& movie);
 struct WebWorkspaceReport
 {
     std::size_t converted{}, partial{}, failed{};
+    std::filesystem::path log_file;
 };
 using WebMovieOverrides = std::vector<std::pair<std::filesystem::path, std::shared_ptr<const Movie>>>;
 struct WebWorkspaceMovie
