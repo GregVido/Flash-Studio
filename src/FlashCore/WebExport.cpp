@@ -82,7 +82,7 @@ constexpr std::string_view page = R"HTML(<!doctype html>
 constexpr std::string_view stage_script = R"JS(
 import { ConvertedClasses, convertedClassName, convertedMethodReceiver } from "./as3.js";
 import { createTextField, loadFonts, StyleSheet, TextFormat, scriptXml, isXml } from "./text.js";
-import { mediaAdapters, ByteArray, URLRequest, URLRequestHeader, URLVariables, SoundTransform } from "./media.js";
+import { mediaAdapters, syncTimelineAudio, ByteArray, URLRequest, URLRequestHeader, URLVariables, SoundTransform } from "./media.js";
 import { createLegacyRuntime } from "./avm1.js";
 
 const style = document.createElement("style");
@@ -157,7 +157,10 @@ const authoredTints = new WeakMap();
 const solidAssetColors = new WeakMap();
 const solidColorTint = color => [0, 0, 0, 256, (color >> 16) & 255, (color >> 8) & 255, color & 255, 0];
 const bitmapSurfaces = new WeakMap();
+const bitmapDataViews = new WeakMap();
+const bitmapViews = new WeakMap();
 const bitmapPatterns = new WeakMap();
+const rasterAssetBounds = new WeakMap();
 const playbackEpoch = performance.now();
 const background = element("rect");
 const stageClip = element("clipPath", { id: "stage-bounds" });
@@ -181,6 +184,7 @@ function asset(id, bundle) {
     if (!entry) {
         const [x, y, width, height] = definition.bounds;
         const node = element("image", { href, x, y, width, height });
+        rasterAssetBounds.set(node, { x, y, width, height });
         const color = definition.solidColor;
         if (color !== undefined) solidAssetColors.set(node, color);
         node.id = "asset-" + assetSequence++;
@@ -578,26 +582,68 @@ stage.addEventListener("click", event => {
     if (releasedClip?.target === clickOwner(event)) releasedClip = null;
 }, true);
 
-function positionIn(node, clientX = pointerX, clientY = pointerY) {
-    let screen = node.isConnected ? node.getScreenCTM() : stage.getScreenCTM();
-    if (!node.isConnected && screen) {
-        const detached = [];
-        for (let parent = node; parent instanceof SVGGraphicsElement; parent = parent.parentElement)
-            detached.push(parent);
-        for (let cursor = detached.length - 1; cursor >= 0; --cursor) {
-            const list = detached[cursor].transform.baseVal;
-            for (let index = 0; index < list.numberOfItems; ++index) screen = screen.multiply(list.getItem(index).matrix);
-        }
+const identityDisplayMatrix = new DOMMatrixReadOnly();
+const localDisplayMatrices = new WeakMap(), worldDisplayMatrices = new WeakMap(), inverseDisplayMatrices = new WeakMap();
+let screenToStage;
+const invalidateViewport = () => { screenToStage = undefined; };
+window.addEventListener("resize", invalidateViewport);
+window.addEventListener("scroll", invalidateViewport, true);
+window.visualViewport?.addEventListener("resize", invalidateViewport);
+window.visualViewport?.addEventListener("scroll", invalidateViewport);
+
+function inverseDisplayMatrix(matrix) {
+    if (!matrix || matrix === identityDisplayMatrix) return matrix;
+    let inverse = inverseDisplayMatrices.get(matrix);
+    if (!inverse) {
+        inverse = matrix.inverse();
+        inverseDisplayMatrices.set(matrix, inverse);
     }
-    const matrix = screen?.inverse();
-    return matrix ? new Point((matrix.a * clientX + matrix.c * clientY + matrix.e) / 20,
-        (matrix.b * clientX + matrix.d * clientY + matrix.f) / 20) : new Point();
+    return inverse;
+}
+
+function worldDisplayMatrix(node) {
+    if (!node || node === stage) return identityDisplayMatrix;
+    if (!(node instanceof SVGGraphicsElement) || node.localName === "svg") return null;
+    const ancestor = worldDisplayMatrix(node.parentElement);
+    if (!ancestor) return null;
+    const local = localDisplayMatrix(node);
+    if (local === identityDisplayMatrix) return ancestor;
+    if (ancestor === identityDisplayMatrix) return local;
+    const existing = worldDisplayMatrices.get(node);
+    if (existing?.local === local && existing.ancestor === ancestor) return existing.matrix;
+    const matrix = ancestor.multiply(local);
+    worldDisplayMatrices.set(node, { local, ancestor, matrix });
+    return matrix;
+}
+
+function relativeDisplayMatrix(from, to) {
+    if (from === to) return identityDisplayMatrix;
+    const source = from.isConnected && worldDisplayMatrix(from);
+    const destination = to.isConnected && worldDisplayMatrix(to);
+    if (source && destination)
+        return destination === identityDisplayMatrix ? source : inverseDisplayMatrix(destination).multiply(source);
+    const screen = from.getScreenCTM(), screenToDestination = to.getScreenCTM()?.inverse();
+    return screen && screenToDestination ? screenToDestination.multiply(screen) : null;
+}
+
+function positionIn(node, clientX = pointerX, clientY = pointerY) {
+    const world = worldDisplayMatrix(node);
+    if (world) {
+        screenToStage ??= stage.getScreenCTM()?.inverse();
+        if (!screenToStage) return new Point();
+        const x = screenToStage.a * clientX + screenToStage.c * clientY + screenToStage.e;
+        const y = screenToStage.b * clientX + screenToStage.d * clientY + screenToStage.f;
+        const local = inverseDisplayMatrix(world);
+        return new Point((local.a * x + local.c * y + local.e) / 20, (local.b * x + local.d * y + local.f) / 20);
+    }
+    const screen = node.getScreenCTM()?.inverse();
+    return screen ? new Point((screen.a * clientX + screen.c * clientY + screen.e) / 20,
+        (screen.b * clientX + screen.d * clientY + screen.f) / 20) : new Point();
 }
 
 function transformPoint(point, from, to) {
-    const source = from.getScreenCTM(), destination = to.getScreenCTM()?.inverse();
-    if (!source || !destination || !Number.isFinite(destination.a)) return new Point(point.x, point.y);
-    const matrix = destination.multiply(source);
+    const matrix = relativeDisplayMatrix(from, to);
+    if (!matrix || !Number.isFinite(matrix.a)) return new Point(point.x, point.y);
     return new Point(matrix.a * point.x + matrix.c * point.y + matrix.e / 20,
         matrix.b * point.x + matrix.d * point.y + matrix.f / 20);
 }
@@ -1554,6 +1600,7 @@ function scriptTimer(initialDelay, initialRepeats = 0) {
 
 class BitmapData {
     constructor(width, height, transparent = true, color = 0xffffffff) {
+        bitmapDataViews.set(this, this);
         this.canvas = document.createElement("canvas");
         this.listeners = new Set();
         this.locked = false;
@@ -1808,7 +1855,8 @@ class BitmapData {
         this.drawWithQuality(source, matrix, color, blend, clip, smoothing, stageView.quality);
     }
     drawWithQuality(source, matrix = null, color = null, blend = null, clip = null, smoothing = false, quality = null) {
-        const pixels = source?.canvas ?? source?.bitmapData?.canvas;
+        const bitmap = bitmapDataViews.get(source) ?? bitmapDataViews.get(bitmapViews.get(source)?.());
+        const pixels = bitmap?.canvas;
         const node = displayNodes.get(source);
         if (!pixels && !node) throw new TypeError("Surface BitmapData ou DisplayObject attendue.");
         const tint = color && [color.redMultiplier * 256, color.greenMultiplier * 256, color.blueMultiplier * 256,
@@ -2005,12 +2053,13 @@ function paintDisplay(node, context, root = false, resources) {
     if (!root && (node.getAttribute("display") === "none" || node.getAttribute("visibility") === "hidden")) return;
     context.save();
     try {
-        const list = root ? null : node.transform?.baseVal;
-        for (let i = 0; list && i < list.numberOfItems; ++i) {
-            const {a, b, c, d, e, f} = list.getItem(i).matrix;
-            context.transform(a, b, c, d, e, f);
+        if (!root) {
+            const matrix = localDisplayMatrix(node);
+            if (matrix !== identityDisplayMatrix)
+                context.transform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
+            const opacity = node.getAttribute("opacity");
+            if (opacity !== null) context.globalAlpha *= Number(opacity);
         }
-        if (!root) context.globalAlpha *= Number(node.getAttribute("opacity") ?? 1);
         const tint = bitmapTints.get(node) ?? authoredTints.get(node);
         const solid = resources?.lowQuality ? solidAssetColors.get(node) : undefined;
         // Rasterizing through a premultiplied surface can change an edge's RGB even after alpha is quantized.
@@ -2022,32 +2071,50 @@ function paintDisplay(node, context, root = false, resources) {
 
 const vectorPaths = new WeakMap(), rasterAddresses = new WeakMap();
 
-)JS" R"JS(function paintDisplayContents(node, context, resources) {
+)JS" R"JS(function rasterWithinCanvas(context, x, y, width, height) {
+    if (context.globalCompositeOperation !== "source-over" || context.filter !== "none") return true;
+    const { a, b, c, d, e, f } = context.getTransform();
+    const left = a * x + c * y + e + Math.min(0, a * width) + Math.min(0, c * height);
+    const top = b * x + d * y + f + Math.min(0, b * width) + Math.min(0, d * height);
+    // Include a pixel at the edges for fractional transforms and raster sampling.
+    return left < context.canvas.width + 1 && top < context.canvas.height + 1 &&
+        left + Math.abs(a * width) + Math.abs(c * height) > -1 &&
+        top + Math.abs(b * width) + Math.abs(d * height) > -1;
+}
+
+function paintDisplayContents(node, context, resources) {
         const value = name => Number(node.getAttribute(name) ?? 0);
         switch (node.localName) {
         case "use": {
             const href = node.getAttribute("href");
-            const item = href?.startsWith("#") && document.getElementById(href.slice(1));
+            const id = href?.startsWith("#") && href.slice(1);
+            const item = id && (assetsById.get(id)?.node ?? document.getElementById(id));
             if (item) paintDisplay(item, context, false, resources);
             break;
         }
         case "image": {
             const href = node.getAttribute("href");
             if (!href) break;
+            const bounds = rasterAssetBounds.get(node);
+            const x = bounds?.x ?? value("x"), y = bounds?.y ?? value("y");
+            const width = bounds?.width ?? value("width"), height = bounds?.height ?? value("height");
+            if (!rasterWithinCanvas(context, x, y, width, height)) break;
             let address = rasterAddresses.get(node);
             if (address?.href !== href) {
                 address = { href, url: href.startsWith(localAssetPrefix) ? href : new URL(href, documentUrl).href };
                 rasterAddresses.set(node, address);
             }
             const image = rasterImage(address.url);
-            if (image.complete && image.naturalWidth) context.drawImage(image, value("x"), value("y"), value("width"), value("height"));
+            if (image.complete && image.naturalWidth) context.drawImage(image, x, y, width, height);
             else if (!image.complete && resources?.trackPending) (resources.waiting ??= new Set()).add(image);
             break;
         }
         case "foreignObject": {
             const surface = bitmapSurfaces.get(node)?.()?.canvas;
-            if (surface?.width && surface?.height)
-                context.drawImage(surface, value("x"), value("y"), value("width"), value("height"));
+            if (surface?.width && surface?.height) {
+                const x = value("x"), y = value("y"), width = value("width"), height = value("height");
+                if (rasterWithinCanvas(context, x, y, width, height)) context.drawImage(surface, x, y, width, height);
+            }
             break;
         }
         case "path":
@@ -2109,7 +2176,9 @@ function scriptBitmap(data, pixelSnapping = "auto", smoothing = false) {
     surface.append(canvas);
     node.firstChild.append(surface);
     let bitmap = null;
-    bitmapSurfaces.set(surface, () => bitmap);
+    const bitmapData = () => bitmap;
+    bitmapSurfaces.set(surface, bitmapData);
+    bitmapViews.set(view, bitmapData);
     const drawPixels = () => {
         if (!canvas.width || !canvas.height) return;
         const displacement = view.filters.find(filter => displayTypes.get(filter) === "DisplacementMapFilter" && filter.mapBitmap?.width && filter.mapBitmap.height);
@@ -2237,21 +2306,22 @@ class Rectangle {
     const { x, y, width, height } = bounds;
     const targetNode = displayNodes.get(target);
     if (!targetNode || targetNode === node) return new Rectangle(x / 20, y / 20, width / 20, height / 20);
-    const to = targetNode.getScreenCTM();
-    const from = to && node.getScreenCTM();
-    if (!from) return new Rectangle(x / 20, y / 20, width / 20, height / 20);
-    const matrix = to.inverse().multiply(from);
-    if (![matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f].every(Number.isFinite))
+    const matrix = relativeDisplayMatrix(node, targetNode);
+    if (!matrix || !Number.isFinite(matrix.a + matrix.b + matrix.c + matrix.d + matrix.e + matrix.f))
         return new Rectangle(x / 20, y / 20, width / 20, height / 20);
     const box = transformedBounds(bounds, matrix);
     return new Rectangle(box.x / 20, box.y / 20, box.width / 20, box.height / 20);
 }
 
 function localDisplayMatrix(node) {
+    const attribute = node.getAttribute("transform");
+    if (!attribute) return identityDisplayMatrix;
+    const existing = localDisplayMatrices.get(node);
+    if (existing?.attribute === attribute) return existing.matrix;
     const list = node.transform?.baseVal;
-    if (list?.numberOfItems === 1) return list.getItem(0).matrix;
-    let matrix = new DOMMatrix();
+    let matrix = identityDisplayMatrix;
     for (let i = 0; i < (list?.numberOfItems ?? 0); ++i) matrix = matrix.multiply(list.getItem(i).matrix);
+    localDisplayMatrices.set(node, { attribute, matrix });
     return matrix;
 }
 
@@ -2306,6 +2376,13 @@ function detachedDisplayBounds(node) {
 }
 
 function localDisplayBounds(node) {
+    const raster = rasterAssetBounds.get(node);
+    if (raster) return raster;
+    if (node.localName === "use") {
+        const href = node.getAttribute("href");
+        const asset = href?.startsWith("#") && assetsById.get(href.slice(1));
+        if (asset && !node.hasAttribute("x") && !node.hasAttribute("y")) return rasterAssetBounds.get(asset.node);
+    }
     // Button hit geometry participates in pointer testing only, even in an enclosing popup's bounds.
     if (node.querySelector("[data-flash-hit]")) return childDisplayBounds(node, localDisplayBounds) ?? new Rectangle();
     const bounds = node.getBBox();
@@ -2899,6 +2976,10 @@ const classHooks = {
     bindNativeView(native, view) {
         const type = displayTypes.get(native);
         if (type !== undefined) displayTypes.set(view, type);
+        const bitmap = bitmapDataViews.get(native);
+        if (bitmap) bitmapDataViews.set(view, bitmap);
+        const bitmapView = bitmapViews.get(native);
+        if (bitmapView) bitmapViews.set(view, bitmapView);
     },
     nativeClass(name) {
         if (!nativeClasses.has(name)) {
@@ -3126,15 +3207,13 @@ const legacy = createLegacyRuntime({
         x = Number(x); y = Number(y);
         if (!(x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height)) return false;
         if (!shape) return true;
-        const matrix = stage.getScreenCTM();
-        if (!matrix) return true;
-        const at = new DOMPoint(x * 20, y * 20).matrixTransform(matrix);
+        const at = new DOMPoint(x * 20, y * 20);
         const paths = node.querySelectorAll("path, rect, circle, ellipse, polygon, polyline, line");
         if (!paths.length || node.querySelector("use, image")) return true;
         for (const path of paths) {
-            const transform = path.getScreenCTM();
+            const transform = relativeDisplayMatrix(path, stage);
             if (transform) {
-                const point = at.matrixTransform(transform.inverse());
+                const point = at.matrixTransform(inverseDisplayMatrix(transform));
                 if (path.isPointInFill(point) || path.isPointInStroke(point)) return true;
             }
         }
@@ -3432,9 +3511,14 @@ const legacy = createLegacyRuntime({
     }
 
     releaseStream() {
-        this.stream?.audio.pause();
+        const audio = this.stream?.audio;
         this.stream = null;
         activeStreams.delete(this);
+        if (audio) {
+            audio.pause();
+            audio.removeAttribute("src");
+            audio.load();
+        }
     }
 
     syncStream(force = false) {
@@ -3452,13 +3536,15 @@ const legacy = createLegacyRuntime({
             }, { once: true });
             force = true;
         }
-        const audio = this.stream.audio;
-        if (!running || !this.playing) { audio.pause(); return; }
+        const stream = this.stream, audio = stream.audio;
+        if (!running || !this.playing) {
+            if (!audio.paused) audio.pause();
+            stream.seekPending = true;
+            return;
+        }
         const [, , , offset] = track;
         const time = Math.max(0, (this.frame - track[0]) / this.bundle.scene.fps + offset);
-        if (audio.readyState && (force || Math.abs(audio.currentTime - time) > 0.2))
-            audio.currentTime = time;
-        const stream = this.stream;
+        syncTimelineAudio(stream, time, force);
         if (audio.paused && !audio.ended && !stream.pendingPlay && !stream.waitingForGesture) {
             stream.pendingPlay = true;
             audio.play().catch(error => { stream.waitingForGesture = error.name === "NotAllowedError"; })
@@ -3770,6 +3856,7 @@ const frameDispatch = [];
 
 function animate(time) {
     requestAnimationFrame(animate);
+    invalidateViewport();
     if (running) {
         const movieStep = 1000 / data.fps;
         const interval = 1000 / stageView.frameRate;
@@ -3872,6 +3959,7 @@ try {
     loaderInfo.bytes = movieReference(bundleUrl, mainBundle.source, data, original);
     loaderInfo.bytesLoaded = loaderInfo.bytesTotal = data.byteSize;
     stage.setAttribute("viewBox", data.viewBox.join(" "));
+    invalidateViewport();
     const [x, y, width, height] = data.viewBox;
     for (const [key, value] of Object.entries({ x, y, width, height })) {
         background.setAttribute(key, value);

@@ -395,7 +395,25 @@ def check(exe, folder, asc=None):
             actions[0](clip);
             assert.deepEqual(trace, [9, 4]);
 
-            const {mediaAdapters} = await load("__flashstudio/media.js");
+            const {mediaAdapters, syncTimelineAudio} = await load("__flashstudio/media.js");
+            const audioClock = {readyState: 4, currentTime: 2, playbackRate: 1, duration: 10};
+            const timeline = {audio: audioClock};
+            syncTimelineAudio(timeline, 2.15, false, 200);
+            assert.equal(audioClock.currentTime, 2);
+            assert(audioClock.playbackRate > 1 && audioClock.playbackRate <= 1.06);
+            audioClock.seeking = true;
+            syncTimelineAudio(timeline, 1, true, 250);
+            assert.equal(audioClock.currentTime, 2);
+            audioClock.seeking = false;
+            syncTimelineAudio(timeline, 1.05, false, 300);
+            assert.equal(audioClock.currentTime, 1.05);
+            assert.equal(audioClock.playbackRate, 1);
+            audioClock.readyState = 2;
+            syncTimelineAudio(timeline, 3, false, 500);
+            assert.equal(audioClock.currentTime, 1.05);
+            audioClock.readyState = 4;
+            syncTimelineAudio(timeline, 3, false, 520);
+            assert.equal(audioClock.currentTime, 3);
             globalThis.location = new URL("https://preview.example/");
             const events = [], players = [];
             globalThis.Audio = class extends EventTarget {
@@ -436,6 +454,27 @@ def check(exe, folder, asc=None):
             finite.fire("progress");
             finite.fire("canplaythrough");
             assert.deepEqual(events, ["complete"]);
+
+            const fetched = [], sources = [];
+            globalThis.fetch = async url => {
+                fetched.push(url);
+                return new Response(new Uint8Array([0]), {headers: {"Content-Length": "1"}});
+            };
+            const connectable = () => ({ connect: node => node, disconnect() {} });
+            globalThis.AudioContext = class {
+                currentTime = 4;
+                createGain() { return {...connectable(), gain: {value: 1}}; }
+                createBufferSource() {
+                    return {...connectable(), start(...args) { sources.push([this.loop, ...args]); }, stop() {}};
+                }
+                async decodeAudioData() { return {duration: 2, sampleRate: 48000, length: 96000, numberOfChannels: 1}; }
+            };
+            const ambience = media.sound("/sounds/ambience.mp3");
+            const loopChannel = ambience.play(0, 3);
+            await new Promise(resolve => setImmediate(resolve));
+            assert.deepEqual(fetched, ["https://preview.example/sounds/ambience.mp3"]);
+            assert.deepEqual(sources, [[true, 4, 0, 8]]);
+            loopChannel.stop();
         """], cwd=web_legacy, capture_output=True, timeout=15)
         assert script_result.returncode == 0, script_result.stderr.decode("utf-8", "replace")
 

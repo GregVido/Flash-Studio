@@ -183,6 +183,31 @@ export class SoundTransform {
     constructor(volume = 1, pan = 0) { Object.assign(this, { volume, pan }); }
 }
 
+export function syncTimelineAudio(stream, time, discontinuity = false, now = performance.now()) {
+    const audio = stream.audio;
+    stream.seekPending ||= discontinuity;
+    if (audio.readyState < 1 || audio.seeking) return;
+    const target = Number.isFinite(audio.duration) ? Math.min(time, audio.duration) : time;
+    const drift = target - audio.currentTime;
+    if (stream.seekPending) {
+        stream.seekPending = false;
+        stream.correctedAt = now;
+        audio.playbackRate = 1;
+        if (Math.abs(drift) > 0.01) audio.currentTime = target;
+        return;
+    }
+    if (audio.paused || audio.ended || audio.readyState < 3 || now - (stream.correctedAt ?? -Infinity) < 160) return;
+    stream.correctedAt = now;
+    if (Math.abs(drift) > 0.5) {
+        audio.playbackRate = 1;
+        audio.currentTime = target;
+    } else {
+        // Correct small drift gradually so the decoder keeps its buffered audio.
+        const rate = Math.abs(drift) < 0.04 ? 1 : 1 + Math.max(-0.06, Math.min(0.06, drift * 0.3));
+        if (Math.abs(audio.playbackRate - rate) > 0.005) audio.playbackRate = rate;
+    }
+}
+
 export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, problem }) {
     const openConnections = new Map(), channels = new Set();
     const soundChannels = new WeakSet();
@@ -421,9 +446,13 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
             return cached.result;
         }
         const entry = { bytes: 0 };
-        entry.result = fetch(url).then(response => {
-            if (!response.ok || Number(response.headers.get("Content-Length")) > 4 * 1024 * 1024)
+        const maxEncodedSize = 4 * 1024 * 1024;
+        entry.result = fetch(url, { signal: AbortSignal.timeout?.(2500) }).then(response => {
+            const length = Number(response.headers.get("Content-Length"));
+            if (!response.ok || !(length > 0 && length <= maxEncodedSize)) {
+                response.body?.cancel().catch(() => {});
                 throw new Error("Le son est indisponible pour le décodage local.");
+            }
             return response.arrayBuffer();
         }).then(bytes => ctx.decodeAudioData(bytes)).then(buffer => {
             if (decodedSounds.get(url) !== entry) return buffer;
@@ -566,7 +595,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                     play();
                 };
                 channels.add(channel);
-                if (url.origin === location.origin && /\/assets\/[^/]+\.(mp3|wav|ogg)$/i.test(url.pathname) && openAudio()) {
+                if (url.origin === location.origin && (embedded || remaining > 0 || end > 0) && openAudio()) {
                     soundBuffer(url.href, context).then(buffer => {
                         if (stopped) return;
                         // Flash embeds PCM sample counts and the decoder's MP3 priming offset separately.
