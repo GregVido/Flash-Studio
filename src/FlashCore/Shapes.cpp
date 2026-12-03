@@ -1,4 +1,5 @@
 #include "ShapeEditing.hpp"
+#include "WebExport.hpp"
 
 #include <array>
 #include <cmath>
@@ -213,7 +214,7 @@ Asset export_shape(unsigned code, ByteView payload, const Movie* movie)
 
 namespace
 {
-Asset render_shape_svg(const ShapeDrawing& drawing, const Movie* movie, bool patterns)
+Asset render_shape_svg(const ShapeDrawing& drawing, const Movie* movie, bool patterns, std::string* paths = nullptr)
 {
     const auto character = drawing.character;
     const auto& bounds = drawing.bounds;
@@ -260,6 +261,17 @@ Asset render_shape_svg(const ShapeDrawing& drawing, const Movie* movie, bool pat
         svg += path;
     };
     std::map<unsigned, EmbeddedBitmap> textures;
+    std::string vector = "[";
+    const auto append_vector = [&](std::string value)
+    {
+        if (vector.size() > 1)
+            vector += ',';
+        vector += value;
+    };
+    const auto rgb = [](const Paint& paint)
+    {
+        return (paint.color.r << 16) | (paint.color.g << 8) | paint.color.b;
+    };
     if (serial)
     {
         append_path("<defs>\n");
@@ -310,18 +322,32 @@ Asset render_shape_svg(const ShapeDrawing& drawing, const Movie* movie, bool pat
             if (const auto& texture = fill.paint.texture; texture && !(patterns && texture->repeat))
                 append_path(texture_tiles(fill.paint, character, textures.at(texture->bitmap), bounds));
             else
+            {
+                const auto commands = fill_path(fill.edges);
                 append_path(std::format("<path {} fill-rule=\"{}\" d=\"{}\"/>\n",
-                    paint_attribute("fill", fill.paint), winding ? "nonzero" : "evenodd",
-                    fill_path(fill.edges)));
+                    paint_attribute("fill", fill.paint), winding ? "nonzero" : "evenodd", commands));
+                if (paths && !serial)
+                    append_vector(std::format("[{},{},{}]", web::json_string(commands), rgb(fill.paint), fill.paint.color.a));
+            }
         }
     constexpr std::string_view caps[]{"round", "butt", "square", "round"};
     constexpr std::string_view joins[]{"round", "bevel", "miter", "round"};
     for (const auto& stroke : lines)
         if (!stroke.edges.empty())
+        {
+            const auto commands = stroke_path(stroke);
+            const auto hairline = stroke.width ? "" : "vector-effect=\"non-scaling-stroke\" ";
             append_path(std::format("<path fill=\"none\" {} "
-                "stroke-width=\"{}\" stroke-linecap=\"{}\" stroke-linejoin=\"{}\" stroke-miterlimit=\"{:g}\" d=\"{}\"/>\n",
+                "stroke-width=\"{}\" {}stroke-linecap=\"{}\" stroke-linejoin=\"{}\" stroke-miterlimit=\"{:g}\" d=\"{}\"/>\n",
                 paint_attribute("stroke", stroke.paint), (std::max)(1u, stroke.width),
-                caps[stroke.cap], joins[stroke.join], (std::max)(1.0, stroke.miter), stroke_path(stroke)));
+                hairline, caps[stroke.cap], joins[stroke.join], (std::max)(1.0, stroke.miter), commands));
+            if (paths && !serial)
+                append_vector(std::format("[{},{},{},{},{},{},{:g}]", web::json_string(commands), rgb(stroke.paint),
+                    stroke.paint.color.a, stroke.width, web::json_string(caps[stroke.cap]), web::json_string(joins[stroke.join]),
+                    (std::max)(1.0, stroke.miter)));
+        }
+    if (paths && !serial && vector.size() > 1 && vector.size() <= 65536)
+        *paths = ",\"paths\":" + vector + ']' + (winding ? ",\"nonzero\":true" : "");
     svg += "</svg>\n";
     return {L".svg", Bytes(svg.begin(), svg.end())};
 }
@@ -332,8 +358,8 @@ Asset export_shape_drawing(const ShapeDrawing& drawing, const Movie* movie)
     return render_shape_svg(drawing, movie, false);
 }
 
-Asset web::shape_svg(const ShapeDrawing& drawing, const Movie* movie)
+Asset web::shape_svg(const ShapeDrawing& drawing, const Movie* movie, std::string* paths)
 {
-    return render_shape_svg(drawing, movie, true);
+    return render_shape_svg(drawing, movie, true, paths);
 }
 }

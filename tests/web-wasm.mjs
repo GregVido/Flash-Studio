@@ -64,6 +64,13 @@ for (const crisp of [false, true]) {
 }
 assert.equal(filtersRun, 6);
 
+const coverage = pixels(65, 67).sample;
+const expectedCoverage = coverage.slice();
+const fill = [0, 0, 0, 256, 255, 96, 0, 0];
+js.tintPixels({getImageData: () => ({data: expectedCoverage}), putImageData() {}}, 65, 67, fill, false, true);
+assert(kernels.tint(coverage, fill, true));
+assert.deepEqual(coverage, expectedCoverage);
+
 const perlin = stage.slice(stage.indexOf("    perlinNoise("), stage.indexOf("    colorTransform(rect"));
 const noise = new Function("imageKernels", "return ({" + perlin + "}).perlinNoise");
 let nativeNoiseRuns = 0;

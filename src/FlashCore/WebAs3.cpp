@@ -445,7 +445,7 @@ class Compiler
                 "play", "stop", "gotoAndPlay", "gotoAndStop", "nextFrame", "prevFrame", "addFrameScript", "loaderInfo", "tabChildren",
                 "numChildren", "addChild", "addChildAt", "removeChild", "removeChildAt", "getChildAt", "getChildByName", "getChildIndex",
                 "setChildIndex", "swapChildren", "swapChildrenAt", "contains", "graphics", "mouseX", "mouseY",
-                "getBounds", "getRect", "localToGlobal", "globalToLocal",
+                "getBounds", "getRect", "hitTestPoint", "hitTestObject", "localToGlobal", "globalToLocal",
                 "cacheAsBitmap", "mouseEnabled", "mouseChildren", "buttonMode", "useHandCursor", "x", "y", "alpha", "visible",
                 "width", "height", "scaleX", "scaleY", "rotation", "filters", "blendMode", "transform",
                 "connect", "close", "connected", "flush", "bytesAvailable", "bytesPending", "endian", "send"})))

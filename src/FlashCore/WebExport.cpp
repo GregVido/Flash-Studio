@@ -189,12 +189,20 @@ function asset(id, bundle) {
     if (!entry) {
         const [x, y, width, height] = definition.bounds;
         const color = definition.solidColor;
-        const node = definition.solidPath ? element("path", {
-            d: definition.solidPath, fill: "#" + color.toString(16).padStart(6, "0"),
-            "fill-rule": definition.nonzero ? "nonzero" : "evenodd",
-        }) : element("image", { href, x, y, width, height });
+        const paths = definition.paths ?? (definition.solidPath && [[definition.solidPath, color, 255]]);
+        const rule = definition.nonzero ? "nonzero" : "evenodd";
+        const node = paths ? element("g") : element("image", { href, x, y, width, height });
+        if (paths) for (const [d, rgb, alpha, width, cap, join, miter] of paths) {
+            const paint = "#" + rgb.toString(16).padStart(6, "0");
+            const path = width === undefined ? element("path", {d, fill:paint, "fill-opacity":alpha / 255, "fill-rule":rule}) :
+                element("path", {d, fill:"none", stroke:paint, "stroke-opacity":alpha / 255, "stroke-width":width || 1,
+                    "stroke-linecap":cap, "stroke-linejoin":join, "stroke-miterlimit":miter,
+                    ...(width ? {} : {"vector-effect":"non-scaling-stroke"})});
+            if (width === undefined && alpha === 255) solidAssetColors.set(path, rgb);
+            node.append(path);
+        }
         rasterAssetBounds.set(node, { x, y, width, height });
-        if (color !== undefined) solidAssetColors.set(node, color);
+        if (!paths && color !== undefined) solidAssetColors.set(node, color);
         node.id = "asset-" + assetSequence++;
         entry = { key, node, users: 0 };
         defined.set(key, entry);
@@ -1253,7 +1261,8 @@ function graphics(container) {
     let x = 0, y = 0, path = null, commands = "";
     const color = value => "#" + (Number(value) & 0xffffff).toString(16).padStart(6, "0");
     const attributes = () => ({ fill, "fill-opacity": fillAlpha, stroke, "stroke-opacity": strokeAlpha,
-        "stroke-width": strokeWidth * 20 });
+        "stroke-width": strokeWidth * 20 || 1,
+        ...(stroke !== "none" && !strokeWidth ? {"vector-effect":"non-scaling-stroke"} : {}) });
     const add = (kind, values = {}) => {
         const node = element(kind, { ...attributes(), ...values });
         if (fill.startsWith("#") && Number(fillAlpha) === 1 && stroke === "none")
@@ -1625,6 +1634,8 @@ function scriptSprite(kind, offsetX = () => 0, effectChanged) {
     const view = Object.assign(Object.create(null), eventView(node), childList, {
         graphics: graphics(drawing), name: "",
         getBounds: target => displayBounds(node, target), getRect: target => displayBounds(node, target),
+        hitTestPoint: (x, y, shapeFlag) => displayHitPoint(node, x, y, shapeFlag),
+        hitTestObject: target => displayHitObject(node, target),
         localToGlobal: point => transformPoint(point, node, stage),
         globalToLocal: point => transformPoint(point, stage, node),
     });
@@ -1757,6 +1768,7 @@ function scriptTimer(initialDelay, initialRepeats = 0) {
 }
 
 
+const littleEndianPixels = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 class BitmapData {
     constructor(width, height, transparent = true, color = 0xffffffff) {
         bitmapDataViews.set(this, this);
@@ -1797,6 +1809,7 @@ class BitmapData {
         ++this.revision;
         this.pristine = false;
         this.sample = null;
+        this.sampleWords = null;
         this.maskImage = null;
         this.linkedUrl = "";
         if (!this.locked) for (const observer of this.listeners) {
@@ -1810,7 +1823,14 @@ class BitmapData {
         const { pixelWidth: width, pixelHeight: height } = this;
         if (!(x >= 0 && y >= 0 && x < width && y < height)) return 0;
         const data = this.sample ??= this.context.getImageData(0, 0, width, height).data;
-        const pixel = (y * width + x) * 4;
+        const index = y * width + x;
+        if (littleEndianPixels) {
+            const words = this.sampleWords ??= new Uint32Array(data.buffer, data.byteOffset, data.length / 4);
+            const rgba = words[index];
+            const rgb = ((rgba & 255) << 16) | (rgba & 0xff00) | ((rgba >>> 16) & 255);
+            return includeAlpha ? ((rgba & 0xff000000) | rgb) >>> 0 : rgb;
+        }
+        const pixel = index * 4;
         const rgb = (data[pixel] << 16) | (data[pixel + 1] << 8) | data[pixel + 2];
         return includeAlpha ? ((data[pixel + 3] << 24) | rgb) >>> 0 : rgb;
     }
@@ -2303,7 +2323,11 @@ function paintDisplayContents(node, context, resources) {
                 shape = entry.shape;
             } else {
                 shape = new Path2D();
-                if (node.localName === "rect") shape.rect(value("x"), value("y"), value("width"), value("height"));
+                if (node.localName === "rect") {
+                    if (node.hasAttribute("rx"))
+                        shape.roundRect(value("x"), value("y"), value("width"), value("height"), {x:value("rx"), y:value("ry")});
+                    else shape.rect(value("x"), value("y"), value("width"), value("height"));
+                }
                 else if (node.localName === "circle") shape.arc(value("cx"), value("cy"), value("r"), 0, 2 * Math.PI);
                 else shape.ellipse(value("cx"), value("cy"), value("rx"), value("ry"), 0, 0, 2 * Math.PI);
             }
@@ -2325,7 +2349,12 @@ function paintDisplayContents(node, context, resources) {
             if (stroke && stroke !== "none") {
                 context.strokeStyle = stroke;
                 context.globalAlpha = alpha * Math.min(1, Number(node.getAttribute("stroke-opacity") ?? 1));
-                context.lineWidth = Number(node.getAttribute("stroke-width") ?? 1);
+                const matrix = context.getTransform();
+                const scale = node.hasAttribute("vector-effect") ? Math.hypot(matrix.a, matrix.b) || 1 : 1;
+                context.lineWidth = Number(node.getAttribute("stroke-width") ?? 1) / scale;
+                context.lineCap = node.getAttribute("stroke-linecap") ?? "butt";
+                context.lineJoin = node.getAttribute("stroke-linejoin") ?? "miter";
+                context.miterLimit = Number(node.getAttribute("stroke-miterlimit") ?? 4);
                 context.stroke(shape);
             }
             break;
@@ -2483,6 +2512,41 @@ class Rectangle {
         return new Rectangle(x / 20, y / 20, width / 20, height / 20);
     const box = transformedBounds(bounds, matrix);
     return new Rectangle(box.x / 20, box.y / 20, box.width / 20, box.height / 20);
+}
+
+function stageBoundsOf(node) {
+    const matrix = worldDisplayMatrix(node);
+    if (!matrix) return null;
+    return transformedBounds(localDisplayBounds(node), matrix);
+}
+
+let pointProbe;
+function displayHitPoint(node, x, y, shapeFlag = false) {
+    x = Number(x); y = Number(y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    const matrix = worldDisplayMatrix(node);
+    if (!matrix) return false;
+    const bounds = transformedBounds(localDisplayBounds(node), matrix);
+    if (!bounds.contains(x * 20, y * 20)) return false;
+    if (!shapeFlag) return true;
+    if (!pointProbe) {
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 1;
+        pointProbe = canvas.getContext("2d", {willReadFrequently:true});
+    }
+    pointProbe.resetTransform();
+    pointProbe.clearRect(0, 0, 1, 1);
+    pointProbe.setTransform(matrix.a / 20, matrix.b / 20, matrix.c / 20, matrix.d / 20,
+        matrix.e / 20 - x + 0.5, matrix.f / 20 - y + 0.5);
+    paintDisplay(node, pointProbe, true);
+    return pointProbe.getImageData(0, 0, 1, 1).data[3] !== 0;
+}
+
+function displayHitObject(node, target) {
+    const other = displayNodes.get(target);
+    if (!other) return false;
+    const bounds = stageBoundsOf(node), candidate = stageBoundsOf(other);
+    return Boolean(bounds && candidate && bounds.intersects(candidate));
 }
 
 function localDisplayMatrix(node) {
@@ -2788,7 +2852,7 @@ function timelineAssetUrls(scene, page, roots, visited = new Set(), frameLimit =
         if (visited.has(id)) return;
         visited.add(id);
         const asset = scene.assets[id];
-        if (asset?.url && !asset.solidPath) urls.add(new URL(asset.url, page).href);
+        if (asset?.url && !asset.paths && !asset.solidPath) urls.add(new URL(asset.url, page).href);
         const frames = scene.clips[id]?.frames ?? [];
         for (let i = 0; i < Math.min(frameLimit, frames.length); ++i)
             for (const row of frames[i][0]) visit(timelineAsset(row, scene));
@@ -2862,7 +2926,7 @@ function loadMovieAssets(page, address, original, sourcePath) {
             const pixels = Promise.all([preloadLinkedPixels(scene, page), loadFonts(scene, page)]);
             let visuals;
             if (actions.length || Object.values(scene.clips).some(clip => clip.legacyInitialize))
-                visuals = Promise.all([pixels, ...Object.values(scene.assets).filter(asset => asset.url && !asset.solidPath).map(asset =>
+                visuals = Promise.all([pixels, ...Object.values(scene.assets).filter(asset => asset.url && !asset.paths && !asset.solidPath).map(asset =>
                     decodeRaster(rasterImage(new URL(asset.url, page).href)).catch(() => {}))]);
             else visuals = Promise.all([pixels, preloadVisuals(scene, definitions, page, lazy)]);
             const [bytes] = await Promise.all([source, visuals]);
@@ -3510,6 +3574,8 @@ const legacy = createLegacyRuntime({
     const points = {
         localToGlobal: point => transformPoint(point, node, stage),
         globalToLocal: point => transformPoint(point, stage, node),
+        hitTestPoint: (x, y, shapeFlag) => displayHitPoint(node, x, y, shapeFlag),
+        hitTestObject: target => displayHitObject(node, target),
     };
     const view = new Proxy(state, {
         get(_, name) {

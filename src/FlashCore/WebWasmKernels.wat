@@ -91,6 +91,29 @@
           (f64x2.mul (f64x2.mul (f64x2.convert_low_i32x4_u (local.get $channels)) (local.get $scale))
             (f64x2.splat (f64.const 0.00390625))))))))
 
+  (func (export "colorCoverage") (param $end i32) (param $rgba i32)
+    (local $at i32) (local $last i32) (local $pixels v128) (local $paint v128) (local $pixel i32)
+    (local.set $last (i32.and (local.get $end) (i32.const -16)))
+    (local.set $paint (i32x4.splat (local.get $rgba)))
+    (block $vectors_done
+      (br_if $vectors_done (i32.eqz (local.get $last)))
+      (loop $vectors
+        (local.set $pixels (v128.load (local.get $at)))
+        (v128.store (local.get $at)
+          (v128.bitselect (local.get $paint)
+            (v128.and (local.get $pixels) (i32x4.splat (i32.const 0xffffff)))
+            (i32x4.ge_u (i32x4.shr_u (local.get $pixels) (i32.const 24)) (i32x4.splat (i32.const 128)))))
+        (local.set $at (i32.add (local.get $at) (i32.const 16)))
+        (br_if $vectors (i32.lt_u (local.get $at) (local.get $last)))))
+    (block $tail_done
+      (br_if $tail_done (i32.ge_u (local.get $at) (local.get $end)))
+      (loop $tail
+        (local.set $pixel (i32.load (local.get $at)))
+        (i32.store (local.get $at) (select (local.get $rgba) (i32.and (local.get $pixel) (i32.const 0xffffff))
+          (i32.ge_u (i32.shr_u (local.get $pixel) (i32.const 24)) (i32.const 128))))
+        (local.set $at (i32.add (local.get $at) (i32.const 4)))
+        (br_if $tail (i32.lt_u (local.get $at) (local.get $end))))))
+
   (func (export "tint") (param $end i32) (param $crisp i32)
     (param $r f64) (param $g f64) (param $b f64) (param $a f64)
     (param $red f64) (param $green f64) (param $blue f64) (param $alpha f64)

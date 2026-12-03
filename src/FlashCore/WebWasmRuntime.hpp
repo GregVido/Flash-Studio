@@ -164,11 +164,15 @@ export async function imageKernels() {
             return true;
         },
         tint(data, color, crisp) {
-            if (data.length < 32768) return false;
+            const flat = crisp && kernel.colorCoverage && color[0] === 0 && color[1] === 0 &&
+                color[2] === 0 && color[3] === 256 && color[7] === 0 &&
+                color.slice(4, 7).every(value => Number.isInteger(value) && value >= 0 && value <= 255);
+            if (data.length < (flat ? 4096 : 32768)) return false;
             const scratch = reserve(data.length);
             if (!scratch) return false;
             scratch.set(data);
-            kernel.tint(data.length, Number(crisp), ...color);
+            if (flat) kernel.colorCoverage(data.length, color[4] | color[5] << 8 | color[6] << 16 | 0xff000000);
+            else kernel.tint(data.length, Number(crisp), ...color);
             data.set(scratch);
             return true;
         },

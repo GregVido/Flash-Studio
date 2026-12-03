@@ -180,7 +180,8 @@ def check(exe, folder, asc=None):
     assert len(frames) == 12 and frames[11][0][0][2] == [1, 0, 0, 1, 3520, 0]
     assert (web / WEB_BUNDLE / scene["assets"]["10"]["url"]).is_file()
     assert scene["assets"]["10"]["solidColor"] == 0xffba72
-    assert scene["assets"]["10"]["solidPath"].startswith("M")
+    commands, color, alpha = scene["assets"]["10"]["paths"][0]
+    assert commands.startswith("M") and (color, alpha) == (0xffba72, 255)
     original = (web / WEB_BUNDLE / "scene.json").read_bytes()
     refused = subprocess.run([exe, "export-html5", animation, web], capture_output=True,
                              text=True, encoding="utf-8", timeout=15)
