@@ -20,6 +20,8 @@ function nativeMathAvailable(mask) {
 }
 const classNames = new WeakMap();
 const methodReceivers = new WeakMap();
+const emptyArguments = [];
+const as3Object = value => value ?? {};
 export const convertedClassName = value => classNames.get(value);
 export const convertedMethodReceiver = value => methodReceivers.get(value)?.deref();
 
@@ -170,7 +172,8 @@ export class ConvertedClasses {
     #invoke(record, owner, method, args) {
         if (!method) return undefined;
         if (method.error) throw new Error(method.error);
-        if (!method.call) throw new Error("Méthode ActionScript sans corps : " + owner);
+        const call = method.call;
+        if (!call) throw new Error("Méthode ActionScript sans corps : " + owner);
         if (this.#depth >= 128) throw new RangeError("Profondeur des appels ActionScript dépassée.");
         const accelerated = method.wasm === undefined ? undefined : this.#hooks.wasm?.[method.wasm];
         if (accelerated && Number === originalNumber && args.length === accelerated.length &&
@@ -183,7 +186,14 @@ export class ConvertedClasses {
         try {
             ++this.#depth;
             this.#activeOwner = owner;
-            return Reflect.apply(method.call, undefined, [this.#context(record, owner), ...args]);
+            const context = this.#context(record, owner);
+            switch (args.length) {
+            case 0: return call(context);
+            case 1: return call(context, args[0]);
+            case 2: return call(context, args[0], args[1]);
+            case 3: return call(context, args[0], args[1], args[2]);
+            default: return call(context, ...args);
+            }
         } finally {
             this.#activeOwner = previousOwner;
             --this.#depth;
@@ -192,20 +202,27 @@ export class ConvertedClasses {
 
     #proxy(record, start, lexical = "") {
         const registry = this;
-        const scope = (record.staticAccess ? "s:" : "i:") + start + "\0";
+        const scope = (record.staticAccess ? "s:" : "i:") + start;
+        let scopes = registry.#members.get(scope);
+        if (!scopes) { scopes = new Map(); registry.#members.set(scope, scopes); }
         const cache = owner => {
-            const key = scope + owner;
-            let members = registry.#members.get(key);
-            if (!members) { members = new Map(); registry.#members.set(key, members); }
+            let members = scopes.get(owner);
+            if (!members) { members = new Map(); scopes.set(owner, members); }
             return members;
         };
         const members = cache(lexical);
-        const find = key => {
-            let owner = lexical;
-            if (!owner && start === record.name && !record.staticAccess && registry.#activeOwner &&
-                registry.#lineage(record.name).includes(registry.#activeOwner))
-                owner = registry.#activeOwner;
-            return registry.#member(owner === lexical ? members : cache(owner), record.staticAccess, start, owner, key);
+        const dynamicScope = !lexical && start === record.name && !record.staticAccess;
+        let previousOwner = "", activeLexical = lexical, activeMembers = members;
+        const find = dynamicScope ? key => {
+            const owner = registry.#activeOwner;
+            if (owner !== previousOwner) {
+                previousOwner = owner;
+                activeLexical = owner && registry.#lineage(start).includes(owner) ? owner : "";
+                activeMembers = activeLexical ? cache(activeLexical) : members;
+            }
+            return registry.#member(activeMembers, false, start, activeLexical, key);
+        } : key => {
+            return registry.#member(members, record.staticAccess, start, lexical, key);
         };
         const target = record.staticAccess ? function (value) {
             if (value == null || registry.isType(value, record.name)) return value;
@@ -220,10 +237,10 @@ export class ConvertedClasses {
                 if (key === Symbol.hasInstance && record.staticAccess) return value => registry.isType(value, record.name);
                 if (typeof key !== "string") return undefined;
                 const entry = find(key);
-                if (entry?.getter) return this.#invoke(record, entry.getterOwner ?? entry.owner, entry.getter, []);
+                if (entry?.getter) return this.#invoke(record, entry.getterOwner ?? entry.owner, entry.getter, emptyArguments);
                 if (entry?.field) {
                     const value = record.fields.get(entry.owner)?.[key];
-                    return value == null && record.host && record.host[key] != null ? record.host[key] : value;
+                    return value == null ? record.host?.[key] ?? value : value;
                 }
                 if (entry?.method) {
                     let method = record.members.get(entry.method);
@@ -263,13 +280,17 @@ export class ConvertedClasses {
         const registry = this;
         const base = this.#definition(owner).base;
         const view = this.#proxy(record, record.name, owner);
+        let superView, staticView;
         context = {
             view, self: record.view,
-            superView: this.#proxy(record, base),
+            get superView() { return superView ??= registry.#proxy(record, base); },
             get staticView() {
+                if (staticView) return staticView;
                 const type = record.staticAccess ? record.name : owner;
                 const target = registry.#static(type);
-                return registry.#context(target, type).view;
+                const view = registry.#context(target, type).view;
+                if (target.phase === "initialized") staticView = view;
+                return view;
             },
             superInit: (...args) => this.#construct(record, base, args),
             create: (name, ...args) => this.create(name, args),
@@ -281,10 +302,11 @@ export class ConvertedClasses {
             nativeClass: name => this.#hooks.nativeClass(name),
             nativeSymbol: name => this.#hooks.nativeSymbol(name),
             sortOn,
-            construct: (value, ...args) => Reflect.construct(value, args),
+            object: as3Object,
+            construct: (value, ...args) => value === as3Object ? as3Object(...args) : Reflect.construct(value, args),
             dynamicType: (value, type, cast) => {
                 if (typeof type !== "function") throw new TypeError("Classe ActionScript invalide.");
-                const matches = value != null && value instanceof type;
+                const matches = value != null && (type === as3Object || value instanceof type);
                 return cast ? (matches ? value : null) : matches;
             },
             cast: (value, name) => {

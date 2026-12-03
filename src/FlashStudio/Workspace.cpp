@@ -11,8 +11,10 @@
 #include <winrt/Microsoft.UI.Xaml.Markup.h>
 #include <format>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <map>
+#include <mutex>
 #include <set>
 #include <utility>
 
@@ -82,7 +84,18 @@ ComboBox web_backend_picker()
     picker.Header(box_value(tr(L"Moteur HTML5")));
     picker.Items().Append(box_value(L"JavaScript"));
     picker.Items().Append(box_value(L"WebAssembly"));
-    picker.SelectedIndex(0);
+    picker.SelectedIndex(1);
+    try
+    {
+        const auto path = settings_path(L"html5-engine.txt");
+        if (std::filesystem::is_regular_file(path) && std::filesystem::file_size(path) == 2)
+        {
+            const auto bytes = flash::read_file(path);
+            if (bytes.size() == 2 && bytes[0] == 'j' && bytes[1] == 's')
+                picker.SelectedIndex(0);
+        }
+    }
+    catch (const std::exception&) {}
     picker.HorizontalAlignment(HorizontalAlignment::Stretch);
     return picker;
 }
@@ -90,6 +103,13 @@ ComboBox web_backend_picker()
 flash::WebBackend web_backend(const ComboBox& picker)
 {
     return picker.SelectedIndex() == 1 ? flash::WebBackend::webassembly : flash::WebBackend::javascript;
+}
+
+void remember_web_backend(flash::WebBackend backend)
+{
+    const auto path = settings_path(L"html5-engine.txt");
+    std::filesystem::create_directories(path.parent_path());
+    flash::write_text(path, backend == flash::WebBackend::javascript ? "js" : "wasm");
 }
 
 std::optional<std::filesystem::path> dialog(const Window& window, bool save, std::wstring_view extension,
@@ -199,6 +219,433 @@ void write_document_file(const std::filesystem::path& path, const flash::Movie& 
 }
 }
 
+struct Workspace::Html5Progress : std::enable_shared_from_this<Html5Progress>
+{
+    struct State
+    {
+        flash::WebExportStage stage = flash::WebExportStage::queued;
+        unsigned percent{};
+        std::wstring diagnostic;
+        std::size_t issues{};
+    };
+
+    Html5Progress(std::vector<std::wstring> files, flash::WebBackend backend)
+        : paths(std::move(files)), states(paths.size()), pending(paths.size()),
+          positions(paths.size(), -1), engine(backend == flash::WebBackend::webassembly ? L"WebAssembly" : L"JavaScript") {}
+
+    void post(const flash::WebExportUpdate& update)
+    {
+        const std::scoped_lock lock(mutex);
+        auto& next = pending.at(update.movie);
+        if (!next) changed_movies.push_back(update.movie);
+        next = State{update.stage, update.percent, widen(update.diagnostic), update.issues};
+    }
+
+    const wchar_t* phase_text(flash::WebExportStage stage) const
+    {
+        using enum flash::WebExportStage;
+        const wchar_t* phase = L"En attente";
+        switch (stage)
+        {
+        case queued: break;
+        case opening: phase = L"Lecture du SWF"; break;
+        case scripts: phase = L"Conversion des scripts"; break;
+        case timeline: phase = L"Scène et ressources"; break;
+        case packaging: phase = L"Assemblage du programme"; break;
+        case reuse: phase = L"Partage du programme"; break;
+        case page: phase = L"Écriture de la page HTML"; break;
+        case finished: phase = L"Terminé"; break;
+        case partial: phase = L"Avec avertissements"; break;
+        case failed: phase = L"Échec"; break;
+        }
+        return tr(phase);
+    }
+
+    bool visible(flash::WebExportStage stage) const
+    {
+        const auto index = filter.SelectedIndex();
+        return index <= 0 || (index == 1 && stage == flash::WebExportStage::partial) ||
+            (index == 2 && stage == flash::WebExportStage::failed);
+    }
+
+    void paint_row(const SelectorItem& item, std::size_t index)
+    {
+        const auto cell = item.ContentTemplateRoot().try_as<Grid>();
+        if (!cell) return;
+        const auto& state = states[index];
+        const auto children = cell.Children();
+        Automation::AutomationProperties::SetName(item, paths[index]);
+        const auto path = children.GetAt(0).as<TextBlock>();
+        path.Text(paths[index]);
+        ToolTipService::SetToolTip(path, box_value(paths[index]));
+        const auto phase = children.GetAt(1).as<TextBlock>();
+        phase.Text(phase_text(state.stage));
+        using enum flash::WebExportStage;
+        phase.Foreground(brush(state.stage == failed ? danger : state.stage == partial ? 0xFFCA8D :
+            state.stage == finished ? 0x83DCCC : state.stage == queued ? secondary : accent));
+        children.GetAt(2).as<TextBlock>().Text(std::format(L"{} %", state.percent));
+    }
+
+    void rebuild_files()
+    {
+        const auto selected = files.SelectedItem();
+        std::ranges::fill(positions, -1);
+        const auto items = files.Items();
+        items.Clear();
+        for (std::size_t index = 0; index < paths.size(); ++index)
+            if (visible(states[index].stage))
+            {
+                positions[index] = static_cast<std::int32_t>(items.Size());
+                items.Append(box_value(static_cast<std::uint32_t>(index)));
+            }
+        if (selected) files.SelectedIndex(positions[unbox_value<std::uint32_t>(selected)]);
+        empty_list.Visibility(items.Size() ? Visibility::Collapsed : Visibility::Visible);
+    }
+
+    void show_diagnostic()
+    {
+        const auto selected = files.SelectedItem();
+        std::wstring message;
+        if (!selected)
+        {
+            detail_file.Text(tr(L"Sélectionnez un SWF dans la liste."));
+            detail_state.Text(L"");
+            message = tr(L"Les avertissements signalent les éléments qui peuvent demander une vérification dans le navigateur.");
+        }
+        else
+        {
+            const auto index = unbox_value<std::uint32_t>(selected);
+            const auto& state = states[index];
+            detail_file.Text(paths[index]);
+            detail_state.Text(state.issues ? format_message(L"{} · {} avertissement(s)", phase_text(state.stage), state.issues) :
+                phase_text(state.stage));
+            if (!state.diagnostic.empty()) message = localized_error(state.diagnostic);
+            else if (state.stage == flash::WebExportStage::finished) message = tr(L"Exporté sans avertissement.");
+            else if (state.percent < 100) message = tr(L"Les diagnostics seront affichés à la fin de la conversion.");
+            else message = tr(L"Consultez le journal pour les détails.");
+        }
+        if (std::wstring_view(diagnostic.Text()) != message) diagnostic.Text(message);
+    }
+
+    void refresh()
+    {
+        std::vector<std::size_t> changed;
+        bool rebuild = false;
+        {
+            const std::scoped_lock lock(mutex);
+            changed.swap(changed_movies);
+            for (const auto index : changed)
+            {
+                auto& update = pending[index];
+                if (window && visible(update->stage) != visible(states[index].stage)) rebuild = true;
+                states[index] = std::move(*update);
+                update.reset();
+            }
+        }
+        if (!window)
+            return;
+        if (rebuild) rebuild_files();
+        else for (const auto index : changed)
+            if (positions[index] >= 0)
+                if (const auto item = files.ContainerFromIndex(positions[index]).try_as<SelectorItem>())
+                    paint_row(item, index);
+        if (changed.empty() && running && !initial_refresh)
+            return;
+        initial_refresh = false;
+        std::size_t total = 0, queued_count = 0, active_count = 0, completed = 0, partial_count = 0, failed_count = 0;
+        for (const auto& state : states)
+        {
+            total += state.percent;
+            if (state.stage == flash::WebExportStage::queued) ++queued_count;
+            else if (state.percent < 100) ++active_count;
+            else ++completed;
+            partial_count += state.stage == flash::WebExportStage::partial;
+            failed_count += state.stage == flash::WebExportStage::failed;
+        }
+        const auto percent = static_cast<unsigned>(total / paths.size());
+        bar.Value(running ? (std::min)(percent, 99u) : percent);
+        progress_value.Text(std::format(L"{} %", static_cast<unsigned>(bar.Value())));
+        header.Text(format_message(L"{} · {} sur {} · {} en cours · {} en attente", engine, completed, paths.size(),
+            active_count, queued_count));
+        counts.Text(format_message(L"{} sans avertissement · {} avec avertissements · {} échecs",
+            completed - partial_count - failed_count, partial_count, failed_count));
+        if (!running)
+        {
+            summary.Text(result);
+            summary.Visibility(Visibility::Visible);
+            journal_button.IsEnabled(!journal.empty());
+        }
+        show_diagnostic();
+    }
+
+    void finish(std::wstring_view message, std::wstring_view failure, const std::filesystem::path& log = {})
+    {
+        if (!failure.empty())
+        {
+            const std::scoped_lock lock(mutex);
+            for (std::size_t index = 0; index < states.size(); ++index)
+                if ((pending[index] ? *pending[index] : states[index]).percent < 100)
+                {
+                    if (!pending[index]) changed_movies.push_back(index);
+                    pending[index] = State{flash::WebExportStage::failed, 100, std::wstring(failure)};
+                }
+        }
+        running = false;
+        result = message;
+        journal = log;
+        refresh();
+        if (timer) timer.Stop();
+    }
+
+    static fire_and_forget launch_journal(std::filesystem::path path)
+    {
+        try
+        {
+            const auto file = co_await StorageFile::GetFileFromPathAsync(path.wstring());
+            co_await Windows::System::Launcher::LaunchFileAsync(file);
+        }
+        catch (const hresult_error&) {}
+    }
+
+    void open()
+    {
+        if (window)
+        {
+            window.Activate();
+            return;
+        }
+        window = Window();
+        window.Title(tr(L"Compilations HTML5"));
+        window.ExtendsContentIntoTitleBar(true);
+        const auto app_window = window.AppWindow();
+        app_window.Resize({1010, 620});
+        const auto caption = app_window.TitleBar();
+        caption.PreferredHeightOption(Microsoft::UI::Windowing::TitleBarHeightOption::Standard);
+        caption.ButtonForegroundColor(color(primary));
+        caption.ButtonInactiveForegroundColor(color(secondary));
+        caption.ButtonBackgroundColor(Windows::UI::Color{0, 0, 0, 0});
+        caption.ButtonInactiveBackgroundColor(Windows::UI::Color{0, 0, 0, 0});
+        caption.ButtonHoverBackgroundColor(color(surface));
+        const auto weak = weak_from_this();
+        Grid shell;
+        shell.RequestedTheme(element_theme());
+        shell.Background(brush(base));
+        row(shell, 42, GridUnitType::Pixel);
+        row(shell, 1, GridUnitType::Star);
+        Grid title;
+        title.Background(brush(panel));
+        column(title, 1, GridUnitType::Star);
+        const auto caption_space = column(title, 138);
+        auto title_content = horizontal(10);
+        title_content.Padding(pad(15, 0, 0, 0));
+        title_content.VerticalAlignment(VerticalAlignment::Center);
+        Image logo;
+        BitmapImage bitmap;
+        load_logo(bitmap);
+        logo.Source(bitmap);
+        logo.Width(22);
+        logo.Height(22);
+        title_content.Children().Append(logo);
+        auto title_text = label(tr(L"Compilations HTML5"), 14, primary, true);
+        title_text.VerticalAlignment(VerticalAlignment::Center);
+        title_content.Children().Append(title_text);
+        place(title, title_content, 0);
+        title.Loaded([weak, caption_space](const IInspectable& sender, auto&&)
+        {
+            if (const auto view = weak.lock(); view && view->window)
+            {
+                const auto element = sender.as<FrameworkElement>();
+                const auto scale = element.XamlRoot().RasterizationScale();
+                caption_space.Width({view->window.AppWindow().TitleBar().RightInset() / scale, GridUnitType::Pixel});
+                view->window.SetTitleBar(element);
+            }
+        });
+        place(shell, title, 0);
+        Grid layout;
+        layout.Padding(pad(18));
+        layout.RowSpacing(10);
+        row(layout); row(layout); row(layout); row(layout, 1, GridUnitType::Star); row(layout);
+        Grid overview;
+        column(overview, 1, GridUnitType::Star);
+        column(overview, 1, GridUnitType::Auto);
+        header = label(engine, 13, secondary);
+        place(overview, header, 0);
+        progress_value = label(L"0 %", 22, accent, true);
+        place(overview, progress_value, 0, 1);
+        place(layout, overview, 0);
+        bar = ProgressBar();
+        bar.Maximum(100);
+        Automation::AutomationProperties::SetName(bar, tr(L"Progression globale"));
+        place(layout, bar, 1);
+        counts = label(L"", 13, secondary);
+        place(layout, counts, 2);
+        Grid columns;
+        columns.ColumnSpacing(12);
+        column(columns, 3, GridUnitType::Star);
+        column(columns, 2, GridUnitType::Star);
+        place(layout, columns, 3);
+        Grid listing;
+        listing.Background(brush(panel));
+        listing.CornerRadius({9, 9, 9, 9});
+        listing.Padding(pad(10));
+        row(listing); row(listing); row(listing, 1, GridUnitType::Star);
+        filter = ComboBox();
+        filter.Items().Append(box_value(tr(L"Tous les fichiers")));
+        filter.Items().Append(box_value(tr(L"Avec avertissements")));
+        filter.Items().Append(box_value(tr(L"Échecs")));
+        filter.SelectedIndex(0);
+        Automation::AutomationProperties::SetName(filter, tr(L"Filtrer par état"));
+        place(listing, filter, 0);
+        Grid headings;
+        headings.Margin(pad(12, 12, 8, 4));
+        column(headings, 1, GridUnitType::Star);
+        column(headings, 132, GridUnitType::Pixel);
+        column(headings, 82, GridUnitType::Pixel);
+        place(headings, label(L"SWF", 12, secondary, true), 0);
+        place(headings, label(tr(L"État"), 12, secondary, true), 0, 1);
+        place(headings, label(tr(L"Avancement"), 11, secondary, true), 0, 2);
+        place(listing, headings, 1);
+        files = ListView();
+        files.SelectionMode(ListViewSelectionMode::Single);
+        files.IsItemClickEnabled(false);
+        files.ItemTemplate(Markup::XamlReader::Load(LR"XAML(
+<DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+  <Grid MinHeight="34" Padding="0,3" HorizontalAlignment="Stretch">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*" /><ColumnDefinition Width="132" /><ColumnDefinition Width="82" />
+    </Grid.ColumnDefinitions>
+    <TextBlock TextTrimming="CharacterEllipsis" Margin="0,0,9,0" VerticalAlignment="Center" />
+    <TextBlock Grid.Column="1" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+    <TextBlock Grid.Column="2" FontSize="12" VerticalAlignment="Center" />
+  </Grid>
+</DataTemplate>)XAML").as<DataTemplate>());
+        files.ItemContainerStyle(Markup::XamlReader::Load(LR"XAML(
+<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="ListViewItem">
+  <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+</Style>)XAML").as<Style>());
+        using ItemPhase = Windows::Foundation::TypedEventHandler<ListViewBase, ContainerContentChangingEventArgs>;
+        const ItemPhase paint = [weak](const ListViewBase&, const ContainerContentChangingEventArgs& args)
+        {
+            if (const auto view = weak.lock(); view && !args.InRecycleQueue() && args.Item())
+                view->paint_row(args.ItemContainer(), unbox_value<std::uint32_t>(args.Item()));
+        };
+        files.ContainerContentChanging([paint](auto&& sender, const auto& args)
+        {
+            if (!args.InRecycleQueue() && !args.ItemContainer().ContentTemplateRoot())
+                args.RegisterUpdateCallback(paint);
+            else paint(sender, args);
+        });
+        place(listing, files, 2);
+        empty_list = label(tr(L"Aucun fichier dans cet état."), 13, secondary);
+        empty_list.Margin(pad(10));
+        empty_list.IsHitTestVisible(false);
+        place(listing, empty_list, 2);
+        place(columns, listing, 0);
+        Grid details;
+        details.Background(brush(panel));
+        details.CornerRadius({9, 9, 9, 9});
+        details.Padding(pad(14));
+        details.RowSpacing(6);
+        row(details); row(details); row(details); row(details, 1, GridUnitType::Star); row(details);
+        place(details, label(tr(L"Diagnostic du fichier"), 17, primary, true), 0);
+        detail_file = label(L"", 13, primary, true);
+        detail_file.TextWrapping(TextWrapping::Wrap);
+        place(details, detail_file, 1);
+        detail_state = label(L"", 12, accent);
+        place(details, detail_state, 2);
+        diagnostic = TextBox();
+        diagnostic.IsReadOnly(true);
+        diagnostic.AcceptsReturn(true);
+        diagnostic.TextWrapping(TextWrapping::Wrap);
+        diagnostic.FontSize(12);
+        ScrollViewer::SetVerticalScrollBarVisibility(diagnostic, ScrollBarVisibility::Auto);
+        Automation::AutomationProperties::SetName(diagnostic, tr(L"Diagnostic du fichier"));
+        place(details, diagnostic, 3);
+        journal_button = Button();
+        journal_button.Content(icon_label(L'\uE8A5', tr(L"Ouvrir le journal")));
+        journal_button.IsEnabled(false);
+        journal_button.Click([weak](auto&&, auto&&)
+        {
+            if (const auto view = weak.lock(); view && !view->journal.empty()) launch_journal(view->journal);
+        });
+        place(details, journal_button, 4);
+        place(columns, details, 0, 1);
+        summary = label(L"", 12, secondary);
+        summary.TextWrapping(TextWrapping::Wrap);
+        summary.Visibility(Visibility::Collapsed);
+        place(layout, summary, 4);
+        rebuild_files();
+        if (paths.size() == 1) files.SelectedIndex(0);
+        files.SelectionChanged([weak](auto&&, auto&&) { if (const auto view = weak.lock()) view->show_diagnostic(); });
+        filter.SelectionChanged([weak](auto&&, auto&&)
+        {
+            if (const auto view = weak.lock())
+            {
+                view->rebuild_files();
+                view->show_diagnostic();
+            }
+        });
+        window.Closed([weak](auto&&, auto&&)
+        {
+            if (const auto view = weak.lock())
+            {
+                if (view->timer) view->timer.Stop();
+                view->timer = nullptr;
+                view->window = nullptr;
+                view->files = nullptr;
+            }
+        });
+        place(shell, layout, 1);
+        window.Content(shell);
+        timer = layout.DispatcherQueue().CreateTimer();
+        timer.Interval(std::chrono::milliseconds(125));
+        timer.Tick([weak](auto&&, auto&&) { if (const auto view = weak.lock()) view->refresh(); });
+        window.Activate();
+        initial_refresh = true;
+        refresh();
+        if (running) timer.Start();
+    }
+
+    void close() { if (window) window.Close(); }
+
+    bool running = true;
+    std::mutex mutex;
+    std::vector<std::wstring> paths;
+    std::vector<State> states;
+    std::vector<std::optional<State>> pending;
+    std::vector<std::size_t> changed_movies;
+    std::vector<std::int32_t> positions;
+    std::filesystem::path journal;
+    bool initial_refresh = true;
+    std::wstring engine, result;
+    Window window{nullptr};
+    Microsoft::UI::Dispatching::DispatcherQueueTimer timer{nullptr};
+    ListView files{nullptr};
+    ComboBox filter{nullptr};
+    ProgressBar bar{nullptr};
+    Button journal_button{nullptr};
+    TextBox diagnostic{nullptr};
+    TextBlock header{nullptr}, summary{nullptr}, detail_file{nullptr}, detail_state{nullptr},
+        empty_list{nullptr}, progress_value{nullptr}, counts{nullptr};
+};
+
+std::shared_ptr<Workspace::Html5Progress> Workspace::begin_html5_export(std::vector<std::wstring> files, flash::WebBackend backend)
+{
+    if (html5_progress_) html5_progress_->close();
+    html5_progress_ = std::make_shared<Html5Progress>(std::move(files), backend);
+    html5_details_.IsEnabled(true);
+    show_html5_progress();
+    return html5_progress_;
+}
+
+bool Workspace::html5_export_running() const { return html5_progress_ && html5_progress_->running; }
+
+void Workspace::show_html5_progress()
+{
+    try { if (html5_progress_) html5_progress_->open(); }
+    catch (const hresult_error& error) { status(error.message(), true); }
+}
+
 void Workspace::start(const std::filesystem::path& initial_file, std::optional<std::size_t> initial_tag)
 {
     ui_thread_ = GetCurrentThreadId();
@@ -223,6 +670,7 @@ void Workspace::start(const std::filesystem::path& initial_file, std::optional<s
             source_web_.Close();
         close_shape_editor();
         close_frame_player();
+        if (html5_progress_) html5_progress_->close();
         if (thumbnails_cancel_)
             thumbnails_cancel_->store(true, std::memory_order_relaxed);
     });
@@ -851,6 +1299,12 @@ void Workspace::build()
     auto footer = horizontal(8);
     footer.Background(brush(panel));
     footer.Padding(pad(14, 5, 14, 5));
+    html5_details_ = Button();
+    html5_details_.Content(icon_label(L'\uE9D9', tr(L"Compilations")));
+    html5_details_.IsEnabled(false);
+    html5_details_.Padding(pad(7, 2, 7, 2));
+    html5_details_.Click([this](auto&&, auto&&) { show_html5_progress(); });
+    footer.Children().Append(html5_details_);
     status_icon_ = label(L"●", 12, accent);
     status_ = label(tr(L"Prêt"), 12, secondary);
     footer.Children().Append(status_icon_);
@@ -1974,6 +2428,11 @@ fire_and_forget Workspace::export_folder_html5()
 {
     if (busy_ || closed_)
         co_return;
+    if (html5_export_running())
+    {
+        show_html5_progress();
+        co_return;
+    }
     const auto source = folder_root();
     if (source.empty())
         co_return;
@@ -2012,7 +2471,7 @@ fire_and_forget Workspace::export_folder_html5()
 
     std::optional<std::filesystem::path> destination;
     std::vector<std::size_t> selection;
-    auto backend = flash::WebBackend::javascript;
+    auto backend = flash::WebBackend::webassembly;
     try
     {
         ContentDialog prompt;
@@ -2146,6 +2605,7 @@ fire_and_forget Workspace::export_folder_html5()
         if (co_await prompt.ShowAsync() == ContentDialogResult::Primary && !closed_)
         {
             backend = web_backend(engine);
+            remember_web_backend(backend);
             for (std::size_t index = 0; index < checked.size(); ++index)
                 if (checked[index])
                     selection.push_back(index);
@@ -2154,6 +2614,7 @@ fire_and_forget Workspace::export_folder_html5()
         }
     }
     catch (const hresult_error& error) { failure = error.message(); }
+    catch (const std::exception& error) { failure = widen(error.what()); }
     if (closed_)
         co_return;
     if (!destination)
@@ -2166,8 +2627,17 @@ fire_and_forget Workspace::export_folder_html5()
     const auto name = (source.filename().empty() ? std::wstring(L"Flash Studio") : source.filename().wstring()) +
         (backend == flash::WebBackend::webassembly ? L"-html5-wasm" : L"-html5");
     auto target = *destination / name;
-    const auto dispatcher = root_.DispatcherQueue();
     const auto locale = language() == Language::english ? flash::WebLanguage::english : flash::WebLanguage::french;
+    std::vector<std::wstring> files;
+    files.reserve(selection.size());
+    for (const auto index : selection)
+    {
+        const auto& item = plan.movies[index];
+        const auto relative = item.path.lexically_relative(plan.root);
+        files.push_back(relative.empty() ? item.path.wstring() : relative.wstring());
+    }
+    const auto progress = begin_html5_export(std::move(files), backend);
+    ready();
     status(tr(L"Export HTML5…"));
     co_await resume_background();
     flash::WebWorkspaceReport report;
@@ -2177,31 +2647,28 @@ fire_and_forget Workspace::export_folder_html5()
         // The HTML5 exporter records destination failures, including when it cannot write there.
         for (unsigned sequence = 2; !std::filesystem::create_directory(target, directory_error) && !directory_error; ++sequence)
             target = *destination / std::format(L"{}-{}", name, sequence);
-        report = flash::export_html5_workspace(plan, target, selection, selected, [dispatcher, lifetime](auto done, auto total)
-        {
-            dispatcher.TryEnqueue([lifetime, done, total]
-            {
-                if (!lifetime->closed_ && lifetime->busy_)
-                    lifetime->status(format_message(L"Export HTML5 · {} sur {} SWF", done, total));
-            });
-        }, locale, backend);
+        report = flash::export_html5_workspace(plan, target, selection, selected, {}, locale, backend,
+            [progress](const auto& update) { progress->post(update); });
     }
     catch (const std::exception& error) { failure = widen(error.what()); }
     co_await ui;
     if (closed_)
         co_return;
-    ready();
     if (!failure.empty())
+    {
+        progress->finish(failure, failure);
         status(failure, true);
+    }
     else
     {
-        auto message = format_message(L"Espace HTML5 exporté dans {} · {} films · {} à compléter · {} échecs",
+        auto message = format_message(L"Espace HTML5 exporté dans {} · {} films · {} avec avertissements · {} échecs",
             target.wstring(), report.converted, report.partial, report.failed);
         if (!report.log_file.empty())
         {
             const auto& log = report.log_file;
             message += format_message(L" · Journal {}", (log.parent_path() == target ? log.filename() : log).wstring());
         }
+        progress->finish(message, L"", report.log_file);
         status(message, report.failed != 0);
     }
 }
@@ -2210,10 +2677,15 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
 {
     if (!movie_ || busy_)
         co_return;
+    if (html5 && html5_export_running())
+    {
+        show_html5_progress();
+        co_return;
+    }
     const auto lifetime = shared_from_this();
     const auto movie = movie_;
     const auto source = file_;
-    auto backend = flash::WebBackend::javascript;
+    auto backend = flash::WebBackend::webassembly;
     if (html5)
     {
         busy_ = true;
@@ -2229,9 +2701,14 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
             const auto engine = web_backend_picker();
             prompt.Content(engine);
             confirmed = co_await prompt.ShowAsync() == ContentDialogResult::Primary;
-            backend = web_backend(engine);
+            if (confirmed && !closed_)
+            {
+                backend = web_backend(engine);
+                remember_web_backend(backend);
+            }
         }
         catch (const hresult_error& error) { if (!closed_) status(error.message(), true); }
+        catch (const std::exception& error) { if (!closed_) status(widen(error.what()), true); }
         if (closed_) co_return;
         busy_ = false;
         export_.IsEnabled(true);
@@ -2248,8 +2725,13 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
     const auto name = title + (html5 ? html_suffix : !visual_format.empty() ? tr(L"-visuels-") + visual_format.substr(1) :
         project ? tr(L"-projet") : tr(L"-ressources"));
     auto target = *destination / name;
-    busy_ = true;
-    export_.IsEnabled(false);
+    std::shared_ptr<Html5Progress> progress;
+    if (html5) progress = begin_html5_export({source.filename().wstring()}, backend);
+    else
+    {
+        busy_ = true;
+        export_.IsEnabled(false);
+    }
     const auto locale = language() == Language::english ? flash::WebLanguage::english : flash::WebLanguage::french;
     status(html5 ? tr(L"Export HTML5…") : project ? tr(L"Export du projet…") : tr(L"Export des ressources…"));
     const apartment_context ui;
@@ -2263,7 +2745,8 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
             target = *destination / std::format(L"{}-{}", name, sequence);
         if (directory_error && !html5)
             throw std::filesystem::filesystem_error("create_directory", target, directory_error);
-        report = html5 ? flash::export_html5(*movie, target, to_string(hstring(title)), source, folder, locale, backend) :
+        report = html5 ? flash::export_html5(*movie, target, to_string(hstring(title)), source, folder, locale, backend,
+            [progress](const auto& update) { progress->post(update); }) :
             !visual_format.empty() ? flash::export_visuals(*movie, target, visual_format) :
             project ? flash::export_project(*movie, target) : flash::export_all(*movie, target);
     }
@@ -2271,13 +2754,19 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
     co_await ui;
     if (closed_)
         co_return;
-    busy_ = false;
-    export_.IsEnabled(true);
+    if (!html5)
+    {
+        busy_ = false;
+        export_.IsEnabled(true);
+    }
     if (!failure.empty())
+    {
+        if (progress) progress->finish(failure, failure);
         status(failure, true);
+    }
     else if (html5)
     {
-        auto message = format_message(L"Projet HTML5 exporté dans {} · {} points de portage", target.wstring(), report.failed);
+        auto message = format_message(L"Projet HTML5 exporté dans {} · {} avertissements", target.wstring(), report.failed);
         if (report.log_file.empty())
             message += L" · LISEZ-MOI.txt";
         else
@@ -2285,7 +2774,8 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
             const auto& log = report.log_file;
             message += format_message(L" · Journal {}", (log.parent_path() == target ? log.filename() : log).wstring());
         }
-        status(message, report.failed != 0);
+        progress->finish(message, L"", report.log_file);
+        status(message);
     }
     else
         status(format_message(L"{} fichiers exportés dans {} · {} tags en échec", report.files,

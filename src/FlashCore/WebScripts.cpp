@@ -165,7 +165,8 @@ WebClass compile_class(const AbcModule& abc, const AbcClass& type, WebScope scop
 }
 }
 
-WebProgram movie_scripts(const Movie& movie, ExportReport& report, std::set<std::string>* references, WasmProgram* wasm)
+WebProgram movie_scripts(const Movie& movie, ExportReport& report, std::set<std::string>* references, WasmProgram* wasm,
+    const std::function<void(unsigned)>& progress)
 {
     WebProgram result;
     std::map<std::size_t, AbcModule> modules;
@@ -198,11 +199,18 @@ WebProgram movie_scripts(const Movie& movie, ExportReport& report, std::set<std:
     std::map<std::size_t, std::set<unsigned>> translated;
     for (const auto& [name, value] : classes)
         names.insert(name);
+    unsigned notified = 0;
+    std::size_t done = 0;
     for (const auto& [name, value] : classes)
     {
         const auto& type = *value.type;
         result.classes.emplace(name, compile_class(modules.at(value.abc), type, class_scope(type, classes, names),
             report, translated[value.abc], wasm));
+        if (progress)
+        {
+            const auto percent = static_cast<unsigned>(++done * 100 / classes.size());
+            if (percent > notified) progress(notified = percent);
+        }
     }
     for (const auto& [tag, abc] : modules)
     {

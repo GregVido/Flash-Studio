@@ -333,7 +333,9 @@ class Compiler
                 auto args = arguments(")");
                 return {"clip.event(" + json_string(event) + (args.empty() ? "" : ", " + args) + ')'};
             }
-            if (in(type_name, {"Array", "Object", "Date", "RegExp", "Error", "TypeError", "RangeError", "ReferenceError"}))
+            if (type_name == "Object")
+                return {"clip.object(" + arguments(")") + ')'};
+            if (in(type_name, {"Array", "Date", "RegExp", "Error", "TypeError", "RangeError", "ReferenceError"}))
                 return {"new " + std::string(type_name) + '(' + arguments(")") + ')'};
             const auto native = std::string_view(type_name).substr(type_name.find_last_of('.') + 1);
             if (browser_type(native) && (native == type_name || std::string_view(type_name).starts_with("flash.")))
@@ -380,13 +382,9 @@ class Compiler
         if (in(id, {"Math", "parseInt", "parseFloat", "isNaN", "isFinite", "Array", "Boolean", "Number", "String", "Date", "RegExp",
             "encodeURI", "decodeURI", "encodeURIComponent", "decodeURIComponent", "escape", "unescape"}))
             return {std::string(id)};
-        if (id == "Object")
-        {
-            expect("(");
-            auto value = expression();
-            expect(")");
-            return value;
-        }
+        if (id == "Object" && !locals_.contains(id) && !scope_.fields.contains(id) && !scope_.statics.contains(id) &&
+            qualified_class(id).empty())
+            return {"clip.object"};
         if (id == "int" || id == "uint")
         {
             if (eat("."))

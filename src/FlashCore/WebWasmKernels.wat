@@ -201,6 +201,24 @@
       (else (f64.mul (local.get $value) (f64.const 255)))))
     (i32.trunc_sat_f64_u (f64.min (f64.const 255) (f64.nearest (local.get $value)))))
 
+  (func $perlin_gray_opaque (param $axis i32) (param $line_end i32) (param $stride i32)
+    (param $passes i32) (param $seed i32) (param $fractal i32) (param $total f64)
+    (local $out i32) (local $column i32) (local $row i32) (local $last_row i32) (local $gray i32)
+    (local.set $last_row (i32.add (local.get $axis) (local.get $stride)))
+    (local.set $row (local.get $line_end))
+    (loop $rows
+      (local.set $column (local.get $axis))
+      (loop $cols
+        (local.set $gray (call $noise_channel (local.get $column) (local.get $row) (local.get $stride)
+          (local.get $passes) (local.get $seed) (local.get $fractal) (local.get $total)))
+        (i32.store (local.get $out)
+          (i32.or (i32.mul (local.get $gray) (i32.const 0x00010101)) (i32.const 0xff000000)))
+        (local.set $out (i32.add (local.get $out) (i32.const 4)))
+        (local.set $column (i32.add (local.get $column) (i32.const 24)))
+        (br_if $cols (i32.lt_u (local.get $column) (local.get $line_end))))
+      (local.set $row (i32.add (local.get $row) (i32.const 24)))
+      (br_if $rows (i32.lt_u (local.get $row) (local.get $last_row)))))
+
   (func (export "perlin") (param $axis i32) (param $width i32) (param $height i32)
     (param $passes i32) (param $seed i32) (param $channels i32) (param $grayscale i32)
     (param $fractal i32) (param $total f64)
@@ -208,6 +226,11 @@
     (local $last_row i32) (local $stride i32) (local $channel i32) (local $value i32) (local $gray i32)
     (local.set $line_end (i32.add (local.get $axis) (i32.mul (local.get $width) (i32.const 24))))
     (local.set $stride (i32.mul (i32.add (local.get $width) (local.get $height)) (i32.const 24)))
+    (if (i32.and (i32.ne (local.get $grayscale) (i32.const 0)) (i32.eq (local.get $channels) (i32.const 7)))
+      (then
+        (call $perlin_gray_opaque (local.get $axis) (local.get $line_end) (local.get $stride)
+          (local.get $passes) (local.get $seed) (local.get $fractal) (local.get $total))
+        (return)))
     (local.set $last_row (i32.add (local.get $axis) (local.get $stride)))
     (local.set $row (local.get $line_end))
     (loop $rows

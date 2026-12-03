@@ -217,6 +217,10 @@ private:
     winrt::fire_and_forget export_tag(Export format);
     winrt::fire_and_forget export_all(bool project = false, std::wstring visual_format = {}, bool html5 = false);
     winrt::fire_and_forget export_folder_html5();
+    struct Html5Progress;
+    std::shared_ptr<Html5Progress> begin_html5_export(std::vector<std::wstring> files, flash::WebBackend backend);
+    void show_html5_progress();
+    bool html5_export_running() const;
     winrt::fire_and_forget choose_visual_batch();
     winrt::fire_and_forget export_image();
     winrt::fire_and_forget export_animation(flash::AnimationFormat format);
@@ -251,6 +255,8 @@ private:
     winrt::Microsoft::UI::Xaml::Window window_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::Grid root_{nullptr}, inspector_{nullptr}, abc_tools_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::Grid resource_preview_{nullptr};
+    std::shared_ptr<Html5Progress> html5_progress_;
+    winrt::Microsoft::UI::Xaml::Controls::Button html5_details_{nullptr};
     struct FontView;
     struct HexView;
     std::shared_ptr<FontView> font_view_;

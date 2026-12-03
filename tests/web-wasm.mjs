@@ -88,16 +88,24 @@ const fastNoise = noise({perlin: (...args) => {
 const referenceNoise = noise(null);
 for (const [transparent, stitch, fractal, channels, grayscale] of [
     [true, false, false, 15, false], [true, true, true, 8, true],
-    [false, true, false, 5, false], [false, false, true, 0, true],
+    [false, true, false, 5, false], [false, false, true, 0, true], [false, true, true, 7, true],
 ]) {
     const args = [23.9, -17.5, 5, -81237891, stitch, fractal, channels, grayscale, [{x:-3.5, y:11.2}]];
     assert.deepEqual(sampleNoise(fastNoise, transparent, args), sampleNoise(referenceNoise, transparent, args));
 }
-assert.equal(nativeNoiseRuns, 4);
+assert.equal(nativeNoiseRuns, 5);
 
 if (process.argv[3]) {
     const {ConvertedClasses} = await load("as3.js");
     const legacy = new ConvertedClasses(definitions).definition("demo.WebHelper");
+    const object = {marker: 17};
+    assert.deepEqual(legacy.asObject(null), {});
+    assert.deepEqual(legacy.asObject(undefined), {});
+    assert.notEqual(legacy.asObject(null), legacy.asObject(null));
+    assert.equal(legacy.asObject(object), object);
+    assert.equal(legacy.asObject(0), 0);
+    assert.deepEqual(legacy.createObject(), {});
+    assert.notEqual(legacy.createObject(), legacy.createObject());
     let calls = 0;
     const tracked = Object.fromEntries(Object.entries(program).map(([name, fn]) => [name, new Proxy(fn, {
         apply(target, receiver, args) {

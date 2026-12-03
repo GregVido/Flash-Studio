@@ -1057,7 +1057,7 @@ static std::string solid_color_property(const ShapeDrawing& drawing)
 
 std::string export_timeline(const Movie& movie, const std::filesystem::path& destination, ExportReport& report,
     std::vector<std::string>& actions, const std::map<unsigned, ScriptAsset>& scripts,
-    const std::function<std::string(const Asset&)>& share_visual)
+    const std::function<std::string(const Asset&)>& share_visual, const std::function<void(unsigned)>& progress)
 {
     std::filesystem::create_directories(destination / "assets");
     std::string assets = "{", audios = "{", audio_timing = "{", buttons = "{", clips = "{";
@@ -1070,8 +1070,14 @@ std::string export_timeline(const Movie& movie, const std::filesystem::path& des
         object += json_string(std::to_string(id)) + ':' + value;
     };
     std::map<unsigned, std::set<unsigned>> morph_ratios;
+    unsigned notified = 0;
     for (std::size_t index = 0; index < movie.tags().size(); ++index)
     {
+        if (progress)
+        {
+            const auto percent = static_cast<unsigned>(index * 75 / movie.tags().size());
+            if (percent > notified) progress(notified = percent);
+        }
         const auto& tag = movie.tags()[index];
         if (!tag.character_id || movie.character(*tag.character_id) != index)
             continue;
@@ -1189,8 +1195,16 @@ std::string export_timeline(const Movie& movie, const std::filesystem::path& des
             script == scripts.end() ? nullptr : &script->second, destination, morph_ratios));
     };
     add_timeline(0, {});
+    std::size_t visited = 0;
     for (const auto& [id, index] : sprites)
+    {
         add_timeline(id, index);
+        if (progress)
+        {
+            const auto percent = 75u + static_cast<unsigned>(++visited * 20 / sprites.size());
+            if (percent > notified) progress(notified = percent);
+        }
+    }
     for (const auto& [id, ratios] : morph_ratios)
     {
         const auto index = *movie.character(id);

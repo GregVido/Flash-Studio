@@ -808,6 +808,8 @@ def check(exe, folder, asc=None):
             return x;
         }
         public static function smaller(x:Number, y:Number):Number { return Math.min(x, y); }
+        public static function asObject(value:*):* { return Object(value); }
+        public static function createObject():* { return new Object(); }
     }
 }""", encoding="utf-8")
             web_helper = folder / "web-helper.swf"

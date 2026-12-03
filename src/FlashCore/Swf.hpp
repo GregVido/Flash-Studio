@@ -138,9 +138,20 @@ ExportReport export_project(const Movie& movie, const std::filesystem::path& des
 
 enum class WebLanguage { french, english };
 enum class WebBackend { javascript, webassembly };
+enum class WebExportStage { queued, opening, scripts, timeline, packaging, reuse, page, finished, partial, failed };
+struct WebExportUpdate
+{
+    std::size_t movie;
+    WebExportStage stage;
+    unsigned percent;
+    std::string_view diagnostic{};
+    std::size_t issues{};
+};
+using WebExportDetails = std::function<void(const WebExportUpdate&)>;
 ExportReport export_html5(const Movie& movie, const std::filesystem::path& destination, std::string_view title,
     const std::filesystem::path& source = {}, const std::filesystem::path& workspace = {},
-    WebLanguage language = WebLanguage::french, WebBackend backend = WebBackend::javascript);
+    WebLanguage language = WebLanguage::french, WebBackend backend = WebBackend::javascript,
+    const WebExportDetails& details = {});
 ExportReport export_html5_file(const std::filesystem::path& source, const std::filesystem::path& destination,
     const std::filesystem::path& workspace = {}, WebLanguage language = WebLanguage::french,
     WebBackend backend = WebBackend::javascript);
@@ -168,7 +179,7 @@ WebWorkspacePlan plan_html5_workspace(const std::filesystem::path& root, const W
 WebWorkspaceReport export_html5_workspace(const WebWorkspacePlan& plan, const std::filesystem::path& destination,
     std::span<const std::size_t> selection, const std::filesystem::path& preferred = {},
     const std::function<void(std::size_t, std::size_t)>& progress = {}, WebLanguage language = WebLanguage::french,
-    WebBackend backend = WebBackend::javascript);
+    WebBackend backend = WebBackend::javascript, const WebExportDetails& details = {});
 WebWorkspaceReport export_html5_workspace(const std::filesystem::path& root, const std::filesystem::path& destination,
     const std::filesystem::path& preferred = {}, const WebMovieOverrides& open_movies = {},
     const std::function<void(std::size_t, std::size_t)>& progress = {}, WebLanguage language = WebLanguage::french,

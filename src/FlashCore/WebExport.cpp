@@ -3716,6 +3716,7 @@ const legacy = createLegacyRuntime({
             if (Object.hasOwn(points, name)) return points[name];
             if (Object.hasOwn(access, name)) return access[name];
             if (clip) {
+                if (name === "graphics") return clip.drawGraphics();
                 if (name === "currentFrame") return clip.frame;
                 if (name === "totalFrames") return clip.data.frames.length;
                 if (name === "currentLabels") return clip.labels.slice();
@@ -3933,6 +3934,16 @@ const legacy = createLegacyRuntime({
 
     get(name, key) { return this.namedLayer(name)?.view[key]; }
 
+    drawGraphics() {
+        if (!this.drawing) {
+            this.drawing = element("g");
+            scriptDrawings.set(this.node, this.drawing);
+            this.node.prepend(this.drawing);
+            this.drawingMethods = graphics(this.drawing);
+        }
+        return this.drawingMethods;
+    }
+
     updateProperty(layer, name, value) {
         if (coordinates.has(name)) {
             const number = Number(value);
@@ -4144,8 +4155,9 @@ const legacy = createLegacyRuntime({
         for (const [node, mask] of this.maskNodes) if (!masksByLayer.has(node)) mask.remove();
         this.maskNodes = masksByLayer;
         this.animated = this.data.frames.length > 1 || this.timelineChildren.length > 0;
-        const ordered = this.childList.order.map(view => items.has(view) ? items.get(view) : displayNodes.get(view));
-        reconcileChildren(this.node, ordered.filter(Boolean));
+        const ordered = this.childList.order.map(view => items.has(view) ? items.get(view) : displayNodes.get(view)).filter(Boolean);
+        if (this.drawing) ordered.unshift(this.drawing);
+        reconcileChildren(this.node, ordered);
     }
 
     detach() {
@@ -4475,7 +4487,12 @@ struct Packages
     std::map<std::filesystem::path, std::filesystem::path> converted;
     unsigned sequence{};
     std::size_t expanded{};
-    std::mutex* visuals{};
+    struct Visuals
+    {
+        struct Bucket { std::mutex mutex; std::set<std::wstring> written; };
+        std::array<Bucket, 32> buckets;
+    };
+    Visuals* visuals{};
     WebBackend backend{};
 };
 
@@ -4513,7 +4530,7 @@ std::string class_entries(const Entries& entries, Format format)
     {
         if (output.size() > 1)
             output += ',';
-        output += "\n    [" + web::json_string(key) + "]: " + format(member);
+        output.append("\n    [").append(web::json_string(key)).append("]: ").append(format(member));
     }
     return output + (entries.empty() ? "}" : "\n}");
 }
@@ -4572,16 +4589,19 @@ std::string digest_text(const std::array<UCHAR, 32>& digest)
 }
 
 std::string shared_visual(const Asset& asset, const std::filesystem::path& root,
-    const std::filesystem::path& package, std::mutex& mutex, ExportReport& report)
+    const std::filesystem::path& package, Packages::Visuals& visuals, ExportReport& report)
 {
-    auto filename = std::filesystem::path(digest_text(asset_digest(asset.bytes))).wstring();
+    const auto digest = asset_digest(asset.bytes);
+    auto& bucket = visuals.buckets[digest[0] % visuals.buckets.size()];
+    auto filename = std::filesystem::path(digest_text(digest)).wstring();
     filename += asset.extension;
     const auto path = root / "assets" / filename;
     {
-        const std::scoped_lock lock(mutex);
-        if (!std::filesystem::exists(path))
+        const std::scoped_lock lock(bucket.mutex);
+        if (!bucket.written.contains(filename))
         {
             write_file(path, asset.bytes);
+            bucket.written.insert(std::move(filename));
             ++report.files;
         }
     }
@@ -4717,8 +4737,17 @@ std::filesystem::path film_wasm(std::filesystem::path page)
     return page.replace_extension(".wasm");
 }
 
+std::string export_notes(const ExportReport& report)
+{
+    std::string notes;
+    for (const auto& error : report.errors)
+        notes += "• " + error + '\n';
+    return notes;
+}
+
 ExportReport write_package(const Movie& movie, const std::filesystem::path& source, const std::filesystem::path& relative,
-    Packages& packages, const std::filesystem::path& module, std::string_view workspace_url = {}, std::string_view workspace_digest = {})
+    Packages& packages, const std::filesystem::path& module, std::string_view workspace_url = {}, std::string_view workspace_digest = {},
+    const std::function<void(WebExportStage, unsigned)>& progress = {})
 {
     const auto destination = packages.destination / relative;
     std::filesystem::create_directories(destination);
@@ -4727,8 +4756,18 @@ ExportReport write_package(const Movie& movie, const std::filesystem::path& sour
         web::omission(report, movie.recovery_notice());
     std::set<std::string> references;
     web::WasmProgram wasm;
+    const auto phase = [&](WebExportStage stage, unsigned begin, unsigned span) -> std::function<void(unsigned)>
+    {
+        if (!progress) return {};
+        return [&, stage, begin, span, last = begin](unsigned part) mutable
+        {
+            const auto percent = begin + part * span / 100;
+            if (percent != last) progress(stage, last = percent);
+        };
+    };
+    if (progress) progress(WebExportStage::scripts, 15);
     const auto scripts = web::movie_scripts(movie, report, workspace_url.empty() ? &references : nullptr,
-        packages.backend == WebBackend::webassembly ? &wasm : nullptr);
+        packages.backend == WebBackend::webassembly ? &wasm : nullptr, phase(WebExportStage::scripts, 15, 36));
     std::string links = "{";
     for (const auto& reference : references)
     {
@@ -4780,7 +4819,9 @@ ExportReport write_package(const Movie& movie, const std::filesystem::path& sour
     std::function<std::string(const Asset&)> share_visual;
     if (packages.visuals)
         share_visual = [&](const Asset& asset) { return shared_visual(asset, packages.destination, destination, *packages.visuals, report); };
-    auto scene = web::export_timeline(movie, destination, report, actions, scripts.clips, share_visual);
+    if (progress) progress(WebExportStage::timeline, 55);
+    auto scene = web::export_timeline(movie, destination, report, actions, scripts.clips, share_visual,
+        phase(WebExportStage::timeline, 55, 24));
     scene.pop_back();
     scene += ",\"swfVersion\":" + std::to_string(movie.header().version);
     if (!movie.recovery_notice().empty())
@@ -4885,6 +4926,7 @@ ExportReport write_package(const Movie& movie, const std::filesystem::path& sour
     if (!wasm.functions.empty())
         scene += ",\"wasmMethods\":" + std::to_string(wasm.functions.size());
     scene += "}";
+    if (progress) progress(WebExportStage::packaging, 82);
     std::string script = module.empty() ? "export const actions = [\n" :
         "\"use strict\";\n(() => {\nconst actions = [\n";
     for (const auto& action : actions)
@@ -5182,7 +5224,7 @@ void reuse_workspace_movie(const std::filesystem::path& root, const WorkspaceMov
     write_text(to / "scene.json", scene);
 }
 ExportReport export_html5_movie(const Movie* provided, std::string_view title, const std::filesystem::path& workspace,
-    WebLanguage language, Html5ExportLog& log)
+    WebLanguage language, Html5ExportLog& log, const WebExportDetails& updates = {})
 {
     const auto input = log.source.empty() ? std::filesystem::path{} : normalized_path(log.source);
     auto root = workspace.empty() ? input.parent_path() : normalized_path(workspace);
@@ -5203,12 +5245,14 @@ ExportReport export_html5_movie(const Movie* provided, std::string_view title, c
     const auto original = input.empty() ? std::filesystem::path("movie.swf") : input.lexically_relative(packages.root);
     const auto entry = film_page(original);
     const auto module = log.backend == WebBackend::webassembly ? packages.destination / film_wasm(entry) : std::filesystem::path{};
-    auto report = write_package(movie, input, main_bundle, packages, module);
+    const auto progress = [&](WebExportStage stage, unsigned percent) { if (updates) updates({0, stage, percent}); };
+    auto report = write_package(movie, input, main_bundle, packages, module, {}, {}, progress);
     if (report.failed)
     {
         log.details += std::format("{} {}\n", log.english ? "[Porting notes]" : "[Points de portage]", utf8_path(entry));
         log.note_errors(report);
     }
+    progress(WebExportStage::page, 95);
     log.step = log.english ? "Write HTML5 pages and runtime" : "Écrire les pages et le moteur HTML5";
     std::map<std::string, WebRoute> routes;
     for (const auto& [path, bundle] : packages.converted)
@@ -5242,10 +5286,18 @@ std::string html5_classes(const Movie& movie)
 }
 
 ExportReport export_html5(const Movie& movie, const std::filesystem::path& destination, std::string_view title,
-    const std::filesystem::path& source, const std::filesystem::path& workspace, WebLanguage language, WebBackend backend)
+    const std::filesystem::path& source, const std::filesystem::path& workspace, WebLanguage language, WebBackend backend,
+    const WebExportDetails& details)
 {
     Html5ExportLog log(source, destination, language, backend);
-    return log.run([&] { return export_html5_movie(&movie, title, workspace, language, log); });
+    if (details) details({0, WebExportStage::opening, 4});
+    auto report = log.run([&] { return export_html5_movie(&movie, title, workspace, language, log, details); });
+    if (details)
+    {
+        const auto notes = export_notes(report);
+        details({0, report.failed ? WebExportStage::partial : WebExportStage::finished, 100, notes, report.failed});
+    }
+    return report;
 }
 
 ExportReport export_html5_file(const std::filesystem::path& source, const std::filesystem::path& destination,
@@ -5303,7 +5355,7 @@ namespace
 {
 WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::span<const std::size_t> selection,
     const std::filesystem::path& preferred, const std::function<void(std::size_t, std::size_t)>& progress,
-    WebLanguage language, Html5ExportLog& log)
+    WebLanguage language, Html5ExportLog& log, const WebExportDetails& updates = {})
 {
     const auto& output = log.destination;
     const auto english = log.english;
@@ -5373,22 +5425,39 @@ WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::spa
     std::vector<Result> results(jobs.size());
     std::atomic_size_t next{};
     std::size_t done{};
-    std::mutex progress_lock, visual_lock, packages_lock;
+    std::mutex progress_lock, packages_lock;
+    Packages::Visuals visuals;
     std::map<std::array<UCHAR, 32>, std::shared_future<std::size_t>> converted;
+    std::vector<std::pair<std::size_t, std::uintmax_t>> schedule;
+    schedule.reserve(jobs.size());
+    for (std::size_t index = 0; index < jobs.size(); ++index)
+    {
+        std::error_code error;
+        const auto size = jobs[index].edited ? jobs[index].edited->uncompressed().size() :
+            std::filesystem::file_size(jobs[index].path, error);
+        schedule.emplace_back(index, error ? 0 : size);
+    }
+    std::ranges::stable_sort(schedule, std::ranges::greater{}, &decltype(schedule)::value_type::second);
     std::filesystem::create_directories(shared / "assets");
     log.step = english ? "Convert selected SWFs" : "Convertir les SWF sélectionnés";
     const auto convert = [&]
     {
         while (true)
         {
-            const auto index = next.fetch_add(1);
-            if (index >= jobs.size())
+            const auto position = next.fetch_add(1, std::memory_order_relaxed);
+            if (position >= schedule.size())
                 break;
+            const auto index = schedule[position].first;
             const auto& job = jobs[index];
             auto& result = results[index];
+            const auto update = [&](WebExportStage stage, unsigned percent)
+            {
+                if (updates) updates({index, stage, percent});
+            };
             result.step = english ? "Open SWF" : "Ouvrir le SWF";
             try
             {
+                update(WebExportStage::opening, 4);
                 const auto movie = job.edited ? job.edited : std::make_shared<const Movie>(Movie::open_for_conversion(job.path));
                 result.recovered = !movie->recovery_notice().empty();
                 result.step = english ? "Convert movie and dependencies" : "Convertir le film et ses dépendances";
@@ -5406,12 +5475,13 @@ WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::spa
                 }
                 const auto write = [&]
                 {
-                    Packages packages{plan.project, shared, {}, 0, 0, &visual_lock, log.backend};
+                    Packages packages{plan.project, shared, {}, 0, 0, &visuals, log.backend};
                     const auto module = log.backend == WebBackend::webassembly ? output / film_wasm(job.page) : std::filesystem::path{};
-                    return write_package(*movie, job.path, job.package, packages, module, url_path(job.url), digest_text(signature));
+                    return write_package(*movie, job.path, job.package, packages, module, url_path(job.url), digest_text(signature), update);
                 };
                 if (previous.valid())
                 {
+                    update(WebExportStage::reuse, 12);
                     const auto original = previous.get();
                     if (original == jobs.size())
                         result.conversion = write();
@@ -5428,12 +5498,21 @@ WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::spa
                     catch (...) { owner.set_value(jobs.size()); throw; }
                     owner.set_value(index);
                 }
+                update(WebExportStage::page, 95);
                 result.step = english ? "Write HTML5 page" : "Écrire la page HTML5";
                 write_movie_page(output, {job.page, std::filesystem::path("__flashstudio") / job.package},
                     utf8_path(job.path.stem()), language, log.backend);
             }
             catch (const std::exception& error) { result.error = error.what(); }
             catch (...) { result.error = english ? "Unknown error." : "Erreur inconnue."; }
+            if (updates)
+            {
+                const auto& report = result.reused ? *result.reused : result.conversion;
+                const auto failed = !result.error.empty();
+                const auto notes = failed ? result.error : export_notes(report);
+                updates({index, failed ? WebExportStage::failed : report.failed ? WebExportStage::partial : WebExportStage::finished,
+                    100, notes, report.failed});
+            }
             if (progress)
             {
                 const std::scoped_lock lock(progress_lock);
@@ -5452,7 +5531,11 @@ WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::spa
             static_cast<std::size_t>((std::clamp)(memory.ullAvailPhys / (512ull * 1024 * 1024), 1ull, 8ull)) : 4;
         const auto count = (std::min)({jobs.size(), memory_limit, std::size_t{(std::max)(1u, std::thread::hardware_concurrency())}});
         for (std::size_t thread = 0; thread < count; ++thread)
-            workers.emplace_back(convert);
+            workers.emplace_back([&]
+            {
+                if (updates) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                convert();
+            });
     }
 
     WebWorkspaceReport report;
@@ -5530,9 +5613,10 @@ WebWorkspaceReport export_html5_workspace(const std::filesystem::path& root, con
 
 WebWorkspaceReport export_html5_workspace(const WebWorkspacePlan& plan, const std::filesystem::path& destination,
     std::span<const std::size_t> selection, const std::filesystem::path& preferred,
-    const std::function<void(std::size_t, std::size_t)>& progress, WebLanguage language, WebBackend backend)
+    const std::function<void(std::size_t, std::size_t)>& progress, WebLanguage language, WebBackend backend,
+    const WebExportDetails& details)
 {
     Html5ExportLog log(plan.root, destination, language, backend);
-    return log.run([&] { return export_html5_selection(plan, selection, preferred, progress, language, log); });
+    return log.run([&] { return export_html5_selection(plan, selection, preferred, progress, language, log, details); });
 }
 }
