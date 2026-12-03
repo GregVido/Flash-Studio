@@ -5,6 +5,7 @@
 #include "WebMedia.hpp"
 #include "WebAvm1.hpp"
 #include "WebServer.hpp"
+#include "WebWasmRuntime.hpp"
 
 #include <Windows.h>
 #include <bcrypt.h>
@@ -65,7 +66,7 @@ std::string html_text(std::string_view value)
 }
 
 constexpr std::string_view page = R"HTML(<!doctype html>
-<html lang="{}">
+<html lang="{}"{}>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -109,6 +110,15 @@ document.head.append(style);
 
 const documentUrl = new URL(location.href);
 const projectUrl = new URL("../", import.meta.url);
+const wasmRuntime = document.documentElement.dataset.backend === "wasm" ?
+    import("./wasm.js").catch(error => { console.warn(error); return null; }) : null;
+const wasmImages = wasmRuntime?.then(runtime => runtime?.imageKernels());
+let imageKernels;
+
+async function movieWasm(scene, page) {
+    if (!scene.wasmMethods || !wasmRuntime) return undefined;
+    return (await wasmRuntime)?.loadWasm(new URL("program.wasm", page));
+}
 const localAssetPrefix = documentUrl.origin + "/";
 const stage = document.querySelector("#stage");
 const bundleUrl = new URL(stage.dataset.bundle, documentUrl);
@@ -1967,6 +1977,8 @@ function displacePixels(context, source, rect, effect) {
         displacementBuffers.set(context, image);
     }
     const output = image.data;
+    if (imageKernels?.displace(sourceData, mapData, output, sourceWidth, sourceHeight, mapWidth, mapHeight,
+        left, top, width, height, mapLeft, mapTop, effect.componentX, effect.componentY, dx, dy, mode, edgeColor)) return image;
     for (let row = 0, offset = 0; row < height; ++row) {
         const y = top + row, my = y - mapTop;
         for (let col = 0; col < width; ++col, offset += 4) {
@@ -2011,6 +2023,10 @@ function tintPixels(context, width, height, tint, solid, crisp = false) {
         return;
     }
     const image = context.getImageData(0, 0, width, height), data = image.data;
+    if (imageKernels?.tint(data, tint, crisp)) {
+        context.putImageData(image, 0, 0);
+        return;
+    }
     for (let offset = 0; offset < data.length; offset += 4) {
         if (crisp) data[offset + 3] = data[offset + 3] >= 128 ? 255 : 0;
         if (!data[offset + 3]) continue;
@@ -2691,8 +2707,8 @@ async function loadMovie(page, address, domain, original, sourcePath) {
                 visuals = Promise.all([pixels, ...Object.values(scene.assets).filter(asset => asset.url).map(asset =>
                     decodeRaster(rasterImage(new URL(asset.url, page).href)).catch(() => {}))]);
             else visuals = Promise.all([pixels, preloadVisuals(scene, classes.definitions, page, lazy)]);
-            const [bytes] = await Promise.all([source, visuals]);
-            return { scene, size, bytes, definitions: classes.definitions, actions: script.actions, domains: new WeakMap(), lazy };
+            const [bytes, wasm] = await Promise.all([source, movieWasm(scene, page), visuals]);
+            return { scene, size, bytes, definitions: classes.definitions, actions: script.actions, domains: new WeakMap(), lazy, wasm };
         });
         pendingMovies.set(page.href, pending);
         pending.then(assets => {
@@ -2708,7 +2724,7 @@ async function loadMovie(page, address, domain, original, sourcePath) {
     const assets = await pending;
     let bundle = assets.domains.get(domain);
     if (!bundle) {
-        bundle = makeBundle(assets.scene, assets.actions, assets.definitions, page, address);
+        bundle = makeBundle(assets.scene, assets.actions, assets.definitions, page, address, assets.wasm);
         bundle.domain = domain;
         if (assets.lazy) bundle.primedClips = new Set();
         assets.domains.set(domain, bundle);
@@ -3099,7 +3115,7 @@ const classHooks = {
         if (host && args[0] && (base === "flash.media.Sound" || base === "flash.net.URLLoader")) host.load(...args);
     },
 };
-function makeBundle(scene, actions, definitions, page, address = page) {
+function makeBundle(scene, actions, definitions, page, address = page, wasm = undefined) {
     const bundle = { id: bundleSequence++, scene, actions, page, symbols: new Map(), initialized: new Set(), assetKeys: new Map(),
         source: new URL(scene.workspace?.source ?? address, page) };
     for (const [id, clip] of Object.entries(scene.clips))
@@ -3111,6 +3127,7 @@ function makeBundle(scene, actions, definitions, page, address = page) {
     for (const [name, id] of Object.entries(scene.soundClasses ?? {})) bundle.symbols.set(name, id);
     bundle.classes = new ConvertedClasses(definitions, {
         ...classHooks,
+        wasm,
         host: (chain, defs) => classHooks.host(chain, defs, bundle),
         native: (name, ...args) => bundleNative(bundle, name, args),
         nativeSymbol(name) {
@@ -3989,7 +4006,9 @@ try {
     }
     const source = new URL(documentUrl);
     source.pathname = source.pathname.replace(/\.html$/i, ".swf");
-    mainBundle = makeBundle(data, actions, definitions, bundleUrl, source);
+    const [compiledMethods, kernels] = wasmRuntime ? await Promise.all([movieWasm(data, bundleUrl), wasmImages]) : [];
+    imageKernels = kernels;
+    mainBundle = makeBundle(data, actions, definitions, bundleUrl, source, compiledMethods);
     mainDomain.install(mainBundle.classes);
     loaderInfo.url = mainBundle.source.href;
     loaderInfo.loaderURL = loaderInfo.url;
@@ -4093,6 +4112,7 @@ struct Packages
     unsigned sequence{};
     std::size_t expanded{};
     std::mutex* visuals{};
+    WebBackend backend{};
 };
 
 struct WorkspaceMovie
@@ -4113,9 +4133,11 @@ std::string method_value(const web::WebMethod& method)
 {
     if (method.function.empty() && method.diagnostic.empty())
         return "null";
-    return std::format("{{ hidden: {}, error: {}, call: {} }}", method.private_access,
+    return std::format("{{ hidden: {}, error: {}, call: {}{}{} }}", method.private_access,
         method.diagnostic.empty() ? "null" : web::json_string(method.diagnostic),
-        method.function.empty() ? "null" : method.function);
+        method.function.empty() ? "null" : method.function,
+        method.wasm ? std::format(", wasm: {}", *method.wasm) : std::string{},
+        method.wasm_math ? std::format(", wasmMath: {}", method.wasm_math) : std::string{});
 }
 
 template<class Entries, class Format>
@@ -4216,8 +4238,8 @@ std::filesystem::path normalized_path(const std::filesystem::path& path)
 
 struct Html5ExportLog
 {
-    Html5ExportLog(const std::filesystem::path& input, const std::filesystem::path& output, WebLanguage language)
-        : source(input), destination(output), english(language == WebLanguage::english) {}
+    Html5ExportLog(const std::filesystem::path& input, const std::filesystem::path& output, WebLanguage language, WebBackend target)
+        : source(input), destination(output), english(language == WebLanguage::english), backend(target) {}
 
     template<class Process>
     auto run(Process process)
@@ -4288,6 +4310,7 @@ struct Html5ExportLog
 
     std::filesystem::path source, destination;
     bool english;
+    WebBackend backend;
     std::string_view step;
     std::string details;
     bool ready = false;
@@ -4331,7 +4354,9 @@ ExportReport write_package(const Movie& movie, const std::filesystem::path& sour
     if (!movie.recovery_notice().empty())
         web::omission(report, movie.recovery_notice());
     std::set<std::string> references;
-    const auto scripts = web::movie_scripts(movie, report, workspace_url.empty() ? &references : nullptr);
+    web::WasmProgram wasm;
+    const auto scripts = web::movie_scripts(movie, report, workspace_url.empty() ? &references : nullptr,
+        packages.backend == WebBackend::webassembly ? &wasm : nullptr);
     std::string links = "{";
     for (const auto& reference : references)
     {
@@ -4479,6 +4504,12 @@ ExportReport write_package(const Movie& movie, const std::filesystem::path& sour
     if (!workspace_url.empty())
         scene += ",\"workspace\":{\"source\":" + web::json_string(workspace_url) +
             ",\"sha256\":" + web::json_string(workspace_digest) + "}";
+    if (!wasm.functions.empty())
+    {
+        write_file(destination / "program.wasm", wasm.binary());
+        scene += ",\"wasmMethods\":" + std::to_string(wasm.functions.size());
+        ++report.files;
+    }
     scene += "}";
     write_text(destination / "scene.json", scene);
     std::string script = "export const actions = [\n";
@@ -4546,14 +4577,16 @@ std::filesystem::path film_page(std::filesystem::path path)
     return path.replace_extension(".html");
 }
 
-void write_movie_page(const std::filesystem::path& root, const WebRoute& route, std::string_view title, WebLanguage language)
+void write_movie_page(const std::filesystem::path& root, const WebRoute& route, std::string_view title,
+    WebLanguage language, WebBackend backend)
 {
     const auto path = root / route.page;
     std::filesystem::create_directories(path.parent_path());
     const auto bundle = route.bundle.lexically_relative(route.page.parent_path().empty() ? "." : route.page.parent_path());
     const auto script = std::filesystem::path("__flashstudio/stage.js").lexically_relative(
         route.page.parent_path().empty() ? "." : route.page.parent_path());
-    write_text(path, std::format(web::page, language == WebLanguage::english ? "en" : "fr", web::html_text(title),
+    write_text(path, std::format(web::page, language == WebLanguage::english ? "en" : "fr",
+        backend == WebBackend::webassembly ? " data-backend=\"wasm\"" : "", web::html_text(title),
         web::html_text(url_path(utf8_path(bundle)) + "/"), web::html_text(url_path(utf8_path(script)))));
 }
 
@@ -4601,7 +4634,7 @@ void apply_web_network(Html5ExportLog& log, const std::filesystem::path& source,
         write_text(log.destination / "__flashstudio/network.json", network);
 }
 
-bool write_web_runtime(const std::filesystem::path& root, const std::filesystem::path& source,
+bool write_web_runtime(const std::filesystem::path& root, const std::filesystem::path& source, WebBackend backend,
     const std::filesystem::path& project = {})
 {
     const auto shared = root / "__flashstudio";
@@ -4611,6 +4644,11 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     write_text(shared / "text.js", web::text_runtime);
     write_text(shared / "media.js", web::media_runtime);
     write_text(shared / "avm1.js", web::avm1_runtime);
+    if (backend == WebBackend::webassembly)
+    {
+        write_file(shared / "engine.wasm", web::wasm_kernels);
+        write_text(shared / "wasm.js", web::wasm_runtime);
+    }
     write_text(root / "serve.py", web::local_server);
     const auto movie_routes = export_setting(source, project, "flashstudio-movie-routes.json");
     if (!movie_routes.empty())
@@ -4618,7 +4656,7 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     return !movie_routes.empty();
 }
 
-void write_web_guide(const std::filesystem::path& root, const std::filesystem::path& entry, WebLanguage language,
+void write_web_guide(const std::filesystem::path& root, const std::filesystem::path& entry, WebLanguage language, WebBackend backend,
     std::string_view details, const std::filesystem::path& log)
 {
     const auto link = entry.empty() ? std::string{} : "http://127.0.0.1:8000" + url_path(web_path(entry));
@@ -4646,7 +4684,11 @@ void write_web_guide(const std::filesystem::path& root, const std::filesystem::p
             "Les projets utilisant des services HTTP ou WebSocket ont toujours besoin de leur serveur.\n"
             "Réglages de connexion locale : __flashstudio/network.json\n"
             "Cliquez sur la scène pour activer le son si le navigateur bloque la lecture automatique.\n{}\n{}", link, journal, details);
-    write_text(root / "LISEZ-MOI.txt", guide);
+    const auto engine = backend == WebBackend::webassembly ? (english ?
+        "\nWebAssembly accelerates bitmap filters and compatible numeric ActionScript methods. Browser APIs and dynamic scripts use JavaScript. Serve .wasm as application/wasm.\n" :
+        "\nWebAssembly accélère les filtres bitmap et les méthodes ActionScript numériques compatibles. Les API du navigateur et les scripts dynamiques utilisent JavaScript. Servez les fichiers .wasm en application/wasm.\n") :
+        (english ? "\nRuntime: JavaScript.\n" : "\nMoteur : JavaScript.\n");
+    write_text(root / "LISEZ-MOI.txt", guide + engine);
 }
 
 void find_flash_routes(const std::filesystem::path& project, std::map<std::string, std::filesystem::path>& movies)
@@ -4743,7 +4785,7 @@ ExportReport export_html5_movie(const Movie* provided, std::string_view title, c
         opened.emplace(Movie::open_for_conversion(input));
     const auto& movie = provided ? *provided : *opened;
     log.step = log.english ? "Convert movie and dependencies" : "Convertir le film et ses dépendances";
-    Packages packages{std::move(root), log.destination, {}};
+    Packages packages{std::move(root), log.destination, {}, 0, 0, nullptr, log.backend};
     const std::filesystem::path main_bundle = "__flashstudio/movies/00001";
     packages.expanded = movie.header().expanded_size;
     if (!input.empty())
@@ -4765,8 +4807,8 @@ ExportReport export_html5_movie(const Movie* provided, std::string_view title, c
     }
     routes.insert_or_assign(web_path(original), WebRoute{entry, main_bundle, !movie.recovery_notice().empty()});
     for (const auto& [key, route] : routes)
-        write_movie_page(packages.destination, route, route.page == entry ? std::string(title) : utf8_path(route.page.stem()), language);
-    const auto project_routes = write_web_runtime(packages.destination, packages.root);
+        write_movie_page(packages.destination, route, route.page == entry ? std::string(title) : utf8_path(route.page.stem()), language, log.backend);
+    const auto project_routes = write_web_runtime(packages.destination, packages.root, log.backend);
     write_web_catalog(packages.destination, entry, routes, project_routes);
     const auto summary = std::format("{} {}.\n", report.failed, log.english ? "porting notes" : "points de portage signalés");
     auto details = summary;
@@ -4775,8 +4817,9 @@ ExportReport export_html5_movie(const Movie* provided, std::string_view title, c
             details += "- " + error + '\n';
     log.step = log.english ? "Write export reports" : "Écrire les rapports d’export";
     report.log_file = log.write(summary);
-    write_web_guide(packages.destination, entry, language, details, report.log_file);
+    write_web_guide(packages.destination, entry, language, log.backend, details, report.log_file);
     report.files += routes.size() + 9 + !report.log_file.empty();
+    if (log.backend == WebBackend::webassembly) report.files += 2;
     return report;
 }
 }
@@ -4788,16 +4831,16 @@ std::string html5_classes(const Movie& movie)
 }
 
 ExportReport export_html5(const Movie& movie, const std::filesystem::path& destination, std::string_view title,
-    const std::filesystem::path& source, const std::filesystem::path& workspace, WebLanguage language)
+    const std::filesystem::path& source, const std::filesystem::path& workspace, WebLanguage language, WebBackend backend)
 {
-    Html5ExportLog log(source, destination, language);
+    Html5ExportLog log(source, destination, language, backend);
     return log.run([&] { return export_html5_movie(&movie, title, workspace, language, log); });
 }
 
 ExportReport export_html5_file(const std::filesystem::path& source, const std::filesystem::path& destination,
-    const std::filesystem::path& workspace, WebLanguage language)
+    const std::filesystem::path& workspace, WebLanguage language, WebBackend backend)
 {
-    Html5ExportLog log(source, destination, language);
+    Html5ExportLog log(source, destination, language, backend);
     return log.run([&] { return export_html5_movie(nullptr, utf8_path(source.stem()), workspace, language, log); });
 }
 
@@ -4906,7 +4949,7 @@ WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::spa
         }
     }
 
-    const auto project_routes = write_web_runtime(output, plan.root, plan.project);
+    const auto project_routes = write_web_runtime(output, plan.root, log.backend, plan.project);
 
     struct Result
     {
@@ -4952,7 +4995,7 @@ WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::spa
                 }
                 const auto write = [&]
                 {
-                    Packages packages{plan.project, shared, {}, 0, 0, &visual_lock};
+                    Packages packages{plan.project, shared, {}, 0, 0, &visual_lock, log.backend};
                     return write_package(*movie, job.path, job.package, packages, url_path(job.url), digest_text(signature));
                 };
                 if (previous.valid())
@@ -4975,7 +5018,7 @@ WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::spa
                 }
                 result.step = english ? "Write HTML5 page" : "Écrire la page HTML5";
                 write_movie_page(output, {job.page, std::filesystem::path("__flashstudio") / job.package},
-                    utf8_path(job.path.stem()), language);
+                    utf8_path(job.path.stem()), language, log.backend);
             }
             catch (const std::exception& error) { result.error = error.what(); }
             catch (...) { result.error = english ? "Unknown error." : "Erreur inconnue."; }
@@ -5051,16 +5094,16 @@ WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::spa
         std::format("{} SWFs exported, including {} with conversion issues. {} failed.\n\n", report.converted, report.partial, report.failed) :
         std::format("{} SWF exportés, dont {} avec des points de portage. {} échecs.\n\n", report.converted, report.partial, report.failed);
     report.log_file = log.write(summary);
-    write_web_guide(output, entry, language, summary + details, report.log_file);
+    write_web_guide(output, entry, language, log.backend, summary + details, report.log_file);
     return report;
 }
 }
 
 WebWorkspaceReport export_html5_workspace(const std::filesystem::path& root, const std::filesystem::path& destination,
     const std::filesystem::path& preferred, const WebMovieOverrides& open_movies,
-    const std::function<void(std::size_t, std::size_t)>& progress, WebLanguage language)
+    const std::function<void(std::size_t, std::size_t)>& progress, WebLanguage language, WebBackend backend)
 {
-    Html5ExportLog log(root, destination, language);
+    Html5ExportLog log(root, destination, language, backend);
     return log.run([&]
     {
         log.step = log.english ? "Scan source folder" : "Parcourir le dossier source";
@@ -5074,9 +5117,9 @@ WebWorkspaceReport export_html5_workspace(const std::filesystem::path& root, con
 
 WebWorkspaceReport export_html5_workspace(const WebWorkspacePlan& plan, const std::filesystem::path& destination,
     std::span<const std::size_t> selection, const std::filesystem::path& preferred,
-    const std::function<void(std::size_t, std::size_t)>& progress, WebLanguage language)
+    const std::function<void(std::size_t, std::size_t)>& progress, WebLanguage language, WebBackend backend)
 {
-    Html5ExportLog log(plan.root, destination, language);
+    Html5ExportLog log(plan.root, destination, language, backend);
     return log.run([&] { return export_html5_selection(plan, selection, preferred, progress, language, log); });
 }
 }

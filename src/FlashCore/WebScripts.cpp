@@ -90,7 +90,7 @@ WebScope class_scope(const AbcClass& type, const Classes& classes, const std::se
 }
 
 WebClass compile_class(const AbcModule& abc, const AbcClass& type, WebScope scope,
-    ExportReport& report, std::set<unsigned>& translated)
+    ExportReport& report, std::set<unsigned>& translated, WasmProgram* wasm)
 {
     WebClass output;
     output.base = type.base;
@@ -108,7 +108,15 @@ WebClass compile_class(const AbcModule& abc, const AbcClass& type, WebScope scop
             if (!abc.methods().at(*member.method).code_size)
                 return method;
             const auto source = abc.decompile(*member.method, true);
-            method.function = function_expression(compile_as3(source, scope));
+            auto function = compile_as3(source, scope);
+            if (wasm && !constructor && wasm->functions.size() < 16384)
+                if (auto native = compile_numeric_method(function))
+                {
+                    method.wasm = static_cast<unsigned>(wasm->functions.size());
+                    method.wasm_math = native->math;
+                    wasm->functions.push_back(std::move(*native));
+                }
+            method.function = function_expression(std::move(function));
             translated.insert(*member.method);
         }
         catch (const std::exception& error)
@@ -157,7 +165,7 @@ WebClass compile_class(const AbcModule& abc, const AbcClass& type, WebScope scop
 }
 }
 
-WebProgram movie_scripts(const Movie& movie, ExportReport& report, std::set<std::string>* references)
+WebProgram movie_scripts(const Movie& movie, ExportReport& report, std::set<std::string>* references, WasmProgram* wasm)
 {
     WebProgram result;
     std::map<std::size_t, AbcModule> modules;
@@ -194,7 +202,7 @@ WebProgram movie_scripts(const Movie& movie, ExportReport& report, std::set<std:
     {
         const auto& type = *value.type;
         result.classes.emplace(name, compile_class(modules.at(value.abc), type, class_scope(type, classes, names),
-            report, translated[value.abc]));
+            report, translated[value.abc], wasm));
     }
     for (const auto& [tag, abc] : modules)
     {

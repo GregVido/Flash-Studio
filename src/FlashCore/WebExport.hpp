@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Swf.hpp"
+#include "WebWasm.hpp"
 
 #include <map>
 #include <set>
@@ -28,6 +29,8 @@ struct WebMethod
 {
     std::string function, diagnostic;
     bool private_access{};
+    std::optional<unsigned> wasm;
+    unsigned wasm_math{};
 };
 
 struct WebClass
@@ -59,6 +62,7 @@ struct WebScope
 };
 
 WebFunction compile_as3(std::string_view source, const WebScope& scope);
+std::optional<WasmFunction> compile_numeric_method(const WebFunction& function);
 struct FontAsset
 {
     Asset file;
@@ -73,7 +77,8 @@ struct FontMetrics
 };
 FontMetrics font_metrics(const Movie& movie, unsigned id);
 std::string text_field_json(const Movie& movie, std::size_t index);
-WebProgram movie_scripts(const Movie& movie, ExportReport& report, std::set<std::string>* references);
+WebProgram movie_scripts(const Movie& movie, ExportReport& report, std::set<std::string>* references,
+    WasmProgram* wasm = nullptr);
 std::string export_timeline(const Movie& movie, const std::filesystem::path& destination, ExportReport& report,
     std::vector<std::string>& actions, const std::map<unsigned, ScriptAsset>& scripts,
     const std::function<std::string(const Asset&)>& share_visual = {});

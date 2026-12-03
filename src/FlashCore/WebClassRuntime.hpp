@@ -5,6 +5,19 @@
 namespace flash::web
 {
 inline constexpr std::string_view class_runtime = R"JS(const owns = (object, key) => Object.hasOwn(object, key);
+const originalNumber = Number;
+const originalMath = Math;
+const mathIntrinsics = ["abs", "ceil", "floor", "trunc", "sqrt", "min", "max"]
+    .map(name => [name, Math[name]]);
+function nativeMathAvailable(mask) {
+    if (Math !== originalMath) return false;
+    for (let index = 0; mask; ++index, mask >>>= 1) {
+        if (!(mask & 1)) continue;
+        const [name, intrinsic] = mathIntrinsics[index];
+        if (Object.getOwnPropertyDescriptor(Math, name)?.value !== intrinsic) return false;
+    }
+    return true;
+}
 const classNames = new WeakMap();
 const methodReceivers = new WeakMap();
 export const convertedClassName = value => classNames.get(value);
@@ -159,6 +172,13 @@ export class ConvertedClasses {
         if (method.error) throw new Error(method.error);
         if (!method.call) throw new Error("Méthode ActionScript sans corps : " + owner);
         if (this.#depth >= 128) throw new RangeError("Profondeur des appels ActionScript dépassée.");
+        const accelerated = method.wasm === undefined ? undefined : this.#hooks.wasm?.[method.wasm];
+        if (accelerated && Number === originalNumber && args.length === accelerated.length &&
+            (!method.wasmMath || nativeMathAvailable(method.wasmMath))) {
+            let count = 0;
+            while (count < args.length && typeof args[count] === "number") ++count;
+            if (count === args.length) return accelerated(...args);
+        }
         const previousOwner = this.#activeOwner;
         try {
             ++this.#depth;

@@ -140,6 +140,8 @@ Flash Studio convertit les timelines, ressources et scripts Flash pris en charge
 | --- | --- |
 | Choisissez **Exporter → Exporter en HTML5…** dans le document actif. Les références vers les SWF liés que l’espace de travail peut résoudre sont également converties. | Choisissez **Exporter le dossier en HTML5…** depuis l’espace de travail. Sélectionnez les SWF à inclure. **Tout cocher** et **Tout décocher** s’appliquent aux résultats lorsqu’un filtre est actif. |
 
+Le réglage **Moteur HTML5** propose JavaScript ou WebAssembly pour les deux types d’export. WebAssembly exécute les méthodes ActionScript numériques compatibles et les filtres bitmap sur de grandes surfaces. Les scripts dynamiques et les API du navigateur utilisent le moteur JavaScript commun. Le gain dépend des calculs du film. Servez les fichiers `.wasm` exportés avec le type `application/wasm`.
+
 ![Filtrage de data.old dans la boîte d’export, décochage du résultat et vérification des trois autres SWF sélectionnés](docs/media/html5-workflow.gif)
 
 *Dans cet exemple, le filtre `data.old/` permet d’exclure un dossier d’archives tout en conservant les autres sélections.*
@@ -226,6 +228,8 @@ $asc = "$app\tools\as3\asc.jar"
 & $flash export-project film.swf projet-extrait
 & $flash export-html5 film.swf projet-html5
 & $flash export-html5-workspace site site-html5
+& $flash export-html5 film.swf projet-html5-wasm --wasm
+& $flash export-html5-workspace site site-html5-wasm --wasm
 ```
 
 Les indices de tags commencent à zéro. Dans la CLI, l’échelle est un multiplicateur. `4` correspond à **400 %**. L’export HTML5 d’un film peut renvoyer le code `3` lorsque le projet a été produit avec des points de portage. `FlashTool --help` détaille aussi l’import et l’export XML, la création de classes, le remplacement de ressources et les modifications ABC.

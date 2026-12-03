@@ -57,6 +57,30 @@ double scale_of(std::wstring_view text)
     return scale;
 }
 
+struct WebCommandOptions
+{
+    std::filesystem::path context;
+    flash::WebBackend backend = flash::WebBackend::javascript;
+};
+
+WebCommandOptions web_options(int argc, wchar_t** argv)
+{
+    WebCommandOptions options;
+    if (argc > 4)
+    {
+        const std::wstring_view last(argv[argc - 1]);
+        if (last == L"--wasm" || last == L"--js")
+        {
+            if (last == L"--wasm") options.backend = flash::WebBackend::webassembly;
+            --argc;
+        }
+    }
+    if (argc > 5 || (argc == 5 && std::wstring_view(argv[4]).starts_with(L"--")))
+        throw std::runtime_error("Choisissez --js ou --wasm après le chemin d’export.");
+    if (argc == 5) options.context = argv[4];
+    return options;
+}
+
 void usage()
 {
     std::cout << R"(FlashTool — inspection de fichiers SWF
@@ -80,9 +104,9 @@ void usage()
   FlashTool class-new <film.swf> <classe> <source.as> <copie.swf> <asc.jar>
   FlashTool export-all <film.swf> <dossier>
   FlashTool export-project <film.swf> <dossier vide>
-  FlashTool export-html5 <film.swf> <dossier vide> [espace de travail]
+  FlashTool export-html5 <film.swf> <dossier vide> [espace de travail] [--js|--wasm]
   FlashTool export-html5-classes <film.swf> <classes.js>
-  FlashTool export-html5-workspace <dossier source> <dossier vide> [film principal]
+  FlashTool export-html5-workspace <dossier source> <dossier vide> [film principal] [--js|--wasm]
   FlashTool abc-list <film.swf> <tag>
   FlashTool abc-classes <film.swf> <tag>
   FlashTool abc-class <film.swf> <tag> <classe>
@@ -198,23 +222,24 @@ int wmain(int argc, wchar_t** argv)
         {
             flash::write_text(argv[3], flash::html5_classes(flash::Movie::open(argv[2])));
         }
-        else if ((argc == 4 || argc == 5) && command == L"export-html5")
+        else if (argc >= 4 && argc <= 6 && command == L"export-html5")
         {
-            const auto report = flash::export_html5_file(argv[2], argv[3],
-                argc == 5 ? std::filesystem::path(argv[4]) : std::filesystem::path{});
+            const auto options = web_options(argc, argv);
+            const auto report = flash::export_html5_file(argv[2], argv[3], options.context,
+                flash::WebLanguage::french, options.backend);
             std::cout << std::format("Projet HTML5 : {} fichiers et {} points de portage (LISEZ-MOI.txt).\n", report.files, report.failed);
             if (!report.log_file.empty())
                 std::cout << "Journal d’export : " << utf8(report.log_file.wstring()) << '\n';
             return report.failed ? 3 : 0;
         }
-        else if ((argc == 4 || argc == 5) && command == L"export-html5-workspace")
+        else if (argc >= 4 && argc <= 6 && command == L"export-html5-workspace")
         {
-            const auto report = flash::export_html5_workspace(argv[2], argv[3],
-                argc == 5 ? std::filesystem::path(argv[4]) : std::filesystem::path{}, {}, [](auto done, auto total)
+            const auto options = web_options(argc, argv);
+            const auto report = flash::export_html5_workspace(argv[2], argv[3], options.context, {}, [](auto done, auto total)
                 {
                     if (!done || done == total || done % 100 == 0)
                         std::cerr << std::format("HTML5 : {}/{}\n", done, total);
-                });
+                }, flash::WebLanguage::french, options.backend);
             std::cout << std::format("{} SWF exportés, {} avec des points de portage, {} échecs.\n",
                 report.converted, report.partial, report.failed);
             if (!report.log_file.empty())

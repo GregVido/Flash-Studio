@@ -234,6 +234,7 @@ def check(exe, folder, asc=None):
     (web_folder / "flashstudio-movie-routes.json").write_text(json.dumps(routes), encoding="utf-8")
     web_batch = folder / "html5-workspace"
     run("export-html5-workspace", web_folder, web_batch)
+    assert not list(web_batch.rglob("*.wasm"))
     web_index = json.loads((web_batch / "__flashstudio" / "catalog.json").read_text("utf-8"))
     assert web_index["entry"] == web_index["movies"]["/chat/app.swf"] == "/htdocs/chat/app_original.html"
     assert web_index["movies"]["/chat/app_original.swf"] == web_index["entry"]
@@ -289,10 +290,11 @@ def check(exe, folder, asc=None):
     (generic_site / "index.html").write_text('<script>const session = "0"; embed({ SESSION: session });</script>',
                                              encoding="utf-8")
     generic_export = folder / "html5-generic-site"
-    run("export-html5-workspace", generic_site, generic_export)
+    run("export-html5-workspace", generic_site, generic_export, "--wasm")
     default_network = json.loads((generic_export / "__flashstudio" / "network.json").read_text("utf-8"))
     assert default_network == {"http": {}, "tcp": {}, "sockets": {}}
-    assert (generic_export / "ruffle" / "fixture.html").is_file()
+    assert 'data-backend="wasm"' in (generic_export / "ruffle" / "fixture.html").read_text("utf-8")
+    assert (generic_export / "__flashstudio/engine.wasm").read_bytes().startswith(b"\0asm\x01\0\0\0")
 
     mixed_site = folder / "mixed-site"
     mixed_site.mkdir()
@@ -391,9 +393,15 @@ def check(exe, folder, asc=None):
     assert "Pile d’expressions incomplète" not in source
     web_legacy = folder / "html5-avm1-branches"
     run("export-html5", legacy_movie, web_legacy)
+    web_legacy_wasm = folder / "html5-avm1-wasm"
+    run("export-html5", legacy_movie, web_legacy_wasm, "--wasm")
+    assert (web_legacy / WEB_BUNDLE / "actions.js").read_bytes() == (web_legacy_wasm / WEB_BUNDLE / "actions.js").read_bytes()
+    assert 'data-backend="wasm"' in next(web_legacy_wasm.glob("*.html")).read_text("utf-8")
     scene = json.loads((web_legacy / WEB_BUNDLE / "scene.json").read_text("utf-8"))
     assert scene["clips"]["0"]["frames"][0][4] == [[11, 0, 0, 1, 0, 0, [[0, 0, 0], [22050, 16384, 32768]]]]
     if node := shutil.which("node"):
+        wasm_test = Path(__file__).with_name("web-wasm.mjs")
+        subprocess.run([node, wasm_test, web_legacy_wasm], check=True, timeout=15)
         script_result = subprocess.run([node, "--input-type=module", "-e", """
             import assert from "node:assert/strict";
             import {readFileSync} from "node:fs";
@@ -753,10 +761,24 @@ def check(exe, folder, asc=None):
         private var value:int;
         public function WebHelper(value:int) { this.value = value; }
         public function result():int { return value * factor; }
+        public static function energy(x:Number, y:Number):Number {
+            var sum:Number = x * x + y * y;
+            return sum / 4;
+        }
+        public static function cap(x:Number, y:Number):Number {
+            if (x > y) return y;
+            return x;
+        }
+        public static function smaller(x:Number, y:Number):Number { return Math.min(x, y); }
     }
 }""", encoding="utf-8")
             web_helper = folder / "web-helper.swf"
             run("class-new", web_base, "demo.WebHelper", helper_source, web_helper, asc / "asc.jar")
+            web_native = folder / "html5-as3-wasm"
+            run("export-html5", web_helper, web_native, "--wasm")
+            assert (web_native / WEB_BUNDLE / "program.wasm").read_bytes().startswith(b"\0asm\x01\0\0\0")
+            if node:
+                subprocess.run([node, wasm_test, web_native, "as3"], check=True, timeout=15)
             scene_source = folder / "WebScene.as"
             scene_source.write_text("""package demo {
     import flash.display.BitmapData;

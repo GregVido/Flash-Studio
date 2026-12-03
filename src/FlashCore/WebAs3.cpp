@@ -4,6 +4,7 @@
 #include <cctype>
 #include <charconv>
 #include <format>
+#include <limits>
 
 namespace flash::web
 {
@@ -844,10 +845,244 @@ public:
         return compiled;
     }
 };
+
+// Specialize the JavaScript lowering, including its coercions. A method is eligible
+// only when every path is proven to produce a Number and has no observable host calls.
+class NumericCompiler
+{
+    struct Unsupported {};
+    struct Nest
+    {
+        unsigned& depth;
+        explicit Nest(unsigned& depth) : depth(depth) { if (++depth > 64) throw Unsupported{}; }
+        ~Nest() { --depth; }
+    };
+    struct Operator { std::string_view text; unsigned priority; std::uint8_t opcode; };
+    static constexpr Operator operators[]{
+        {"==", 1, 0x61}, {"===", 1, 0x61}, {"!=", 1, 0x62}, {"!==", 1, 0x62},
+        {"<", 2, 0x63}, {">", 2, 0x64}, {"<=", 2, 0x65}, {">=", 2, 0x66},
+        {"+", 3, 0xa0}, {"-", 3, 0xa1}, {"*", 4, 0xa2}, {"/", 4, 0xa3}
+    };
+    std::vector<std::string_view> tokens_;
+    std::size_t cursor_{};
+    unsigned depth_{}, operations_{};
+    WasmFunction function_;
+    std::map<std::string_view, unsigned, std::less<>> locals_;
+
+    std::string_view peek(std::size_t ahead = 0) const
+    {
+        return cursor_ + ahead < tokens_.size() ? tokens_[cursor_ + ahead] : std::string_view{};
+    }
+    bool eat(std::string_view text)
+    {
+        if (peek() != text) return false;
+        ++cursor_;
+        return true;
+    }
+    void expect(std::string_view text) { if (!eat(text)) throw Unsupported{}; }
+    std::string_view take() { if (peek().empty()) throw Unsupported{}; return tokens_[cursor_++]; }
+    void emit(std::uint8_t instruction) { function_.code.push_back(instruction); }
+    void local(std::uint8_t instruction, unsigned index)
+    {
+        emit(instruction);
+        wasm_uint(function_.code, index);
+    }
+    void require_number(bool condition) { if (condition) throw Unsupported{}; }
+
+    bool math()
+    {
+        std::string_view name;
+        if (eat(".")) name = take();
+        else
+        {
+            expect("[");
+            auto quoted = take();
+            if (quoted.size() < 2 || quoted.front() != '"' || quoted.back() != '"') throw Unsupported{};
+            name = quoted.substr(1, quoted.size() - 2);
+            expect("]");
+        }
+        struct Intrinsic { std::string_view name; std::uint8_t opcode; };
+        constexpr Intrinsic supported[]{
+            {"abs", 0x99}, {"ceil", 0x9b}, {"floor", 0x9c}, {"trunc", 0x9d},
+            {"sqrt", 0x9f}, {"min", 0xa4}, {"max", 0xa5}
+        };
+        const auto operation = std::ranges::find(supported, name, &Intrinsic::name);
+        if (operation == std::end(supported)) throw Unsupported{};
+        expect("(");
+        require_number(expression());
+        if (operation->opcode >= 0xa4)
+        {
+            expect(",");
+            require_number(expression());
+        }
+        expect(")");
+        emit(operation->opcode);
+        function_.math |= 1u << (operation - std::begin(supported));
+        ++operations_;
+        return false;
+    }
+
+    bool operand()
+    {
+        const Nest nest(depth_);
+        if (eat("("))
+        {
+            const auto condition = expression();
+            expect(")");
+            return condition;
+        }
+        if (eat("-"))
+        {
+            require_number(operand());
+            emit(0x9a); // f64.neg
+            ++operations_;
+            return false;
+        }
+        if (eat("Number"))
+        {
+            expect("(");
+            if (expression()) emit(0xb7); // f64.convert_i32_s
+            expect(")");
+            return false;
+        }
+        if (eat("Math")) return math();
+        const auto token = take();
+        if (const auto found = locals_.find(token); found != locals_.end())
+        {
+            if (eat("="))
+            {
+                require_number(expression());
+                local(0x22, found->second); // local.tee
+            }
+            else local(0x20, found->second); // local.get
+            return false;
+        }
+        double value{};
+        if (token == "NaN") value = std::numeric_limits<double>::quiet_NaN();
+        else if (token == "Infinity") value = std::numeric_limits<double>::infinity();
+        else
+        {
+            const auto end = token.data() + token.size();
+            const auto parsed = std::from_chars(token.data(), end, value);
+            if (parsed.ec != std::errc{} || parsed.ptr != end) throw Unsupported{};
+        }
+        wasm_number(function_.code, value);
+        return false;
+    }
+
+    bool expression(unsigned priority = 1)
+    {
+        const Nest nest(depth_);
+        bool condition = operand();
+        for (;;)
+        {
+            const auto operation = std::ranges::find(operators, peek(), &Operator::text);
+            if (operation == std::end(operators) || operation->priority < priority) return condition;
+            require_number(condition);
+            ++cursor_;
+            require_number(expression(operation->priority + 1));
+            emit(operation->opcode);
+            ++operations_;
+            condition = operation->opcode < 0xa0;
+        }
+    }
+
+    bool statement(bool nested)
+    {
+        const Nest nest(depth_);
+        if (eat("{"))
+        {
+            bool returns = false;
+            while (!eat("}")) returns = statement(true) || returns;
+            return returns;
+        }
+        if (eat("return"))
+        {
+            require_number(expression());
+            expect(";");
+            emit(0x0f); // return
+            return true;
+        }
+        if (eat("if"))
+        {
+            expect("(");
+            if (!expression()) throw Unsupported{};
+            expect(")");
+            emit(0x04); // if
+            emit(0x40); // void block type
+            const auto yes = statement(true);
+            bool no = false;
+            if (eat("else"))
+            {
+                emit(0x05);
+                no = statement(true);
+            }
+            emit(0x0b);
+            return yes && no;
+        }
+        if (eat("var"))
+        {
+            // A declaration in a branch could leave a local undefined on another path.
+            if (nested) throw Unsupported{};
+            do
+            {
+                const auto key = take();
+                if (!key.starts_with('$') || locals_.contains(key)) throw Unsupported{};
+                expect("=");
+                require_number(expression());
+                const auto index = static_cast<unsigned>(locals_.size());
+                locals_.emplace(key, index);
+                ++function_.locals;
+                local(0x21, index); // local.set
+            } while (eat(","));
+        }
+        else
+        {
+            expression();
+            emit(0x1a); // drop
+        }
+        expect(";");
+        return false;
+    }
+
+public:
+    std::optional<WasmFunction> run(const WebFunction& source)
+    {
+        try
+        {
+            tokens_ = scan(source.parameters);
+            while (!peek().empty())
+            {
+                expect(",");
+                const auto argument = take();
+                if (!argument.starts_with('$') || !locals_.emplace(argument, function_.parameters).second)
+                    throw Unsupported{};
+                ++function_.parameters;
+            }
+            tokens_ = scan(source.body);
+            cursor_ = 0;
+            bool returns = false;
+            while (!peek().empty()) returns = statement(false) || returns;
+            if (!returns || !operations_) return std::nullopt;
+            emit(0x00); // unreachable after an explicit return on every path
+            return std::move(function_);
+        }
+        catch (const Unsupported&) { return std::nullopt; }
+    }
+};
 }
 
 WebFunction compile_as3(std::string_view source, const WebScope& scope)
 {
     return Compiler(source, scope).run();
+}
+
+std::optional<WasmFunction> compile_numeric_method(const WebFunction& function)
+{
+    if (function.body.size() > 8192 || function.parameters.size() > 512 ||
+        function.body.find("return ") == std::string::npos || function.body.find("clip.") != std::string::npos ||
+        function.body.find("loopDeadline") != std::string::npos)
+        return std::nullopt;
+    return NumericCompiler{}.run(function);
 }
 }

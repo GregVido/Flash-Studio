@@ -76,6 +76,22 @@ fire_and_forget load_logo(BitmapImage bitmap)
 enum class DocumentFormat { uncompressed = 1, compressed, xml };
 enum class ResourceImport { none, bitmap, audio };
 
+ComboBox web_backend_picker()
+{
+    ComboBox picker;
+    picker.Header(box_value(tr(L"Moteur HTML5")));
+    picker.Items().Append(box_value(L"JavaScript"));
+    picker.Items().Append(box_value(L"WebAssembly"));
+    picker.SelectedIndex(0);
+    picker.HorizontalAlignment(HorizontalAlignment::Stretch);
+    return picker;
+}
+
+flash::WebBackend web_backend(const ComboBox& picker)
+{
+    return picker.SelectedIndex() == 1 ? flash::WebBackend::webassembly : flash::WebBackend::javascript;
+}
+
 std::optional<std::filesystem::path> dialog(const Window& window, bool save, std::wstring_view extension,
     std::wstring_view suggested = {}, DocumentFormat* format = nullptr, bool folder = false, bool raster = false, bool vector = false,
     ResourceImport resource = ResourceImport::none)
@@ -1996,6 +2012,7 @@ fire_and_forget Workspace::export_folder_html5()
 
     std::optional<std::filesystem::path> destination;
     std::vector<std::size_t> selection;
+    auto backend = flash::WebBackend::javascript;
     try
     {
         ContentDialog prompt;
@@ -2009,11 +2026,14 @@ fire_and_forget Workspace::export_folder_html5()
         row(content);
         row(content);
         row(content);
+        row(content);
         row(content, 1, GridUnitType::Star);
+        const auto engine = web_backend_picker();
+        place(content, engine, 0);
         TextBox search;
         search.PlaceholderText(tr(L"Filtrer les SWF…"));
         Automation::AutomationProperties::SetName(search, tr(L"Filtrer les SWF"));
-        place(content, search, 0);
+        place(content, search, 1);
         StackPanel commands;
         commands.Orientation(Orientation::Horizontal);
         commands.Spacing(8);
@@ -2022,18 +2042,18 @@ fire_and_forget Workspace::export_folder_html5()
         none.Content(box_value(tr(L"Tout décocher")));
         commands.Children().Append(all);
         commands.Children().Append(none);
-        place(content, commands, 1);
+        place(content, commands, 2);
         auto count = label(L"", 12, secondary);
-        place(content, count, 2);
+        place(content, count, 3);
         ListView files;
-        files.Height(std::clamp(root_.ActualHeight() - 285.0, 165.0, 440.0));
+        files.Height(std::clamp(root_.ActualHeight() - 345.0, 150.0, 390.0));
         files.SelectionMode(ListViewSelectionMode::None);
         files.ItemTemplate(Markup::XamlReader::Load(LR"(
             <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
                 <CheckBox MinWidth="0"/>
             </DataTemplate>)").as<DataTemplate>());
         Automation::AutomationProperties::SetName(files, tr(L"SWF à exporter en HTML5"));
-        place(content, files, 3);
+        place(content, files, 4);
         prompt.Content(content);
 
         std::vector<std::wstring> names, keys;
@@ -2125,6 +2145,7 @@ fire_and_forget Workspace::export_folder_html5()
         rebuild();
         if (co_await prompt.ShowAsync() == ContentDialogResult::Primary && !closed_)
         {
+            backend = web_backend(engine);
             for (std::size_t index = 0; index < checked.size(); ++index)
                 if (checked[index])
                     selection.push_back(index);
@@ -2142,7 +2163,8 @@ fire_and_forget Workspace::export_folder_html5()
         co_return;
     }
 
-    const auto name = (source.filename().empty() ? std::wstring(L"Flash Studio") : source.filename().wstring()) + L"-html5";
+    const auto name = (source.filename().empty() ? std::wstring(L"Flash Studio") : source.filename().wstring()) +
+        (backend == flash::WebBackend::webassembly ? L"-html5-wasm" : L"-html5");
     auto target = *destination / name;
     const auto dispatcher = root_.DispatcherQueue();
     const auto locale = language() == Language::english ? flash::WebLanguage::english : flash::WebLanguage::french;
@@ -2162,7 +2184,7 @@ fire_and_forget Workspace::export_folder_html5()
                 if (!lifetime->closed_ && lifetime->busy_)
                     lifetime->status(format_message(L"Export HTML5 · {} sur {} SWF", done, total));
             });
-        }, locale);
+        }, locale, backend);
     }
     catch (const std::exception& error) { failure = widen(error.what()); }
     co_await ui;
@@ -2190,15 +2212,40 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
         co_return;
     const auto lifetime = shared_from_this();
     const auto movie = movie_;
+    const auto source = file_;
+    auto backend = flash::WebBackend::javascript;
+    if (html5)
+    {
+        busy_ = true;
+        export_.IsEnabled(false);
+        bool confirmed = false;
+        try
+        {
+            ContentDialog prompt;
+            prompt.XamlRoot(root_.XamlRoot());
+            prompt.Title(box_value(tr(L"Exporter en HTML5")));
+            prompt.PrimaryButtonText(tr(L"Choisir le dossier…"));
+            prompt.CloseButtonText(tr(L"Annuler"));
+            const auto engine = web_backend_picker();
+            prompt.Content(engine);
+            confirmed = co_await prompt.ShowAsync() == ContentDialogResult::Primary;
+            backend = web_backend(engine);
+        }
+        catch (const hresult_error& error) { if (!closed_) status(error.message(), true); }
+        if (closed_) co_return;
+        busy_ = false;
+        export_.IsEnabled(true);
+        if (!confirmed) co_return;
+    }
     std::optional<std::filesystem::path> destination;
     try { destination = dialog(window_, false, L"", {}, nullptr, true); }
     catch (const hresult_error& error) { status(error.message(), true); }
     if (!destination)
         co_return;
-    const auto source = file_;
     const auto folder = html5 ? folder_root() : std::filesystem::path{};
     const auto title = source.stem().wstring();
-    const auto name = title + (html5 ? L"-html5" : !visual_format.empty() ? tr(L"-visuels-") + visual_format.substr(1) :
+    const auto html_suffix = backend == flash::WebBackend::webassembly ? L"-html5-wasm" : L"-html5";
+    const auto name = title + (html5 ? html_suffix : !visual_format.empty() ? tr(L"-visuels-") + visual_format.substr(1) :
         project ? tr(L"-projet") : tr(L"-ressources"));
     auto target = *destination / name;
     busy_ = true;
@@ -2216,7 +2263,7 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
             target = *destination / std::format(L"{}-{}", name, sequence);
         if (directory_error && !html5)
             throw std::filesystem::filesystem_error("create_directory", target, directory_error);
-        report = html5 ? flash::export_html5(*movie, target, to_string(hstring(title)), source, folder, locale) :
+        report = html5 ? flash::export_html5(*movie, target, to_string(hstring(title)), source, folder, locale, backend) :
             !visual_format.empty() ? flash::export_visuals(*movie, target, visual_format) :
             project ? flash::export_project(*movie, target) : flash::export_all(*movie, target);
     }
