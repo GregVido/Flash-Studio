@@ -64,6 +64,30 @@ for (const crisp of [false, true]) {
 }
 assert.equal(filtersRun, 6);
 
+const perlin = stage.slice(stage.indexOf("    perlinNoise("), stage.indexOf("    colorTransform(rect"));
+const noise = new Function("imageKernels", "return ({" + perlin + "}).perlinNoise");
+let nativeNoiseRuns = 0;
+const sampleNoise = (method, transparent, args) => {
+    let output;
+    method.call({width: 173, height: 118, transparent, update() {},
+        context: {createImageData, putImageData: image => { output = image.data; }}}, ...args);
+    return output;
+};
+const fastNoise = noise({perlin: (...args) => {
+    const used = kernels.perlin(...args);
+    nativeNoiseRuns += Number(used);
+    return used;
+}});
+const referenceNoise = noise(null);
+for (const [transparent, stitch, fractal, channels, grayscale] of [
+    [true, false, false, 15, false], [true, true, true, 8, true],
+    [false, true, false, 5, false], [false, false, true, 0, true],
+]) {
+    const args = [23.9, -17.5, 5, -81237891, stitch, fractal, channels, grayscale, [{x:-3.5, y:11.2}]];
+    assert.deepEqual(sampleNoise(fastNoise, transparent, args), sampleNoise(referenceNoise, transparent, args));
+}
+assert.equal(nativeNoiseRuns, 4);
+
 if (process.argv[3]) {
     const {ConvertedClasses} = await load("as3.js");
     const legacy = new ConvertedClasses(definitions).definition("demo.WebHelper");

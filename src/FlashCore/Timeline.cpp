@@ -1055,6 +1055,21 @@ static std::string solid_color_property(const ShapeDrawing& drawing)
     return std::format(",\"solidColor\":{}", (paint.color[0] << 16) | (paint.color[1] << 8) | paint.color[2]);
 }
 
+static std::string solid_path_property(const Asset& asset)
+{
+    if (asset.bytes.size() > 4096)
+        return {};
+    const std::string_view svg(reinterpret_cast<const char*>(asset.bytes.data()), asset.bytes.size());
+    const auto position = svg.find(" d=\"");
+    if (position == std::string_view::npos)
+        return {};
+    const auto start = position + 4, end = svg.find('"', start);
+    if (end == std::string_view::npos)
+        return {};
+    const auto winding = svg.substr(0, position).find("fill-rule=\"nonzero\"") != std::string_view::npos;
+    return ",\"solidPath\":" + json_string(svg.substr(start, end - start)) + (winding ? ",\"nonzero\":true" : "");
+}
+
 std::string export_timeline(const Movie& movie, const std::filesystem::path& destination, ExportReport& report,
     std::vector<std::string>& actions, const std::map<unsigned, ScriptAsset>& scripts,
     const std::function<std::string(const Asset&)>& share_visual)
@@ -1102,13 +1117,15 @@ std::string export_timeline(const Movie& movie, const std::filesystem::path& des
                 visual.insert(id);
                 continue;
             }
-            std::string solid_color;
+            std::string solid_color, solid_path;
             std::optional<Asset> asset;
             if (is_editable_shape(tag.code))
             {
                 const auto drawing = read_shape_drawing(tag.code, movie.data(index));
                 solid_color = solid_color_property(drawing);
                 asset = shape_svg(drawing, &movie);
+                if (!solid_color.empty())
+                    solid_path = solid_path_property(*asset);
             }
             else
                 asset = tag.code == 11 || tag.code == 33 ? std::optional{text_svg(movie, index)} : extract(movie, index);
@@ -1176,7 +1193,7 @@ std::string export_timeline(const Movie& movie, const std::filesystem::path& des
                 if (tag.category == Category::images)
                     if (const auto found = scripts.find(id); found != scripts.end() && !found->second.type.empty())
                         type = ",\"type\":" + json_string(found->second.type);
-                entry(assets, id, "{\"url\":" + json_string(path) + view + type + solid_color + '}');
+                entry(assets, id, "{\"url\":" + json_string(path) + view + type + solid_color + solid_path + '}');
                 visual.insert(id);
             }
         }

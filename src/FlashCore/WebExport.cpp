@@ -103,7 +103,7 @@ style.textContent = `
 #stage [data-flash-composite], #stage [data-flash-composite] * { pointer-events: none !important; }
 #stage [data-flash-hit] :is(image, use, path, rect, ellipse, circle) { pointer-events: visiblePainted; }
 #stage[data-flash-quality="low"] { shape-rendering: crispEdges; }
-#stage :is(canvas, img, image:not([href$=".svg"])) { image-rendering: pixelated !important; }
+#stage [data-flash-composed-color] { filter: var(--flash-color-filter) !important; }
 #stage :is([data-flash-no-children], [data-flash-decoration]) * { pointer-events: none !important; }
 `;
 document.head.append(style);
@@ -188,9 +188,12 @@ function asset(id, bundle) {
     let entry = defined.get(key);
     if (!entry) {
         const [x, y, width, height] = definition.bounds;
-        const node = element("image", { href, x, y, width, height });
-        rasterAssetBounds.set(node, { x, y, width, height });
         const color = definition.solidColor;
+        const node = definition.solidPath ? element("path", {
+            d: definition.solidPath, fill: "#" + color.toString(16).padStart(6, "0"),
+            "fill-rule": definition.nonzero ? "nonzero" : "evenodd",
+        }) : element("image", { href, x, y, width, height });
+        rasterAssetBounds.set(node, { x, y, width, height });
         if (color !== undefined) solidAssetColors.set(node, color);
         node.id = "asset-" + assetSequence++;
         entry = { key, node, users: 0 };
@@ -1370,6 +1373,138 @@ function refreshDirectionalFilters() {
 }
 const colorFilters = new FinalizationRegistry(filter => filter.remove());
 
+)JS" R"JS(const rgbScopes = new WeakMap(), rgbScopeRefs = new Set();
+const composedNodes = new Set(), composedFilters = [];
+let colorScopesDirty = false, watchingColors = false;
+const colorTreeObserver = new MutationObserver(() => { colorScopesDirty = true; });
+
+function watchColorTree() {
+    const needed = rgbScopeRefs.size > 1;
+    if (needed === watchingColors) return;
+    watchingColors = needed;
+    if (needed) colorTreeObserver.observe(art, {childList: true, subtree: true});
+    else colorTreeObserver.disconnect();
+}
+
+function trackRgbScope(node, transform, url) {
+    const previous = rgbScopes.get(node);
+    if (transform && url && transform[3] === 256 && transform[7] === 0) {
+        if (url === previous?.url && previous.transform.every((value, index) => value === transform[index])) return;
+        const reference = previous?.reference ?? new WeakRef(node);
+        rgbScopeRefs.add(reference);
+        rgbScopes.set(node, {transform, url, reference});
+    } else {
+        if (!previous) return;
+        rgbScopeRefs.delete(previous.reference);
+        rgbScopes.delete(node);
+    }
+    watchColorTree();
+    colorScopesDirty = true;
+}
+
+function composeRgb(outer, inner) {
+    if (!outer || !inner) return outer ?? inner;
+    const a = outer.transform, b = inner.transform;
+    const transform = [a[0] * b[0] / 256, a[1] * b[1] / 256, a[2] * b[2] / 256, 256,
+        a[0] * b[4] / 256 + a[4], a[1] * b[5] / 256 + a[5], a[2] * b[6] / 256 + a[6], 0];
+    return {transform};
+}
+
+function refreshColorScopes() {
+    if (!colorScopesDirty && !colorTreeObserver.takeRecords().length) return;
+    colorScopesDirty = false;
+    colorTreeObserver.takeRecords();
+    const scopes = new Map(), split = new Set(), roots = new Set();
+    const boundary = (node, scope) => node.hasAttribute("filter") || node.hasAttribute("mask") ||
+        node.hasAttribute("data-flash-composite") || Boolean(node.style.mixBlendMode && node.style.mixBlendMode !== "normal") ||
+        Boolean(node.style.filter && !scope);
+    for (const reference of rgbScopeRefs) {
+        const node = reference.deref();
+        if (!node) rgbScopeRefs.delete(reference);
+        else if (node.isConnected) {
+            const scope = rgbScopes.get(node);
+            if (!boundary(node, scope)) scopes.set(node, scope);
+        }
+    }
+    watchColorTree();
+    // Both component-transfer filters clamp their output. Compose the RGB coefficients
+    // before clamping whenever a descendant can produce out-of-range components.
+    for (const [node, {transform}] of scopes) {
+        if (![0, 1, 2].some(channel => {
+            const first = transform[channel + 4], last = first + transform[channel] * 255 / 256;
+            return Math.min(first, last) < -1e-6 || Math.max(first, last) > 255 + 1e-6;
+        })) continue;
+        const path = [];
+        for (let parent = node.parentElement; parent && parent !== stage; parent = parent.parentElement) {
+            const scope = scopes.get(parent);
+            if (boundary(parent, scope)) break;
+            path.push(parent);
+            if (scope) {
+                for (const branch of path) split.add(branch);
+                roots.add(parent);
+            }
+        }
+    }
+    const active = new Set(), urls = new Map();
+    const colorUrl = color => {
+        if (!color) return "";
+        if (color.url) return color.url;
+        const {transform} = color;
+        if (transform.every((value, index) => Math.abs(value - (index < 4 ? 256 : 0)) < 1e-6)) return "";
+        const key = transform.join(",");
+        if (urls.has(key)) return urls.get(key);
+        const index = urls.size;
+        let record = composedFilters[index];
+        if (!record) {
+            const id = "color-" + (++colorFilterSequence);
+            const filter = element("filter", {id, "color-interpolation-filters": "sRGB",
+                x: "-20%", y: "-20%", width: "140%", height: "140%"});
+            const transfer = element("feComponentTransfer");
+            const channels = ["R", "G", "B"].map(channel => element("feFunc" + channel, {type:"linear"}));
+            transfer.append(...channels);
+            filter.append(transfer);
+            symbols.append(filter);
+            composedFilters.push(record = {filter, channels, url:"url(#" + id + ")", values:[]});
+        }
+        record.channels.forEach((channel, i) => {
+            if (transform[i] !== record.values[i]) channel.setAttribute("slope", transform[i] / 256);
+            if (transform[i + 4] !== record.values[i + 4]) channel.setAttribute("intercept", transform[i + 4] / 255);
+        });
+        record.values = transform;
+        urls.set(key, record.url);
+        return record.url;
+    };
+    const apply = (node, filter) => {
+        active.add(node);
+        const value = filter || "none";
+        if (node.style.getPropertyValue("--flash-color-filter") !== value)
+            node.style.setProperty("--flash-color-filter", value);
+        if (!composedNodes.has(node)) node.setAttribute("data-flash-composed-color", "");
+    };
+    const visit = (node, outer) => {
+        const own = scopes.get(node);
+        const combined = composeRgb(outer, own);
+        if (split.has(node)) {
+            if (own) apply(node, "");
+            for (const child of node.children)
+                if (child instanceof SVGGraphicsElement && !child.hasAttribute("data-flash-hit"))
+                    visit(child, combined);
+        } else if (outer) {
+            const prior = own ? "" : node.style.filter || node.getAttribute("filter") || "";
+            apply(node, [prior, colorUrl(combined)].filter(value => value && value !== "none").join(" "));
+        }
+    };
+    for (const node of roots) if (!split.has(node.parentElement)) visit(node, null);
+    for (const node of composedNodes) if (!active.has(node)) {
+        node.style.removeProperty("--flash-color-filter");
+        node.removeAttribute("data-flash-composed-color");
+    }
+    composedNodes.clear();
+    for (const node of active) composedNodes.add(node);
+    while (composedFilters.length > urls.size) composedFilters.pop().filter.remove();
+}
+
+)JS" R"JS(
 function displayTransform(node, effects = () => [], staticChild = false) {
     let color, reusable, applied, directionReference, direction, filterTint, filterEffects;
     const put = url => {
@@ -1408,6 +1543,7 @@ function displayTransform(node, effects = () => [], staticChild = false) {
         if (transform) bitmapTints.set(node, transform);
         else bitmapTints.delete(node);
         if (rendered.some(effect => effect[0] === 2 && (effect[3] || effect[4]))) {
+            trackRgbScope(node, null);
             clear();
             filterTint = transform;
             filterEffects = rendered;
@@ -1456,7 +1592,9 @@ function displayTransform(node, effects = () => [], staticChild = false) {
             }
             reusable.values = transform;
             put(target ? "" : reusable.url);
+            trackRgbScope(node, transform, target ? "" : reusable.url);
         } else {
+            trackRgbScope(node, null);
             clear();
             put(rendered.length ? svgFilter(transform, rendered) : "");
         }
@@ -1757,6 +1895,12 @@ class BitmapData {
             amplitude: 2 ** -octave,
         }));
         const total = grid.reduce((sum, item) => sum + item.amplitude, 0);
+        const activeChannels = (grayscale ? 7 : channels & 7) | (this.transparent ? channels & 8 : 0);
+        if (imageKernels?.perlin?.(image.data, width, height, grid, seed, activeChannels, Boolean(grayscale), Boolean(fractal), total)) {
+            this.context.putImageData(image, 0, 0);
+            this.update();
+            return;
+        }
         const gradient = (x, y, dx, dy, salt) => {
             let hash = Math.imul(x, 0x1f123bb5) ^ Math.imul(y, 0x5f356495) ^ salt;
             hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b);
@@ -2200,6 +2344,7 @@ function scriptBitmap(data, pixelSnapping = "auto", smoothing = false) {
     canvas.width = canvas.height = 0;
     const context = canvas.getContext("2d");
     canvas.style.cssText = "display:block;width:100%;height:100%";
+    canvas.style.imageRendering = smoothing ? "auto" : "pixelated";
     surface.append(canvas);
     node.firstChild.append(surface);
     let bitmap = null;
@@ -2642,8 +2787,8 @@ function timelineAssetUrls(scene, page, roots, visited = new Set(), frameLimit =
     const visit = id => {
         if (visited.has(id)) return;
         visited.add(id);
-        const url = scene.assets[id]?.url;
-        if (url) urls.add(new URL(url, page).href);
+        const asset = scene.assets[id];
+        if (asset?.url && !asset.solidPath) urls.add(new URL(asset.url, page).href);
         const frames = scene.clips[id]?.frames ?? [];
         for (let i = 0; i < Math.min(frameLimit, frames.length); ++i)
             for (const row of frames[i][0]) visit(timelineAsset(row, scene));
@@ -2717,7 +2862,7 @@ function loadMovieAssets(page, address, original, sourcePath) {
             const pixels = Promise.all([preloadLinkedPixels(scene, page), loadFonts(scene, page)]);
             let visuals;
             if (actions.length || Object.values(scene.clips).some(clip => clip.legacyInitialize))
-                visuals = Promise.all([pixels, ...Object.values(scene.assets).filter(asset => asset.url).map(asset =>
+                visuals = Promise.all([pixels, ...Object.values(scene.assets).filter(asset => asset.url && !asset.solidPath).map(asset =>
                     decodeRaster(rasterImage(new URL(asset.url, page).href)).catch(() => {}))]);
             else visuals = Promise.all([pixels, preloadVisuals(scene, definitions, page, lazy)]);
             const [bytes] = await Promise.all([source, visuals]);
@@ -3745,6 +3890,7 @@ const legacy = createLegacyRuntime({
         if (filter !== node.getAttribute("filter")) {
             if (filter) node.setAttribute("filter", filter);
             else node.removeAttribute("filter");
+            if (rgbScopeRefs.size > 1) colorScopesDirty = true;
         }
         layer.opacity = transform ? 1 : overrides.alpha ?? row[3];
         put("opacity", layer.opacity);
@@ -4005,6 +4151,7 @@ function animate(time) {
     pendingBitmapDraws.clear();
     if (activeScriptMasks.size) updateScriptMasks();
     refreshDirectionalFilters();
+    refreshColorScopes();
 }
 
 try {
