@@ -54,6 +54,28 @@ def shape(character=10, gradient=False, texture=None, repeat=False):
     return tag(2, payload)
 
 
+def shape_with_shared_fill_edge(character, texture):
+    matrix = bits((1, 1), (24, 5), (20 * 65536, 24), (20 * 65536, 24), (0, 1), (0, 5))
+    fill = b"\x40" + struct.pack("<H", texture) + matrix
+    records = [(2, 4), (0, 4), (2, 6), (1, 2)]
+
+    def line(vertical, distance):
+        records.extend([(1, 1), (1, 1), (9, 4), (0, 1), (vertical, 1), (distance, 11)])
+
+    line(0, 441)
+    records.extend([(4, 6), (2, 2)])  # The seam separates two equivalent fills.
+    line(1, 880)
+    records.extend([(4, 6), (0, 2)])
+    line(0, -441)
+    line(1, -880)
+    records.extend([(3, 6), (10, 5), (441, 10), (0, 10), (2, 2)])
+    line(0, 439)
+    line(1, 880)
+    line(0, -439)
+    records.append((0, 6))
+    return tag(2, struct.pack("<H", character) + rectangle(880, 880) + b"\x02" + fill * 2 + b"\0" + bits(*records))
+
+
 def demo_body():
     avm1_push = b"\x00Bonjour, Flash Studio !\x00"
     avm1 = bytes([0x96]) + struct.pack("<H", len(avm1_push)) + avm1_push + b"\x26\x00"
@@ -564,7 +586,7 @@ def check(exe, folder, asc=None):
     field += struct.pack("<BHHhh", 0, 0, 0, 20, -10) + b"\0Origine\0"
     visual_body = (rectangle(880, 880) + struct.pack("<HH", 24 * 256, 1) +
                    tag(36, bitmap) + tag(75, device_font) + tag(37, field) +
-                   shape(texture=9, repeat=True) + tag(1) + tag(0))
+                   shape(texture=9, repeat=True) + shape_with_shared_fill_edge(18, 9) + tag(1) + tag(0))
     visual_movie = folder / "Motif et police.swf"
     visual_movie.write_bytes(swf(b"FWS", visual_body, visual_body))
     web_visual = folder / "html5-motif"
@@ -574,6 +596,10 @@ def check(exe, folder, asc=None):
     assert visual_scene["assets"]["16"]["indent"] == 20 and visual_scene["assets"]["16"]["leading"] == -10
     tiled_svg = (web_visual / WEB_BUNDLE / visual_scene["assets"]["10"]["url"]).read_text("utf-8")
     assert 'patternUnits="userSpaceOnUse"' in tiled_svg and tiled_svg.count("<use ") == 1
+    joined_svg = (web_visual / WEB_BUNDLE / visual_scene["assets"]["18"]["url"]).read_text("utf-8")
+    outline = etree.fromstring(joined_svg).find("{http://www.w3.org/2000/svg}path")
+    assert joined_svg.count("<pattern ") == 1 and joined_svg.count("<path ") == 1
+    assert outline.attrib["d"] == "M0 0L441 0L880 0L880 880L441 880L0 880L0 0Z"
 
     web_effects = folder / "html5-effects"
     effects_movie = folder / "Web effects.swf"

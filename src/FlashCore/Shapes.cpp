@@ -41,6 +41,26 @@ struct Stroke
     std::vector<Edge> edges;
 };
 
+bool same_fill(const ShapePaint& left, const ShapePaint& right)
+{
+    if (left.type != right.type)
+        return false;
+    if (!left.type)
+        return left.color == right.color;
+    const auto& a = left.matrix;
+    const auto& b = right.matrix;
+    if (a.scale_x != b.scale_x || a.scale_y != b.scale_y || a.skew_x != b.skew_x ||
+        a.skew_y != b.skew_y || a.x != b.x || a.y != b.y)
+        return false;
+    if (left.type >= 0x40 && left.type <= 0x43)
+        return left.bitmap == right.bitmap;
+    return left.gradient_flags == right.gradient_flags && left.focal == right.focal &&
+        std::ranges::equal(left.stops, right.stops, [](const ShapeStop& first, const ShapeStop& second)
+        {
+            return first.ratio == second.ratio && first.color == second.color;
+        });
+}
+
 Color svg_color(const ShapeColor& color)
 {
     return {color[0], color[1], color[2], color[3]};
@@ -221,10 +241,28 @@ Asset render_shape_svg(const ShapeDrawing& drawing, const Movie* movie, bool pat
     const bool winding = (drawing.flags & 4) != 0;
 
     unsigned serial = 0;
-    std::vector<Fill> fills(1);
+    std::vector<Fill> fills(drawing.fills.size());
     std::vector<Stroke> lines(1);
+    std::vector<unsigned> fill_index(drawing.fills.size());
+    std::vector<bool> shared_edge(drawing.fills.size());
+    for (const auto& edge : drawing.edges)
+    {
+        const auto first = (std::min)(edge.fill0, edge.fill1);
+        const auto last = (std::max)(edge.fill0, edge.fill1);
+        if (first && last - first == 1)
+            shared_edge[last] = true;
+    }
     for (std::size_t i = 1; i < drawing.fills.size(); ++i)
-        fills.push_back({svg_paint(drawing.fills[i], character, serial), {}});
+    {
+        // One outline avoids a hairline from separately antialiasing both sides of a shared edge.
+        if (shared_edge[i] && same_fill(drawing.fills[i - 1], drawing.fills[i]))
+            fill_index[i] = fill_index[i - 1];
+        else
+        {
+            fill_index[i] = static_cast<unsigned>(i);
+            fills[i].paint = svg_paint(drawing.fills[i], character, serial);
+        }
+    }
     for (std::size_t i = 1; i < drawing.strokes.size(); ++i)
     {
         const auto& stroke = drawing.strokes[i];
@@ -240,12 +278,13 @@ Asset render_shape_svg(const ShapeDrawing& drawing, const Movie* movie, bool pat
             edge.bezier = point(*element.control);
         if (element.stroke)
             lines[element.stroke].edges.push_back(edge);
-        if (element.fill0 != element.fill1)
+        const auto fill0 = fill_index[element.fill0], fill1 = fill_index[element.fill1];
+        if (fill0 != fill1)
         {
-            if (element.fill0)
-                fills[element.fill0].edges.push_back(edge);
-            if (element.fill1)
-                fills[element.fill1].edges.push_back({edge.to, edge.from, edge.bezier});
+            if (fill0)
+                fills[fill0].edges.push_back(edge);
+            if (fill1)
+                fills[fill1].edges.push_back({edge.to, edge.from, edge.bezier});
         }
     }
     const auto width = (std::max)(std::int64_t{bounds[1]} - bounds[0], std::int64_t{20});

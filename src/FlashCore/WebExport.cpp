@@ -153,6 +153,7 @@ const assetUsers = new FinalizationRegistry(entry => {
     entry.node.remove();
 });
 const filters = new Map();
+const filterPlans = new Map();
 const sounds = new Map();
 const activeStreams = new Set();
 const pendingBitmapDraws = new Set();
@@ -272,9 +273,24 @@ function rasterImage(url) {
     const key = JSON.stringify([transform, effects, units]);
     if (filters.has(key)) return filters.get(key);
     const id = "effect-" + filters.size;
-    const filter = element("filter", { id, "color-interpolation-filters": "sRGB",
-        ...(effects.length ? { x: "-100%", y: "-100%", width: "300%", height: "300%" } :
-            { x: "0%", y: "0%", width: "100%", height: "100%" }) });
+    const filter = element("filter", { id, "color-interpolation-filters": "sRGB" });
+    filterRegion(filter, effects.length > 0);
+    appendFilterEffects(filter, transform, effects, units);
+    symbols.append(filter);
+    const url = "url(#" + id + ")";
+    filters.set(key, url);
+    filterPlans.set(id, {transform, effects});
+    return url;
+}
+
+function filterRegion(filter, expanded) {
+    const offset = expanded ? "-100%" : "0%", extent = expanded ? "300%" : "100%";
+    if (filter.getAttribute("width") === extent) return;
+    for (const axis of ["x", "y"]) filter.setAttribute(axis, offset);
+    for (const side of ["width", "height"]) filter.setAttribute(side, extent);
+}
+
+function appendFilterEffects(filter, transform, effects, units = 20) {
     let input = "SourceGraphic";
     if (transform) {
         const transfer = element("feComponentTransfer", { in: input, result: "colored" });
@@ -342,10 +358,6 @@ function rasterImage(url) {
         }
         input = result;
     }
-    symbols.append(filter);
-    const url = "url(#" + id + ")";
-    filters.set(key, url);
-    return url;
 }
 
 function preserveCoverage(filter, input) {
@@ -751,7 +763,11 @@ function inheritedEvent() {
     };
 }
 
-)JS" R"JS(function changeMask(target, view) {
+)JS" R"JS(const bitmapCacheRequests = new WeakSet();
+const bitmapCached = node => bitmapCacheRequests.has(node) || node.hasAttribute("data-flash-effects");
+const setBitmapCache = (node, value) => value ? bitmapCacheRequests.add(node) : bitmapCacheRequests.delete(node);
+
+function changeMask(target, view) {
     const prior = scriptMasks.get(target);
     const node = displayNodes.get(view);
     if (prior?.node === node) return;
@@ -772,9 +788,8 @@ function inheritedEvent() {
     symbols.append(definition);
     const entry = { view, node, definition, attribute: "mask", target: new WeakRef(target), dirty: true, matrix: null };
     entry.handle = { ref: new WeakRef(entry), definition, source: new WeakRef(node) };
-    entry.observer = new MutationObserver(records => {
-        if (records.some(record => record.target !== node || record.attributeName !== "transform")) entry.dirty = true;
-    });
+    entry.changed = records => records.some(record => record.target !== node || record.attributeName !== "transform");
+    entry.observer = new MutationObserver(records => { if (entry.changed(records)) entry.dirty = true; });
     entry.observer.observe(node, { attributes: true, childList: true, subtree: true, characterData: true });
     scriptMasks.set(target, entry);
     activeScriptMasks.add(entry.handle);
@@ -785,25 +800,16 @@ function inheritedEvent() {
 
 const scriptDrawings = new WeakMap();
 
-function opaqueClipShape(node) {
+function vectorClipShape(node) {
     const drawing = scriptDrawings.get(node), shape = drawing?.firstElementChild;
     if (!shape || drawing.childElementCount !== 1 || node.childElementCount !== 2 ||
-        node.lastElementChild.childElementCount || node.style.filter || node.style.mixBlendMode ||
-        node.hasAttribute("mask") || node.hasAttribute("clip-path") || node.hasAttribute("filter") ||
-        Number(node.getAttribute("opacity") ?? 1) !== 1 ||
+        node.lastElementChild.childElementCount || node.hasAttribute("mask") || node.hasAttribute("clip-path") ||
         !["path", "rect", "circle", "ellipse"].includes(shape.localName) ||
-        !/^#[0-9a-f]{6}$/i.test(shape.getAttribute("fill") ?? "") ||
-        Number(shape.getAttribute("fill-opacity") ?? 1) < 1 || shape.getAttribute("stroke") !== "none") return null;
+        shape.getAttribute("fill") === "none") return null;
     return shape;
 }
 
 function updateScriptMasks() {
-    const transforms = new WeakMap();
-    const toStage = node => {
-        if (!node || node === stage) return new DOMMatrix();
-        if (!transforms.has(node)) transforms.set(node, toStage(node.parentElement).multiply(localDisplayMatrix(node)));
-        return transforms.get(node);
-    };
     for (const handle of activeScriptMasks) {
         const entry = handle.ref.deref();
         const target = entry?.target.deref();
@@ -819,19 +825,18 @@ function updateScriptMasks() {
             continue;
         }
         if (!target.isConnected) continue;
-        const siblings = target.parentNode === entry.node.parentNode;
-        const targetTransform = siblings && target.getAttribute("transform");
-        const sourceTransform = siblings && entry.node.getAttribute("transform");
-        // A common parent cancels out of the relative transform.
-        if (siblings && entry.siblings && !entry.dirty &&
-            targetTransform === entry.targetTransform && sourceTransform === entry.sourceTransform) continue;
-        const destination = siblings ? DOMMatrix.fromMatrix(localDisplayMatrix(target)) : toStage(target);
-        const source = siblings ? localDisplayMatrix(entry.node) : toStage(entry.node);
-        const relative = destination.inverse().multiply(source);
+        const alpha = bitmapCached(target) && bitmapCached(entry.node);
+        const dirty = entry.dirty || alpha !== entry.alpha || entry.changed(entry.observer.takeRecords());
+        const sameParent = target.parentNode === entry.node.parentNode;
+        const destination = sameParent ? localDisplayMatrix(target) : worldDisplayMatrix(target);
+        const source = sameParent || !entry.node.isConnected ? localDisplayMatrix(entry.node) : worldDisplayMatrix(entry.node);
+        if (!destination || !source || (!dirty && destination === entry.destination && source === entry.source)) continue;
+        const inverse = inverseDisplayMatrix(destination);
+        const relative = inverse === identityDisplayMatrix ? source : inverse.multiply(source);
         const values = [relative.a, relative.b, relative.c, relative.d, relative.e, relative.f];
         if (!values.every(Number.isFinite)) continue;
-        if (entry.dirty) {
-            const shape = opaqueClipShape(entry.node);
+        if (dirty) {
+            const shape = alpha ? null : vectorClipShape(entry.node);
             const attribute = shape ? "clip-path" : "mask";
             if (attribute !== entry.attribute) {
                 const id = entry.definition.id;
@@ -844,7 +849,7 @@ function updateScriptMasks() {
                 entry.attribute = attribute;
                 target.setAttribute(attribute, "url(#" + id + ")");
             }
-            entry.graphic = shape ? shape.cloneNode(false) : cloneMaskGraphic(entry.node);
+            entry.graphic = shape ? shape.cloneNode(false) : cloneMaskGraphic(entry.node, alpha);
             if (shape) {
                 const rule = shape.getAttribute("fill-rule");
                 if (rule) entry.graphic.setAttribute("clip-rule", rule);
@@ -855,18 +860,18 @@ function updateScriptMasks() {
             }
             entry.definition.replaceChildren(entry.graphic);
         }
-        if (entry.dirty || !entry.matrix || values.some((value, index) => value !== entry.matrix[index])) {
+        if (dirty || !entry.matrix || values.some((value, index) => value !== entry.matrix[index])) {
             entry.graphic.setAttribute("transform", "matrix(" + values.join(" ") + ")");
             entry.matrix = values;
         }
-        entry.siblings = siblings;
-        entry.targetTransform = targetTransform;
-        entry.sourceTransform = sourceTransform;
+        entry.destination = destination;
+        entry.source = source;
+        entry.alpha = alpha;
         entry.dirty = false;
     }
 }
 
-function cloneMaskGraphic(node) {
+function cloneMaskGraphic(node, alpha = true) {
     const copy = cloneDisplay(node);
     const originals = node.querySelectorAll("foreignObject");
     const surfaces = copy.querySelectorAll("foreignObject");
@@ -879,6 +884,35 @@ function cloneMaskGraphic(node) {
         surfaces[index].replaceWith(image);
     }
     copy.removeAttribute("data-flash-composite");
+    if (!alpha) {
+        // Flash's vector masks use fill outlines. Only two bitmap-cached objects use alpha coverage.
+        const vector = part => {
+            part.removeAttribute("opacity");
+            part.removeAttribute("filter");
+            part.removeAttribute("data-flash-composed-color");
+            part.style.removeProperty("filter");
+            part.style.removeProperty("mix-blend-mode");
+            part.removeAttribute("fill-opacity");
+            part.setAttribute("stroke", "none");
+            if (part.hasAttribute("fill") && part.getAttribute("fill") !== "none") part.setAttribute("fill", "#fff");
+            if (part.localName === "use") {
+                const asset = assetsById.get(part.getAttribute("href")?.slice(1))?.node;
+                if (asset?.localName === "g") {
+                    const outline = element("g");
+                    if (part.hasAttribute("transform")) outline.setAttribute("transform", part.getAttribute("transform"));
+                    for (const shape of asset.children) {
+                        const geometry = shape.cloneNode(false);
+                        vector(geometry);
+                        outline.append(geometry);
+                    }
+                    part.replaceWith(outline);
+                }
+            } else if (part.localName !== "defs") {
+                for (const child of [...part.children]) if (child instanceof SVGElement) vector(child);
+            }
+        };
+        vector(copy);
+    }
     return copy;
 }
 
@@ -1380,28 +1414,48 @@ function refreshDirectionalFilters() {
         else directionalFilters.delete(reference);
     }
 }
-const colorFilters = new FinalizationRegistry(filter => filter.remove());
+function removeColorFilter(filter) {
+    filterPlans.delete(filter.id);
+    filter.remove();
+}
+
+const colorFilters = new FinalizationRegistry(removeColorFilter);
 
 )JS" R"JS(const rgbScopes = new WeakMap(), rgbScopeRefs = new Set();
 const composedNodes = new Set(), composedFilters = [];
 let colorScopesDirty = false, watchingColors = false;
 const colorTreeObserver = new MutationObserver(() => { colorScopesDirty = true; });
+const effectAttribute = "data-flash-effects";
+
+function filterPlan(url) {
+    const id = url && /#(effect-(?:live-)?\d+)/.exec(url)?.[1];
+    return id ? filterPlans.get(id) : null;
+}
+
+function updateFilterMarker(node) {
+    const plan = filterPlan(node.style.filter) ?? filterPlan(node.getAttribute("filter"));
+    const active = Boolean(plan?.effects.length);
+    if (node.hasAttribute(effectAttribute) === active) return;
+    node.toggleAttribute(effectAttribute, active);
+    colorScopesDirty = true;
+}
 
 function watchColorTree() {
-    const needed = rgbScopeRefs.size > 1;
+    const needed = rgbScopeRefs.size > 0;
     if (needed === watchingColors) return;
     watchingColors = needed;
-    if (needed) colorTreeObserver.observe(art, {childList: true, subtree: true});
+    if (needed) colorTreeObserver.observe(art, {childList: true, subtree: true, attributes: true, attributeFilter: [effectAttribute]});
     else colorTreeObserver.disconnect();
 }
 
-function trackRgbScope(node, transform, url) {
+function trackRgbScope(node, transform, url, region = null) {
     const previous = rgbScopes.get(node);
     if (transform && url && transform[3] === 256 && transform[7] === 0) {
-        if (url === previous?.url && previous.transform.every((value, index) => value === transform[index])) return;
+        if (url === previous?.url && region === previous.region &&
+            previous.transform.every((value, index) => value === transform[index])) return;
         const reference = previous?.reference ?? new WeakRef(node);
         rgbScopeRefs.add(reference);
-        rgbScopes.set(node, {transform, url, reference});
+        rgbScopes.set(node, {transform, url, region, reference});
     } else {
         if (!previous) return;
         rgbScopeRefs.delete(previous.reference);
@@ -1419,20 +1473,46 @@ function composeRgb(outer, inner) {
     return {transform};
 }
 
+function effectColors(effects, color) {
+    if (!color || !effects.length) return effects;
+    const values = color.transform;
+    const tint = paint => {
+        const rgb = Number.parseInt(paint.slice(1), 16);
+        const channels = [rgb >> 16, rgb >> 8 & 255, rgb & 255];
+        return "#" + channels.map((value, i) => Math.round(Math.max(0,
+            Math.min(255, values[i] * value / 256 + values[i + 4]))).toString(16).padStart(2, "0")).join("");
+    };
+    return effects.map(effect => {
+        if (effect[0] !== 2 && effect[0] !== 3) return effect;
+        const copy = effect.slice();
+        copy[5] = tint(copy[5]);
+        if (copy[0] === 3) copy[6] = tint(copy[6]);
+        return copy;
+    });
+}
+
 function refreshColorScopes() {
     if (!colorScopesDirty && !colorTreeObserver.takeRecords().length) return;
     colorScopesDirty = false;
     colorTreeObserver.takeRecords();
     const scopes = new Map(), split = new Set(), roots = new Set();
-    const boundary = (node, scope) => node.hasAttribute("filter") || node.hasAttribute("mask") ||
-        node.hasAttribute("data-flash-composite") || Boolean(node.style.mixBlendMode && node.style.mixBlendMode !== "normal") ||
-        Boolean(node.style.filter && !scope);
+    const effectOutsets = node => Boolean(node.querySelector("[" + effectAttribute + "]"));
+    const priorUrl = node => node.style.filter || node.getAttribute("filter") || "";
+    const canSplit = (node, scope) => {
+        if (node.hasAttribute("data-flash-composite") || (node.style.mixBlendMode && node.style.mixBlendMode !== "normal"))
+            return false;
+        const url = priorUrl(node);
+        if (!url) return true;
+        const plan = filterPlan(url);
+        return plan ? (!plan.transform || Boolean(scope)) && plan.effects.every(effect => effect[0] <= 3) : Boolean(scope);
+    };
     for (const reference of rgbScopeRefs) {
         const node = reference.deref();
         if (!node) rgbScopeRefs.delete(reference);
         else if (node.isConnected) {
             const scope = rgbScopes.get(node);
-            if (!boundary(node, scope)) scopes.set(node, scope);
+            if (scope.region) filterRegion(scope.region, effectOutsets(node));
+            if (canSplit(node, scope)) scopes.set(node, scope);
         }
     }
     watchColorTree();
@@ -1446,7 +1526,7 @@ function refreshColorScopes() {
         const path = [];
         for (let parent = node.parentElement; parent && parent !== stage; parent = parent.parentElement) {
             const scope = scopes.get(parent);
-            if (boundary(parent, scope)) break;
+            if (!canSplit(parent, scope)) break;
             path.push(parent);
             if (scope) {
                 for (const branch of path) split.add(branch);
@@ -1455,31 +1535,35 @@ function refreshColorScopes() {
         }
     }
     const active = new Set(), urls = new Map();
-    const colorUrl = color => {
-        if (!color) return "";
-        if (color.url) return color.url;
-        const {transform} = color;
-        if (transform.every((value, index) => Math.abs(value - (index < 4 ? 256 : 0)) < 1e-6)) return "";
-        const key = transform.join(",");
+    const colorUrl = (color, effects, expanded) => {
+        let transform = color?.transform;
+        if (transform?.every((value, index) => Math.abs(value - (index < 4 ? 256 : 0)) < 1e-6)) transform = null;
+        if (!transform && !effects.length) return "";
+        const key = JSON.stringify([transform, effects, expanded]);
         if (urls.has(key)) return urls.get(key);
         const index = urls.size;
         let record = composedFilters[index];
         if (!record) {
             const id = "color-" + (++colorFilterSequence);
-            const filter = element("filter", {id, "color-interpolation-filters": "sRGB",
-                x: "-20%", y: "-20%", width: "140%", height: "140%"});
-            const transfer = element("feComponentTransfer");
-            const channels = ["R", "G", "B"].map(channel => element("feFunc" + channel, {type:"linear"}));
-            transfer.append(...channels);
-            filter.append(transfer);
+            const filter = element("filter", {id, "color-interpolation-filters": "sRGB"});
             symbols.append(filter);
-            composedFilters.push(record = {filter, channels, url:"url(#" + id + ")", values:[]});
+            composedFilters.push(record = {filter, url:"url(#" + id + ")"});
         }
-        record.channels.forEach((channel, i) => {
-            if (transform[i] !== record.values[i]) channel.setAttribute("slope", transform[i] / 256);
-            if (transform[i + 4] !== record.values[i + 4]) channel.setAttribute("intercept", transform[i + 4] / 255);
-        });
-        record.values = transform;
+        if (record.key !== key) {
+            filterRegion(record.filter, expanded || effects.length > 0);
+            if (record.channels && transform && !effects.length) {
+                for (const [i, channel] of record.channels.entries()) {
+                    if (transform[i] !== record.transform[i]) channel.setAttribute("slope", transform[i] / 256);
+                    if (transform[i + 4] !== record.transform[i + 4]) channel.setAttribute("intercept", transform[i + 4] / 255);
+                }
+            } else {
+                record.filter.replaceChildren();
+                appendFilterEffects(record.filter, transform, effects);
+                record.channels = transform && !effects.length ? [...record.filter.firstElementChild.children] : null;
+            }
+            record.key = key;
+            record.transform = transform;
+        }
         urls.set(key, record.url);
         return record.url;
     };
@@ -1493,14 +1577,19 @@ function refreshColorScopes() {
     const visit = (node, outer) => {
         const own = scopes.get(node);
         const combined = composeRgb(outer, own);
+        const previous = priorUrl(node);
+        const plan = filterPlan(previous);
         if (split.has(node)) {
-            if (own) apply(node, "");
+            if (own || plan?.effects.length)
+                apply(node, colorUrl(null, effectColors(plan?.effects ?? [], outer), false));
             for (const child of node.children)
                 if (child instanceof SVGGraphicsElement && !child.hasAttribute("data-flash-hit"))
                     visit(child, combined);
         } else if (outer) {
-            const prior = own ? "" : node.style.filter || node.getAttribute("filter") || "";
-            apply(node, [prior, colorUrl(combined)].filter(value => value && value !== "none").join(" "));
+            const merge = canSplit(node, own);
+            const effects = merge ? effectColors(plan?.effects ?? [], outer) : [];
+            const tint = colorUrl(combined, effects, effectOutsets(node) || (!merge && Boolean(previous)));
+            apply(node, [merge ? "" : previous, tint].filter(value => value && value !== "none").join(" "));
         }
     };
     for (const node of roots) if (!split.has(node.parentElement)) visit(node, null);
@@ -1514,19 +1603,56 @@ function refreshColorScopes() {
 }
 
 )JS" R"JS(
-function displayTransform(node, effects = () => [], staticChild = false) {
-    let color, reusable, applied, directionReference, direction, filterTint, filterEffects;
+function displayTransform(node, effects = () => []) {
+    let color, reusable, live, applied, directionReference, direction, filterTint, filterEffects;
     const put = url => {
         if (applied === url) return;
         applied = url;
         node.style.filter = url ?? "";
+        updateFilterMarker(node);
+        if (rgbScopeRefs.size) colorScopesDirty = true;
     };
     const clear = () => {
         if (!reusable) return;
-        if (reusable.target) reusable.target.style.removeProperty("filter");
         colorFilters.unregister(reusable.filter);
-        reusable.filter.remove();
+        removeColorFilter(reusable.filter);
         reusable = null;
+    };
+    const clearLive = () => {
+        if (!live) return;
+        colorFilters.unregister(live.filter);
+        removeColorFilter(live.filter);
+        live = null;
+    };
+    const withEffects = (transform, rendered) => {
+        if (!transform) {
+            clearLive();
+            return svgFilter(null, rendered);
+        }
+        if (!live) {
+            const id = "effect-live-" + (++colorFilterSequence);
+            const filter = element("filter", {id, "color-interpolation-filters": "sRGB"});
+            filterRegion(filter, true);
+            symbols.append(filter);
+            colorFilters.register(node, filter, filter);
+            live = {filter, url: "url(#" + id + ")", transform: []};
+        }
+        const layout = JSON.stringify([transform[7] > 0, rendered]);
+        if (live.layout !== layout) {
+            live.filter.replaceChildren();
+            appendFilterEffects(live.filter, transform, rendered);
+            live.channels = [...live.filter.firstElementChild.children];
+            live.layout = layout;
+        } else {
+            live.channels.forEach((channel, index) => {
+                if (transform[index] !== live.transform[index]) channel.setAttribute("slope", transform[index] / 256);
+                if (transform[index + 4] !== live.transform[index + 4]) channel.setAttribute("intercept", transform[index + 4] / 255);
+            });
+        }
+        live.transform = transform;
+        filterPlans.set(live.filter.id, {transform, effects: rendered});
+        if (rgbScopeRefs.size) colorScopesDirty = true;
+        return live.url;
     };
     const refresh = (cache, force = false) => {
         if (!node.isConnected && !force) return;
@@ -1542,7 +1668,9 @@ function displayTransform(node, effects = () => [], staticChild = false) {
             if (direction & 2) result[4] = -result[4];
             return result;
         }) : filterEffects;
-        put(svgFilter(filterTint, corrected));
+        const url = withEffects(filterTint, corrected);
+        put(url);
+        trackRgbScope(node, filterTint, url);
     };
     const update = () => {
         const rendered = effects().map(filterEffect).filter(Boolean);
@@ -1552,7 +1680,6 @@ function displayTransform(node, effects = () => [], staticChild = false) {
         if (transform) bitmapTints.set(node, transform);
         else bitmapTints.delete(node);
         if (rendered.some(effect => effect[0] === 2 && (effect[3] || effect[4]))) {
-            trackRgbScope(node, null);
             clear();
             filterTint = transform;
             filterEffects = rendered;
@@ -1567,29 +1694,19 @@ function displayTransform(node, effects = () => [], staticChild = false) {
             directionalFilters.delete(directionReference);
             directionReference = filterTint = filterEffects = null;
         }
+        if (!rendered.length) clearLive();
         if (transform && !rendered.length) {
-            // A tint on a one-layer symbol can follow its authored effect in the same filter.
-            const child = staticChild && node.childElementCount === 1 && transform[3] === 256 && transform[7] === 0 ?
-                node.firstElementChild : null;
-            const sourceId = child?.getAttribute("filter")?.match(/^url\(#(effect-\d+)\)$/)?.[1];
-            const target = sourceId ? child : null;
-            if (reusable && (reusable.target !== target || reusable.sourceId !== sourceId)) clear();
             if (!reusable) {
                 const id = "color-" + (++colorFilterSequence);
-                // Include descendant glows and shadows in the tinted surface.
-                const outsets = node.querySelector("[filter]") ? "-100%" : "0%";
-                const extent = outsets === "0%" ? "100%" : "300%";
-                const filter = (sourceId && document.getElementById(sourceId)?.cloneNode(true)) ||
-                    element("filter", { "color-interpolation-filters": "sRGB", x: outsets, y: outsets, width: extent, height: extent });
-                filter.id = id;
+                const filter = element("filter", {id, "color-interpolation-filters": "sRGB"});
+                filterRegion(filter, Boolean(node.querySelector("[" + effectAttribute + "]")));
                 const transfer = element("feComponentTransfer", { result: "colored" });
                 const channels = [..."RGBA"].map(name => element("feFunc" + name, { type: "linear" }));
                 transfer.append(...channels);
                 filter.append(transfer);
                 symbols.append(filter);
                 colorFilters.register(node, filter, filter);
-                reusable = { filter, transfer, channels, url: "url(#" + id + ")", values: [], target, sourceId };
-                if (target) target.style.filter = reusable.url;
+                reusable = { filter, transfer, channels, url: "url(#" + id + ")", values: [] };
             }
             reusable.channels.forEach((channel, index) => {
                 if (transform[index] !== reusable.values[index]) channel.setAttribute("slope", transform[index] / 256);
@@ -1600,12 +1717,14 @@ function displayTransform(node, effects = () => [], staticChild = false) {
                 else reusable.filter.replaceChildren(reusable.transfer);
             }
             reusable.values = transform;
-            put(target ? "" : reusable.url);
-            trackRgbScope(node, transform, target ? "" : reusable.url);
+            put(reusable.url);
+            trackRgbScope(node, transform, reusable.url, reusable.filter);
         } else {
-            trackRgbScope(node, null);
             clear();
-            put(rendered.length ? svgFilter(transform, rendered) : "");
+            const url = rendered.length ? withEffects(transform, rendered) : "";
+            put(url);
+            const authored = node.getAttribute("filter");
+            trackRgbScope(node, url ? transform : authoredTints.get(node), url || authored);
         }
     };
     return {
@@ -1679,6 +1798,7 @@ function scriptSprite(kind, offsetX = () => 0, effectChanged) {
         stage: { get: () => node.isConnected ? stageView : null },
         root: { get: () => node.isConnected ? root?.view ?? null : null },
         mask: { get: () => scriptMasks.get(node)?.view ?? null, set: value => changeMask(node, value) },
+        cacheAsBitmap: { get: () => bitmapCached(node), set: value => setBitmapCache(node, value) },
         mouseX: { get: () => positionIn(node).x },
         mouseY: { get: () => positionIn(node).y },
         mouseEnabled: {
@@ -3568,8 +3688,7 @@ const legacy = createLegacyRuntime({
     const state = Object.create(null), handlers = eventView(node), bound = new Map();
     if (clip) Object.defineProperties(state, spriteCursor(node));
     let effects = [];
-    const single = clip?.data.frames.length === 1 && clip.data.frames[0][0];
-    const appearance = displayTransform(node, () => effects, single?.length === 1 && Boolean(single[0][9]?.length));
+    const appearance = displayTransform(node, () => effects);
     const access = pointerAccess(node, Boolean(clip || layer?.field || layer?.button));
     const points = {
         localToGlobal: point => transformPoint(point, node, stage),
@@ -3587,6 +3706,7 @@ const legacy = createLegacyRuntime({
             if (name === "root") return root?.view ?? null;
             if (name === "name") return layer?.overrides.name ?? layer?.row[4] ?? state.name ?? "";
             if (name === "mask") return scriptMasks.get(node)?.view ?? null;
+            if (name === "cacheAsBitmap") return bitmapCached(node);
             if (name === "transform") return appearance;
             if (name === "filters") return effects.slice();
             if (name === "focus") return layer?.field?.focus ?? (() => node.focus({ preventScroll: true }));
@@ -3619,6 +3739,7 @@ const legacy = createLegacyRuntime({
         },
         set(_, name, value) {
             if (name === "mask") changeMask(node, value);
+            else if (name === "cacheAsBitmap") setBitmapCache(node, value);
             else if (name === "name") {
                 if (layer) layer.overrides.name = value;
                 else state.name = value;
@@ -3956,7 +4077,9 @@ const legacy = createLegacyRuntime({
         if (filter !== node.getAttribute("filter")) {
             if (filter) node.setAttribute("filter", filter);
             else node.removeAttribute("filter");
-            if (rgbScopeRefs.size > 1) colorScopesDirty = true;
+            updateFilterMarker(node);
+            if (!node.style.filter) trackRgbScope(node, transform, filter);
+            if (rgbScopeRefs.size) colorScopesDirty = true;
         }
         layer.opacity = transform ? 1 : overrides.alpha ?? row[3];
         put("opacity", layer.opacity);
