@@ -98,10 +98,10 @@ void inflate_lzma(ByteView properties, ByteView data, std::span<std::uint8_t> ou
         throw std::runtime_error("Flux LZMA invalide ou taille décompressée incorrecte.");
 }
 
-Bytes deflate_zlib(ByteView data)
+Bytes deflate_zlib(ByteView data, bool compact)
 {
     auto stream = stream_for(data);
-    if (deflateInit(&stream, Z_BEST_SPEED) != Z_OK)
+    if (deflateInit(&stream, compact ? Z_DEFAULT_COMPRESSION : Z_BEST_SPEED) != Z_OK)
         throw std::runtime_error("Impossible d’initialiser zlib.");
     struct Cleanup
     {

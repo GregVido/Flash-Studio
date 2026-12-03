@@ -140,7 +140,7 @@ Flash Studio converts supported Flash timelines, assets and ActionScript into Ja
 | --- | --- |
 | Choose **Export → Export as HTML5…** in the active document. References to linked SWFs that can be resolved in the workspace are converted too. | Choose **Export folder as HTML5…** in the workspace. Select the SWFs to include. **Select all** and **Deselect all** apply to the search results while a filter is active. |
 
-Use **HTML5 runtime** to select JavaScript or WebAssembly for either export. WebAssembly runs eligible numeric ActionScript methods and bulk bitmap filters in native Wasm code. Dynamic scripts and browser APIs use the shared JavaScript runtime. Speed depends on the work the movie does. Serve the exported `.wasm` files as `application/wasm`.
+Use **HTML5 runtime** to select JavaScript or WebAssembly for either export. With WebAssembly, each movie has its own module next to its page, such as `chat/app.wasm` and `data/external.wasm`. The module contains the scene, compressed scripts, and eligible numeric methods compiled to Wasm. The shared runtime uses JavaScript for dynamic scripts and browser APIs. Bitmap filters use a shared Wasm module. Serve `.wasm` files as `application/wasm`.
 
 ![Filtering data.old in the folder export dialog, deselecting its match and keeping the other three SWFs selected](docs/media/html5-workflow.gif)
 

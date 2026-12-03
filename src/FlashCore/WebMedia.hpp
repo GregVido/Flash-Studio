@@ -256,7 +256,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
         return [url, { method, headers, body: body ?? undefined, credentials: "same-origin" }];
     };
 
-)JS" R"JS(    function urlLoader(request, address, movieForUrl, movieReference) {
+)JS" R"JS(    function urlLoader(request, address, movieForUrl, linkedMovieReference) {
         const view = dispatcher();
         let pending;
         const loader = Object.assign(view, {
@@ -273,16 +273,12 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                     const movie = loader.dataFormat === "binary" && options.method === "GET" ?
                         movieForUrl?.(request, url) : null;
                     if (movie) {
-                        const response = await fetch(new URL("scene.json", movie), { signal: operation.signal });
-                        if (!response.ok) throw new Error("HTTP " + response.status + " · " + url);
-                        const scene = await response.json();
-                        if (pending !== operation) return;
-                        const bytes = await movieReference(movie, url, scene, operation.signal);
+                        const {scene, bytes, status} = await linkedMovieReference(movie, url, operation.signal);
                         if (pending !== operation) return;
                         loader.data = bytes;
                         loader.bytesLoaded = loader.bytesTotal = scene.byteSize;
                         emit(view, "open");
-                        emit(view, "httpStatus", { status: response.status });
+                        emit(view, "httpStatus", { status });
                         emit(view, "progress", { bytesLoaded: loader.bytesLoaded, bytesTotal: loader.bytesTotal });
                         emit(view, "complete");
                         return;

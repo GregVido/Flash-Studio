@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {join, resolve} from "node:path";
 import {pathToFileURL} from "node:url";
+import {runInNewContext} from "node:vm";
 
 const root = resolve(process.argv[2]);
 const shared = join(root, "__flashstudio");
@@ -9,9 +10,25 @@ const load = name => import(pathToFileURL(join(shared, name)));
 globalThis.fetch = async url => new Response(readFileSync(url), {
     headers: {"Content-Type": "application/wasm"},
 });
-const {imageKernels, loadWasm} = await load("wasm.js");
+const {imageKernels, loadWasmMovie} = await load("wasm.js");
 const kernels = await imageKernels();
 assert(kernels);
+const catalog = JSON.parse(readFileSync(join(shared, "catalog.json"), "utf8"));
+const moduleUrl = pathToFileURL(join(root, decodeURIComponent(catalog.entry).replace(/\.html$/i, ".wasm")));
+const execute = source => {
+    let scripts;
+    runInNewContext(new TextDecoder().decode(source), {
+        document: {currentScript: {dispatchEvent: event => { scripts = event.detail; }}},
+        CustomEvent: class { constructor(type, {detail}) { this.detail = detail; } },
+        console,
+        Math,
+        Number,
+    });
+    return scripts;
+};
+const {scene, definitions, actions, wasm: program} = await loadWasmMovie(moduleUrl, {execute});
+assert(WebAssembly.validate(readFileSync(moduleUrl)));
+assert.equal(scene.byteSize > 8, true);
 
 const stage = readFileSync(join(shared, "stage.js"), "utf8");
 const filters = stage.slice(stage.indexOf("const displacementBuffers"), stage.indexOf("function paintTinted"));
@@ -48,9 +65,6 @@ for (const crisp of [false, true]) {
 assert.equal(filtersRun, 6);
 
 if (process.argv[3]) {
-    const bundle = join(shared, "movies/00001");
-    const {definitions} = await import(pathToFileURL(join(bundle, "classes.js")));
-    const program = await loadWasm(pathToFileURL(join(bundle, "program.wasm")));
     const {ConvertedClasses} = await load("as3.js");
     const legacy = new ConvertedClasses(definitions).definition("demo.WebHelper");
     let calls = 0;
@@ -78,4 +92,15 @@ if (process.argv[3]) {
         assert.equal(optimized.smaller(2, 3), 5);
         assert.equal(calls, 11);
     } finally { Math.min = min; }
+} else {
+    assert.equal(program, undefined);
+    const trace = [];
+    const {createLegacyRuntime} = await load("avm1.js");
+    const runtime = createLegacyRuntime({writeVariable() {}, owner() {}});
+    const clip = {started: true, view: {}, variables: Object.create(null), bundle: {scene}, namedLayer() {}};
+    clip.legacyContext = () => runtime.context(clip);
+    const log = console.log;
+    try { console.log = value => trace.push(value); actions[0](clip); }
+    finally { console.log = log; }
+    assert.deepEqual(trace, [9, 4, 1]);
 }

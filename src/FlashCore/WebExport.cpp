@@ -110,15 +110,9 @@ document.head.append(style);
 
 const documentUrl = new URL(location.href);
 const projectUrl = new URL("../", import.meta.url);
-const wasmRuntime = document.documentElement.dataset.backend === "wasm" ?
-    import("./wasm.js").catch(error => { console.warn(error); return null; }) : null;
-const wasmImages = wasmRuntime?.then(runtime => runtime?.imageKernels());
+const wasmRuntime = document.documentElement.dataset.backend === "wasm" ? import("./wasm.js") : null;
+const wasmImages = wasmRuntime?.then(runtime => runtime.imageKernels(), () => null);
 let imageKernels;
-
-async function movieWasm(scene, page) {
-    if (!scene.wasmMethods || !wasmRuntime) return undefined;
-    return (await wasmRuntime)?.loadWasm(new URL("program.wasm", page));
-}
 const localAssetPrefix = documentUrl.origin + "/";
 const stage = document.querySelector("#stage");
 const bundleUrl = new URL(stage.dataset.bundle, documentUrl);
@@ -132,6 +126,7 @@ const element = (name, attributes = {}) => {
 };
 
 let data, root, mainBundle, catalog, running = false, previous = 0, accumulated = 0, masks = 0;
+const wasmRoutes = new Map();
 let sockets = Object.create(null), httpRoutes = Object.create(null);
 let movieRoutes = Object.create(null);
 let lazyAssetPaths = [];
@@ -2612,6 +2607,30 @@ function movieReference(page, url, scene, original) {
     return bytes;
 }
 
+function movieExtension(url, extension) {
+    const file = new URL(url);
+    file.pathname = file.pathname.replace(/\.html$/i, extension);
+    file.search = file.hash = "";
+    return file;
+}
+
+async function loadMovieFiles(page, route = wasmRoutes.get(page.href)) {
+    if (wasmRuntime) {
+        if (!route) throw new Error("Film WebAssembly absent du catalogue : " + page.pathname);
+        const loaded = await (await wasmRuntime).loadWasmMovie(movieExtension(route.html, ".wasm"));
+        if (loaded.scene.workspace) loaded.scene.workspace.source = route.source;
+        return loaded;
+    }
+    const [response, {definitions}, {actions}] = await Promise.all([
+        fetch(new URL("scene.json", page)),
+        import(new URL("classes.js", page).href),
+        import(new URL("actions.js", page).href),
+    ]);
+    if (!response.ok) throw new Error("Scène HTML5 indisponible : " + page.pathname + " · HTTP " + response.status);
+    return {scene: await response.json(), definitions, actions,
+        size: Number(response.headers.get("content-length")) || 0, status: response.status};
+}
+
 function bitmapRenderer(type) {
     const usesBitmap = entry => entry?.call && /"BitmapData"|\["draw"\]|\["drawWithQuality"\]/.test(entry.call.toString());
     return type && (usesBitmap(type.construct) || usesBitmap(type.initialize) ||
@@ -2677,7 +2696,7 @@ async function preloadLinkedPixels(scene, page) {
     }
 }
 
-async function loadMovie(page, address, domain, original, sourcePath) {
+function loadMovieAssets(page, address, original, sourcePath) {
     if (page.origin !== documentUrl.origin) throw new Error("Le projet lié doit être sur la même origine.");
     let pending = movieRequests.get(page.href);
     if (pending) {
@@ -2691,24 +2710,18 @@ async function loadMovie(page, address, domain, original, sourcePath) {
             const result = fetchMovieBytes(origin).then(bytes => ({ bytes }), error => ({ error }));
             early = { origin, result };
         }
-        pending = Promise.all([
-            fetch(new URL("scene.json", page)).then(async response => {
-                if (!response.ok) throw new Error("Scène du projet lié indisponible.");
-                return { scene: await response.json(), size: Number(response.headers.get("content-length")) || 0 };
-            }),
-            import(new URL("classes.js", page).href),
-            import(new URL("actions.js", page).href),
-        ]).then(async ([{ scene, size }, classes, script]) => {
+        pending = loadMovieFiles(page).then(async files => {
+            const {scene, definitions, actions} = files;
             const lazy = lazyAssetPaths.some(prefix => address.pathname.startsWith(prefix));
             const source = original ?? readMovieSource(scene, page, undefined, early);
             const pixels = Promise.all([preloadLinkedPixels(scene, page), loadFonts(scene, page)]);
             let visuals;
-            if (script.actions.length || Object.values(scene.clips).some(clip => clip.legacyInitialize))
+            if (actions.length || Object.values(scene.clips).some(clip => clip.legacyInitialize))
                 visuals = Promise.all([pixels, ...Object.values(scene.assets).filter(asset => asset.url).map(asset =>
                     decodeRaster(rasterImage(new URL(asset.url, page).href)).catch(() => {}))]);
-            else visuals = Promise.all([pixels, preloadVisuals(scene, classes.definitions, page, lazy)]);
-            const [bytes, wasm] = await Promise.all([source, movieWasm(scene, page), visuals]);
-            return { scene, size, bytes, definitions: classes.definitions, actions: script.actions, domains: new WeakMap(), lazy, wasm };
+            else visuals = Promise.all([pixels, preloadVisuals(scene, definitions, page, lazy)]);
+            const [bytes] = await Promise.all([source, visuals]);
+            return { ...files, bytes, domains: new WeakMap(), lazy };
         });
         pendingMovies.set(page.href, pending);
         pending.then(assets => {
@@ -2721,7 +2734,11 @@ async function loadMovie(page, address, domain, original, sourcePath) {
             trimMovieRequests();
         }, () => { pendingMovies.delete(page.href); });
     }
-    const assets = await pending;
+    return pending;
+}
+
+async function loadMovie(page, address, domain, original, sourcePath) {
+    const assets = await loadMovieAssets(page, address, original, sourcePath);
     let bundle = assets.domains.get(domain);
     if (!bundle) {
         bundle = makeBundle(assets.scene, assets.actions, assets.definitions, page, address, assets.wasm);
@@ -2731,6 +2748,18 @@ async function loadMovie(page, address, domain, original, sourcePath) {
         domain.install(bundle.classes);
     }
     return { bundle, bytes: original ?? assets.bytes };
+}
+
+async function linkedMovieReference(page, url, signal) {
+    if (wasmRuntime) {
+        const {scene, bytes, status} = await loadMovieAssets(page, url);
+        return { scene, status, bytes: movieReference(page, url, scene, bytes) };
+    }
+    const response = await fetch(new URL("scene.json", page), {signal});
+    if (!response.ok) throw new Error("HTTP " + response.status + " · " + url);
+    const scene = await response.json();
+    return { scene, status: response.status,
+        bytes: movieReference(page, url, scene, await readMovieSource(scene, page, signal)) };
 }
 
 function scriptLoader(owner = mainBundle) {
@@ -3149,7 +3178,7 @@ function bundleNative(bundle, name, args) {
     if (name === "URLLoader")
         value = browserMedia.urlLoader(args[0], httpAddress,
             (request, url) => moviePage(String(request?.url ?? request), url, bundle),
-            async (page, url, scene, signal) => movieReference(page, url, scene, await readMovieSource(scene, page, signal)));
+            linkedMovieReference);
     else if (name === "Sound") value = browserMedia.sound(args[0]);
     else return nativeObject(name, ...args);
     displayTypes.set(value, name);
@@ -3979,36 +4008,35 @@ function animate(time) {
 }
 
 try {
-    const [{ actions }, { definitions }, response] = await Promise.all([
-        import(new URL("actions.js", bundleUrl).href), import(new URL("classes.js", bundleUrl).href),
-        fetch(new URL("scene.json", bundleUrl)),
-    ]);
-    if (!response.ok) throw new Error("scene.json: " + response.status);
-    data = await response.json();
     const configuration = Promise.all([
         fetch(new URL("network.json", import.meta.url)).catch(() => null),
         fetch(new URL("catalog.json", import.meta.url)).catch(() => null),
     ]);
+    const {scene, actions, definitions, wasm} = await loadMovieFiles(bundleUrl, {html: documentUrl});
+    data = scene;
     const bitmapSources = Promise.all([preloadVisuals(data, definitions, bundleUrl),
         preloadLinkedPixels(data, bundleUrl), loadFonts(data, bundleUrl)]);
     const [network, index] = await configuration;
     let hasMovieRoutes = false;
     if (index?.ok) {
         catalog = Object.create(null);
-        const { movies, packages, projectMovieRoutes, recoveredSources = [] } = await index.json();
+        const { movies, packages, sources = {}, projectMovieRoutes, recoveredSources = [] } = await index.json();
         const recovered = new Set(recoveredSources);
         hasMovieRoutes = projectMovieRoutes === true;
         for (const [path, html] of Object.entries(movies)) {
             const route = { html, bundle: packages[path], source: recovered.has(path) ? null : path };
             catalog[path.toLowerCase()] ??= route;
             catalog[path] = route;
+            if (wasmRuntime && route.bundle)
+                wasmRoutes.set(new URL(route.bundle.slice(1), projectUrl).href,
+                    {html: new URL(html.slice(1), projectUrl), source: sources[route.bundle]});
         }
+        if (wasmRuntime && data.workspace) data.workspace.source = wasmRoutes.get(bundleUrl.href)?.source;
     }
     const source = new URL(documentUrl);
-    source.pathname = source.pathname.replace(/\.html$/i, ".swf");
-    const [compiledMethods, kernels] = wasmRuntime ? await Promise.all([movieWasm(data, bundleUrl), wasmImages]) : [];
-    imageKernels = kernels;
-    mainBundle = makeBundle(data, actions, definitions, bundleUrl, source, compiledMethods);
+    source.pathname = movieExtension(documentUrl, ".swf").pathname;
+    imageKernels = await wasmImages;
+    mainBundle = makeBundle(data, actions, definitions, bundleUrl, source, wasm);
     mainDomain.install(mainBundle.classes);
     loaderInfo.url = mainBundle.source.href;
     loaderInfo.loaderURL = loaderInfo.url;
@@ -4127,6 +4155,7 @@ struct WebRoute
 {
     std::filesystem::path page, bundle;
     bool recovered = false;
+    std::string source;
 };
 
 std::string method_value(const web::WebMethod& method)
@@ -4153,14 +4182,14 @@ std::string class_entries(const Entries& entries, Format format)
     return output + (entries.empty() ? "}" : "\n}");
 }
 
-std::string class_modules(const web::WebProgram& program)
+std::string class_modules(const web::WebProgram& program, bool packaged = false)
 {
     const auto slot_value = [](const web::WebSlot& slot)
     {
         return std::format("{{ hidden: {}, type: {}, value: {} }}", slot.private_access, web::json_string(slot.type),
             slot.value.empty() ? "null" : slot.value);
     };
-    return "export const definitions = " + class_entries(program.classes, [&](const web::WebClass& type)
+    return (packaged ? "const definitions = " : "export const definitions = ") + class_entries(program.classes, [&](const web::WebClass& type)
     {
         std::string interfaces = "[";
         for (const auto& name : type.interfaces)
@@ -4345,8 +4374,15 @@ std::filesystem::path resolve_swf(const std::filesystem::path& root, const std::
     return std::filesystem::is_regular_file(checked, error) ? checked : std::filesystem::path{};
 }
 
+std::filesystem::path film_page(std::filesystem::path path);
+
+std::filesystem::path film_wasm(std::filesystem::path page)
+{
+    return page.replace_extension(".wasm");
+}
+
 ExportReport write_package(const Movie& movie, const std::filesystem::path& source, const std::filesystem::path& relative,
-    Packages& packages, std::string_view workspace_url = {}, std::string_view workspace_digest = {})
+    Packages& packages, const std::filesystem::path& module, std::string_view workspace_url = {}, std::string_view workspace_digest = {})
 {
     const auto destination = packages.destination / relative;
     std::filesystem::create_directories(destination);
@@ -4384,7 +4420,9 @@ ExportReport write_package(const Movie& movie, const std::filesystem::path& sour
                     if (child.header().expanded_size > 2 * max_file_size - packages.expanded)
                         throw std::runtime_error("Budget dépassé pour l’ensemble des SWF liés.");
                     packages.expanded += child.header().expanded_size;
-                    const auto converted = write_package(child, path, target, packages);
+                    const auto child_module = module.empty() ? std::filesystem::path{} :
+                        packages.destination / film_wasm(film_page(path.lexically_relative(packages.root)));
+                    const auto converted = write_package(child, path, target, packages, child_module);
                     report.files += converted.files;
                     if (converted.failed)
                         web::omission(report, std::format("Dépendance {} : {} points de portage.", reference, converted.failed));
@@ -4502,17 +4540,17 @@ ExportReport write_package(const Movie& movie, const std::filesystem::path& sour
     scene += ",\"fontClasses\":" + font_classes + '}';
     scene += ",\"fonts\":" + fonts + '}';
     if (!workspace_url.empty())
-        scene += ",\"workspace\":{\"source\":" + web::json_string(workspace_url) +
-            ",\"sha256\":" + web::json_string(workspace_digest) + "}";
-    if (!wasm.functions.empty())
     {
-        write_file(destination / "program.wasm", wasm.binary());
-        scene += ",\"wasmMethods\":" + std::to_string(wasm.functions.size());
-        ++report.files;
+        scene += ",\"workspace\":{";
+        if (module.empty())
+            scene += "\"source\":" + web::json_string(workspace_url) + ",";
+        scene += "\"sha256\":" + web::json_string(workspace_digest) + "}";
     }
+    if (!wasm.functions.empty())
+        scene += ",\"wasmMethods\":" + std::to_string(wasm.functions.size());
     scene += "}";
-    write_text(destination / "scene.json", scene);
-    std::string script = "export const actions = [\n";
+    std::string script = module.empty() ? "export const actions = [\n" :
+        "\"use strict\";\n(() => {\nconst actions = [\n";
     for (const auto& action : actions)
     {
         for (std::size_t start = 0; start < action.size();)
@@ -4526,9 +4564,21 @@ ExportReport write_package(const Movie& movie, const std::filesystem::path& sour
         }
     }
     script += "];\n";
-    write_text(destination / "actions.js", script);
-    write_text(destination / "classes.js", class_modules(scripts));
-    report.files += 3;
+    if (module.empty())
+    {
+        write_text(destination / "scene.json", scene);
+        write_text(destination / "actions.js", script);
+        write_text(destination / "classes.js", class_modules(scripts));
+        report.files += 3;
+    }
+    else
+    {
+        script += class_modules(scripts, true);
+        script += "document.currentScript.dispatchEvent(new CustomEvent(\"flashstudio-movie\", {detail: {actions, definitions}}));\n})();\n";
+        std::filesystem::create_directories(module.parent_path());
+        write_file(module, wasm.movie(scene, script));
+        ++report.files;
+    }
     return report;
 }
 
@@ -4594,6 +4644,7 @@ void write_web_catalog(const std::filesystem::path& root, const std::filesystem:
     const std::map<std::string, WebRoute>& routes, bool project_movie_routes)
 {
     std::string pages, bundles, recovered_sources;
+    std::map<std::string, std::string> sources;
     for (const auto& [path, target] : routes)
     {
         const auto key = "    " + web::json_string(path) + ": ";
@@ -4603,7 +4654,10 @@ void write_web_catalog(const std::filesystem::path& root, const std::filesystem:
             bundles += ",\n";
         }
         pages += key + web::json_string(url_path(web_path(target.page)));
-        bundles += key + web::json_string(url_path(web_path(target.bundle)) + "/");
+        const auto bundle = url_path(web_path(target.bundle)) + "/";
+        bundles += key + web::json_string(bundle);
+        if (!target.source.empty())
+            sources.try_emplace(bundle, target.source);
         if (target.recovered)
         {
             if (!recovered_sources.empty())
@@ -4614,8 +4668,16 @@ void write_web_catalog(const std::filesystem::path& root, const std::filesystem:
     const auto start = entry.empty() ? "" : url_path(web_path(entry));
     const auto project_routes = project_movie_routes ? "  \"projectMovieRoutes\": true,\n" : "";
     const auto recovered = recovered_sources.empty() ? std::string{} : "  \"recoveredSources\": [" + recovered_sources + "],\n";
+    std::string source_paths;
+    for (const auto& [bundle, source] : sources)
+    {
+        source_paths += source_paths.empty() ? "  \"sources\": {\n" : ",\n";
+        source_paths += "    " + web::json_string(bundle) + ": " + web::json_string(source);
+    }
+    if (!source_paths.empty())
+        source_paths += "\n  },\n";
     write_text(root / "__flashstudio/catalog.json", "{\n  \"entry\": " + web::json_string(start) + ",\n" + project_routes + "  \"movies\": {\n" +
-        pages + "\n  },\n" + recovered + "  \"packages\": {\n" + bundles + "\n  }\n}\n");
+        pages + "\n  },\n" + recovered + source_paths + "  \"packages\": {\n" + bundles + "\n  }\n}\n");
 }
 
 std::string export_setting(const std::filesystem::path& source, const std::filesystem::path& project, const char* name)
@@ -4685,7 +4747,9 @@ void write_web_guide(const std::filesystem::path& root, const std::filesystem::p
             "Réglages de connexion locale : __flashstudio/network.json\n"
             "Cliquez sur la scène pour activer le son si le navigateur bloque la lecture automatique.\n{}\n{}", link, journal, details);
     const auto engine = backend == WebBackend::webassembly ? (english ?
+        "\nEach HTML page loads the same-named .wasm file next to it. Keep both files when moving the export.\n"
         "\nWebAssembly accelerates bitmap filters and compatible numeric ActionScript methods. Browser APIs and dynamic scripts use JavaScript. Serve .wasm as application/wasm.\n" :
+        "\nChaque page HTML charge le fichier .wasm du même nom placé à côté. Conservez les deux fichiers si vous déplacez l’export.\n"
         "\nWebAssembly accélère les filtres bitmap et les méthodes ActionScript numériques compatibles. Les API du navigateur et les scripts dynamiques utilisent JavaScript. Servez les fichiers .wasm en application/wasm.\n") :
         (english ? "\nRuntime: JavaScript.\n" : "\nMoteur : JavaScript.\n");
     write_text(root / "LISEZ-MOI.txt", guide + engine);
@@ -4751,16 +4815,9 @@ void scan_web_folder(const std::filesystem::path& folder, std::vector<std::files
         incomplete_folders.push_back(folder.filename());
 }
 
-void reuse_workspace_movie(const std::filesystem::path& root, const WorkspaceMovie& original, const WorkspaceMovie& job)
+void reuse_workspace_movie(const std::filesystem::path& root, const WorkspaceMovie& original, const WorkspaceMovie& job, WebBackend backend)
 {
-    const auto from = root / original.package, to = root / job.package;
-    const auto contents = read_file(from / "scene.json");
-    std::string scene(reinterpret_cast<const char*>(contents.data()), contents.size());
-    const auto route = "\"workspace\":{\"source\":" + web::json_string(url_path(original.url));
-    const auto position = scene.rfind(route);
-    if (position == std::string::npos)
-        throw std::runtime_error("Chemin du film absent du paquet HTML5.");
-    scene.replace(position, route.size(), "\"workspace\":{\"source\":" + web::json_string(url_path(job.url)));
+    const auto from = root / "__flashstudio" / original.package, to = root / "__flashstudio" / job.package;
     std::filesystem::create_directories(to);
     for (const auto& entry : std::filesystem::directory_iterator(from))
     {
@@ -4769,6 +4826,23 @@ void reuse_workspace_movie(const std::filesystem::path& root, const WorkspaceMov
             continue;
         std::filesystem::copy(entry.path(), to / name, std::filesystem::copy_options::recursive);
     }
+    if (backend == WebBackend::webassembly)
+    {
+        const auto source = root / film_wasm(original.page), target = root / film_wasm(job.page);
+        std::filesystem::create_directories(target.parent_path());
+        std::error_code error;
+        std::filesystem::create_hard_link(source, target, error);
+        if (error)
+            std::filesystem::copy_file(source, target);
+        return;
+    }
+    const auto contents = read_file(from / "scene.json");
+    std::string scene(reinterpret_cast<const char*>(contents.data()), contents.size());
+    const auto route = "\"workspace\":{\"source\":" + web::json_string(url_path(original.url));
+    const auto position = scene.rfind(route);
+    if (position == std::string::npos)
+        throw std::runtime_error("Chemin du film absent du paquet HTML5.");
+    scene.replace(position, route.size(), "\"workspace\":{\"source\":" + web::json_string(url_path(job.url)));
     write_text(to / "scene.json", scene);
 }
 ExportReport export_html5_movie(const Movie* provided, std::string_view title, const std::filesystem::path& workspace,
@@ -4792,7 +4866,8 @@ ExportReport export_html5_movie(const Movie* provided, std::string_view title, c
         packages.converted.emplace(input, main_bundle);
     const auto original = input.empty() ? std::filesystem::path("movie.swf") : input.lexically_relative(packages.root);
     const auto entry = film_page(original);
-    auto report = write_package(movie, input, main_bundle, packages);
+    const auto module = log.backend == WebBackend::webassembly ? packages.destination / film_wasm(entry) : std::filesystem::path{};
+    auto report = write_package(movie, input, main_bundle, packages, module);
     if (report.failed)
     {
         log.details += std::format("{} {}\n", log.english ? "[Porting notes]" : "[Points de portage]", utf8_path(entry));
@@ -4996,7 +5071,8 @@ WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::spa
                 const auto write = [&]
                 {
                     Packages packages{plan.project, shared, {}, 0, 0, &visual_lock, log.backend};
-                    return write_package(*movie, job.path, job.package, packages, url_path(job.url), digest_text(signature));
+                    const auto module = log.backend == WebBackend::webassembly ? output / film_wasm(job.page) : std::filesystem::path{};
+                    return write_package(*movie, job.path, job.package, packages, module, url_path(job.url), digest_text(signature));
                 };
                 if (previous.valid())
                 {
@@ -5006,7 +5082,7 @@ WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::spa
                     else
                     {
                         result.step = english ? "Reuse exported assets" : "Réutiliser les ressources exportées";
-                        reuse_workspace_movie(shared, jobs[original], job);
+                        reuse_workspace_movie(output, jobs[original], job, log.backend);
                         result.reused = &results[original].conversion;
                     }
                 }
@@ -5053,7 +5129,8 @@ WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::spa
         const auto& result = results[index];
         if (!result.error.empty())
             continue;
-        routes.emplace(url, WebRoute{job.page, std::filesystem::path("__flashstudio") / job.package, result.recovered});
+        routes.emplace(url, WebRoute{job.page, std::filesystem::path("__flashstudio") / job.package, result.recovered,
+            log.backend == WebBackend::webassembly ? url_path(job.url) : std::string{}});
     }
     for (std::size_t index = 0; index < jobs.size(); ++index)
     {

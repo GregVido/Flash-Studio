@@ -15,6 +15,7 @@ struct WasmProgram
 {
     std::vector<WasmFunction> functions;
     Bytes binary() const;
+    Bytes movie(std::string_view scene, std::string_view scripts) const;
 };
 
 void wasm_uint(Bytes& output, std::size_t value);

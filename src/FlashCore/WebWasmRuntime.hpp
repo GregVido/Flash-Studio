@@ -9,6 +9,106 @@ inline constexpr std::uint8_t wasm_kernels[]{
 };
 
 inline constexpr std::string_view wasm_runtime = R"JS(
+const movieSections = ["flashstudio.scene.v1", "flashstudio.scripts.v1"];
+const maximumSectionSize = 256 * 1024 * 1024;
+const decoder = new TextDecoder("utf-8", {fatal: true});
+
+function packedSections(bytes) {
+    const invalid = () => new Error("Module WebAssembly de film invalide.");
+    if (bytes.length < 8 || new DataView(bytes.buffer).getBigUint64(0, true) !== 0x000000016d736100n)
+        throw invalid();
+    let position = 8, programEnd = bytes.length;
+    const sections = new Map();
+    const uint = limit => {
+        let value = 0;
+        for (let shift = 0; shift < 35 && position < limit; shift += 7) {
+            const digit = bytes[position++];
+            if (shift === 28 && digit > 15) break;
+            value += (digit & 127) * 2 ** shift;
+            if (digit < 128) return value;
+        }
+        throw invalid();
+    };
+    while (position < bytes.length) {
+        const start = position;
+        const id = bytes[position++];
+        const length = uint(bytes.length), end = position + length;
+        if (end > bytes.length) throw invalid();
+        if (id === 0) {
+            const nameLength = uint(end), nameEnd = position + nameLength;
+            if (nameEnd > end) throw invalid();
+            const name = decoder.decode(bytes.subarray(position, nameEnd));
+            position = nameEnd;
+            if (movieSections.includes(name)) {
+                if (sections.has(name)) throw invalid();
+                const size = uint(end);
+                if (!size || size > maximumSectionSize || position === end) throw invalid();
+                sections.set(name, {data: bytes.subarray(position, end), size});
+                programEnd = Math.min(programEnd, start);
+            }
+        } else if (position > programEnd) throw invalid();
+        position = end;
+    }
+    if (sections.size !== movieSections.length) throw invalid();
+    return {sections, program: bytes.subarray(0, programEnd)};
+}
+
+async function inflate({data, size}) {
+    const source = new ReadableStream({start(controller) {
+        controller.enqueue(data);
+        controller.close();
+    }});
+    const reader = source.pipeThrough(new DecompressionStream("deflate")).getReader();
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    try {
+        while (true) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            bytes.set(value, offset);
+            offset += value.length;
+        }
+        if (offset !== size) throw new Error("Taille de la section WebAssembly incorrecte.");
+        return bytes;
+    } finally { await reader.cancel().catch(() => {}); }
+}
+
+function installScripts(source, sourceUrl) {
+    return new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        const url = URL.createObjectURL(new Blob([source, "\n//# sourceURL=" + sourceUrl.href + ".js\n"],
+            {type: "text/javascript"}));
+        const finish = (error, scripts) => {
+            script.remove();
+            URL.revokeObjectURL(url);
+            if (error) reject(error);
+            else resolve(scripts);
+        };
+        let scripts;
+        script.addEventListener("flashstudio-movie", event => { scripts = event.detail; }, {once: true});
+        const failed = () => new Error("Scripts du film WebAssembly indisponibles : " + sourceUrl.pathname);
+        script.onload = () => finish(scripts ? null : failed(), scripts);
+        script.onerror = () => finish(failed());
+        script.src = url;
+        document.head.append(script);
+    });
+}
+
+export async function loadWasmMovie(url, {signal, execute = installScripts} = {}) {
+    const response = await fetch(url, {signal});
+    if (!response.ok) throw new Error(url.pathname + " · HTTP " + response.status);
+    const {sections, program} = packedSections(new Uint8Array(await response.arrayBuffer()));
+    const [sceneSection, scriptSection] = movieSections.map(name => sections.get(name));
+    const wasm = program.length === 8 ? undefined : globalThis.WebAssembly?.instantiate(program).then(({instance}) =>
+        instance.exports, () => undefined);
+    const [scene, scripts, compiled] = await Promise.all([
+        inflate(sceneSection).then(bytes => JSON.parse(decoder.decode(bytes))),
+        inflate(scriptSection).then(bytes => execute(bytes, url)),
+        wasm,
+    ]);
+    return {...scripts, scene, wasm: compiled, status: response.status, size: sceneSection.size + scriptSection.size + program.length};
+}
+
 export async function loadWasm(url) {
     try {
         const response = await fetch(url, {signal: AbortSignal.timeout?.(5000)});

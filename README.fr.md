@@ -140,7 +140,7 @@ Flash Studio convertit les timelines, ressources et scripts Flash pris en charge
 | --- | --- |
 | Choisissez **Exporter → Exporter en HTML5…** dans le document actif. Les références vers les SWF liés que l’espace de travail peut résoudre sont également converties. | Choisissez **Exporter le dossier en HTML5…** depuis l’espace de travail. Sélectionnez les SWF à inclure. **Tout cocher** et **Tout décocher** s’appliquent aux résultats lorsqu’un filtre est actif. |
 
-Le réglage **Moteur HTML5** propose JavaScript ou WebAssembly pour les deux types d’export. WebAssembly exécute les méthodes ActionScript numériques compatibles et les filtres bitmap sur de grandes surfaces. Les scripts dynamiques et les API du navigateur utilisent le moteur JavaScript commun. Le gain dépend des calculs du film. Servez les fichiers `.wasm` exportés avec le type `application/wasm`.
+Le réglage **Moteur HTML5** propose JavaScript ou WebAssembly pour les deux types d’export. Avec WebAssembly, chaque film a son propre module à côté de sa page, par exemple `chat/app.wasm` et `data/external.wasm`. Le module contient la scène, les scripts compressés et les méthodes numériques compilées en Wasm. Le moteur commun utilise JavaScript pour les scripts dynamiques et les API du navigateur. Les filtres bitmap utilisent un module Wasm partagé. Servez les fichiers `.wasm` avec le type `application/wasm`.
 
 ![Filtrage de data.old dans la boîte d’export, décochage du résultat et vérification des trois autres SWF sélectionnés](docs/media/html5-workflow.gif)
 
