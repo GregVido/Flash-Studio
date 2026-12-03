@@ -800,7 +800,12 @@ std::string timeline_json(const Movie& movie, std::optional<std::size_t> sprite,
     std::string frames = "[";
     std::map<std::string, unsigned> labels;
     std::string action;
-    std::vector<std::array<unsigned, 6>> sounds;
+    struct SoundEvent
+    {
+        std::array<unsigned, 6> settings;
+        std::vector<std::array<unsigned, 3>> envelope;
+    };
+    std::vector<SoundEvent> sounds;
     struct Stream
     {
         unsigned settings{}, first{}, last{};
@@ -871,7 +876,17 @@ std::string timeline_json(const Movie& movie, std::optional<std::size_t> sprite,
         frames += ',' + store_action(actions, std::exchange(action, {})) + ',';
         array_json(frames, sounds, [](std::string& text, const auto& sound)
         {
-            array_json(text, sound, [](std::string& output, unsigned value) { output += std::to_string(value); });
+            const auto number = [](std::string& output, unsigned value) { output += std::to_string(value); };
+            array_json(text, sound.settings, number);
+            if (!sound.envelope.empty())
+            {
+                text.back() = ',';
+                array_json(text, sound.envelope, [&](std::string& output, const auto& point)
+                {
+                    array_json(output, point, number);
+                });
+                text += ']';
+            }
         });
         frames += ']';
         sounds.clear();
@@ -920,9 +935,15 @@ std::string timeline_json(const Movie& movie, std::optional<std::size_t> sprite,
                 const auto from = flags & 1 ? input.u32() : 0u;
                 const auto to = flags & 2 ? input.u32() : 0u;
                 const auto loops = flags & 4 ? input.u16() : 1u;
-                sounds.push_back({id, from, to, loops, bool(flags & 16), bool(flags & 32)});
+                SoundEvent event{{id, from, to, loops, bool(flags & 16), bool(flags & 32)}, {}};
                 if (flags & 8)
-                    omission(report, std::format("Son {} : enveloppe audio à porter.", i));
+                {
+                    const auto points = input.u8();
+                    event.envelope.reserve(points);
+                    for (unsigned point = 0; point < points; ++point)
+                        event.envelope.push_back({input.u32(), input.u16(), input.u16()});
+                }
+                sounds.push_back(std::move(event));
                 break;
             }
             case 43:

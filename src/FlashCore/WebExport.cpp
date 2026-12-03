@@ -361,7 +361,19 @@ function bevelPrimitives(filter, input, result, effect, units) {
     filter.append(merge);
 }
 
-function playSound([id, from, to, loops, unique, stop], bundle) {
+const legacySoundMixes = new WeakMap();
+function clipSoundMix(clip) {
+    let mix = legacySoundMixes.get(clip);
+    if (!mix) legacySoundMixes.set(clip, mix = {volume: 100, pan: 0, channels: new Set()});
+    return mix;
+}
+
+function legacySoundTransform(mix) {
+    return new SoundTransform(Math.max(0, Math.min(100, mix.volume)) / 100, mix.pan / 100);
+}
+
+function playSound([id, from, to, loops, unique, stop, envelope], clip) {
+    const bundle = clip.bundle;
     const url = bundle.scene.audio[id];
     if (!url) return;
     const key = bundle.id + ":" + id;
@@ -373,14 +385,18 @@ function playSound([id, from, to, loops, unique, stop], bundle) {
     }
     if (unique && active?.size) return;
     if (!active) { active = new Set(); sounds.set(key, active); }
+    const mix = bundle.actions.length ? clipSoundMix(clip) : null;
     const sound = browserMedia.embeddedSound(new URL(url, bundle.page).href, bundle.scene.audioTiming?.[id]);
-    const channel = sound.play(from / 44.1, Math.max(0, loops - 1), undefined, to / 44.1);
+    const channel = sound.play(from / 44.1, Math.max(0, loops - 1), mix ? legacySoundTransform(mix) : undefined, to / 44.1, envelope);
     active.add(channel);
+    mix?.channels.add(channel);
     const clear = () => {
         active.delete(channel);
+        mix?.channels.delete(channel);
         if (!active.size && sounds.get(key) === active) sounds.delete(key);
     };
-    channel.addEventListener("soundComplete", clear);
+    const stopChannel = channel.stop;
+    channel.stop = () => { stopChannel(); clear(); };
     sound.addEventListener("ioError", clear);
 }
 
@@ -3184,6 +3200,7 @@ function bindLegacyField(clip, field, variable) {
 const legacy = createLegacyRuntime({
     owner: view => legacyOwners.get(view),
     size: clip => clip?.bundle.scene.byteSize ?? 1,
+    problem: scriptProblem,
     writeVariable(clip, name, value) {
         const fields = legacyFields.get(clip)?.get(name);
         if (!fields) return;
@@ -3221,6 +3238,12 @@ const legacy = createLegacyRuntime({
     },
     clone(clip, name, depth) { return clip?.parent?.duplicateLegacy(clip, name, depth); },
     remove(clip) { clip?.parent?.removeLegacy(clip); },
+    swapDepths(clip, target) { clip?.parent?.swapLegacyDepth(clip, target); },
+    bounds(view, target) {
+        const node = displayNodes.get(view);
+        const box = node ? displayBounds(node, target) : new Rectangle();
+        return { xMin: box.left, yMin: box.top, xMax: box.right, yMax: box.bottom };
+    },
     color(view) {
         let transform = { ra: 100, ga: 100, ba: 100, aa: 100, rb: 0, gb: 0, bb: 0, ab: 0 };
         return {
@@ -3237,19 +3260,29 @@ const legacy = createLegacyRuntime({
             getRGB: () => (transform.rb & 255) << 16 | (transform.gb & 255) << 8 | (transform.bb & 255),
         };
     },
-    sound(clip) {
-        let sound, channel, id, volume = 100, pan = 0;
+    sound(clip, target) {
+        let sound, channel, id;
+        const mix = target ? clipSoundMix(target) : {volume: 100, pan: 0, channels: new Set()};
         const stop = () => {
             if (!channel) return;
             channel.stop();
             sounds.get(clip.bundle.id + ":" + id)?.delete(channel);
             channel = null;
         };
-        const settings = () => new SoundTransform(Math.max(0, Math.min(100, volume)) / 100, pan / 100);
+        const settings = () => legacySoundTransform(mix);
+        const adjust = () => {
+            const value = settings();
+            if (channel) channel.soundTransform = value;
+            for (const active of mix.channels) active.soundTransform = value;
+        };
         return {
             attachSound(name) {
                 stop();
-                id = clip.bundle.scene.legacySymbols?.[name];
+                const symbols = clip.bundle.scene.legacySymbols;
+                const key = String(name);
+                id = symbols?.[key];
+                if (id === undefined && symbols && clip.bundle.scene.swfVersion <= 6)
+                    id = symbols[Object.keys(symbols).find(symbol => symbol.toLowerCase() === key.toLowerCase())];
                 const path = clip.bundle.scene.audio[id];
                 sound = path ? browserMedia.embeddedSound(new URL(path, clip.bundle.page).href, clip.bundle.scene.audioTiming?.[id]) : null;
             },
@@ -3264,10 +3297,10 @@ const legacy = createLegacyRuntime({
                 playing.addEventListener("soundComplete", () => group.delete(playing), { once: true });
             },
             stop,
-            setVolume(value) { volume = Number(value); if (channel) channel.soundTransform = settings(); },
-            setPan(value) { pan = Number(value); if (channel) channel.soundTransform = settings(); },
-            getVolume: () => volume,
-            getPan: () => pan,
+            setVolume(value) { mix.volume = Number(value); adjust(); },
+            setPan(value) { mix.pan = Number(value); adjust(); },
+            getVolume: () => mix.volume,
+            getPan: () => mix.pan,
         };
     },
     navigate(clip, url, target) {
@@ -3440,6 +3473,26 @@ const legacy = createLegacyRuntime({
         this.refreshMasks();
     }
 
+    swapLegacyDepth(clip, other) {
+        const layer = clip.parentLayer, from = layer?.row[0];
+        if (!layer || this.layers.get(from) !== layer) return;
+        const to = other instanceof Clip ? (other.parent === this ? other.parentLayer.row[0] : NaN) :
+            Math.trunc(Number(other));
+        if (to === from || !Number.isSafeInteger(to)) return;
+        const swap = this.layers.get(to);
+        const move = (item, depth) => {
+            item.row = item.row.slice();
+            item.row[0] = depth;
+            item.dynamic = true;
+            this.layers.set(depth, item);
+        };
+        this.layers.delete(from);
+        if (swap) move(swap, from);
+        move(layer, to);
+        this.namedLayers = null;
+        this.refreshMasks();
+    }
+
     initializeTree() {
         if (this.treeInitialized) return;
         this.treeInitialized = true;
@@ -3452,6 +3505,7 @@ const legacy = createLegacyRuntime({
         if (this.started) {
             if (this.detached) {
                 this.detached = false;
+                if (this.bundle.actions.length) legacy.start(this);
                 for (const layer of this.layers.values()) layer.child?.start();
                 this.refreshMasks();
                 this.syncStream(true);
@@ -3460,6 +3514,7 @@ const legacy = createLegacyRuntime({
         }
         if (!this.frame) this.seek(1, false);
         this.started = true;
+        if (this.bundle.actions.length) legacy.start(this);
         const primed = this.bundle.primedClips;
         if (primed && this.animated && !primed.has(this.id))
             for (const url of timelineAssetUrls(this.bundle.scene, this.bundle.page, [this.id], primed, 4)) rasterImage(url);
@@ -3475,15 +3530,17 @@ const legacy = createLegacyRuntime({
     }
 
     namedLayer(name) {
+        const folded = this.bundle.scene.swfVersion <= 6;
         if (!this.namedLayers) {
             let named;
             for (const layer of this.layers.values()) {
-                const key = layer.overrides.name ?? layer.row[4];
+                const label = layer.overrides.name ?? layer.row[4];
+                const key = folded && label != null ? String(label).toLowerCase() : label;
                 if (key && !named?.has(key)) (named ??= new Map()).set(key, layer);
             }
             this.namedLayers = named ?? unnamedLayers;
         }
-        return this.namedLayers.get(name);
+        return this.namedLayers.get(folded && typeof name === "string" ? name.toLowerCase() : name);
     }
 
     control(name, method, frame) {
@@ -3712,6 +3769,7 @@ const legacy = createLegacyRuntime({
 
     detach() {
         this.detached = true;
+        if (this.bundle.actions.length) legacy.detach(this);
         this.releaseStream();
         for (const layer of this.layers.values()) layer.child?.detach();
         for (const mask of this.maskNodes.values()) mask.remove();
@@ -3778,7 +3836,7 @@ const legacy = createLegacyRuntime({
 
     enterFrame() {
         const [, , , action, events] = this.data.frames[this.frame - 1];
-        for (const sound of events) playSound(sound, this.bundle);
+        for (const sound of events) playSound(sound, this);
         this.run(action);
         try { this.frameScripts.get(this.frame)?.(); }
         catch (error) { scriptProblem(error); }
@@ -3871,6 +3929,7 @@ function animate(time) {
                 else frameListeners.delete(reference);
             }
             frameDispatch.length = 0;
+            legacy.tick();
             root.tick();
             for (const reference of scriptedNodes) {
                 const node = reference.deref();

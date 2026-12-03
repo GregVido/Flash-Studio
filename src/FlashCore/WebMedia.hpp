@@ -208,6 +208,33 @@ export function syncTimelineAudio(stream, time, discontinuity = false, now = per
     }
 }
 
+function connectEnvelope(context, source, output, envelope, startedAt) {
+    const schedule = (gain, level) => {
+        gain.setValueAtTime(level(envelope[0]), startedAt);
+        for (const point of envelope) {
+            const value = level(point), time = startedAt + point[0] / 44100;
+            if (point[0]) gain.linearRampToValueAtTime(value, time);
+            else gain.setValueAtTime(value, time);
+        }
+    };
+    if (source.buffer.numberOfChannels === 1) {
+        const mono = context.createGain();
+        schedule(mono.gain, ([, left, right]) => Math.min(1, (left + right) / 65536));
+        source.connect(mono).connect(output);
+        return [mono];
+    }
+    const splitter = context.createChannelSplitter(2), merger = context.createChannelMerger(2);
+    const gains = [context.createGain(), context.createGain()];
+    source.connect(splitter);
+    gains.forEach((gain, index) => {
+        schedule(gain.gain, point => Math.min(1, point[index + 1] / 32768));
+        splitter.connect(gain, index);
+        gain.connect(merger, 0, index);
+    });
+    merger.connect(output);
+    return [splitter, merger, ...gains];
+}
+
 export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, problem }) {
     const openConnections = new Map(), channels = new Set();
     const soundChannels = new WeakSet();
@@ -529,13 +556,13 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                 }
                 sound.isBuffering = false;
             },
-            play(start = 0, loops = 0, transform = new SoundTransform(), end = 0) {
+)JS" R"JS(            play(start = 0, loops = 0, transform = new SoundTransform(), end = 0, envelope = null) {
                 if (!source) return null;
                 const channel = dispatcher(), url = new URL(source);
                 soundChannels.add(channel);
                 let remaining = Math.max(0, Number(loops) | 0);
                 const offset = Math.max(0, (Number(start) || 0) / 1000);
-                let settings = transform, stopped = false, audio, loop, gain, playedAt, duration;
+                let settings = transform, stopped = false, audio, loop, gain, playedAt, duration, envelopeNodes;
                 const volume = () => volumeOf(settings);
                 const syncMediaVolume = () => { audio.volume = volume() * volumeOf(masterTransform); };
                 channel.stop = () => {
@@ -546,6 +573,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                         release(audio);
                     }
                     if (loop) { loop.disconnect(); gain.disconnect(); loop.stop(); }
+                    if (envelopeNodes) for (const node of envelopeNodes) node.disconnect();
                     channels.delete(channel);
                     mediaVolumes.delete(channel);
                     blockedAudio.delete(channel);
@@ -614,9 +642,11 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                         source.loopEnd = last;
                         gain = context.createGain();
                         gain.gain.value = volume();
-                        source.connect(gain).connect(masterGain);
                         source.onended = () => { if (!stopped) finish(); };
                         playedAt = context.currentTime;
+                        if (envelope?.length) envelopeNodes = connectEnvelope(context, source, gain, envelope, playedAt);
+                        else source.connect(gain);
+                        gain.connect(masterGain);
                         source.start(playedAt, first, duration * (remaining + 1));
                         loop = source;
                     }, playMedia).catch(playMedia);

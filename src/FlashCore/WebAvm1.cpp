@@ -160,7 +160,13 @@ std::string instruction(const script::Avm1Action& action, unsigned depth)
     {
         std::string result;
         while (args.remaining())
-            result += "s.push(" + read_value(args) + ");\n";
+        {
+            result += "s.push(" + read_value(args);
+            // Bound the JS argument list independently of the size of the Push record.
+            for (unsigned count = 1; count < 32 && args.remaining(); ++count)
+                result += ", " + read_value(args);
+            result += ");\n";
+        }
         return result;
     }
     case 0x9A:

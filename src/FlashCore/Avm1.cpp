@@ -4,6 +4,7 @@
 #include <array>
 #include <charconv>
 #include <map>
+#include <set>
 
 namespace flash::script
 {
@@ -116,6 +117,8 @@ constexpr auto names = []
 
 std::string variable(std::string_view expression)
 {
+    if (expression == "\"this\"")
+        return "this";
     if (expression.starts_with('"') && expression.ends_with('"') && expression.size() >= 2)
     {
         auto name = identifier(expression.substr(1, expression.size() - 2), "");
@@ -252,6 +255,16 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
         std::optional<std::size_t> loop_back;
     };
     std::vector<Conditional> conditionals;
+    struct LogicalExpression
+    {
+        std::size_t end;
+        std::string left;
+        bool conjunction;
+        std::size_t depth;
+    };
+    std::vector<LogicalExpression> logical;
+    std::optional<std::size_t> logical_pop;
+    std::set<std::string> declared_registers;
     auto statement = [&](std::string_view text)
     {
         output.add(indent + std::string(conditionals.size() * 4, ' ') + std::string(text) + '\n');
@@ -295,6 +308,24 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
         const auto offset = action.offset;
         const auto op = action.code;
         close(offset);
+        while (!logical.empty() && logical.back().end == offset)
+        {
+            auto expression = std::move(logical.back());
+            logical.pop_back();
+            if (stack.size() == expression.depth + 1)
+            {
+                auto right = stack.pop();
+                stack.push(std::format("({} {} {})", condition(expression.left, false),
+                    expression.conjunction ? "&&" : "||", condition(right, false)));
+            }
+            else
+                statement(std::format("// 0x{:04X} : Expression logique incomplète.", offset));
+        }
+        if (logical_pop == offset)
+        {
+            logical_pop.reset();
+            continue;
+        }
         if (!conditionals.empty() && conditionals.back().otherwise == offset)
         {
             auto block = std::move(conditionals.back());
@@ -566,21 +597,34 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
         case 0x81: statement(std::format("gotoAndStop({});", std::stoul(operands) + 1)); break;
         case 0x83: statement("getURL(" + operands + ");"); break;
         case 0x87:
-            stack.duplicate();
-            statement(operands + " = " + stack.pop() + ';');
+        {
+            const auto value = stack.pop();
+            if (value != operands)
+                statement(std::string(declared_registers.insert(operands).second ? "var " : "") + operands + " = " + value + ';');
+            stack.push(operands);
             break;
+        }
         case 0x88: case 0x96: break;
         case 0x8B: statement("setTarget(" + operands + ");"); break;
         case 0x8C: statement("gotoAndStop(" + operands + ");"); break;
         case 0x8E: case 0x9B:
-            statement("function " + operands + " {");
-            try { render(nested, true, output, depth + 1 + static_cast<unsigned>(conditionals.size()), constants); }
+        {
+            const auto body_depth = depth + 1 + static_cast<unsigned>(conditionals.size());
+            const auto anonymous = action.function->name.empty();
+            Output body;
+            try { render(nested, true, body, body_depth, constants); }
             catch (const std::runtime_error& error)
             {
-                statement(std::format("    // Décompilation interrompue : {}", error.what()));
+                body.add(std::format("{}// Décompilation interrompue : {}\n", std::string(body_depth * 4, ' '), error.what()));
             }
-            statement("}");
+            const auto heading = anonymous ? "function" + operands.substr(operands.find('(')) : "function " + operands;
+            auto function = heading + " {\n" + std::move(body).take() + std::string((body_depth - 1) * 4, ' ') + '}';
+            if (anonymous)
+                stack.push(std::move(function));
+            else
+                statement(function);
             break;
+        }
         case 0x94:
             statement("with (" + stack.pop() + ") {");
             render(nested, true, output, depth + 1 + static_cast<unsigned>(conditionals.size()), constants);
@@ -601,6 +645,24 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
             const auto limit = conditionals.empty() ? end :
                 (conditionals.back().in_else ? conditionals.back().end :
                     conditionals.back().otherwise.value_or(conditionals.back().end));
+            const auto branch = at_offset(offset);
+            const auto fallthrough = std::next(branch);
+            const auto conjunction = branch != actions.begin() && std::prev(branch)->code == 0x12;
+            const auto duplicate = branch - actions.begin() > static_cast<int>(conjunction) &&
+                std::prev(branch, conjunction ? 2 : 1)->code == 0x4C;
+            if (duplicate && explicit_target && target <= static_cast<std::int64_t>(limit) &&
+                fallthrough != actions.end() && fallthrough->code == 0x17 && std::next(fallthrough) < destination &&
+                std::all_of(std::next(fallthrough), destination, [](const auto& expression)
+                {
+                    return condition_expression(expression.code) || expression.code == 0x3D ||
+                        expression.code == 0x52 || expression.code == 0x67;
+                }))
+            {
+                auto left = stack.pop();
+                logical.push_back({static_cast<std::size_t>(target), std::move(left), conjunction, stack.size()});
+                logical_pop = fallthrough->offset;
+                break;
+            }
             if (target < static_cast<std::int64_t>(action.next) || target > static_cast<std::int64_t>(limit) ||
                 (!explicit_target && target != static_cast<std::int64_t>(end)) || conditionals.size() >= 64)
             {

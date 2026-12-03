@@ -370,16 +370,29 @@ def check(exe, folder, asc=None):
     legacy_function = (legacy_push("n") + b"\x1c" + legacy_push(3) + b"\x67" +
                        legacy_action(0x9d, struct.pack("<h", len(false_branch))) +
                        false_branch + legacy_push(4) + b"\x3e\0")
+    on_frame = legacy_push("this") + b"\x1c" + legacy_push("Count", 7) + b"\x4f"
+    closure = legacy_action(0x9b, b"\0\0\0" + struct.pack("<H", len(on_frame))) + on_frame
+    rhs = b"\x17" + legacy_push(1)
+    or_else = legacy_push(0) + b"\x4c" + legacy_action(0x9d, struct.pack("<h", len(rhs))) + rhs + b"\x26"
     legacy_actions = (legacy_action(0x9b, b"choose\0\x01\0n\0" + struct.pack("<H", len(legacy_function))) +
                       legacy_function + legacy_push(2, 1, "choose") + b"\x3d\x26" +
-                      legacy_push(5, 1, "choose") + b"\x3d\x26\0")
+                      legacy_push(5, 1, "choose") + b"\x3d\x26" + or_else +
+                      legacy_push("this") + b"\x1c" + legacy_push("onEnterFrame") + closure + b"\x4f\0")
     legacy_movie = folder / "Conditions AVM1.swf"
-    legacy_body = rectangle(880, 880) + struct.pack("<HH", 24 * 256, 1) + tag(12, legacy_actions) + tag(1) + tag(0)
-    legacy_movie.write_bytes(swf(b"FWS", legacy_body, legacy_body))
+    envelope = struct.pack("<BIHHIHH", 2, 0, 0, 0, 22050, 16384, 32768)
+    legacy_sound = tag(14, struct.pack("<HBI", 11, 0x3e, 2) + b"\0\0\0\0")
+    sound_start = tag(15, struct.pack("<HB", 11, 8) + envelope)
+    legacy_body = (rectangle(880, 880) + struct.pack("<HH", 24 * 256, 1) +
+                   tag(12, legacy_actions) + legacy_sound + sound_start + tag(1) + tag(0))
+    legacy_movie.write_bytes(b"FWS\x06" + struct.pack("<I", len(legacy_body) + 8) + legacy_body)
     source = run("decompile", legacy_movie, "0")
     assert "function choose(n)" in source and "if (" in source and "return 9;" in source and "return 4;" in source
+    assert "this.onEnterFrame = function()" in source and "this.Count = 7;" in source and "(0 || 1)" in source
+    assert "Pile d’expressions incomplète" not in source
     web_legacy = folder / "html5-avm1-branches"
     run("export-html5", legacy_movie, web_legacy)
+    scene = json.loads((web_legacy / WEB_BUNDLE / "scene.json").read_text("utf-8"))
+    assert scene["clips"]["0"]["frames"][0][4] == [[11, 0, 0, 1, 0, 0, [[0, 0, 0], [22050, 16384, 32768]]]]
     if node := shutil.which("node"):
         script_result = subprocess.run([node, "--input-type=module", "-e", """
             import assert from "node:assert/strict";
@@ -388,12 +401,30 @@ def check(exe, folder, asc=None):
             const {createLegacyRuntime} = await load("__flashstudio/avm1.js");
             const {actions} = await load("__flashstudio/movies/00001/actions.js");
             const runtime = createLegacyRuntime({ writeVariable() {}, owner() {} });
-            const clip = { view: {}, variables: Object.create(null), bundle: {}, namedLayer() {} };
+            const clip = { started: true, view: {}, variables: Object.create(null), bundle: { scene: {swfVersion: 6} }, namedLayer() {} };
             clip.legacyContext = () => runtime.context(clip);
             const trace = [];
             console.log = value => trace.push(value);
             actions[0](clip);
-            assert.deepEqual(trace, [9, 4]);
+            assert.deepEqual(trace, [9, 4, 1]);
+            runtime.tick();
+            const api = clip.legacyContext();
+            assert.equal(api.variable("COUNT"), 7);
+            assert.equal(api.variable("CHOOSE")(5), 4);
+            const proto = api.member(api.variable("MovieClip"), "prototype");
+            api.setMember(proto, "Increase", function() { this.Count = this.COUNT + 1; });
+            api.callMethod(runtime.wrap(clip), "increase", [0], false);
+            assert.equal(api.variable("count"), 8);
+            api.setMember(runtime.wrap(clip), "ONENTErFRAME", null);
+            runtime.tick();
+            assert.equal(api.variable("count"), 8);
+            api.setMember(runtime.wrap(clip), "onEnterFrame", () => assert.fail("Detached callback"));
+            runtime.detach(clip);
+            runtime.tick();
+            const newer = {...clip, view:{}, variables:Object.create(null), bundle:{scene:{swfVersion:7}}};
+            const caseSensitive = runtime.context(newer);
+            caseSensitive.assign("Example", 1);
+            assert.equal(caseSensitive.variable("example"), undefined);
 
             const {mediaAdapters, syncTimelineAudio} = await load("__flashstudio/media.js");
             const audioClock = {readyState: 4, currentTime: 2, playbackRate: 1, duration: 10};
@@ -455,7 +486,7 @@ def check(exe, folder, asc=None):
             finite.fire("canplaythrough");
             assert.deepEqual(events, ["complete"]);
 
-            const fetched = [], sources = [];
+            const fetched = [], sources = [], automation = [];
             globalThis.fetch = async url => {
                 fetched.push(url);
                 return new Response(new Uint8Array([0]), {headers: {"Content-Length": "1"}});
@@ -463,7 +494,11 @@ def check(exe, folder, asc=None):
             const connectable = () => ({ connect: node => node, disconnect() {} });
             globalThis.AudioContext = class {
                 currentTime = 4;
-                createGain() { return {...connectable(), gain: {value: 1}}; }
+                createGain() {
+                    return {...connectable(), gain: {value: 1,
+                        setValueAtTime(value, time) { automation.push(["set", value, time]); },
+                        linearRampToValueAtTime(value, time) { automation.push(["ramp", value, time]); }}};
+                }
                 createBufferSource() {
                     return {...connectable(), start(...args) { sources.push([this.loop, ...args]); }, stop() {}};
                 }
@@ -475,6 +510,12 @@ def check(exe, folder, asc=None):
             assert.deepEqual(fetched, ["https://preview.example/sounds/ambience.mp3"]);
             assert.deepEqual(sources, [[true, 4, 0, 8]]);
             loopChannel.stop();
+            const fade = media.embeddedSound("https://preview.example/sounds/ambience.mp3");
+            const faded = fade.play(0, 0, undefined, 0, [[0, 0, 0], [22050, 16384, 32768]]);
+            await new Promise(resolve => setImmediate(resolve));
+            assert.deepEqual(automation.at(-1), ["ramp", 0.75, 4.5]);
+            assert.equal(fetched.length, 1);
+            faded.stop();
         """], cwd=web_legacy, capture_output=True, timeout=15)
         assert script_result.returncode == 0, script_result.stderr.decode("utf-8", "replace")
 
