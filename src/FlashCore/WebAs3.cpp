@@ -22,10 +22,11 @@ bool in(std::string_view value, std::initializer_list<std::string_view> options)
 bool browser_type(std::string_view name)
 {
     return in(name, {"Sprite", "MovieClip", "Shape", "SimpleButton", "Bitmap", "BitmapData", "GlowFilter", "BlurFilter",
-        "DropShadowFilter", "BevelFilter", "DisplacementMapFilter", "Timer", "Point", "Rectangle", "Matrix", "ColorTransform", "EventDispatcher",
+        "DropShadowFilter", "BevelFilter", "DisplacementMapFilter", "ColorMatrixFilter", "Timer", "Point", "Rectangle", "Matrix", "ColorTransform", "EventDispatcher",
         "TextField", "TextFormat", "StyleSheet", "Font", "ByteArray", "LocalConnection", "URLRequest", "URLRequestHeader",
         "URLVariables", "URLLoader", "Socket", "XMLSocket", "Sound", "SoundTransform", "SoundLoaderContext",
-        "Loader", "LoaderContext", "ApplicationDomain", "XML", "XMLList"});
+        "Loader", "LoaderContext", "ApplicationDomain", "XML", "XMLList", "Dictionary", "FileReference",
+        "FileFilter", "JPEGEncoderOptions", "PNGEncoderOptions"});
 }
 
 bool flash_event(std::string_view name)
@@ -151,6 +152,7 @@ struct Expression
     std::string text;
     std::string_view type;
     bool writable = false;
+    std::string index_arguments;
 };
 
 class Compiler
@@ -309,7 +311,7 @@ class Compiler
                     if (eat(".")) value += '[' + json_string(name()) + ']';
                     else if (eat("["))
                     {
-                        value += '[' + expression().text + ']';
+                        value = "clip.getIndex(" + value + ", " + expression().text + ')';
                         expect("]");
                     }
                     else break;
@@ -364,6 +366,15 @@ class Compiler
             return {std::string(take())};
         }
         auto id = name();
+        if (scope_.lowered_flow && id.starts_with("__flashstudio") && peek() == "(")
+        {
+            if (id == "__flashstudioEnumerationNext") return {"clip.enumerationNext"};
+            if (id == "__flashstudioEnumerationValue") return {"clip.enumerationValue"};
+            if (id == "__flashstudioPushWith") return {"clip.pushWith"};
+            if (id == "__flashstudioWithObject") return {"clip.withObject"};
+            if (id == "__flashstudioWithGet") return {"clip.withGet"};
+            if (id == "__flashstudioCheckFilter") return {"clip.checkFilter"};
+        }
         if (in(id, {"true", "false", "null", "undefined", "NaN", "Infinity"})) return {std::string(id)};
         if (id == "this") return {closures_ ? "this" : "clip.self"};
         if (id == "super") return {"clip.superView"};
@@ -416,9 +427,13 @@ class Compiler
             return {"clip.eventName(" + json_string(name()) + ')'};
         if (in(id, {"URLRequestMethod", "URLLoaderDataFormat", "Endian", "SoundMixer", "Security", "SecurityDomain",
             "StageScaleMode", "StageAlign", "StageQuality", "TextFieldType", "TextFieldAutoSize", "BlendMode", "Mouse", "Keyboard", "navigateToURL", "getTimer",
-            "BitmapFilterType", "DisplacementMapFilterMode",
-            "ApplicationDomain", "getDefinitionByName", "getQualifiedClassName", "Capabilities", "ExternalInterface", "SharedObject", "BitmapDataChannel"}))
+            "BitmapFilterType", "DisplacementMapFilterMode", "CapsStyle", "JointStyle", "LineScaleMode", "TextFormatAlign",
+            "ApplicationDomain", "getDefinitionByName", "getQualifiedClassName", "describeType", "Capabilities", "ExternalInterface", "BitmapDataChannel"}))
             return {"clip.nativeSymbol(" + json_string(id) + ')'};
+        if (id == "SharedObject" && peek() == ".")
+            return {"clip.nativeSymbol(\"SharedObject\")"};
+        if (id == "Function" && peek() != "(")
+            return {"Function"};
         if (in(id, {"XML", "XMLList"}) && peek() == "(")
         {
             expect("(");
@@ -426,7 +441,7 @@ class Compiler
             return {"clip.native(" + json_string(id) + (args.empty() ? "" : ", " + args) + ')'};
         }
         if ((browser_type(id) || flash_event(id) ||
-            in(id, {"Class", "DisplayObject", "InteractiveObject", "DisplayObjectContainer", "BitmapFilter"})) && peek() == "(")
+            in(id, {"Class", "Function", "SharedObject", "DisplayObject", "InteractiveObject", "DisplayObjectContainer", "BitmapFilter"})) && peek() == "(")
         {
             expect("(");
             auto value = expression().text;
@@ -460,6 +475,8 @@ class Compiler
         {
             const auto op = take();
             const auto value = unary();
+            if (op == "delete" && !value.index_arguments.empty())
+                return {"clip.deleteIndex(" + value.index_arguments + ')'};
             if (op == "delete" && (!value.writable || !value.text.ends_with(']'))) fail("Propriété à supprimer attendue");
             return {"(" + std::string(op) + " " + value.text + ')'};
         }
@@ -484,15 +501,25 @@ class Compiler
             }
             else if (eat("["))
             {
-                value = {value.text + '[' + expression().text + ']', {}, true};
+                auto key = expression().text;
                 expect("]");
+                if (value.type == "Array" || value.type == "String" || value.type == "flash.utils.ByteArray")
+                    value = {value.text + '[' + key + ']', {}, true};
+                else
+                {
+                    auto operands = value.text + ", " + key;
+                    value = {"clip.getIndex(" + operands + ')', {}, true, std::move(operands)};
+                }
             }
             else if (eat("("))
-                value = {value.text + '(' + arguments(")") + ')'};
+                value = {(value.index_arguments.empty() ? value.text : "clip.indexMethod(" + value.index_arguments + ')') +
+                    '(' + arguments(")") + ')'};
             else if (in(peek(), {"++", "--"}))
             {
                 if (!value.writable) fail("Incrément invalide");
                 const auto op = take();
+                if (!value.index_arguments.empty())
+                    return {"(clip.indexRef(" + value.index_arguments + ").value" + std::string(op) + ')'};
                 if (!in(value.type, {"int", "uint"}))
                     return {'(' + value.text + std::string(op) + ')'};
                 const auto initial = "Number(previous)" + std::string(op == "++" ? " + 1" : " - 1");
@@ -512,6 +539,12 @@ class Compiler
             const auto op = take();
             if (op == "as" || op == "is")
             {
+                if (peek() == "(" || (peek() == "Class" && peek(1) == "("))
+                {
+                    left = {"clip.dynamicType(" + left.text + ", " + unary().text + ", " +
+                        (op == "as" ? "true" : "false") + ')'};
+                    continue;
+                }
                 const auto first = name();
                 if (locals_.contains(first))
                 {
@@ -526,7 +559,7 @@ class Compiler
                 if (!in(annotation, {"Object", "Array", "Number", "String", "Boolean", "int", "uint",
                     "MovieClip", "Sprite", "SimpleButton", "DisplayObject", "InteractiveObject", "DisplayObjectContainer",
                     "TextField", "Error", "TypeError", "RangeError",
-                    "ArgumentError", "Date", "RegExp", "Class", "SoundChannel", "BitmapFilter"}) && !browser_type(annotation) &&
+                    "ArgumentError", "Date", "RegExp", "Class", "Function", "SharedObject", "SoundChannel", "BitmapFilter"}) && !browser_type(annotation) &&
                     !flash_event(annotation) && known.empty())
                     fail(std::format("Conversion de type {} à porter", annotation));
                 left = {"clip." + std::string(op == "as" ? "asType" : "isType") + '(' + left.text + ", " + json_string(annotation) + ')'};
@@ -544,8 +577,15 @@ class Compiler
             {
                 if (!left.writable) fail("Affectation invalide");
                 if (!left.type.empty() && op != "=") fail("Affectation composée avec coercition à porter");
-                left = {'(' + left.text + " " + std::string(op) + " " + convert(left.type, std::move(right.text)) + ')'};
+                if (left.index_arguments.empty())
+                    left = {'(' + left.text + " " + std::string(op) + " " + convert(left.type, std::move(right.text)) + ')'};
+                else if (op == "=")
+                    left = {"clip.setIndex(" + left.index_arguments + ", " + right.text + ')'};
+                else
+                    left = {"(clip.indexRef(" + left.index_arguments + ").value " + std::string(op) + " " + right.text + ')'};
             }
+            else if (op == "in")
+                left = {"clip.hasIndex(" + left.text + ", " + right.text + ')'};
             else
                 left = {'(' + left.text + " " + std::string(op) + " " + right.text + ')'};
         }
@@ -576,7 +616,7 @@ class Compiler
     void enumeration(std::string_view key, std::string_view annotation, const std::string& items, bool each)
     {
         const auto variable = "$" + std::string(key);
-        line("for (const entry of Object." + std::string(each ? "values" : "keys") + '(' + items + "))");
+        line("for (const entry of clip.enumerable(" + items + (each ? ", true))" : ", false))"));
         expect("{");
         line("{");
         ++indent_;

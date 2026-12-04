@@ -84,6 +84,12 @@ WebScope class_scope(const AbcClass& type, const Classes& classes, const std::se
             scope.fields.insert({"type", "bubbles", "cancelable", "target", "currentTarget"});
         if (owner->base == "flash.display.Bitmap")
             scope.fields.insert({"bitmapData", "pixelSnapping", "smoothing"});
+        if (owner->base == "Error" || owner->base == "TypeError" || owner->base == "RangeError" ||
+            owner->base == "ReferenceError" || owner->base == "ArgumentError")
+        {
+            scope.fields.insert({"name", "message", "errorID"});
+            scope.methods.insert("getStackTrace");
+        }
         owner = base == classes.end() ? nullptr : base->second.type;
     }
     return scope;
@@ -107,8 +113,23 @@ WebClass compile_class(const AbcModule& abc, const AbcClass& type, WebScope scop
             // An interface declaration has no executable method body.
             if (!abc.methods().at(*member.method).code_size)
                 return method;
-            const auto source = abc.decompile(*member.method, true);
-            auto function = compile_as3(source, scope);
+            std::set<unsigned> nested_methods;
+            WebFunction function;
+            try { function = compile_as3(abc.decompile(*member.method, true, &nested_methods), scope); }
+            catch (const std::runtime_error& structured)
+            {
+                try
+                {
+                    auto lowered = scope;
+                    lowered.lowered_flow = true;
+                    nested_methods.clear();
+                    function = compile_as3(abc.lower_control_flow(*member.method, &nested_methods), lowered);
+                }
+                catch (const std::runtime_error& fallback)
+                {
+                    throw std::runtime_error(std::format("{} Conversion du graphe : {}", structured.what(), fallback.what()));
+                }
+            }
             if (wasm && !constructor && wasm->functions.size() < 16384)
                 if (auto native = compile_numeric_method(function))
                 {
@@ -118,6 +139,7 @@ WebClass compile_class(const AbcModule& abc, const AbcClass& type, WebScope scop
                 }
             method.function = function_expression(std::move(function));
             translated.insert(*member.method);
+            translated.merge(nested_methods);
         }
         catch (const std::exception& error)
         {
@@ -128,6 +150,13 @@ WebClass compile_class(const AbcModule& abc, const AbcClass& type, WebScope scop
     };
     for (const auto& member : type.members)
     {
+        if (!member.declaration.empty() && member.name != type.name)
+        {
+            const auto trait = (is_static(member) ? "static:" : "") + method_key(member);
+            if (!member.metadata.empty()) output.metadata.emplace(trait, member.metadata);
+            if (!is_private(member) && !member.declaration.starts_with("public ") && !type.interface_type)
+                output.nonpublic.insert(trait);
+        }
         if (member.method)
         {
             if (member.declaration.empty())

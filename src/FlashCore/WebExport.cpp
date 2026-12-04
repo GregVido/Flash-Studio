@@ -81,8 +81,8 @@ constexpr std::string_view page = R"HTML(<!doctype html>
 )HTML";
 
 constexpr std::string_view stage_script = R"JS(
-import { ConvertedClasses, convertedClassName, convertedMethodReceiver } from "./as3.js";
-import { createTextField, loadFonts, StyleSheet, TextFormat, scriptXml, isXml } from "./text.js";
+import { ConvertedClasses, convertedClassName, convertedDescription, convertedMethodReceiver, scriptDictionary } from "./as3.js";
+import { createTextField, loadFonts, StyleSheet, TextFormat, scriptXml, isXml, xmlProperty } from "./text.js";
 import { mediaAdapters, syncTimelineAudio, ByteArray, URLRequest, URLRequestHeader, URLVariables, SoundTransform } from "./media.js";
 import { createLegacyRuntime } from "./avm1.js";
 
@@ -290,15 +290,19 @@ function filterRegion(filter, expanded) {
     for (const side of ["width", "height"]) filter.setAttribute(side, extent);
 }
 
+function appendColorTransfer(filter, input, transform, result) {
+    const transfer = element("feComponentTransfer", { in: input, result });
+    for (const [index, channel] of [..."RGBA"].entries())
+        transfer.append(element("feFunc" + channel, { type: "linear",
+            slope: transform[index] / 256, intercept: transform[index + 4] / 255 }));
+    filter.append(transfer);
+    return result;
+}
+
 function appendFilterEffects(filter, transform, effects, units = 20) {
     let input = "SourceGraphic";
     if (transform) {
-        const transfer = element("feComponentTransfer", { in: input, result: "colored" });
-        for (const [index, channel] of [..."RGBA"].entries())
-            transfer.append(element("feFunc" + channel, { type: "linear",
-                slope: transform[index] / 256, intercept: transform[index + 4] / 255 }));
-        filter.append(transfer);
-        input = "colored";
+        input = appendColorTransfer(filter, input, transform, "colored");
         if (transform[7] > 0) input = preserveCoverage(filter, input);
     }
     for (const [index, effect] of effects.entries()) {
@@ -358,6 +362,7 @@ function appendFilterEffects(filter, transform, effects, units = 20) {
         }
         input = result;
     }
+    return input;
 }
 
 function preserveCoverage(filter, input) {
@@ -1292,11 +1297,13 @@ function displayChildren(container, owner, repaint) {
 
 function graphics(container) {
     let fill = "none", fillAlpha = 1, stroke = "none", strokeAlpha = 1, strokeWidth = 0;
+    let caps = "round", joints = "round", miter = 3, scaleStroke = true;
     let x = 0, y = 0, path = null, commands = "";
     const color = value => "#" + (Number(value) & 0xffffff).toString(16).padStart(6, "0");
     const attributes = () => ({ fill, "fill-opacity": fillAlpha, stroke, "stroke-opacity": strokeAlpha,
-        "stroke-width": strokeWidth * 20 || 1,
-        ...(stroke !== "none" && !strokeWidth ? {"vector-effect":"non-scaling-stroke"} : {}) });
+        "stroke-width": strokeWidth * (scaleStroke ? 20 : 1) || 1, "stroke-linecap": caps,
+        "stroke-linejoin": joints, "stroke-miterlimit": miter,
+        ...(stroke !== "none" && (!strokeWidth || !scaleStroke) ? {"vector-effect":"non-scaling-stroke"} : {}) });
     const add = (kind, values = {}) => {
         const node = element(kind, { ...attributes(), ...values });
         if (fill.startsWith("#") && Number(fillAlpha) === 1 && stroke === "none")
@@ -1315,9 +1322,14 @@ function graphics(container) {
     };
     return {
         clear() { container.replaceChildren(); path = null; x = y = 0; fill = stroke = "none"; },
-        lineStyle(width, value = 0, alpha = 1) {
+        lineStyle(width, value = 0, alpha = 1, pixelHinting = false, scaleMode = "normal",
+            cap = "round", joint = "round", miterLimit = 3) {
             path = null; strokeWidth = width ?? 0;
             stroke = width == null ? "none" : color(value); strokeAlpha = alpha;
+            caps = cap === "none" ? "butt" : cap ?? "round";
+            joints = joint ?? "round";
+            miter = Math.max(1, Number(miterLimit) || 3);
+            scaleStroke = scaleMode !== "none";
         },
         beginFill(value, alpha = 1) { path = null; fill = color(value); fillAlpha = alpha; },
         beginBitmapFill(bitmap, matrix = null, repeat = true, smooth = false) {
@@ -1372,6 +1384,8 @@ function displacementFilter(mapBitmap = null, mapPoint = null, componentX = 0, c
 
 function filterEffect(effect) {
     const type = displayTypes.get(effect);
+    if (type === "ColorMatrixFilter")
+        return [6, ...effect.matrix.map((value, i) => i % 5 === 4 ? value / 255 : value)];
     const x = Math.max(0, Number(effect?.blurX) || 0), y = Math.max(0, Number(effect?.blurY) || 0);
     const quality = Math.max(1, Math.min(15, effect?.quality | 0));
     if (type === "BlurFilter") return [1, x, y, quality];
@@ -1535,11 +1549,11 @@ function refreshColorScopes() {
         }
     }
     const active = new Set(), urls = new Map();
-    const colorUrl = (color, effects, expanded) => {
+    const colorUrl = (color, effects, expanded, after = null) => {
         let transform = color?.transform;
         if (transform?.every((value, index) => Math.abs(value - (index < 4 ? 256 : 0)) < 1e-6)) transform = null;
         if (!transform && !effects.length) return "";
-        const key = JSON.stringify([transform, effects, expanded]);
+        const key = JSON.stringify([transform, effects, expanded, after]);
         if (urls.has(key)) return urls.get(key);
         const index = urls.size;
         let record = composedFilters[index];
@@ -1551,15 +1565,16 @@ function refreshColorScopes() {
         }
         if (record.key !== key) {
             filterRegion(record.filter, expanded || effects.length > 0);
-            if (record.channels && transform && !effects.length) {
+            if (record.channels && transform && !effects.length && !after) {
                 for (const [i, channel] of record.channels.entries()) {
                     if (transform[i] !== record.transform[i]) channel.setAttribute("slope", transform[i] / 256);
                     if (transform[i + 4] !== record.transform[i + 4]) channel.setAttribute("intercept", transform[i + 4] / 255);
                 }
             } else {
                 record.filter.replaceChildren();
-                appendFilterEffects(record.filter, transform, effects);
-                record.channels = transform && !effects.length ? [...record.filter.firstElementChild.children] : null;
+                const result = appendFilterEffects(record.filter, transform, effects);
+                if (after) appendColorTransfer(record.filter, result, after, "after-effects");
+                record.channels = transform && !effects.length && !after ? [...record.filter.firstElementChild.children] : null;
             }
             record.key = key;
             record.transform = transform;
@@ -1593,6 +1608,25 @@ function refreshColorScopes() {
         }
     };
     for (const node of roots) if (!split.has(node.parentElement)) visit(node, null);
+    for (const [node, {transform}] of scopes) {
+        if (active.has(node) || filterPlan(priorUrl(node))?.effects.length || !effectOutsets(node)) continue;
+        // A separate color filter on a wrapper can crop its only child's glow to the geometric bounds.
+        // Put both operations in one filter and apply the wrapper's tint after the child's effects.
+        let part = node;
+        while (part.childElementCount === 1 && part.localName === "g" &&
+            !part.hasAttribute("mask") && !part.hasAttribute("clip-path") &&
+            !part.hasAttribute("data-flash-composite") && !part.style.mixBlendMode &&
+            (part === node || (!active.has(part) && !priorUrl(part) && Number(part.getAttribute("opacity") ?? 1) === 1))) {
+            part = part.firstElementChild;
+            const plan = filterPlan(priorUrl(part));
+            if (!active.has(part) && plan?.effects.length && !part.hasAttribute("mask") && !part.hasAttribute("clip-path") &&
+                !part.hasAttribute("data-flash-composite") && !part.style.mixBlendMode) {
+                apply(node, "");
+                apply(part, colorUrl(plan.transform ? {transform: plan.transform} : null, plan.effects, true, transform));
+                break;
+            }
+        }
+    }
     for (const node of composedNodes) if (!active.has(node)) {
         node.style.removeProperty("--flash-color-filter");
         node.removeAttribute("data-flash-composed-color");
@@ -1923,6 +1957,26 @@ class BitmapData {
     get height() { return this.pixelHeight; }
     get rect() { return new Rectangle(0, 0, this.width, this.height); }
     imageUrl() { return this.linkedUrl || (this.maskImage ??= this.canvas.toDataURL()); }
+    encode(rect, compressor, output = null) {
+        const format = displayTypes.get(compressor);
+        const mime = format === "JPEGEncoderOptions" ? "image/jpeg" : format === "PNGEncoderOptions" ? "image/png" : null;
+        if (!mime) throw new TypeError("Encodeur BitmapData non pris en charge.");
+        const left = Math.max(0, Math.floor(rect.x)), top = Math.max(0, Math.floor(rect.y));
+        const width = Math.min(this.width, Math.ceil(rect.x + rect.width)) - left;
+        const height = Math.min(this.height, Math.ceil(rect.y + rect.height)) - top;
+        if (!(width > 0 && height > 0)) return null;
+        let canvas = this.canvas;
+        if (left || top || width !== this.width || height !== this.height) {
+            canvas = document.createElement("canvas");
+            canvas.width = width;
+            canvas.height = height;
+            canvas.getContext("2d").drawImage(this.canvas, left, top, width, height, 0, 0, width, height);
+        }
+        const uri = canvas.toDataURL(mime, Math.max(0, Math.min(1, Number(compressor.quality) / 100)));
+        const bytes = Uint8Array.from(atob(uri.slice(uri.indexOf(",") + 1)), char => char.charCodeAt(0));
+        (output ??= new ByteArray()).append(bytes);
+        return output;
+    }
     lock() { this.locked = true; }
     unlock() { this.locked = false; this.update(); }
     update() {
@@ -3232,11 +3286,30 @@ function makeNativeObject(name, ...args) {
     }
     case "DropShadowFilter": return dropShadowFilter(...args);
     case "BevelFilter": return bevelFilter(...args);
+    case "ColorMatrixFilter": {
+        const identity = [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0];
+        let matrix;
+        const view = {
+            get matrix() { return matrix.slice(); },
+            set matrix(values) {
+                if (values != null && !Array.isArray(values)) throw new TypeError("Matrice de couleurs invalide.");
+                matrix = identity.map((value, index) => Number(values?.[index] ?? value) || 0);
+            },
+            clone() { return nativeObject(name, matrix); },
+        };
+        view.matrix = args[0];
+        return view;
+    }
     case "DisplacementMapFilter": return displacementFilter(...args);
     case "ColorTransform": return new ColorTransform(...args);
     case "Matrix": return new Matrix(...args);
     case "Font": return Object.assign({ fontName: "sans-serif", fontStyle: "regular", fontType: "device" }, args[0]);
     case "ByteArray": return new ByteArray();
+    case "Dictionary": return scriptDictionary(Boolean(args[0]));
+    case "FileReference": return browserMedia.fileReference();
+    case "FileFilter": return { description: args[0], extension: args[1], macType: args[2] ?? null };
+    case "JPEGEncoderOptions": return { quality: args[0] ?? 80 };
+    case "PNGEncoderOptions": return { fastCompression: Boolean(args[0]) };
     case "URLRequest": return new URLRequest(...args);
     case "URLRequestHeader": return new URLRequestHeader(...args);
     case "URLVariables": return new URLVariables(...args);
@@ -3281,6 +3354,7 @@ const sharedObject = {
                 try { localStorage.removeItem(key); } catch {}
             },
         };
+        displayTypes.set(object, "SharedObject");
         localObjects.set(key, object);
         return object;
     },
@@ -3293,9 +3367,40 @@ function trackLockKeys(event) {
 }
 for (const type of ["keydown", "keyup", "pointerdown"]) stage.addEventListener(type, trackLockKeys, true);
 
+function describeType(value) {
+    const type = convertedDescription(value);
+    const xmlCode = text => String(text ?? "").replace(/[&<"']/g, char =>
+        ({ "&": "&amp;", "<": "&lt;", '"': "&quot;", "'": "&apos;" })[char]);
+    const qualified = name => name.replace(/\.([^.]+)$/, "::$1");
+    const name = qualified(type?.name ?? nativeSymbols.getQualifiedClassName(value) ?? "Object");
+    const flags = ' name="' + xmlCode(name) + '" isDynamic="' + !type?.sealed +
+        '" isStatic="' + Boolean(type?.staticAccess) + '" isFinal="' + Boolean(type?.final) + '"';
+    const metadata = entries => (entries ?? []).map(([name, args]) =>
+        '<metadata name="' + xmlCode(name) + '">' + args.map(([key, value]) =>
+            '<arg key="' + xmlCode(key) + '" value="' + xmlCode(value) + '"/>').join("") + '</metadata>').join("");
+    const members = description => {
+        if (!description) return "";
+        const bases = description.bases.map(base => '<extendsClass type="' + xmlCode(qualified(base)) + '"/>');
+        const interfaces = description.interfaces.map(name => '<implementsInterface type="' + xmlCode(qualified(name)) + '"/>');
+        const traits = description.traits.map(trait => {
+            const declaration = trait.owner ? ' declaredBy="' + xmlCode(qualified(trait.owner)) + '"' : "";
+            const fields = ' name="' + xmlCode(trait.name) + '" type="' + xmlCode(qualified(trait.type ?? "*")) + '"' + declaration +
+                (trait.access ? ' access="' + trait.access + '"' : "");
+            return "<" + trait.kind + fields + ">" + metadata(trait.metadata) + "</" + trait.kind + ">";
+        });
+        return bases.concat(interfaces, traits).join("");
+    };
+    const factory = type?.factory ? '<factory type="' + xmlCode(name) + '">' + members(type.factory) + "</factory>" : "";
+    return scriptXml("<type" + flags + ">" + members(type) + factory + "</type>");
+}
+
 const nativeSymbols = {
     BitmapDataChannel: { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8 },
     BitmapFilterType: { INNER: "inner", OUTER: "outer", FULL: "full" },
+    CapsStyle: { NONE: "none", ROUND: "round", SQUARE: "square" },
+    JointStyle: { BEVEL: "bevel", MITER: "miter", ROUND: "round" },
+    LineScaleMode: { HORIZONTAL: "horizontal", VERTICAL: "vertical", NORMAL: "normal", NONE: "none" },
+    TextFormatAlign: { LEFT: "left", RIGHT: "right", CENTER: "center", JUSTIFY: "justify", START: "start", END: "end" },
     DisplacementMapFilterMode: { WRAP: "wrap", CLAMP: "clamp", IGNORE: "ignore", COLOR: "color" },
     URLRequestMethod: { GET: "GET", POST: "POST", PUT: "PUT", DELETE: "DELETE", HEAD: "HEAD", OPTIONS: "OPTIONS" },
     URLLoaderDataFormat: { TEXT: "text", BINARY: "binary", VARIABLES: "variables" },
@@ -3338,6 +3443,7 @@ const nativeSymbols = {
         stopAll: () => { browserMedia.stopAll(); root?.stopSounds(); },
     },
     getTimer: () => Math.trunc(performance.now() - playbackEpoch),
+    describeType,
     navigateToURL: browserMedia.navigate,
     getDefinitionByName: name => mainDomain.getDefinition(name),
     getQualifiedClassName(value) {
@@ -3363,6 +3469,7 @@ const nativeSymbols = {
 const registeredFonts = new Map();
 const classHooks = {
     native: nativeObject,
+    xmlProperty,
     bindNativeView(native, view) {
         const type = displayTypes.get(native);
         if (type !== undefined) displayTypes.set(view, type);
@@ -3405,7 +3512,8 @@ const classHooks = {
         if (type === "DisplayObjectContainer") return displayed === "MovieClip" || displayed === "Sprite" || displayed === "Loader";
         if (type === "InteractiveObject")
             return ["MovieClip", "Sprite", "Loader", "SimpleButton", "TextField"].includes(displayed);
-        if (type === "BitmapFilter") return ["GlowFilter", "BlurFilter", "DropShadowFilter", "BevelFilter", "DisplacementMapFilter"].includes(displayed);
+        if (type === "BitmapFilter") return ["GlowFilter", "BlurFilter", "DropShadowFilter", "BevelFilter",
+            "DisplacementMapFilter", "ColorMatrixFilter"].includes(displayed);
         if (type === "Point") return value instanceof Point;
         if (type === "Rectangle") return value instanceof Rectangle;
         if (type === "Matrix") return value instanceof Matrix;
@@ -3422,6 +3530,13 @@ const classHooks = {
         const symbolOwner = chain.find(name => bundle?.symbols.has(name));
         const symbol = bundle?.symbols.get(symbolOwner);
         const base = defs[chain.at(-1)]?.base;
+        if (["Error", "TypeError", "RangeError", "ReferenceError", "ArgumentError"].includes(base)) {
+            const error = new Error();
+            error.name = base;
+            error.errorID = 0;
+            error.getStackTrace = () => error.stack ?? null;
+            return error;
+        }
         if (base === "flash.display.BitmapData") {
             const pixels = nativeObject("BitmapData", 1, 1, true, 0);
             pixels.linkedImage = linkedPixels.get(bundle.scene)?.get(symbol);
@@ -3450,6 +3565,10 @@ const classHooks = {
         return null;
     },
     initializeBase: (base, host, args) => {
+        if (host instanceof Error) {
+            host.message = String(args[0] ?? "");
+            host.errorID = Number(args[1]) | 0;
+        }
         if (base === "flash.events.Event") host?.initialize(...args);
         if (base === "flash.display.BitmapData" && host) {
             const image = host.linkedImage;
@@ -3509,6 +3628,7 @@ function bundleNative(bundle, name, args) {
             (request, url) => moviePage(String(request?.url ?? request), url, bundle),
             linkedMovieReference);
     else if (name === "Sound") value = browserMedia.sound(args[0]);
+    else if (name === "FileReference") value = browserMedia.fileReference(value => movieAddress(value, bundle));
     else return nativeObject(name, ...args);
     displayTypes.set(value, name);
     return value;
@@ -4551,11 +4671,31 @@ std::string class_modules(const web::WebProgram& program, bool packaged = false)
                 interfaces += ", ";
             interfaces += web::json_string(name);
         }
+        std::string reflection;
+        if (!type.nonpublic.empty())
+        {
+            reflection += ",\n    nonpublic: [";
+            for (const auto& member : type.nonpublic) reflection += web::json_string(member) + ',';
+            reflection += ']';
+        }
+        if (!type.metadata.empty())
+            reflection += ",\n    metadata: " + class_entries(type.metadata, [](const auto& entries)
+            {
+                std::string result = "[";
+                for (const auto& entry : entries)
+                {
+                    result += '[' + web::json_string(entry.name) + ",[";
+                    for (const auto& [key, value] : entry.arguments)
+                        result += '[' + web::json_string(key) + ',' + web::json_string(value) + "],";
+                    result += "]],";
+                }
+                return result + ']';
+            });
         return std::format("{{\n    base: {},\n    sealed: {},\n    interfaces: {}],\n    construct: {},\n    initialize: {},\n"
-            "    slots: {},\n    staticSlots: {},\n    methods: {},\n    statics: {}\n}}", web::json_string(type.base), type.sealed, interfaces,
+            "    slots: {},\n    staticSlots: {},\n    methods: {},\n    statics: {}{}\n}}", web::json_string(type.base), type.sealed, interfaces,
             method_value(type.constructor), method_value(type.initialize),
             class_entries(type.slots, slot_value), class_entries(type.static_slots, slot_value),
-            class_entries(type.methods, method_value), class_entries(type.statics, method_value));
+            class_entries(type.methods, method_value), class_entries(type.statics, method_value), reflection);
     }) + ";\n";
 }
 

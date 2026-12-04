@@ -22,13 +22,98 @@ const classNames = new WeakMap();
 const methodReceivers = new WeakMap();
 const emptyArguments = [];
 const as3Object = value => value ?? {};
-export const convertedClassName = value => classNames.get(value);
+const dictionaries = new WeakMap();
+const referenceKey = key => (typeof key === "object" && key !== null) || typeof key === "function";
+
+export function scriptDictionary(weak) {
+    const strong = new Map(), references = weak ? new WeakMap() : null, weakKeys = weak ? new Set() : null;
+    const collected = weak ? new FinalizationRegistry(reference => weakKeys.delete(reference)) : null;
+    const table = {
+        get(key) { return references && referenceKey(key) ? references.get(key)?.value : strong.get(key); },
+        has(key) { return references && referenceKey(key) ? references.has(key) : strong.has(key); },
+        set(key, value) {
+            if (references && referenceKey(key)) {
+                const entry = references.get(key);
+                if (entry) entry.value = value;
+                else {
+                    const reference = new WeakRef(key);
+                    references.set(key, {reference, value});
+                    weakKeys.add(reference);
+                    collected.register(key, reference, reference);
+                }
+            } else strong.set(key, value);
+            return value;
+        },
+        delete(key) {
+            if (references && referenceKey(key)) {
+                const entry = references.get(key);
+                if (entry) {
+                    weakKeys.delete(entry.reference);
+                    collected.unregister(entry.reference);
+                    references.delete(key);
+                }
+            } else strong.delete(key);
+            return true;
+        },
+        *keys() {
+            yield* strong.keys();
+            if (weakKeys) for (const reference of weakKeys) {
+                const key = reference.deref();
+                if (key !== undefined) yield key;
+            }
+        },
+    };
+    const view = new Proxy({}, {
+        get: (target, key) => table.has(key) ? table.get(key) : target[key],
+        set: (_, key, value) => (table.set(key, value), true),
+        has: (_, key) => table.has(key),
+        deleteProperty: (_, key) => table.delete(key),
+        ownKeys: () => [...strong.keys()].filter(key => typeof key === "string"),
+        getOwnPropertyDescriptor: (_, key) => table.has(key) ?
+            {configurable: true, enumerable: true, writable: true, value: table.get(key)} : undefined,
+    });
+    dictionaries.set(view, table);
+    return view;
+}
+
+function getIndex(object, key) {
+    const dictionary = dictionaries.get(object);
+    return dictionary ? dictionary.get(key) : object[key];
+}
+function setIndex(object, key, value) {
+    const dictionary = dictionaries.get(object);
+    return dictionary ? dictionary.set(key, value) : (object[key] = value);
+}
+function enumerable(value, each) {
+    if (value == null) return emptyArguments;
+    const dictionary = dictionaries.get(value);
+    const keys = dictionary ? dictionary.keys() : Object.keys(value);
+    if (!each) return keys;
+    return function* () { for (const key of keys) yield dictionary ? dictionary.get(key) : value[key]; }();
+}
+
+function enumerationNext(state, object, index) {
+    if (object == null) return 0;
+    if (!index || !state.keys) state.keys = Array.from(enumerable(object, false));
+    const dictionary = dictionaries.get(object);
+    while (index < state.keys.length) {
+        const key = state.keys[index++];
+        if (dictionary ? dictionary.has(key) : Object.hasOwn(Object(object), key)) return index;
+    }
+    state.keys = null;
+    return 0;
+}
+export const convertedClassName = value => classNames.get(value)?.name;
+export function convertedDescription(value) {
+    const record = classNames.get(value);
+    return record?.registry.describe(record.name, record.staticAccess);
+}
 export const convertedMethodReceiver = value => methodReceivers.get(value)?.deref();
 
 const objectMethods = {
     valueOf: Object.prototype.valueOf,
     toString() {
-        const name = classNames.get(this);
+        const name = convertedClassName(this);
         return name ? "[object " + name.slice(name.lastIndexOf(".") + 1) + "]" : Object.prototype.toString.call(this);
     },
 };
@@ -37,7 +122,8 @@ const nativeBases = new Set(["", "Object", "flash.events.Event", "flash.events.E
     "flash.display.InteractiveObject", "flash.display.DisplayObjectContainer", "flash.display.Sprite", "flash.display.MovieClip",
     "flash.display.SimpleButton", "flash.display.Shape", "flash.display.Loader", "flash.display.Bitmap", "flash.display.BitmapData",
     "flash.text.TextField", "flash.text.Font", "flash.net.Socket", "flash.net.XMLSocket",
-    "flash.net.URLLoader", "flash.net.LocalConnection", "flash.media.Sound", "flash.utils.ByteArray", "flash.utils.Timer"]);
+    "flash.net.URLLoader", "flash.net.LocalConnection", "flash.media.Sound", "flash.utils.ByteArray", "flash.utils.Timer",
+    "Error", "TypeError", "RangeError", "ReferenceError", "ArgumentError"]);
 
 function defaultValue(type) {
     if (type === "*") return undefined;
@@ -120,7 +206,7 @@ export class ConvertedClasses {
 
     #record(name, host, staticAccess) {
         const { sealed } = this.#definition(name);
-        return { name, host, staticAccess, sealed, fields: new Map(), members: new Map(), contexts: new Map(),
+        return { name, host, staticAccess, sealed, registry: this, fields: new Map(), members: new Map(), contexts: new Map(),
             constructors: new Set(), dynamic: Object.create(null), phase: "declared", view: null };
     }
 
@@ -270,7 +356,7 @@ export class ConvertedClasses {
                 return true;
             },
         });
-        classNames.set(view, record.name);
+        classNames.set(view, record);
         return view;
     }
 
@@ -303,6 +389,33 @@ export class ConvertedClasses {
             nativeSymbol: name => this.#hooks.nativeSymbol(name),
             sortOn,
             object: as3Object,
+            pushWith: (scopes, value) => {
+                if (value == null) throw new TypeError("Valeur de portée ActionScript nulle.");
+                scopes.push(Object(value));
+            },
+            withObject: (scopes, key, fallback) => {
+                for (let index = scopes.length - 1; index >= 0; --index)
+                    if (key in scopes[index]) return scopes[index];
+                return fallback === record.view ? view : fallback;
+            },
+            withGet: (object, key) => this.#hooks.xmlProperty?.(object, key) ?? object[key],
+            checkFilter: value => {
+                if (!this.isType(value, "XML") && !this.isType(value, "XMLList"))
+                    throw new TypeError("Un filtre E4X exige un objet XML ou XMLList.");
+                return value;
+            },
+            getIndex, setIndex, enumerable, enumerationNext,
+            enumerationValue: (state, object, index, value) => value ? getIndex(object, state.keys[index - 1]) : state.keys[index - 1],
+            deleteIndex: (object, key) => dictionaries.get(object)?.delete(key) ?? delete object[key],
+            hasIndex: (key, object) => dictionaries.get(object)?.has(key) ?? (key in object),
+            indexMethod: (object, key) => {
+                const method = getIndex(object, key);
+                return (...args) => Reflect.apply(method, object, args);
+            },
+            indexRef: (object, key) => ({
+                get value() { return getIndex(object, key); },
+                set value(value) { setIndex(object, key, value); },
+            }),
             construct: (value, ...args) => value === as3Object ? as3Object(...args) : Reflect.construct(value, args),
             dynamicType: (value, type, cast) => {
                 if (typeof type !== "function") throw new TypeError("Classe ActionScript invalide.");
@@ -408,6 +521,39 @@ export class ConvertedClasses {
     has(name) { return owns(this.#definitions, name); }
     definition(name) { return this.#static(name).view; }
 
+    describe(name, staticAccess) {
+        const chain = this.#lineage(name);
+        const traits = new Map(), interfaces = new Set();
+        const prefix = staticAccess ? "static:" : "";
+        for (const owner of staticAccess ? [name] : chain) {
+            const definition = this.#definition(owner);
+            for (const implemented of definition.interfaces) interfaces.add(implemented);
+            const exposed = key => !definition.nonpublic?.includes(prefix + key);
+            const metadata = key => definition.metadata?.[prefix + key];
+            for (const [key, slot] of Object.entries(staticAccess ? definition.staticSlots : definition.slots))
+                if (!slot.hidden && exposed(key) && !traits.has(key))
+                    traits.set(key, {name: key, kind: "variable", type: slot.type, owner, metadata: metadata(key)});
+            const members = staticAccess ? definition.statics : definition.methods;
+            for (const [key, method] of Object.entries(members)) {
+                if (method?.hidden || !exposed(key)) continue;
+                const read = key.startsWith("get:"), write = key.startsWith("set:");
+                if (read || write) {
+                    const property = key.slice(4);
+                    if (traits.has(property)) continue;
+                    const opposite = (read ? "set:" : "get:") + property;
+                    const dual = owns(members, opposite) && exposed(opposite);
+                    traits.set(property, {name: property, kind: "accessor", owner, access: dual ? "readwrite" : read ? "readonly" : "writeonly",
+                        metadata: [...(metadata(key) ?? []), ...(dual ? metadata(opposite) ?? [] : [])]});
+                } else if (!traits.has(key))
+                    traits.set(key, {name: key, kind: "method", owner, metadata: metadata(key)});
+            }
+        }
+        const base = this.#definition(chain.at(-1)).base;
+        const bases = staticAccess ? ["Class", "Object"] : [...chain.slice(1), ...(base ? [base] : [])];
+        return {name, bases, interfaces: [...interfaces], traits: [...traits.values()], sealed: this.#definition(name).sealed,
+            staticAccess, factory: staticAccess ? this.describe(name, false) : null};
+    }
+
     isType(value, name) {
         if (value == null) return false;
         const record = this.#records.get(value);
@@ -433,7 +579,7 @@ export class ConvertedClasses {
         }
         switch (name) {
         case "Object": return true;
-        case "Class": return typeof value === "function";
+        case "Class": case "Function": return typeof value === "function";
         case "Array": return Array.isArray(value);
         case "int": return typeof value === "number" && value === (value | 0);
         case "uint": return typeof value === "number" && value === (value >>> 0);

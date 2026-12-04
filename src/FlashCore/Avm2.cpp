@@ -4,6 +4,7 @@
 #include "Abc.hpp"
 
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <iterator>
 #include <map>
@@ -376,7 +377,8 @@ class Abc
 public:
     explicit Abc(ByteView bytes);
     std::string render(bool source) const;
-    std::string render(unsigned method, bool source, bool strict = false) const;
+    std::string render(unsigned method, bool source, bool strict = false, std::set<unsigned>* nested_methods = nullptr) const;
+    std::string lower_control_flow(unsigned method, std::set<unsigned>* nested_methods) const;
     std::string pcode(unsigned method, bool simplify = false) const;
     std::string flow_graph(unsigned method) const;
     std::optional<std::string> source_problem(unsigned method) const;
@@ -410,8 +412,10 @@ private:
     void label(unsigned method, std::string text);
     void assembly(const Body& body, Output& out) const;
     void source(const Body& body, Output& out, SourceNames* names = nullptr, std::string_view static_owner = {},
-        const CapturedVariables* captured = nullptr, unsigned nesting = 0) const;
-    void render_body(const Body& body, bool as_source, Output& out, bool strict = false) const;
+        const CapturedVariables* captured = nullptr, unsigned nesting = 0, bool lower_flow = false,
+        std::set<unsigned>* nested_methods = nullptr) const;
+    void render_body(const Body& body, bool as_source, Output& out, bool strict = false,
+        std::set<unsigned>* nested_methods = nullptr) const;
     void validate(unsigned method, const AssembledMethod& assembled, std::size_t added_strings = 0) const;
     std::string render_pcode(const Body& body, std::span<const Instruction> instructions, Output out) const;
     const Body& body(unsigned method) const;
@@ -442,6 +446,8 @@ private:
     std::size_t strings_begin_{}, strings_end_{};
     std::vector<std::pair<std::size_t, std::size_t>> string_ranges_{{0, 0}};
     std::vector<Multiname> multinames_;
+    std::vector<AbcMetadata> metadata_;
+    std::size_t metadata_bytes_{};
     std::map<std::string, std::string, std::less<>> public_symbols_;
     std::vector<Method> methods_;
     std::vector<Body> bodies_;
@@ -568,12 +574,27 @@ Abc::Abc(ByteView bytes) : bytes_(bytes)
     }
 
     const auto metadata = bounded_count(input);
+    metadata_.reserve(metadata);
+    std::size_t metadata_size = 0;
+    const auto metadata_text = [&]() -> const std::string&
+    {
+        const auto& text = at(strings_, input.u30());
+        metadata_size += sizeof(std::string) + text.size();
+        if (metadata_size > 16 * 1024 * 1024)
+            throw std::runtime_error("Métadonnées ABC trop volumineuses.");
+        return text;
+    };
     for (unsigned i = 0; i < metadata; ++i)
     {
-        input.u30();
+        AbcMetadata entry;
+        entry.name = metadata_text();
         const auto count = bounded_count(input);
-        for (unsigned j = 0; j < count * 2; ++j)
-            input.u30();
+        if (count > (16 * 1024 * 1024 - metadata_size) / (2 * sizeof(std::string)))
+            throw std::runtime_error("Trop d’arguments de métadonnées ABC.");
+        entry.arguments.resize(count);
+        for (auto& argument : entry.arguments) argument.first = metadata_text();
+        for (auto& argument : entry.arguments) argument.second = metadata_text();
+        metadata_.push_back(std::move(entry));
     }
     classes_.resize(bounded_count(input));
     for (auto& type : classes_)
@@ -756,6 +777,7 @@ void Abc::read_traits(Reader& input, AbcClass* type, bool static_member, ScriptT
         if (script && (flags & 15) != 4)
             script->class_only = false;
         const auto slot_id = input.u30();
+        const auto member_index = type ? type->members.size() : 0;
         const auto modifier = [&] { return access(named) + (static_member ? "static " : ""); };
         switch (flags & 15)
         {
@@ -833,7 +855,19 @@ void Abc::read_traits(Reader& input, AbcClass* type, bool static_member, ScriptT
         {
             const auto items = bounded_count(input);
             for (unsigned j = 0; j < items; ++j)
-                input.u30();
+            {
+                const auto index = input.u30();
+                if (type && type->members.size() > member_index)
+                {
+                    const auto& item = at(metadata_, index);
+                    metadata_bytes_ += sizeof(AbcMetadata) + item.name.size();
+                    for (const auto& [key, value] : item.arguments)
+                        metadata_bytes_ += 2 * sizeof(std::string) + key.size() + value.size();
+                    if (metadata_bytes_ > 16 * 1024 * 1024)
+                        throw std::runtime_error("Trop de métadonnées de traits ABC.");
+                    type->members.back().metadata.push_back(item);
+                }
+            }
         }
     }
 }
@@ -1032,10 +1066,12 @@ void Abc::assembly(const Body& body, Output& out) const
 }
 
 void Abc::source(const Body& body, Output& output, SourceNames* names, std::string_view static_owner,
-    const CapturedVariables* captured, unsigned nesting) const
+    const CapturedVariables* captured, unsigned nesting, bool lower_flow, std::set<unsigned>* nested_methods) const
 {
     if (nesting > 8)
         throw std::runtime_error("Trop de fonctions ActionScript imbriquées.");
+    if (lower_flow && (!body.exceptions.empty() || !static_owner.empty() || body.max_stack > 64))
+        throw std::runtime_error("Graphe de contrôle incompatible avec cette conversion.");
     constexpr std::string_view lexical_scope = "\x01lexical", global_scope = "\x01global";
     constexpr std::string_view activation_scope = "\x01" "activation";
     const auto validate_expression = [](std::string_view text)
@@ -1112,6 +1148,10 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
         const auto& item = instructions[i];
         switch (item.op)
         {
+        case 0x32:
+            local(static_cast<unsigned>(item.args[0]));
+            local(static_cast<unsigned>(item.args[1]));
+            break;
         case 0x08: case 0x62: case 0x63: case 0x92: case 0x94: case 0xC2: case 0xC3:
             local(static_cast<unsigned>(item.args[0]));
             break;
@@ -1538,14 +1578,80 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             snapshot += '_';
         return snapshot;
     };
+    struct FlowBlock
+    {
+        std::vector<std::string> input;
+        std::string code;
+        std::size_t scope_depth{};
+    };
+    std::map<std::size_t, FlowBlock> flow_blocks;
+    std::vector<std::size_t> flow_pending;
+    std::map<std::pair<unsigned, unsigned>, std::string> enumerations;
+    std::string flow_prefix = "flashstudioFlow";
+    if (lower_flow)
+        while (std::ranges::any_of(used_names, [&](const auto& name) { return name.starts_with(flow_prefix); }))
+            flow_prefix += '_';
+    const auto state = flow_prefix + "State", operands = flow_prefix + "Operands", selector = flow_prefix + "Case";
+    const auto scopes = flow_prefix + "Scopes";
+    unsigned flow_temporary = 0;
+    const auto flow_edge = [&](std::size_t target, const std::vector<std::string>& values, std::size_t scope_depth)
+    {
+        if (target < first_statement || target > instructions.size() || values.size() > body.max_stack)
+            throw std::runtime_error("État de pile AVM2 invalide sur une branche.");
+        std::vector<std::string> shape;
+        shape.reserve(values.size());
+        for (const auto& value : values)
+            shape.push_back(value.starts_with('\x01') ? value : std::string{});
+        if (const auto found = flow_blocks.find(target); found != flow_blocks.end())
+        {
+            if (found->second.input != shape || found->second.scope_depth != scope_depth)
+                throw std::runtime_error("États de pile AVM2 incompatibles au point de fusion.");
+        }
+        else
+        {
+            if (flow_blocks.size() >= 512)
+                throw std::runtime_error("Graphe de contrôle trop grand.");
+            flow_blocks.emplace(target, FlowBlock{std::move(shape), {}, scope_depth});
+            flow_pending.push_back(target);
+        }
+    };
+    const auto branch_opcode = [](unsigned op) { return op >= 0x0C && op <= 0x1B; };
+    std::set<std::size_t> flow_entries;
+    bool uses_with = false;
+    if (lower_flow)
+        for (std::size_t i = first_statement; i < instructions.size(); ++i)
+        {
+            const auto& item = instructions[i];
+            uses_with |= item.op == 0x1C;
+            if (branch_opcode(item.op))
+                for (const auto address : item.args)
+                    flow_entries.insert(destination(address));
+            if (branch_opcode(item.op) || item.op == 0x03 || item.op == 0x47 || item.op == 0x48)
+                flow_entries.insert(i + 1);
+            if (item.op == 0x32)
+                enumerations.try_emplace({static_cast<unsigned>(item.args[0]), static_cast<unsigned>(item.args[1])},
+                    flow_prefix + "Enumeration" + std::to_string(enumerations.size()));
+        }
+    const auto flow_values = [](Expressions& stack)
+    {
+        std::vector<std::string> values(stack.size());
+        for (auto item = values.rbegin(); item != values.rend(); ++item)
+            *item = stack.pop();
+        return values;
+    };
     const auto statement_block = [&](auto&& visit, std::size_t first, std::size_t last, unsigned depth,
-        bool expression = false, bool loop_test = false, std::optional<Loop> loop = {}, std::optional<std::string> initial = {}) -> std::string
+        bool expression = false, bool loop_test = false, std::optional<Loop> loop = {}, std::optional<std::string> initial = {},
+        const FlowBlock* flow = nullptr) -> std::string
     {
         if (depth > 24)
             throw std::runtime_error("Trop de blocs ActionScript imbriqués.");
         Expressions stack(256 * 1024);
         if (initial)
             stack.push(std::move(*initial));
+        auto with_depth = flow ? flow->scope_depth : 0;
+        if (flow)
+            for (std::size_t i = 0; i < flow->input.size(); ++i)
+                stack.push(flow->input[i].empty() ? std::format("{}[{}]", operands, i) : flow->input[i]);
         const std::string indent(depth * 4, ' ');
         const auto emit = [&](std::string text)
         {
@@ -1569,6 +1675,17 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             }
             out.add(";\n");
         };
+        const auto commit_flow = [&](const std::vector<std::string>& values)
+        {
+            if (values.empty()) return;
+            auto saved = operands + " = [";
+            for (std::size_t i = 0; i < values.size(); ++i)
+            {
+                if (i) saved += ", ";
+                saved += values[i].starts_with('\x01') ? "undefined" : values[i];
+            }
+            emit(saved + ']');
+        };
         for (std::size_t i = first; i < last; ++i)
         {
             const auto guarded = std::ranges::lower_bound(regions, i, {}, &TryRegion::first);
@@ -1590,6 +1707,30 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 continue;
             const auto& item = instructions[i];
             const auto op = item.op;
+            if (flow && branch_opcode(op))
+            {
+                if (op == 0x1B)
+                    emit(selector + " = int(" + stack.pop() + ')');
+                else if (op != 0x10)
+                    emit(state + " = (" + branch_condition(op, stack, true) + ") ? " + std::to_string(destination(item.args[0])) +
+                        " : " + std::to_string(i + 1));
+                const auto values = flow_values(stack);
+                for (const auto address : item.args)
+                    flow_edge(destination(address), values, with_depth);
+                if (op != 0x1B && op != 0x10)
+                    flow_edge(i + 1, values, with_depth);
+                if (op == 0x10)
+                    emit(state + " = " + std::to_string(destination(item.args[0])));
+                if (op == 0x1B)
+                {
+                    out.add(indent + "switch (" + selector + ")\n" + indent + "{\n");
+                    for (std::size_t arm = 1; arm < item.args.size(); ++arm)
+                        out.add(indent + std::format("    case {}: {} = {}; break;\n", arm - 1, state, destination(item.args[arm])));
+                    out.add(indent + std::format("    default: {} = {}; break;\n", state, destination(item.args[0])) + indent + "}\n");
+                }
+                commit_flow(values);
+                return {};
+            }
             if (i + 3 < last && instructions[i + 3].op == 0x29 &&
                 ((instructions[i + 2].op >= 0xA1 && instructions[i + 2].op <= 0xAA) ||
                     (instructions[i + 2].op >= 0xC5 && instructions[i + 2].op <= 0xC7)) &&
@@ -1614,6 +1755,15 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 if (id.empty())
                     throw std::runtime_error("Nom de propriété non représentable.");
                 return entry.ns && at(namespace_kinds_, entry.ns) == 0x16 ? qualified_name(arg(0)) : id;
+            };
+            const auto with_target = [&](const std::string& field)
+            {
+                if (!with_depth || !field.starts_with('.') || lexical_variable(arg(0)))
+                    return std::string{};
+                const auto& multiname = at(multinames_, arg(0));
+                if (multiname.ns && at(namespaces_, multiname.ns))
+                    return std::string{};
+                return "__flashstudioWithObject(" + scopes + ", " + quote(field.substr(1)) + ", this)";
             };
             if ((op == 0x5D || op == 0x5E) && i + 10 < last && instructions[i + 1].op == 0x2A &&
                 instructions[i + 3].op == 0x66 && instructions[i + 3].args[0] == arg(0) &&
@@ -1692,6 +1842,8 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             };
             const auto member = [&](const std::string& object, const std::string& field)
             {
+                if (object == lexical_scope)
+                    if (const auto target = with_target(field); !target.empty()) return target + field;
                 if (object == lexical_scope || object == global_scope)
                     return lexical();
                 if (object.empty() || object == "null" || object == "undefined" || object.starts_with("new ") ||
@@ -2042,7 +2194,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             }
             switch (op)
             {
-            case 0x01: case 0x02: case 0x09: case 0x1D: case 0xEF: case 0xF0: case 0xF1: case 0xF2: case 0xF3: break;
+            case 0x01: case 0x02: case 0x09: case 0xEF: case 0xF0: case 0xF1: case 0xF2: case 0xF3: break;
             case 0x03: emit("throw " + stack.pop_as3_value()); break;
             case 0x04:
             {
@@ -2071,14 +2223,60 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 const auto variable = writable_local(arg(0));
                 if (!stack.empty())
                 {
-                    const auto snapshot = snapshot_name();
-                    if (stack.replace_value(variable, snapshot))
+                    auto values = flow_values(stack);
+                    // Clearing a register must not change an operand already on the AVM2 stack,
+                    // including a property read or other expression that used that register.
+                    const auto references = [&](std::string_view value)
                     {
-                        used_names.insert(snapshot);
-                        emit("var " + snapshot + ":* = " + variable);
-                    }
+                        const auto identifier_character = [](char c) {
+                            return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$';
+                        };
+                        for (auto start = value.find(variable); start != std::string_view::npos;
+                            start = value.find(variable, start + variable.size()))
+                        {
+                            const auto end = start + variable.size();
+                            if ((!start || !identifier_character(value[start - 1])) &&
+                                (end == value.size() || !identifier_character(value[end]))) return true;
+                        }
+                        return false;
+                    };
+                    const auto retained = std::find_if(values.rbegin(), values.rend(), references).base();
+                    for (auto operand = values.begin(); operand != values.end(); ++operand)
+                        if (operand < retained && !operand->starts_with('\x01') && *operand != "this")
+                        {
+                            const auto snapshot = snapshot_name();
+                            used_names.insert(snapshot);
+                            emit("var " + snapshot + ":* = " + *operand);
+                            stack.push(snapshot);
+                        }
+                        else stack.push(std::move(*operand));
                 }
                 emit(variable + " = undefined");
+                break;
+            }
+            case 0x1C:
+                if (!flow) throw std::runtime_error("Portée with dynamique dans le corps.");
+                emit("__flashstudioPushWith(" + scopes + ", " + stack.pop() + ')');
+                ++with_depth;
+                break;
+            case 0x1D:
+                if (with_depth)
+                {
+                    emit(scopes + ".pop()");
+                    --with_depth;
+                }
+                break;
+            case 0x1E: case 0x23:
+            {
+                if (!flow || i < first + 2)
+                    throw std::runtime_error("Accès à un membre d’énumération hors boucle reconnue.");
+                const auto object = load_register(instructions[i - 2]), index = load_register(instructions[i - 1]);
+                const auto enumeration = object && index ? enumerations.find({*object, *index}) : enumerations.end();
+                if (enumeration == enumerations.end())
+                    throw std::runtime_error("Curseur d’énumération AVM2 introuvable.");
+                const auto cursor = stack.pop(), owner = stack.pop();
+                stack.push("__flashstudioEnumerationValue(" + enumeration->second + ", " + owner + ", " + cursor +
+                    (op == 0x23 ? ", true)" : ", false)"));
                 break;
             }
             case 0x20: stack.push("null"); break;
@@ -2115,10 +2313,9 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     };
                     const auto operation = instructions[i + 1].op;
                     const bool update = operation == 0x91 || operation == 0x93 || operation == 0xC0 || operation == 0xC1;
-                    const auto load = numeric_conversion(instructions[i - 1].op) && i > first + 1 ? i - 2 : i - 1;
                     const auto store = i + 2 + numeric_conversion(instructions[i + 2].op);
-                    if (const auto reg = load_register(instructions[load]); update && reg && store < last &&
-                        store_register(instructions[store]) == reg)
+                    if (update && store < last && (store_register(instructions[store]) ||
+                        instructions[store].op == 0x61 || instructions[store].op == 0x68))
                     {
                         const auto entry = control_entries.lower_bound(item.offset);
                         if (entry == control_entries.end() || *entry > instructions[store].offset)
@@ -2143,15 +2340,27 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 if (stack.pop() != local(0))
                     throw std::runtime_error("Portée construite dynamiquement.");
                 break;
+            case 0x32:
+            {
+                if (!flow)
+                    throw std::runtime_error(std::format("Instruction hasnext2 à 0x{:04X}. Voir le désassemblage.", item.offset));
+                const auto object = writable_local(arg(0)), index = writable_local(arg(1));
+                const auto& cursor = enumerations.at({arg(0), arg(1)});
+                emit(index + " = __flashstudioEnumerationNext(" + cursor + ", " + object + ", " + index + ')');
+                emit(object + " = " + index + " == 0 ? null : " + object);
+                stack.push("Boolean(" + index + ')');
+                break;
+            }
             case 0x40:
             {
                 const auto index = arg(0);
                 Output closure;
-                try { source(this->body(index), closure, names, {}, &lexical_variables, nesting + 1); }
+                try { source(this->body(index), closure, names, {}, &lexical_variables, nesting + 1, false, nested_methods); }
                 catch (const std::runtime_error& error)
                 {
                     throw std::runtime_error(std::format("Fonction imbriquée {} · {}", index, error.what()));
                 }
+                if (nested_methods) nested_methods->insert(index);
                 const auto signature = method_signature(index);
                 const auto parameters = signature.substr(signature.find('('));
                 stack.push("(function" + (names ? names->spell(parameters) : parameters) + "\n{\n" +
@@ -2262,10 +2471,23 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0x59: stack.push(reference()); break;
             case 0x5B: stack.push("delete " + reference()); break;
             case 0x5D: case 0x5E:
-                lexical();
+                if (!with_depth || with_target(property()).empty()) lexical();
                 stack.push(std::string(lexical_scope));
                 break;
-            case 0x60: stack.push(lexical()); break;
+            case 0x60:
+            {
+                if (with_depth)
+                {
+                    const auto field = property();
+                    if (const auto target = with_target(field); !target.empty())
+                    {
+                        stack.push("__flashstudioWithGet(" + target + ", " + quote(field.substr(1)) + ')');
+                        break;
+                    }
+                }
+                stack.push(lexical());
+                break;
+            }
             case 0x61: case 0x68:
             {
                 const auto value = stack.pop_as3_value();
@@ -2280,6 +2502,10 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     stack.push(local(0));
                 else if (activation && arg(0) == static_cast<unsigned>(own_scope))
                     stack.push(std::string(activation_scope));
+                else if (with_depth && arg(0) >= static_cast<unsigned>(own_scope) + static_cast<unsigned>(activation.has_value()) &&
+                    arg(0) - static_cast<unsigned>(own_scope) - static_cast<unsigned>(activation.has_value()) < with_depth)
+                    stack.push(std::format("{}[{}]", scopes, arg(0) - static_cast<unsigned>(own_scope) -
+                        static_cast<unsigned>(activation.has_value())));
                 else
                     throw std::runtime_error("Objet de portée non reconnu.");
                 break;
@@ -2306,7 +2532,8 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0x75: case 0x84: stack.push("Number(" + stack.pop_as3_value() + ')'); break;
             case 0x76: case 0x81: stack.push("Boolean(" + stack.pop_as3_value() + ')'); break;
             case 0x78:
-                if (i == first || instructions[i - 1].op != 0x59)
+                if (flow) stack.push("__flashstudioCheckFilter(" + stack.pop() + ')');
+                else if (i == first || instructions[i - 1].op != 0x59)
                     throw std::runtime_error("Filtre XML sur une valeur non identifiée.");
                 break;
             case 0x80:
@@ -2330,8 +2557,14 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0x86: stack.push(qualified_name(arg(0))); stack.as3_binary("as"); break;
             case 0x87: stack.as3_binary("as"); break;
             case 0x90: case 0xC4: stack.push("-(" + stack.pop() + ')'); break;
-            case 0x91: case 0xC0: stack.push("(Number(" + stack.pop() + ") + 1)"); break;
-            case 0x93: case 0xC1: stack.push("(Number(" + stack.pop() + ") - 1)"); break;
+            case 0x91: case 0x93: case 0xC0: case 0xC1:
+            {
+                const auto addition = op == 0x91 || op == 0xC0;
+                auto result = "(Number(" + stack.pop() + (addition ? ") + 1)" : ") - 1)");
+                if (op >= 0xC0) result = "int(" + result + ')';
+                stack.push(std::move(result));
+                break;
+            }
             case 0x92: case 0x94: case 0xC2: case 0xC3:
             {
                 const auto variable = writable_local(arg(0));
@@ -2372,6 +2605,42 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 throw std::runtime_error(std::format("Instruction {} à 0x{:04X}. Voir le désassemblage.",
                     opcodes[op].name, item.offset));
             }
+            if (flow && !stack.empty())
+            {
+                const auto value = stack.as3_top_value();
+                const auto digits = [](std::string_view text) {
+                    return !text.empty() && std::ranges::all_of(text, [](char c) { return c >= '0' && c <= '9'; });
+                };
+                const auto saved = (value.starts_with(flow_prefix) && digits(value.substr(flow_prefix.size()))) ||
+                    (value.starts_with(operands + '[') && value.ends_with(']') &&
+                        digits(value.substr(operands.size() + 1, value.size() - operands.size() - 2)));
+                if (!value.empty() && value != "this" && value != "null" && value != "undefined" &&
+                    !value.starts_with('\x01') && !(value.starts_with('"') && value.ends_with('"')) &&
+                    !saved && !digits(value))
+                {
+                    // Capture operands when produced, so branching never repeats an accessor or a call.
+                    const auto temporary = flow_prefix + std::to_string(++flow_temporary);
+                    emit("var " + temporary + ":* = " + stack.pop());
+                    stack.push(temporary);
+                }
+            }
+        }
+        if (flow)
+        {
+            const auto op = last == first ? 0u : instructions[last - 1].op;
+            if (last == instructions.size() || op == 0x03 || op == 0x47 || op == 0x48)
+            {
+                if (!stack.empty()) throw std::runtime_error("Pile AVM2 non vide à la sortie.");
+                if (op != 0x03 && op != 0x47 && op != 0x48) emit("return");
+            }
+            else
+            {
+                const auto values = flow_values(stack);
+                flow_edge(last, values, with_depth);
+                commit_flow(values);
+                emit(state + " = " + std::to_string(last));
+            }
+            return {};
         }
         std::string result;
         if (expression)
@@ -2383,7 +2652,31 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             throw std::runtime_error("La pile d’expressions traverse une frontière de bloc.");
         return result;
     };
-    statement_block(statement_block, first_statement, instructions.size(), 1);
+    if (lower_flow)
+    {
+        flow_edge(first_statement, {}, 0);
+        for (std::size_t next = 0; next < flow_pending.size(); ++next)
+        {
+            const auto start = flow_pending[next];
+            const auto boundary = flow_entries.upper_bound(start);
+            const auto end = boundary == flow_entries.end() ? instructions.size() : *boundary;
+            auto& block = flow_blocks.at(start);
+            statement_block(statement_block, start, end, 3, false, false, {}, {}, &block);
+            block.code = std::move(out).take();
+            out = Output{};
+        }
+        out.add("    var " + state + ":int = " + std::to_string(first_statement) + ";\n");
+        out.add("    var " + operands + ":Array = [];\n    var " + selector + ":int;\n");
+        if (uses_with) out.add("    var " + scopes + ":Array = [];\n");
+        for (const auto& [registers, name] : enumerations)
+            out.add("    var " + name + ":Object = {};\n");
+        out.add("    while (true)\n    {\n        switch (" + state + ")\n        {\n");
+        for (const auto& [start, block] : flow_blocks)
+            out.add(std::format("            case {}:\n{}            break;\n", start, block.code));
+        out.add("            default: throw new Error(\"Branche AVM2 invalide.\");\n        }\n    }\n");
+    }
+    else
+        statement_block(statement_block, first_statement, instructions.size(), 1);
     if (emitted_try.size() != regions.size())
         throw unsupported_try();
     for (const auto& [index, declaration] : local_declarations)
@@ -2393,6 +2686,15 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
     if (!local_declarations.empty() || !slots.empty())
         output.add("\n");
     output.add(std::move(out).take());
+}
+
+std::string Abc::lower_control_flow(unsigned method, std::set<unsigned>* nested_methods) const
+{
+    Output result;
+    result.add(method_signature(method) + "\n{\n");
+    source(body(method), result, nullptr, {}, nullptr, 0, true, nested_methods);
+    result.add("}\n");
+    return std::move(result).take();
 }
 
 std::string Abc::method_signature(unsigned index, std::string_view declared_name, bool constructor) const
@@ -3401,7 +3703,7 @@ Bytes Abc::replace_string(unsigned index, std::string_view text) const
     return result;
 }
 
-void Abc::render_body(const Body& body, bool as_source, Output& out, bool strict) const
+void Abc::render_body(const Body& body, bool as_source, Output& out, bool strict, std::set<unsigned>* nested_methods) const
 {
     if (!as_source)
     {
@@ -3418,7 +3720,7 @@ void Abc::render_body(const Body& body, bool as_source, Output& out, bool strict
     try
     {
         Output source_text;
-        source(body, source_text);
+        source(body, source_text, nullptr, {}, nullptr, 0, false, nested_methods);
         out.add(std::move(source_text).take());
     }
     catch (const std::runtime_error& error)
@@ -3446,7 +3748,7 @@ void Abc::render_body(const Body& body, bool as_source, Output& out, bool strict
     out.add("}\n\n");
 }
 
-std::string Abc::render(unsigned method, bool as_source, bool strict) const
+std::string Abc::render(unsigned method, bool as_source, bool strict, std::set<unsigned>* nested_methods) const
 {
     Output out;
     if (!at(body_by_method_, method))
@@ -3462,7 +3764,7 @@ std::string Abc::render(unsigned method, bool as_source, bool strict) const
             }
             return std::move(declarations).take();
         }
-    render_body(body(method), as_source, out, strict);
+    render_body(body(method), as_source, out, strict, nested_methods);
     return std::move(out).take();
 }
 
@@ -3703,7 +4005,14 @@ unsigned AbcModule::minor_version() const noexcept { return state_->program.mino
 const std::vector<AbcMethod>& AbcModule::methods() const noexcept { return state_->methods; }
 const std::vector<AbcClass>& AbcModule::classes() const noexcept { return state_->program.classes(); }
 const std::vector<std::string>& AbcModule::strings() const noexcept { return state_->program.strings(); }
-std::string AbcModule::decompile(unsigned method, bool strict) const { return state_->program.render(method, true, strict); }
+std::string AbcModule::decompile(unsigned method, bool strict, std::set<unsigned>* nested_methods) const
+{
+    return state_->program.render(method, true, strict, nested_methods);
+}
+std::string AbcModule::lower_control_flow(unsigned method, std::set<unsigned>* nested_methods) const
+{
+    return state_->program.lower_control_flow(method, nested_methods);
+}
 AbcClassSource AbcModule::decompile_class(std::size_t index) const { return state_->program.render_class(index); }
 std::string AbcModule::disassemble(unsigned method) const { return state_->program.render(method, false); }
 std::string AbcModule::pcode(unsigned method, bool simplify) const { return state_->program.pcode(method, simplify); }

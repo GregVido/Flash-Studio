@@ -2,6 +2,7 @@
 
 #include "Swf.hpp"
 #include "WebWasm.hpp"
+#include "Abc.hpp"
 
 #include <map>
 #include <set>
@@ -41,6 +42,8 @@ struct WebClass
     WebMethod constructor, initialize;
     std::map<std::string, WebMethod> methods, statics;
     std::map<std::string, WebSlot> slots, static_slots;
+    std::map<std::string, std::vector<AbcMetadata>> metadata;
+    std::set<std::string> nonpublic;
 };
 
 struct WebProgram
@@ -58,7 +61,7 @@ struct WebScope
 {
     std::set<std::string, std::less<>> fields, methods, statics, types;
     std::string owner, package;
-    bool constructor{}, static_method{};
+    bool constructor{}, static_method{}, lowered_flow{};
 };
 
 WebFunction compile_as3(std::string_view source, const WebScope& scope);

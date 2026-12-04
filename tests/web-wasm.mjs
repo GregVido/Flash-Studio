@@ -23,6 +23,7 @@ const execute = source => {
         console,
         Math,
         Number,
+        performance,
     });
     return scripts;
 };
@@ -96,7 +97,7 @@ for (const [transparent, stitch, fractal, channels, grayscale] of [
 assert.equal(nativeNoiseRuns, 5);
 
 if (process.argv[3]) {
-    const {ConvertedClasses} = await load("as3.js");
+    const {ConvertedClasses, scriptDictionary} = await load("as3.js");
     const legacy = new ConvertedClasses(definitions).definition("demo.WebHelper");
     const object = {marker: 17};
     assert.deepEqual(legacy.asObject(null), {});
@@ -106,6 +107,18 @@ if (process.argv[3]) {
     assert.equal(legacy.asObject(0), 0);
     assert.deepEqual(legacy.createObject(), {});
     assert.notEqual(legacy.createObject(), legacy.createObject());
+    const cursor = {text: "abc", position: 0};
+    assert.equal(legacy.advance(cursor), "a");
+    assert.equal(cursor.position, 1);
+    const withDictionary = new ConvertedClasses(definitions, {
+        native: (name, weak) => {
+            assert.equal(name, "Dictionary");
+            return scriptDictionary(weak);
+        },
+    }).definition("demo.WebHelper");
+    assert.equal(withDictionary.dictionary(false), 26);
+    assert.equal(withDictionary.dictionary(true), 26);
+    assert.equal(legacy.walk(4), 8);
     let calls = 0;
     const tracked = Object.fromEntries(Object.entries(program).map(([name, fn]) => [name, new Proxy(fn, {
         apply(target, receiver, args) {

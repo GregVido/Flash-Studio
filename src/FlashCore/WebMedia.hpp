@@ -183,6 +183,15 @@ export class SoundTransform {
     constructor(volume = 1, pan = 0) { Object.assign(this, { volume, pan }); }
 }
 
+function downloadBlob(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function syncTimelineAudio(stream, time, discontinuity = false, now = performance.now()) {
     const audio = stream.audio;
     stream.seekPending ||= discontinuity;
@@ -255,6 +264,108 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
         }
         return [url, { method, headers, body: body ?? undefined, credentials: "same-origin" }];
     };
+
+)JS" R"JS(    function fileReference(address) {
+        const view = dispatcher();
+        let file = null, pending = null, data = null;
+        const complete = (size, type = "complete", detail) => {
+            emit(view, "progress", {bytesLoaded: size, bytesTotal: size});
+            emit(view, type, detail);
+        };
+        const withFile = action => {
+            if (!file) throw new Error("Aucun fichier sélectionné.");
+            const selected = file;
+            return transfer(signal => action(selected, signal));
+        };
+        const transfer = async action => {
+            if (pending) throw new Error("Une opération sur le fichier est déjà en cours.");
+            const controller = new AbortController();
+            pending = controller;
+            try {
+                emit(view, "open");
+                await action(controller.signal);
+            } catch (error) {
+                if (!controller.signal.aborted) emit(view, "ioError", {text: error.message});
+            } finally { if (pending === controller) pending = null; }
+        };
+        const select = selected => {
+            file = selected;
+            data = null;
+            emit(view, "select");
+        };
+        Object.defineProperties(view, {
+            name: {get: () => file?.name ?? null},
+            size: {get: () => file?.size ?? 0},
+            type: {get: () => file?.name.match(/\.[^.]+$/)?.[0] ?? null},
+            extension: {get: () => file?.name.match(/\.([^.]+)$/)?.[1] ?? null},
+            modificationDate: {get: () => file ? new Date(file.lastModified) : null},
+            data: {get: () => data},
+        });
+        return Object.assign(view, {
+            browse(filters = null) {
+                if (pending) throw new Error("Une opération sur le fichier est déjà en cours.");
+                if (navigator.userActivation && !navigator.userActivation.isActive) return false;
+                const picker = document.createElement("input");
+                picker.type = "file";
+                picker.accept = (filters ?? []).flatMap(filter => String(filter.extension ?? "").split(";"))
+                    .map(extension => extension.trim().replace(/^\*/, "")).filter(extension => extension.startsWith(".")).join(",");
+                picker.addEventListener("change", () => { if (picker.files[0]) select(picker.files[0]); }, {once: true});
+                picker.addEventListener("cancel", () => emit(view, "cancel"), {once: true});
+                picker.click();
+                return true;
+            },
+            load() {
+                void withFile(async (selected, signal) => {
+                    const bytes = await selected.arrayBuffer();
+                    if (signal.aborted) return;
+                    data = new ByteArray(bytes);
+                    complete(bytes.byteLength);
+                });
+            },
+            save(value, name = "download") {
+                if (pending) throw new Error("Une opération sur le fichier est déjà en cours.");
+                if (navigator.userActivation && !navigator.userActivation.isActive)
+                    throw new Error("FileReference.save exige une action utilisateur.");
+                const blob = new Blob([value instanceof ByteArray ? value.bytes() : String(value)]);
+                const filename = String(name || "download");
+                downloadBlob(blob, filename);
+                queueMicrotask(() => {
+                    select(new File([blob], filename));
+                    emit(view, "open");
+                    complete(blob.size);
+                });
+            },
+            download(request, name = null) {
+                void transfer(async signal => {
+                    const [url, options] = requestOptions(request, address);
+                    const filename = String(name || url.pathname.split("/").pop() || "download");
+                    const response = await fetch(url, {...options, signal});
+                    if (!response.ok) throw new Error("HTTP " + response.status);
+                    const blob = await response.blob();
+                    if (signal.aborted) return;
+                    select(new File([blob], filename, {type: blob.type}));
+                    downloadBlob(blob, filename);
+                    complete(blob.size);
+                });
+            },
+            upload(request, field = "Filedata", testUpload = false) {
+                void withFile(async (selected, signal) => {
+                    const [url, options] = requestOptions(request, address);
+                    const form = new FormData();
+                    for (const [key, value] of new URLSearchParams(String(request?.data ?? ""))) form.append(key, value);
+                    if (!testUpload) form.append(String(field), selected);
+                    options.headers.delete("content-type");
+                    const response = await fetch(url, {...options, method: "POST", body: form, signal});
+                    if (!response.ok) throw new Error("HTTP " + response.status);
+                    const reply = await response.text();
+                    if (signal.aborted) return;
+                    complete(selected.size);
+                    emit(view, "uploadCompleteData", {data: reply});
+                });
+            },
+            cancel() { pending?.abort(); pending = null; },
+        });
+    }
 
 )JS" R"JS(    function urlLoader(request, address, movieForUrl, linkedMovieReference) {
         const view = dispatcher();
@@ -660,7 +771,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
     }
 
     return {
-        urlLoader, localConnection, socket, sound, requestOptions,
+        urlLoader, localConnection, socket, sound, requestOptions, fileReference,
         get masterTransform() { return new SoundTransform(masterTransform.volume, masterTransform.pan); },
         set masterTransform(value) {
             masterTransform = new SoundTransform(value?.volume, value?.pan);

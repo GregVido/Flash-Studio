@@ -424,6 +424,7 @@ function appendHtml(target, html, sheet, emit, multiline, resolveFont) {
 const xmlObjects = new WeakMap();
 let xmlErrorNamespace;
 export const isXml = (value, kind) => xmlObjects.has(value) && (kind === "XMLList" || xmlObjects.get(value).kind === "XML");
+export const xmlProperty = (value, key) => xmlObjects.get(value)?.property(key);
 
 function separateXmlAttributes(source) {
     const markup = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(?![!?/])(?:"[^"]*"|'[^']*'|[^<>"'])*>/g;
@@ -458,6 +459,9 @@ function xmlView(nodes, kind = "XMLList") {
     const children = (parent, name) => [...(parent.children ?? [])].filter(child => name === "*" || child.localName === name);
     const matching = name => nodes.flatMap(node => children(node, name));
     const attrs = name => nodes.flatMap(node => [...(node.attributes ?? [])].filter(attribute => name === "*" || attribute.localName === name));
+    const indexName = /^(0|[1-9]\d*)$/;
+    const property = key => indexName.test(key) ? (nodes[key] ? xmlView([nodes[key]], "XML") : undefined) :
+        key.startsWith("@") ? xmlView(attrs(key.slice(1))) : xmlView(matching(key));
     const serialized = () => nodes.map(node => node.nodeType === Node.ATTRIBUTE_NODE ? node.value :
         new XMLSerializer().serializeToString(node)).join("\n");
     const text = () => nodes.length === 1 && nodes[0].children?.length ? serialized() :
@@ -481,17 +485,35 @@ function xmlView(nodes, kind = "XMLList") {
             if (key === Symbol.toPrimitive) return text;
             if (typeof key !== "string") return undefined;
             if (Object.hasOwn(api, key)) return api[key];
-            if (/^(0|[1-9]\d*)$/.test(key)) return nodes[key] ? xmlView([nodes[key]], "XML") : undefined;
-            if (key.startsWith("@")) return xmlView(attrs(key.slice(1)));
-            return xmlView(matching(key));
+            const value = property(key);
+            if (Object.hasOwn(String.prototype, key) && typeof String.prototype[key] === "function" && !value.length() &&
+                !nodes.some(node => node.children?.length))
+                return (...args) => Reflect.apply(String.prototype[key], text(), args);
+            return value;
         },
         set(_, key, value) {
-            if (typeof key !== "string" || key === "@*" || !key.startsWith("@")) return false;
+            if (typeof key !== "string") return false;
+            if (kind === "XMLList" && indexName.test(key)) {
+                const index = Math.min(Number(key), nodes.length);
+                const entries = xmlObjects.get(value)?.nodes;
+                if (!entries) return false;
+                nodes.splice(index, index < nodes.length ? 1 : 0, ...entries);
+                return true;
+            }
+            if (key === "@*" || !key.startsWith("@")) return false;
             for (const node of nodes) node.setAttribute?.(key.slice(1), String(value));
             return true;
         },
+        has(_, key) {
+            if (typeof key !== "string") return false;
+            if (indexName.test(key)) return Number(key) < nodes.length;
+            return Object.hasOwn(api, key) || (key.startsWith("@") ? attrs(key.slice(1)) : matching(key)).length > 0;
+        },
+        ownKeys: () => nodes.map((_, index) => String(index)),
+        getOwnPropertyDescriptor: (_, key) => typeof key === "string" && indexName.test(key) && Number(key) < nodes.length ?
+            {configurable: true, enumerable: true, value: property(key)} : undefined,
     });
-    xmlObjects.set(view, { kind });
+    xmlObjects.set(view, { kind, nodes, property });
     return view;
 }
 )JS";

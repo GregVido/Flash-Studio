@@ -794,6 +794,8 @@ def check(exe, folder, asc=None):
             run("class-new", empty_as3, "demo.WebBase", base_source, web_base, asc / "asc.jar")
             helper_source = folder / "WebHelper.as"
             helper_source.write_text("""package demo {
+    import flash.utils.Dictionary;
+
     public class WebHelper {
         private static var factor:int = 2;
         private var value:int;
@@ -810,6 +812,37 @@ def check(exe, folder, asc=None):
         public static function smaller(x:Number, y:Number):Number { return Math.min(x, y); }
         public static function asObject(value:*):* { return Object(value); }
         public static function createObject():* { return new Object(); }
+        public static function advance(cursor:Object):String {
+            return String(cursor.text).charAt(cursor.position++);
+        }
+        public static function dictionary(weak:Boolean):int {
+            var table:Dictionary = new Dictionary(weak);
+            var one:Object = {};
+            var two:Object = {};
+            table[one] = 2;
+            table[two] = 4;
+            var numberKey:* = 1;
+            var stringKey:* = "1";
+            table[numberKey] = 7;
+            table[stringKey] = 11;
+            if (!(one in table)) return -1;
+            var total:int = 0;
+            for each (var entry:int in table) {
+                total += entry;
+            }
+            delete table[two];
+            return total + int(table[one]) + (two in table ? 100 : 0);
+        }
+        public static function walk(limit:int):int {
+            var steps:int = 0;
+            var index:int = 0;
+            var total:int = 0;
+            do {
+                if (index++ == 1) continue;
+                total += index;
+            } while (++steps < limit);
+            return total;
+        }
     }
 }""", encoding="utf-8")
             web_helper = folder / "web-helper.swf"

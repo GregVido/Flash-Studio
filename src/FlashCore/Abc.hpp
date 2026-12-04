@@ -3,6 +3,7 @@
 #include "Swf.hpp"
 
 #include <memory>
+#include <set>
 
 namespace flash
 {
@@ -14,10 +15,17 @@ struct AbcMethod
     std::size_t handlers{};
 };
 
+struct AbcMetadata
+{
+    std::string name;
+    std::vector<std::pair<std::string, std::string>> arguments;
+};
+
 struct AbcMember
 {
     std::string name, declaration;
     std::optional<unsigned> method;
+    std::vector<AbcMetadata> metadata;
 };
 
 struct AbcClass
@@ -75,7 +83,8 @@ public:
     const std::vector<AbcMethod>& methods() const noexcept;
     const std::vector<AbcClass>& classes() const noexcept;
     const std::vector<std::string>& strings() const noexcept;
-    std::string decompile(unsigned method, bool strict = false) const;
+    std::string decompile(unsigned method, bool strict = false, std::set<unsigned>* nested_methods = nullptr) const;
+    std::string lower_control_flow(unsigned method, std::set<unsigned>* nested_methods = nullptr) const;
     AbcClassSource decompile_class(std::size_t index) const;
     std::string disassemble(unsigned method) const;
     std::string pcode(unsigned method, bool simplify = false) const;
