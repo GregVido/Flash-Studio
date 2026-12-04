@@ -232,6 +232,46 @@ function appendHtml(target, html, sheet, emit, multiline, resolveFont) {
     for (const item of template.content.childNodes) add(target, item);
 }
 
+)JS" R"JS(function textSelectionRuns(content, text) {
+    const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+    const runs = [];
+    let offset = 0;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!node.length) continue;
+        // The rendered text can have line breaks between DOM text runs.
+        const start = text.indexOf(node.data, offset);
+        if (start < 0) continue;
+        runs.push({ node, start });
+        offset = start + node.length;
+    }
+    return runs;
+}
+
+function textSelectionPoint(content, runs, index) {
+    let point = [content, 0];
+    for (const { node, start } of runs) {
+        if (index < start) return point;
+        if (index <= start + node.length) return [node, index - start];
+        point = [node, node.length];
+    }
+    return index ? [content, content.childNodes.length] : point;
+}
+
+function textSelectionOffset(runs, node, offset, length) {
+    const direct = runs.find(run => run.node === node);
+    if (direct) return direct.start + offset;
+    const point = document.createRange();
+    point.setStart(node, offset);
+    point.collapse(true);
+    let previous = 0;
+    for (const run of runs) {
+        const relation = point.comparePoint(run.node, 0);
+        if (relation >= 0) return relation === 0 ? run.start : previous;
+        previous = run.start + run.node.length;
+    }
+    return length;
+}
+
 )JS" R"JS(export function createTextField(definition = {}, emit = () => {}, face) {
     const [x, y, width, height] = (definition.bounds ?? [0, 0, 2000, 2000]).map(value => value / 20);
     const node = document.createElementNS(NS, "foreignObject");
@@ -257,6 +297,7 @@ function appendHtml(target, html, sheet, emit, multiline, resolveFont) {
     };
     let html = Boolean(definition.html), source = definition.text ?? "";
     let fieldWidth = width, fieldHeight = height, horizontalShift = 0, measured, unobserve;
+    let anchor = 0, caret = 0, selectionPending = false;
     Object.assign(body.style, {
         width: "100%", height: "100%", boxSizing: "border-box", overflow: "hidden",
     });
@@ -303,6 +344,48 @@ function appendHtml(target, html, sheet, emit, multiline, resolveFont) {
     const paddingLeft = () => gutter + (values.defaultTextFormat?.leftMargin == null ? left : pixels(values.defaultTextFormat.leftMargin));
     const paddingRight = () => gutter + (values.defaultTextFormat?.rightMargin == null ? right : pixels(values.defaultTextFormat.rightMargin));
     const paddingWidth = () => paddingLeft() + paddingRight();
+    const passwordInput = () => values.displayAsPassword && values.type === "input" ? content.firstElementChild : null;
+    const plainText = () => html ? content.innerText : source;
+    const boundedIndex = (index, length) => Math.min(length, Math.max(0, index | 0));
+
+    function readSelection() {
+        const input = passwordInput();
+        if (input && !selectionPending) {
+            const backward = input.selectionDirection === "backward";
+            anchor = backward ? input.selectionEnd : input.selectionStart;
+            caret = backward ? input.selectionStart : input.selectionEnd;
+            return;
+        }
+        const selection = document.getSelection();
+        const text = plainText();
+        if (selectionPending || !selection || !content.contains(selection.anchorNode) || !content.contains(selection.focusNode)) {
+            anchor = Math.min(anchor, text.length);
+            caret = Math.min(caret, text.length);
+            return;
+        }
+        const runs = textSelectionRuns(content, text);
+        anchor = textSelectionOffset(runs, selection.anchorNode, selection.anchorOffset, text.length);
+        caret = textSelectionOffset(runs, selection.focusNode, selection.focusOffset, text.length);
+    }
+
+    function applySelection() {
+        const text = plainText();
+        const begin = boundedIndex(anchor, text.length), end = boundedIndex(caret, text.length);
+        const input = passwordInput();
+        if (input) {
+            input.setSelectionRange(Math.min(begin, end), Math.max(begin, end), begin > end ? "backward" : "forward");
+        } else {
+            // An unfocused input remembers its range without taking focus from another field.
+            if (!content.isConnected || (values.type === "input" && document.activeElement !== content)) return;
+            if (values.type !== "input" && (!values.selectable ||
+                document.activeElement?.matches("input, textarea, [contenteditable=true], [contenteditable=plaintext-only]"))) return;
+            const selection = document.getSelection();
+            if (!selection) return;
+            const runs = textSelectionRuns(content, text);
+            selection.setBaseAndExtent(...textSelectionPoint(content, runs, begin), ...textSelectionPoint(content, runs, end));
+        }
+        selectionPending = false;
+    }
 
     function updateBounds() {
         const mode = values.autoSize;
@@ -334,6 +417,7 @@ function appendHtml(target, html, sheet, emit, multiline, resolveFont) {
             else content.textContent = values.displayAsPassword ? "\u2022".repeat(source.length) : source;
         }
         updateBounds();
+        if (selectionPending) applySelection();
     }
 
     function render() {
@@ -367,12 +451,24 @@ function appendHtml(target, html, sheet, emit, multiline, resolveFont) {
     content.addEventListener("keydown", event => {
         if (event.key === "Enter" && !values.multiline && event.target === content) event.preventDefault();
     });
+    content.addEventListener("focusin", () => {
+        if (selectionPending) queueMicrotask(() => { if (selectionPending) applySelection(); });
+    });
+    content.addEventListener("focusout", readSelection);
 
     const field = { node, focus() {
         if (values.type !== "input") return false;
-        const editor = content.firstElementChild?.matches("input") ? content.firstElementChild : content;
+        const editor = passwordInput() ?? content;
         editor.focus({ preventScroll: true });
-        return document.activeElement === editor;
+        if (document.activeElement !== editor) return false;
+        if (selectionPending) applySelection();
+        return true;
+    }, setSelection(beginIndex, endIndex) {
+        const length = plainText().length;
+        anchor = boundedIndex(beginIndex, length);
+        caret = boundedIndex(endIndex, length);
+        selectionPending = true;
+        applySelection();
     }, setTextFormat(format) {
         const changes = Object.entries(format).filter(([key, value]) => value != null && values.defaultTextFormat?.[key] !== value);
         if (changes.length) { values.defaultTextFormat = { ...values.defaultTextFormat, ...Object.fromEntries(changes) }; render(); }
@@ -414,6 +510,9 @@ function appendHtml(target, html, sheet, emit, multiline, resolveFont) {
         textWidth: { enumerable: true, get: () => measure()[0] },
         textHeight: { enumerable: true, get: () => measure()[1] },
         length: { enumerable: true, get: () => field.text.length },
+        caretIndex: { enumerable: true, get: () => { readSelection(); return caret; } },
+        selectionBeginIndex: { enumerable: true, get: () => { readSelection(); return Math.min(anchor, caret); } },
+        selectionEndIndex: { enumerable: true, get: () => { readSelection(); return Math.max(anchor, caret); } },
         scrollV: { enumerable: true, get: () => Math.floor(body.scrollTop / size) + 1, set: n => { body.scrollTop = Math.max(0, n - 1) * size; } },
         maxScrollV: { enumerable: true, get: () => Math.ceil(Math.max(0, body.scrollHeight - body.clientHeight) / size) + 1 },
     });

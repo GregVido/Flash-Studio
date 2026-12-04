@@ -462,6 +462,7 @@ class Compiler
                 "getBounds", "getRect", "hitTestPoint", "hitTestObject", "localToGlobal", "globalToLocal",
                 "cacheAsBitmap", "mouseEnabled", "mouseChildren", "buttonMode", "useHandCursor", "name", "x", "y", "alpha", "visible",
                 "width", "height", "scaleX", "scaleY", "rotation", "filters", "blendMode", "transform",
+                "setSelection", "caretIndex", "selectionBeginIndex", "selectionEndIndex",
                 "connect", "close", "connected", "flush", "bytesAvailable", "bytesPending", "endian", "send"})))
             return {"clip.view[" + json_string(id) + ']', {}, true};
         if (scope_.statics.contains(id))
