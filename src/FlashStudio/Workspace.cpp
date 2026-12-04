@@ -51,8 +51,9 @@ HWND hwnd(const Window& window)
     check_hresult(window.as<IWindowNative>()->get_WindowHandle(&handle));
     return handle;
 }
+}
 
-fire_and_forget load_logo(BitmapImage bitmap)
+fire_and_forget ui::load_logo(BitmapImage bitmap)
 {
     const auto module = GetModuleHandleW(nullptr);
     const auto resource = FindResourceW(module, MAKEINTRESOURCEW(FLASH_STUDIO_LOGO), RT_RCDATA);
@@ -75,6 +76,18 @@ fire_and_forget load_logo(BitmapImage bitmap)
     catch (const hresult_error&) {}
 }
 
+void ui::set_window_icon(const Window& window)
+{
+    const auto handle = hwnd(window);
+    for (const auto& [kind, width, height] : {std::array{ICON_BIG, SM_CXICON, SM_CYICON},
+        std::array{ICON_SMALL, SM_CXSMICON, SM_CYSMICON}})
+        if (const auto icon = LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(FLASH_STUDIO_ICON), IMAGE_ICON,
+            GetSystemMetrics(width), GetSystemMetrics(height), LR_SHARED))
+            SendMessageW(handle, WM_SETICON, kind, reinterpret_cast<LPARAM>(icon));
+}
+
+namespace
+{
 enum class DocumentFormat { uncompressed = 1, compressed, xml };
 enum class ResourceImport { none, bitmap, audio };
 
@@ -675,13 +688,7 @@ void Workspace::start(const std::filesystem::path& initial_file, std::optional<s
             thumbnails_cancel_->store(true, std::memory_order_relaxed);
     });
     build();
-    for (const auto& [kind, width, height] : {std::array{ICON_BIG, SM_CXICON, SM_CYICON},
-        std::array{ICON_SMALL, SM_CXSMICON, SM_CYSMICON}})
-    {
-        if (const auto icon = LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(FLASH_STUDIO_ICON), IMAGE_ICON,
-            GetSystemMetrics(width), GetSystemMetrics(height), LR_SHARED))
-            SendMessageW(hwnd(window_), WM_SETICON, kind, reinterpret_cast<LPARAM>(icon));
-    }
+    set_window_icon(window_);
     const auto app_window = window_.AppWindow();
     app_window.Resize({1320, 830});
     window_.Activate();

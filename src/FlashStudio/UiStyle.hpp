@@ -28,6 +28,8 @@ void initialize_theme();
 bool light_theme();
 ElementTheme element_theme();
 void set_light_theme(bool light);
+void set_window_icon(const Window& window);
+fire_and_forget load_logo(Microsoft::UI::Xaml::Media::Imaging::BitmapImage bitmap);
 
 inline bool resource(const flash::Tag& tag)
 {

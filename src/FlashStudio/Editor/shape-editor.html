@@ -8,48 +8,67 @@
   <title>Éditeur de formes</title>
 </head>
 <body>
-  <header>
-    <div class="identity"><span class="mark">⌑</span><strong id="title">Forme</strong></div>
+  <header class="command-bar">
+    <div class="document"><strong id="title">Forme</strong><span id="format"></span></div>
     <div class="actions">
-      <button id="undo" data-label="undo">Annuler la modification</button>
-      <button id="redo" data-label="redo">Rétablir</button>
+      <button id="undo" data-icon="undo" data-hint="undo" disabled></button>
+      <button id="redo" data-icon="redo" data-hint="redo" disabled></button>
+      <span class="divider"></span>
+      <button id="inspect" data-icon="inspect" data-hint="inspector" aria-pressed="true"></button>
       <button id="close" data-label="close">Fermer</button>
-      <button class="primary" id="save" data-label="save" disabled>Enregistrer une copie</button>
+      <button class="primary" id="save" disabled><span data-label="save">Appliquer au SWF</span></button>
     </div>
   </header>
+  <div id="options" class="options">
+    <strong id="tool-label"></strong>
+    <div id="tool-options"></div>
+    <div class="view-options">
+      <button id="grid-toggle" data-icon="grid" data-hint="grid" aria-pressed="false"></button>
+      <button id="snap-toggle" data-icon="snap" data-hint="snap" aria-pressed="false"></button>
+      <button id="outline-toggle" data-icon="outline" data-hint="outline" aria-pressed="false"></button>
+    </div>
+  </div>
   <main>
-    <nav id="tools" aria-label="Outils">
-      <button data-tool="select" data-label="select" aria-pressed="true"><span>↖</span><kbd>V</kbd></button>
-      <button data-tool="nodes" data-label="nodes" aria-pressed="false"><span>◇</span><kbd>A</kbd></button>
-      <div class="rule"></div>
-      <button data-tool="rectangle" data-label="rectangle" aria-pressed="false"><span>□</span><kbd>R</kbd></button>
-      <button data-tool="ellipse" data-label="ellipse" aria-pressed="false"><span>○</span><kbd>O</kbd></button>
-      <button data-tool="line" data-label="line" aria-pressed="false"><span>╱</span><kbd>L</kbd></button>
-      <button data-tool="pen" data-label="pen" aria-pressed="false"><span>⬡</span><kbd>P</kbd></button>
-    </nav>
-    <section id="stage" aria-label="Dessin">
+    <nav id="tools" data-role-label="tools"></nav>
+    <section id="stage" data-role-label="canvas" aria-label="Dessin">
       <svg id="canvas" tabindex="0" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <pattern id="grid-pattern" patternUnits="userSpaceOnUse">
+            <path id="grid-line" fill="none" vector-effect="non-scaling-stroke" />
+          </pattern>
+        </defs>
         <defs id="definitions"></defs>
+        <rect id="grid" fill="url(#grid-pattern)" pointer-events="none" display="none" />
         <g id="drawing"></g>
         <g id="transient" pointer-events="none"></g>
         <g id="selection"></g>
       </svg>
       <div class="zoom">
-        <button id="zoom-out" data-label="zoomOut">−</button>
+        <button id="zoom-out" data-icon="minus" data-hint="zoomOut"></button>
         <output id="zoom-level">100 %</output>
-        <button id="zoom-in" data-label="zoomIn">+</button>
-        <button id="fit" data-label="fit">Ajuster</button>
+        <button id="zoom-in" data-icon="plus" data-hint="zoomIn"></button>
+        <span class="divider"></span>
+        <button id="actual" data-hint="actual">1:1</button>
+        <button id="fit" data-icon="fit" data-hint="fit"></button>
+        <button id="fit-selection" data-icon="fitSelection" data-hint="fitSelection" disabled></button>
       </div>
     </section>
-    <aside aria-label="Propriétés">
+    <aside id="inspector" data-role-label="inspector">
       <section class="elements">
-        <h2 data-label="elements">Éléments</h2>
+        <div class="section-title"><h2 data-label="elements">Éléments</h2><output id="element-count"></output></div>
         <div id="elements" role="list"></div>
       </section>
+      <div class="inspector-tabs" role="group" data-role-label="properties">
+        <button data-panel="geometry" data-label="geometry" aria-pressed="true">Géométrie</button>
+        <button data-panel="appearance" data-label="appearance" aria-pressed="false">Aspect</button>
+      </div>
       <section id="properties"></section>
     </aside>
   </main>
-  <footer><output id="status" aria-live="polite"></output><span id="dimensions"></span></footer>
+  <footer>
+    <output id="status" aria-live="polite"></output>
+    <div class="metrics"><output id="cursor"></output><span id="dimensions"></span></div>
+  </footer>
   <script type="module" src="shape-editor.js"></script>
 </body>
 </html>

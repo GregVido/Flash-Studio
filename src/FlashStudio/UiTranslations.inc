@@ -390,6 +390,7 @@
     {L"Éditer le code", L"Edit code"},
     {L"Éditeur ActionScript 3", L"ActionScript 3 editor"},
     {L"Éditeur de code", L"Code editor"},
+    {L"Éditeur de formes", L"Shape editor"},
     {L"Édition de ", L"Editing "},
     {L"Épingler la classe", L"Pin class"},
     {L"État", L"Status"},

@@ -1,13 +1,25 @@
 export const pointKey = ([x, y]) => x + "," + y;
 export const equalPoint = (a, b) => a && b && a[0] === b[0] && a[1] === b[1];
+const lerp = (a, b, t) => a.map((value, axis) => value + (b[axis] - value) * t);
+const round = point => point.map(Math.round);
+
+function quadratic(from, to, control, t) {
+    return control ? lerp(lerp(from, control, t), lerp(control, to, t), t) : lerp(from, to, t);
+}
 
 export function bounds(edges) {
     let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-    for (const edge of edges) {
-        for (const p of [edge[0], edge[1], edge[2]]) {
-            if (!p) continue;
-            left = Math.min(left, p[0]); top = Math.min(top, p[1]);
-            right = Math.max(right, p[0]); bottom = Math.max(bottom, p[1]);
+    const include = ([x, y]) => {
+        left = Math.min(left, x); top = Math.min(top, y);
+        right = Math.max(right, x); bottom = Math.max(bottom, y);
+    };
+    for (const [from, to, control] of edges) {
+        include(from);
+        include(to);
+        if (control) for (let axis = 0; axis < 2; axis++) {
+            const slope = from[axis] - control[axis];
+            const time = slope / (slope + to[axis] - control[axis]);
+            if (time > 0 && time < 1) include(quadratic(from, to, control, time));
         }
     }
     return edges.length ? [left, top, right, bottom] : [0, 0, 1000, 700];
@@ -188,11 +200,16 @@ export function replaceStyle(model, group, slot, old, value) {
 }
 
 export function transform(model, group, sx, sy, tx, ty) {
+    transformAffine(model, group, [sx, 0, 0, sy, tx, ty]);
+}
+
+export function transformAffine(model, group, [a, b, c, d, tx, ty]) {
     const { fills, strokes } = paintEdges(model, group);
-    const apply = ([x, y]) => [Math.round(x * sx + tx), Math.round(y * sy + ty)];
+    const apply = ([x, y]) => [Math.round(a * x + c * y + tx), Math.round(b * x + d * y + ty)];
     const update = paint => {
         const m = paint.matrix, [x, y] = apply([m[4], m[5]]);
-        return { ...paint, matrix: [m[0] * sx, m[1] * sy, m[2] * sx, m[3] * sy, x, y] };
+        return { ...paint, matrix: [a * m[0] + c * m[1], b * m[0] + d * m[1],
+            a * m[2] + c * m[3], b * m[2] + d * m[3], x, y] };
     };
     // Paint follows the moved geometry without changing other elements that share its style.
     for (const index of fills.keys()) {
@@ -209,7 +226,92 @@ export function transform(model, group, sx, sy, tx, ty) {
     }
 }
 
-export function primitive(tool, from, to, polygon = []) {
+export function around([x, y], [a, b, c, d]) {
+    return [a, b, c, d, x - a * x - c * y, y - b * x - d * y];
+}
+
+export function splitEdge(edge, t) {
+    const [from, to, control, ...styles] = edge;
+    const middle = round(quadratic(from, to, control, t));
+    if (equalPoint(from, middle) || equalPoint(middle, to)) return null;
+    return [[from, middle, control ? round(lerp(from, control, t)) : null, ...styles],
+        [middle, to, control ? round(lerp(control, to, t)) : null, ...styles]];
+}
+
+export function closestEdge(edges, indices, point, limit) {
+    let result, best = limit ** 2;
+    for (const index of indices) {
+        const [from, to, control] = edges[index];
+        const samples = control ? 12 : 1;
+        let previous = from;
+        for (let i = 1; i <= samples; i++) {
+            const current = quadratic(from, to, control, i / samples);
+            const dx = current[0] - previous[0], dy = current[1] - previous[1];
+            const fraction = Math.max(0, Math.min(1, ((point[0] - previous[0]) * dx +
+                (point[1] - previous[1]) * dy) / (dx * dx + dy * dy || 1)));
+            const near = lerp(previous, current, fraction);
+            const distance = (near[0] - point[0]) ** 2 + (near[1] - point[1]) ** 2;
+            if (distance < best) {
+                best = distance;
+                result = { index, t: (i - 1 + fraction) / samples };
+            }
+            previous = current;
+        }
+    }
+    return result;
+}
+
+export function penEdges(anchors, closed, tolerance) {
+    const edges = [];
+    // Approximate a cubic in SWF quadratic segments, splitting where the handles diverge.
+    const approximate = (from, first, second, to, depth) => {
+        const control = from.map((value, axis) => (3 * (first[axis] + second[axis]) - value - to[axis]) / 4);
+        const error = Math.hypot(...first.map((value, axis) => 3 * (value - second[axis]) + to[axis] - from[axis]));
+        if (depth >= 6 || error <= 20 * tolerance) {
+            edges.push([round(from), round(to), round(control)]);
+            return;
+        }
+        const a = lerp(from, first, .5), b = lerp(first, second, .5), c = lerp(second, to, .5);
+        const left = lerp(a, b, .5), right = lerp(b, c, .5), middle = lerp(left, right, .5);
+        approximate(from, a, left, middle, depth + 1);
+        approximate(middle, right, c, to, depth + 1);
+    };
+    for (let i = 0; i < anchors.length - (closed ? 0 : 1); i++) {
+        const { point: from, handle } = anchors[i], { point: to, handle: next } = anchors[(i + 1) % anchors.length];
+        if (!handle && !next) edges.push([from, to, null]);
+        else approximate(from, handle ?? from, next ? to.map((value, axis) => 2 * value - next[axis]) : to, to, 0);
+    }
+    return edges;
+}
+
+export function pencilEdges(points, tolerance) {
+    if (points.length < 2) return [];
+    const keep = new Set([0, points.length - 1]), stack = [[0, points.length - 1]];
+    while (stack.length) {
+        const [start, end] = stack.pop(), [x, y] = points[start], [endX, endY] = points[end];
+        const dx = endX - x, dy = endY - y;
+        const scale = dx * dx + dy * dy || 1;
+        let best = tolerance ** 2, next = -1;
+        for (let i = start + 1; i < end; i++) {
+            const [px, py] = points[i];
+            const t = Math.max(0, Math.min(1, ((px - x) * dx + (py - y) * dy) / scale));
+            const distance = (px - x - dx * t) ** 2 + (py - y - dy * t) ** 2;
+            if (distance > best) { best = distance; next = i; }
+        }
+        if (next >= 0) { keep.add(next); stack.push([start, next], [next, end]); }
+    }
+    const outline = points.filter((_, i) => keep.has(i));
+    let from = outline[0];
+    return outline.slice(1).map((point, i) => {
+        const next = outline[i + 2];
+        const to = next ? round(lerp(point, next, .5)) : point;
+        const edge = [from, to, next ? point : null];
+        from = to;
+        return edge;
+    });
+}
+
+export function primitive(tool, from, to, options = {}) {
     if (tool === "line") return [[from, to, null]];
     if (tool === "ellipse") {
         const x = (from[0] + to[0]) / 2, y = (from[1] + to[1]) / 2;
@@ -220,6 +322,26 @@ export function primitive(tool, from, to, polygon = []) {
             return [point(start, 1), point(end, 1), point((start + end) / 2, 1 / Math.cos(Math.PI / 8))];
         });
     }
-    const points = tool === "pen" ? polygon : [from, [to[0], from[1]], to, [from[0], to[1]]];
+    if (tool === "rounded") {
+        const [x0, x1] = [from[0], to[0]].sort((a, b) => a - b);
+        const [y0, y1] = [from[1], to[1]].sort((a, b) => a - b);
+        const r = Math.round(Math.min(options.radius ?? 160, (x1 - x0) / 2, (y1 - y0) / 2));
+        const start = [x0 + r, y0], a = [x1 - r, y0], b = [x1, y0 + r], c = [x1, y1 - r];
+        const d = [x1 - r, y1], e = [x0 + r, y1], f = [x0, y1 - r], g = [x0, y0 + r];
+        return [[start, a, null], [a, b, [x1, y0]], [b, c, null], [c, d, [x1, y1]],
+            [d, e, null], [e, f, [x0, y1]], [f, g, null], [g, start, [x0, y0]]];
+    }
+    let points;
+    if (tool === "polygon" || tool === "star") {
+        const center = lerp(from, to, .5);
+        const radii = from.map((value, axis) => Math.abs(to[axis] - value) / 2);
+        const sides = Math.max(3, Math.min(32, options.sides ?? 5));
+        const count = tool === "star" ? sides * 2 : sides;
+        points = Array.from({ length: count }, (_, i) => {
+            const angle = 2 * Math.PI * i / count - Math.PI / 2;
+            const fraction = tool === "star" && i % 2 ? .46 : 1;
+            return round([center[0] + Math.cos(angle) * radii[0] * fraction, center[1] + Math.sin(angle) * radii[1] * fraction]);
+        });
+    } else points = [from, [to[0], from[1]], to, [from[0], to[1]]];
     return points.map((start, i) => [start, points[(i + 1) % points.length], null]);
 }

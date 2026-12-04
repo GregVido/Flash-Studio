@@ -4,6 +4,7 @@
 #include <cmath>
 #include <set>
 #include <winrt/Microsoft.Web.WebView2.Core.h>
+#include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
 
 namespace studio
 {
@@ -15,6 +16,17 @@ namespace
 {
 constexpr std::wstring_view host = L"vector.flashstudio.local";
 constexpr std::wstring_view url = L"https://vector.flashstudio.local/shape-editor.html";
+
+void shape_caption_theme(const Window& window)
+{
+    const auto caption = window.AppWindow().TitleBar();
+    caption.ButtonForegroundColor(color(primary));
+    caption.ButtonInactiveForegroundColor(color(secondary));
+    caption.ButtonBackgroundColor(Windows::UI::Color{});
+    caption.ButtonInactiveBackgroundColor(Windows::UI::Color{});
+    caption.ButtonHoverForegroundColor(color(primary));
+    caption.ButtonHoverBackgroundColor(color(surface));
+}
 
 void number(const JsonObject& object, std::wstring_view key, double value)
 {
@@ -281,6 +293,7 @@ void Workspace::sync_shape_theme()
     {
         if (const auto pane = session->window.Content().try_as<FrameworkElement>())
             pane.RequestedTheme(element_theme());
+        shape_caption_theme(session->window);
         session->web.DefaultBackgroundColor(color(base));
         if (const auto web = session->web.CoreWebView2())
         {
@@ -343,21 +356,57 @@ fire_and_forget Workspace::edit_shape()
     {
         const auto assets = editor_assets();
         session->window = Window();
-        session->window.Title(L"Flash Studio — " + title);
-        session->window.AppWindow().Resize({1120, 740});
+        session->window.Title(L"Flash Studio · " + std::wstring(tr(L"Éditeur de formes")) + L" · " + title);
+        session->window.ExtendsContentIntoTitleBar(true);
+        set_window_icon(session->window);
+        session->window.AppWindow().Resize({1280, 820});
+        shape_caption_theme(session->window);
+        const auto weak = weak_from_this();
+        const std::weak_ptr<ShapeEdit> weak_session(session);
         Grid pane;
         pane.RequestedTheme(element_theme());
         pane.Background(brush(base));
+        row(pane, 42, GridUnitType::Pixel);
+        row(pane, 1, GridUnitType::Star);
+        Grid title_bar;
+        title_bar.Background(brush(panel));
+        column(title_bar, 1, GridUnitType::Star);
+        const auto caption_space = column(title_bar, 138);
+        auto title_content = horizontal(10);
+        title_content.Padding(pad(13, 0, 10, 0));
+        title_content.VerticalAlignment(VerticalAlignment::Center);
+        Image logo;
+        Microsoft::UI::Xaml::Media::Imaging::BitmapImage bitmap;
+        load_logo(bitmap);
+        logo.Source(bitmap);
+        logo.Width(22);
+        logo.Height(22);
+        title_content.Children().Append(logo);
+        auto caption = label(tr(L"Éditeur de formes"), 13, primary, true);
+        caption.VerticalAlignment(VerticalAlignment::Center);
+        title_content.Children().Append(caption);
+        place(title_bar, title_content, 0);
+        title_bar.Loaded([weak_session, caption_space](const Windows::Foundation::IInspectable& sender, auto&&)
+        {
+            if (const auto edit = weak_session.lock(); edit && !edit->closed)
+            {
+                const auto element = sender.as<FrameworkElement>();
+                caption_space.Width({edit->window.AppWindow().TitleBar().RightInset() /
+                    element.XamlRoot().RasterizationScale(), GridUnitType::Pixel});
+                edit->window.SetTitleBar(element);
+            }
+        });
+        place(pane, title_bar, 0);
+        Grid content;
         auto loading = label(tr(L"Chargement de l’éditeur de formes…"), 15);
         loading.HorizontalAlignment(HorizontalAlignment::Center);
         loading.VerticalAlignment(VerticalAlignment::Center);
         session->web = WebView2();
         session->web.DefaultBackgroundColor(color(base));
-        pane.Children().Append(session->web);
-        pane.Children().Append(loading);
+        content.Children().Append(session->web);
+        content.Children().Append(loading);
+        place(pane, content, 1);
         session->window.Content(pane);
-        const auto weak = weak_from_this();
-        const std::weak_ptr<ShapeEdit> weak_session(session);
         session->window.AppWindow().Closing([weak_session](auto&&, const Microsoft::UI::Windowing::AppWindowClosingEventArgs& event)
         {
             const auto edit = weak_session.lock();
