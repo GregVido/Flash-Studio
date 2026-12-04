@@ -32,7 +32,7 @@ assert(WebAssembly.validate(readFileSync(moduleUrl)));
 assert.equal(scene.byteSize > 8, true);
 
 const stage = readFileSync(join(shared, "stage.js"), "utf8");
-const filters = stage.slice(stage.indexOf("const displacementBuffers"), stage.indexOf("function paintTinted"));
+const filters = stage.slice(stage.indexOf("const displacementBuffers"), stage.indexOf("function rasterFilterPadding"));
 const reference = new Function("imageKernels", filters + "\nreturn {displacePixels, tintPixels};");
 let filtersRun = 0;
 const js = reference(null), wasm = reference({

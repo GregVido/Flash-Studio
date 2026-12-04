@@ -427,6 +427,7 @@ namespace
 {
 void read_edges(Reader& input, ShapeDrawing& drawing, bool morph = false)
 {
+    constexpr unsigned max_decoded_edges = 300'000;
     BitReader bits(input);
     auto fill_bits = bits.unsigned_bits(4), line_bits = bits.unsigned_bits(4);
     unsigned fill0 = 0, fill1 = 0, line = 0, base_fill = 0, base_line = 0, layer = 0;
@@ -448,7 +449,7 @@ void read_edges(Reader& input, ShapeDrawing& drawing, bool morph = false)
     {
         if (bits.unsigned_bits(1))
         {
-            if (drawing.edges.size() >= shape_edge_limit)
+            if (drawing.edges.size() >= max_decoded_edges)
                 throw std::runtime_error("Trop d’arêtes dans la forme SWF.");
             ShapeEdge edge{pen, {}, {}, fill0, fill1, line, layer};
             const auto straight = bits.unsigned_bits(1);
@@ -518,7 +519,7 @@ struct MorphInterpolation
             number(start.skew_x, end.skew_x), number(start.skew_y, end.skew_y),
             integer(start.x, end.x), integer(start.y, end.y)};
     }
-    ShapePaint paint(Reader& input) const
+    ShapePaint paint(Reader& input, bool extended) const
     {
         ShapePaint paint;
         paint.type = input.u8();
@@ -532,7 +533,9 @@ struct MorphInterpolation
         else if (is_gradient(paint.type))
         {
             paint.matrix = matrix(input);
-            const auto count = input.u8();
+            const auto flags = input.u8();
+            const unsigned count = extended ? flags & 15 : flags;
+            paint.gradient_flags = extended ? flags & 0xF0 : 0;
             if (count == 0 || count > 15)
                 throw std::runtime_error("Nombre de points du dégradé interpolé invalide.");
             for (unsigned i = 0; i < count; ++i)
@@ -602,7 +605,7 @@ ShapeDrawing read_morph_drawing(unsigned code, ByteView payload, unsigned ratio)
     };
     const auto fills = count();
     for (unsigned i = 0; i < fills; ++i)
-        drawing.fills.push_back(mix.paint(start));
+        drawing.fills.push_back(mix.paint(start, drawing.version == 4));
     const auto strokes = count();
     for (unsigned i = 0; i < strokes; ++i)
     {
@@ -617,7 +620,7 @@ ShapeDrawing read_morph_drawing(unsigned code, ByteView payload, unsigned ratio)
                 stroke.miter = start.u16();
         }
         if (stroke.flags & 0x0800)
-            stroke.paint = mix.paint(start);
+            stroke.paint = mix.paint(start, drawing.version == 4);
         else
             stroke.paint.color = mix.color(start);
         drawing.strokes.push_back(std::move(stroke));

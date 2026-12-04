@@ -79,6 +79,7 @@ struct Instance
     std::string name;
     std::string filters;
     unsigned blend{};
+    std::vector<std::array<unsigned, 3>> clip_actions;
     bool operator==(const Instance&) const = default;
 };
 
@@ -162,6 +163,30 @@ std::string read_filters(Reader& input, bool* omitted)
                     *omitted = true;
                 continue;
             }
+            case 4:
+            {
+                const auto stop_count = input.u8();
+                std::vector<std::array<unsigned, 4>> colors(stop_count);
+                for (auto& color : colors)
+                    for (auto& channel : color)
+                        channel = input.u8();
+                std::string stops;
+                for (const auto& color : colors)
+                {
+                    if (!stops.empty())
+                        stops += ',';
+                    stops += std::format("[{},{},{},{},{}]", input.u8(), color[0], color[1], color[2], color[3]);
+                }
+                const auto x = fixed(), y = fixed(), angle = fixed(), distance = fixed();
+                const auto strength = input.u16() / 256.0;
+                const auto flags = input.u8();
+                if (!stop_count || x < 0 || y < 0 || x > 255 || y > 255 || std::abs(distance) > 255)
+                    *omitted = true;
+                else
+                    emit(std::format("[4,{:g},{:g},{:g},{:g},[{}],{:g},{},{}]", x, y,
+                        distance * std::cos(angle), distance * std::sin(angle), stops, strength, flags & 0xf0, flags & 15));
+                continue;
+            }
             case 5:
             {
                 const auto columns = input.u8(), rows = input.u8();
@@ -221,11 +246,12 @@ std::string read_filters(Reader& input, bool* omitted)
 std::string_view blend_name(unsigned mode)
 {
     constexpr std::string_view names[]{"", "", "isolate", "multiply", "screen", "lighten", "darken",
-        "difference", "plus-lighter", "", "", "", "", "overlay", "hard-light"};
+        "difference", "plus-lighter", "", "", "alpha", "erase", "overlay", "hard-light"};
     return mode < std::size(names) ? names[mode] : std::string_view{};
 }
 
-void place_object(Display& display, unsigned code, ByteView payload, unsigned frame, bool* omitted = nullptr)
+void place_object(Display& display, unsigned code, ByteView payload, unsigned frame, bool* omitted = nullptr,
+    ByteView* actions = nullptr)
 {
     Reader input(payload);
     if (code == 4)
@@ -290,6 +316,12 @@ void place_object(Display& display, unsigned code, ByteView payload, unsigned fr
         item.visible = input.u8() != 0;
     if (omitted && (extra & 64))
         *omitted = true;
+    if (actions && (flags & 128))
+    {
+        if (extra & 64)
+            input.skip(4);
+        *actions = input.take(input.remaining());
+    }
     if (extra & 67)
         item.unsupported = true;
     display.layers[depth] = item;
@@ -648,12 +680,24 @@ void item_json(std::string& text, unsigned depth, const Instance& item)
         text += std::format(",[{},{},{},{},{},{},{},{}]",
             item.color.multiplier[0], item.color.multiplier[1], item.color.multiplier[2], item.color.multiplier[3],
             item.color.addition[0], item.color.addition[1], item.color.addition[2], item.color.addition[3]);
-    else if (!item.filters.empty() || item.blend > 1 || item.ratio)
+    else if (!item.filters.empty() || item.blend > 1 || item.ratio || !item.clip_actions.empty())
         text += ",null";
-    if (!item.filters.empty() || item.blend > 1 || item.ratio)
+    if (!item.filters.empty() || item.blend > 1 || item.ratio || !item.clip_actions.empty())
         text += ",[" + item.filters + "]," + json_string(blend_name(item.blend));
-    if (item.ratio)
+    if (item.ratio || !item.clip_actions.empty())
         text += ',' + std::to_string(item.ratio);
+    if (!item.clip_actions.empty())
+    {
+        text += ",[";
+        bool comma = false;
+        for (const auto& [flags, key, action] : item.clip_actions)
+        {
+            if (std::exchange(comma, true))
+                text += ',';
+            text += std::format("[{},{},{}]", flags, key, action);
+        }
+        text += ']';
+    }
     text += ']';
 }
 
@@ -686,6 +730,37 @@ std::string store_action(std::vector<std::string>& actions, std::string code)
         return "null";
     actions.push_back("clip => {\n" + code + "}");
     return std::to_string(actions.size() - 1);
+}
+
+void read_clip_actions(Instance& item, ByteView payload, unsigned version, std::size_t tag,
+    std::vector<std::string>& actions, ExportReport& report)
+{
+    Reader input(payload);
+    item.clip_actions.clear();
+    input.skip(2);
+    const auto flags = [&]() -> unsigned { return version >= 6 ? input.u32() : input.u16(); };
+    flags(); // Aggregate mask, followed by the flags for each action record.
+    while (const auto events = flags())
+    {
+        Reader event(input.take(input.u32()));
+        const auto key = events & 0x20000 ? event.u8() : 0u;
+        if (events & ~0x7feffu)
+            omission(report, std::format("Placement {} : événements AVM1 non convertis (0x{:X}).", tag, events & ~0x7feffu));
+        if (!(events & 0x7feffu))
+            continue;
+        try
+        {
+            auto code = frame_action(event.take(event.remaining()));
+            if (code.empty())
+                continue;
+            item.clip_actions.push_back({events & 0x7feffu, key, static_cast<unsigned>(actions.size())});
+            store_action(actions, std::move(code));
+        }
+        catch (const std::exception& error)
+        {
+            omission(report, std::format("Placement {} : {}", tag, error.what()));
+        }
+    }
 }
 
 std::string buttons_json(const Movie& movie, std::size_t index, std::vector<std::string>& actions, ExportReport& report)
@@ -912,11 +987,20 @@ std::string timeline_json(const Movie& movie, std::optional<std::size_t> sprite,
             {
             case 4: case 26: case 70: case 94:
             {
-                const auto flags = tag == 4 ? 0 : input.u8();
                 bool omitted = false;
-                place_object(display, tag, movie.data(i), frame, &omitted);
-                if (flags & 128)
-                    omission(report, std::format("Placement {} : actions attachées au clip à porter.", i));
+                ByteView clip_events;
+                const auto flags = input.u8();
+                if (tag != 4 && (flags & 128))
+                {
+                    if (tag == 70 || tag == 94)
+                        input.skip(1);
+                    const auto depth = input.u16();
+                    place_object(display, tag, movie.data(i), frame, &omitted, &clip_events);
+                    if (const auto placed = display.layers.find(depth); placed != display.layers.end())
+                        read_clip_actions(placed->second, clip_events, movie.header().version, i, actions, report);
+                }
+                else
+                    place_object(display, tag, movie.data(i), frame, &omitted);
                 if (omitted)
                     omission(report, std::format("Placement {} : filtre, mode de fusion ou fond opaque à porter.", i));
                 break;

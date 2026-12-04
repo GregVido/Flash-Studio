@@ -216,6 +216,32 @@ Asset encoded_bitmap(ByteView bytes)
         bytes = normalized_jpeg(bytes);
         if (bytes.size() < 2 || bytes[0] != 255 || bytes[1] != 216)
             throw std::runtime_error("Format d’image incorporée non reconnu.");
+        // Old SWFs can concatenate a JPEG tables-only stream and an image at EOI/SOI.
+        // Walk segment boundaries so marker-like bytes inside EXIF or image data stay intact.
+        std::size_t offset = 2, first = 0;
+        Bytes jpeg;
+        while (offset + 2 <= bytes.size() && bytes[offset] == 255)
+        {
+            const auto marker = bytes[offset + 1];
+            if (marker == 0xDA) break;
+            if (marker == 0xD9)
+            {
+                if (offset + 4 > bytes.size() || bytes[offset + 2] != 255 || bytes[offset + 3] != 0xD8) break;
+                append(jpeg, bytes.subspan(first, offset - first));
+                first = offset += 4;
+                continue;
+            }
+            if (marker == 0xFF) { ++offset; continue; }
+            if (offset + 4 > bytes.size()) break;
+            const auto length = (static_cast<std::size_t>(bytes[offset + 2]) << 8) | bytes[offset + 3];
+            if (length < 2 || length > bytes.size() - offset - 2) break;
+            offset += length + 2;
+        }
+        if (first)
+        {
+            append(jpeg, bytes.subspan(first));
+            return {extension, std::move(jpeg)};
+        }
     }
     return {extension, Bytes(bytes.begin(), bytes.end())};
 }

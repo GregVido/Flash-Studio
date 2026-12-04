@@ -310,6 +310,8 @@ function appendFilterEffects(filter, transform, effects, units = 20) {
         const [kind, x, y, a, b, color, alpha, flags, passes] = effect;
         if (kind === 3) {
             bevelPrimitives(filter, input, result, effect, units);
+        } else if (kind === 4) {
+            gradientGlowPrimitives(filter, input, result, effect, units);
         } else if (kind === 6) {
             filter.append(element("feColorMatrix", { in: input, type: "matrix", values: effect.slice(1).join(" "), result }));
         } else if (kind === 5) {
@@ -370,6 +372,57 @@ function preserveCoverage(filter, input) {
     coverage.append(element("feFuncA", { type: "linear", slope: 255 }));
     filter.append(coverage, element("feComposite", { in: input, in2: "coverage", operator: "in", result: "covered" }));
     return "covered";
+}
+
+)JS" R"JS(function gradientGlowPrimitives(filter, input, result, effect, units) {
+    const [, x, y, dx, dy, stops, strength, flags, passes] = effect;
+    const inner = Boolean(flags & 128), onTop = Boolean(flags & 16), knockout = Boolean(flags & 64);
+    const ordered = stops.slice().sort((left, right) => left[0] - right[0]);
+    const channels = [[], [], [], []];
+    for (let position = 0, upper = 0; position < 256; ++position) {
+        while (upper < ordered.length - 1 && ordered[upper][0] <= position) ++upper;
+        const from = ordered[Math.max(0, upper - 1)], to = ordered[upper];
+        const span = to[0] - from[0];
+        const ratio = span ? Math.max(0, Math.min(1, (position - from[0]) / span)) : 1;
+        for (let channel = 0; channel < channels.length; ++channel)
+            channels[channel].push(((from[channel + 1] + (to[channel + 1] - from[channel + 1]) * ratio) / 255).toFixed(4));
+    }
+
+    const inverted = result + "-inverse", blur = result + "-blur", offset = result + "-offset";
+    const coverage = result + "-coverage", mask = result + "-alpha", rgb = result + "-rgb", tint = result + "-tint";
+    const deviation = units * Math.sqrt(Math.max(1, passes) / 12);
+    if (inner) {
+        const inverse = element("feComponentTransfer", { in: input, result: inverted });
+        inverse.append(element("feFuncA", { type: "linear", slope: -1, intercept: 1 }));
+        filter.append(inverse);
+    }
+    filter.append(element("feGaussianBlur", { in: inner ? inverted : input, stdDeviation: [x * deviation, y * deviation].join(" "),
+        edgeMode: "none", result: blur }),
+        element("feOffset", { in: blur, dx: units * dx, dy: units * dy, result: offset }));
+    const gain = element("feComponentTransfer", { in: offset, result: coverage });
+    gain.append(element("feFuncA", { type: "linear", slope: strength }));
+    const alpha = element("feComponentTransfer", { in: coverage, result: mask });
+    // Zero blur coverage is transparent even when a gradient has an opaque first stop.
+    channels[3][0] = "0";
+    alpha.append(element("feFuncA", { type: "table", tableValues: channels[3].join(" ") }));
+    const ramp = element("feComponentTransfer", { in: rgb, result: tint });
+    for (const [index, channel] of [..."RGB"].entries())
+        ramp.append(element("feFunc" + channel, { type: "table", tableValues: channels[index].join(" ") }));
+    filter.append(gain, alpha, element("feColorMatrix", { in: coverage, type: "matrix",
+        values: "0 0 0 1 0  0 0 0 1 0  0 0 0 1 0  0 0 0 0 1", result: rgb }), ramp,
+        element("feComposite", { in: tint, in2: mask, operator: "in", result: result + "-paint" }));
+    let glow = result + "-paint";
+    if (inner || (!onTop && knockout)) {
+        const clipped = result + "-clipped";
+        filter.append(element("feComposite", { in: glow, in2: input, operator: inner ? "in" : "out", result: clipped }));
+        glow = clipped;
+    }
+    const merge = element("feMerge", { result });
+    const showSource = !knockout && Boolean(flags & 32);
+    if (showSource && (inner || onTop)) merge.append(element("feMergeNode", { in: input }));
+    merge.append(element("feMergeNode", { in: glow }));
+    if (showSource && !inner && !onTop) merge.append(element("feMergeNode", { in: input }));
+    filter.append(merge);
 }
 
 function bevelPrimitives(filter, input, result, effect, units) {
@@ -2338,7 +2391,7 @@ function displacePixels(context, source, rect, effect) {
     return image;
 }
 
-const tintSurfaces = [], solidTintSurfaces = [];
+const tintSurfaces = [], solidTintSurfaces = [], effectSurfaces = [];
 
 function solidTint(tint) {
     return tint[0] === 0 && tint[1] === 0 && tint[2] === 0 && tint[3] === 256 && tint[7] === 0;
@@ -2369,21 +2422,35 @@ function tintPixels(context, width, height, tint, solid, crisp = false) {
     context.putImageData(image, 0, 0);
 }
 
-function paintTinted(node, context, tint, resources, crisp = false) {
+function rasterFilterPadding(effects) {
+    let padding = 0;
+    for (const [kind, x, y, dx, dy, , , , passes, bevelPasses] of effects) {
+        if (kind === 5) padding += Math.max(x, y);
+        else if (kind !== 6) {
+            const count = kind === 1 ? dx : kind === 3 ? bevelPasses : passes;
+            const offset = kind === 1 ? 0 : Math.max(Math.abs(dx), Math.abs(dy));
+            padding += offset + Math.max(x, y) * Math.sqrt(Math.max(1, count) / 12) * 3;
+        }
+    }
+    return Math.ceil(padding) + 1;
+}
+
+function paintLayerSurface(node, context, tint, resources, crisp = false, effects = null) {
     const box = localDisplayBounds(node), matrix = context.getTransform();
     const measured = box.width > 0 && box.height > 0;
     const bounds = measured && transformedBounds(box, matrix);
-    const left = bounds ? Math.max(0, Math.floor(bounds.left)) : 0;
-    const top = bounds ? Math.max(0, Math.floor(bounds.top)) : 0;
-    const width = bounds ? Math.min(context.canvas.width, Math.ceil(bounds.right)) - left : context.canvas.width;
-    const height = bounds ? Math.min(context.canvas.height, Math.ceil(bounds.bottom)) - top : context.canvas.height;
+    const pad = effects ? rasterFilterPadding(effects) : 0;
+    const left = bounds ? Math.max(-pad, Math.floor(bounds.left) - pad) : 0;
+    const top = bounds ? Math.max(-pad, Math.floor(bounds.top) - pad) : 0;
+    const width = bounds ? Math.min(context.canvas.width + pad, Math.ceil(bounds.right) + pad) - left : context.canvas.width;
+    const height = bounds ? Math.min(context.canvas.height + pad, Math.ceil(bounds.bottom) + pad) - top : context.canvas.height;
     if (!(width > 0 && height > 0)) return;
-    const solid = !crisp && solidTint(tint);
-    const pool = solid ? solidTintSurfaces : tintSurfaces;
+    const solid = tint && !crisp && solidTint(tint);
+    const pool = effects ? effectSurfaces : solid ? solidTintSurfaces : tintSurfaces;
     const surface = pool.pop() ?? document.createElement("canvas");
     if (surface.width !== width) surface.width = width;
     if (surface.height !== height) surface.height = height;
-    const paint = surface.getContext("2d", { willReadFrequently: !solid });
+    const paint = surface.getContext("2d", { willReadFrequently: Boolean(tint && !solid) });
     try {
         paint.resetTransform();
         paint.globalAlpha = 1;
@@ -2391,8 +2458,9 @@ function paintTinted(node, context, tint, resources, crisp = false) {
         paint.imageSmoothingEnabled = context.imageSmoothingEnabled;
         paint.setTransform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e - left, matrix.f - top);
         paintDisplayContents(node, paint, resources);
-        tintPixels(paint, width, height, tint, solid, crisp);
         context.resetTransform();
+        if (tint) tintPixels(paint, width, height, tint, solid, crisp);
+        if (effects) context.filter = svgFilter(null, effects, 1);
         context.drawImage(surface, left, top);
     } finally {
         if (width * height <= 262144 && pool.length < 4) pool.push(surface);
@@ -2408,6 +2476,8 @@ function cloneBitmapDisplay(node) {
         if (solid !== undefined) solidAssetColors.set(destination, solid);
         const bitmap = bitmapSurfaces.get(source);
         if (bitmap) bitmapSurfaces.set(destination, bitmap);
+        const video = cameraVideos.get(source);
+        if (video) cameraVideos.set(destination, video);
         for (let i = 0; i < source.children.length; ++i) transfer(source.children[i], destination.children[i]);
     };
     transfer(node, copy);
@@ -2426,10 +2496,13 @@ function paintDisplay(node, context, root = false, resources) {
             if (opacity !== null) context.globalAlpha *= Number(opacity);
         }
         const tint = bitmapTints.get(node) ?? authoredTints.get(node);
+        const plan = node.hasAttribute(effectAttribute) ?
+            filterPlan(node.style.filter) ?? filterPlan(node.getAttribute("filter")) : null;
         const solid = resources?.lowQuality ? solidAssetColors.get(node) : undefined;
         // Rasterizing through a premultiplied surface can change an edge's RGB even after alpha is quantized.
-        if (solid !== undefined) paintTinted(node, context, solidColorTint(solid), resources, true);
-        else if (tint) paintTinted(node, context, tint, resources);
+        if (plan?.effects.length) paintLayerSurface(node, context, plan.transform ?? tint ?? null, resources, false, plan.effects);
+        else if (solid !== undefined) paintLayerSurface(node, context, solidColorTint(solid), resources, true);
+        else if (tint) paintLayerSurface(node, context, tint, resources);
         else paintDisplayContents(node, context, resources);
     } finally { context.restore(); }
 }
@@ -2475,10 +2548,15 @@ function paintDisplayContents(node, context, resources) {
             break;
         }
         case "foreignObject": {
-            const surface = bitmapSurfaces.get(node)?.()?.canvas;
-            if (surface?.width && surface?.height) {
+            const video = cameraVideos.get(node);
+            const surface = video?.readyState >= 2 ? video : bitmapSurfaces.get(node)?.()?.canvas;
+            if (surface && (video ? video.videoWidth && video.videoHeight : surface.width && surface.height)) {
                 const x = value("x"), y = value("y"), width = value("width"), height = value("height");
-                if (rasterWithinCanvas(context, x, y, width, height)) context.drawImage(surface, x, y, width, height);
+                if (!rasterWithinCanvas(context, x, y, width, height)) break;
+                const smoothing = context.imageSmoothingEnabled;
+                if (video) context.imageSmoothingEnabled = video.style.imageRendering !== "pixelated";
+                context.drawImage(surface, x, y, width, height);
+                if (video) context.imageSmoothingEnabled = smoothing;
             }
             break;
         }
@@ -2817,6 +2895,101 @@ function scriptDispatcher() {
     const events = new EventTarget();
     const view = Object.assign(eventView(events), { bindView: instance => displayViews.set(events, instance) });
     view.bindView(view);
+    return view;
+}
+
+)JS" R"JS(const cameraVideos = new WeakMap(), cameraFeeds = new WeakMap();
+const activeCameraFeeds = new Set();
+window.addEventListener("pagehide", () => {
+    for (const feed of activeCameraFeeds) feed.stop();
+});
+
+function scriptCamera() {
+    const view = Object.assign(scriptDispatcher(), {
+        name: "Camera", width: 160, height: 120, fps: 15, bandwidth: 16384, quality: 0,
+        setMode(width, height, fps) {
+            this.width = Math.max(1, Number(width) || 160);
+            this.height = Math.max(1, Number(height) || 120);
+            this.fps = Math.max(1, Number(fps) || 15);
+            const track = stream?.getVideoTracks()[0];
+            if (track) track.applyConstraints(constraints()).catch(() => {});
+        },
+        setQuality(bandwidth, quality) {
+            this.bandwidth = Math.max(0, Number(bandwidth) || 0);
+            this.quality = Math.max(0, Math.min(100, Number(quality) || 0));
+        },
+    });
+    const videos = new Set();
+    let stream = null, pending = null, muted = true;
+    Object.defineProperty(view, "muted", { get: () => muted });
+    const constraints = () => ({width: {ideal: view.width}, height: {ideal: view.height}, frameRate: {ideal: view.fps}});
+    const status = (allowed) => {
+        muted = !allowed;
+        const code = allowed ? "Camera.Unmuted" : "Camera.Muted";
+        view.dispatchEvent(classHooks.event("StatusEvent", "status", false, false, code, "status"));
+    };
+    const feed = {
+        attach(video) {
+            videos.add(video);
+            activeCameraFeeds.add(feed);
+            if (stream) { video.srcObject = stream; return; }
+            if (pending) return;
+            pending = navigator.mediaDevices.getUserMedia({video: constraints(), audio: false}).then(value => {
+                if (!videos.size) {
+                    for (const track of value.getTracks()) track.stop();
+                    return;
+                }
+                stream = value;
+                for (const attached of videos) attached.srcObject = stream;
+                status(true);
+            }, () => { if (videos.size) status(false); }).finally(() => { pending = null; });
+        },
+        detach(video) {
+            videos.delete(video);
+            video.srcObject = null;
+            if (!videos.size) feed.stop();
+        },
+        stop() {
+            activeCameraFeeds.delete(feed);
+            for (const video of videos) video.srcObject = null;
+            videos.clear();
+            for (const track of stream?.getTracks() ?? []) track.stop();
+            stream = null;
+            muted = true;
+        },
+    };
+    cameraFeeds.set(view, feed);
+    return view;
+}
+
+function scriptVideo(width = 320, height = 240) {
+    const view = scriptSprite("Video");
+    const node = displayNodes.get(view);
+    const surface = element("foreignObject", {width: Math.max(0, width) * 20, height: Math.max(0, height) * 20});
+    const video = document.createElementNS("http://www.w3.org/1999/xhtml", "video");
+    video.autoplay = video.muted = video.playsInline = true;
+    video.style.cssText = "width:100%;height:100%;object-fit:fill;display:block";
+    surface.append(video);
+    node.append(surface);
+    cameraVideos.set(surface, video);
+    let camera = null;
+    view.attachCamera = value => {
+        const next = cameraFeeds.get(value);
+        if (value != null && !next) throw new TypeError("Caméra ActionScript invalide.");
+        if (next === camera) return;
+        camera?.detach(video);
+        camera = next ?? null;
+        camera?.attach(video);
+    };
+    view.clear = () => view.attachCamera(null);
+    Object.defineProperties(view, {
+        videoWidth: { get: () => video.videoWidth },
+        videoHeight: { get: () => video.videoHeight },
+        smoothing: { get: () => video.style.imageRendering !== "pixelated",
+            set: value => { video.style.imageRendering = value ? "auto" : "pixelated"; } },
+    });
+    node.addEventListener("removedFromStage", () => camera?.detach(video));
+    node.addEventListener("addedToStage", () => camera?.attach(video));
     return view;
 }
 
@@ -3266,6 +3439,8 @@ function makeNativeObject(name, ...args) {
     switch (name) {
     case "Sprite": case "MovieClip": case "Shape": return scriptSprite(name);
     case "SimpleButton": return scriptButton(...args);
+    case "Video": return scriptVideo(...args);
+    case "Camera": return scriptCamera();
     case "TextField": {
         const field = createTextField({}, (type, detail) => node.dispatchEvent(scriptEvent(type, true, false, detail)));
         const view = scriptSprite("TextField", field.offsetX);
@@ -3480,7 +3655,8 @@ const classHooks = {
     },
     nativeClass(name) {
         if (!nativeClasses.has(name)) {
-            const type = function (...args) { return nativeObject(name, ...args); };
+            const event = name.endsWith("Event");
+            let type = function (...args) { return event ? classHooks.event(name, ...args) : nativeObject(name, ...args); };
             Object.defineProperty(type, Symbol.hasInstance, { value: value => classHooks.isType(value, name) });
             if (name === "Font") {
                 type.registerFont = fontClass => {
@@ -3491,6 +3667,14 @@ const classHooks = {
                 };
                 type.enumerateFonts = () => [...registeredFonts.values()];
             }
+            if (name === "Camera") type.getCamera = () =>
+                navigator.mediaDevices?.getUserMedia ? nativeObject("Camera") : null;
+            if (event) type = new Proxy(type, {
+                get(target, key, receiver) {
+                    if (typeof key === "string" && /^[A-Z][A-Z_]*$/.test(key)) return classHooks.eventName(key);
+                    return Reflect.get(target, key, receiver);
+                },
+            });
             nativeClasses.set(name, type);
         }
         return nativeClasses.get(name);
@@ -3500,7 +3684,8 @@ const classHooks = {
         const fields = kind === "StatusEvent" ? { code: detail, level: extra } :
             kind === "ProgressEvent" ? { bytesLoaded: detail, bytesTotal: extra } :
             kind === "HTTPStatusEvent" ? { status: detail } :
-            kind === "DataEvent" ? { text: detail, data: detail } : { text: detail };
+            kind === "DataEvent" ? { text: detail, data: detail } :
+            kind === "ActivityEvent" ? { activating: Boolean(detail) } : { text: detail };
         return Object.assign(scriptEvent(type, bubbles, cancelable, undefined, kind), fields);
     },
     eventName: name => name.toLowerCase().replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()),
@@ -3885,7 +4070,49 @@ const legacy = createLegacyRuntime({
     return { view, state };
 }
 
-)JS" R"JS(class Clip {
+)JS" R"JS(const legacyClipActions = new Set(), legacyFrameActions = new Set();
+const legacyClipEvent = {
+    load: 1, enterFrame: 2, unload: 4, mouseMove: 8, mouseDown: 16, mouseUp: 32, keyDown: 64, keyUp: 128,
+    initialize: 0x200, press: 0x400, release: 0x800, releaseOutside: 0x1000, rollOver: 0x2000, rollOut: 0x4000,
+    dragOver: 0x8000, dragOut: 0x10000, keyPress: 0x20000, construct: 0x40000,
+};
+
+function registerLegacyClipActions(clip, handlers) {
+    clip.legacyClipHandlers = handlers;
+    if (handlers?.length) legacyClipActions.add(clip);
+    else legacyClipActions.delete(clip);
+    if (handlers?.some(([mask]) => mask & legacyClipEvent.enterFrame)) legacyFrameActions.add(clip);
+    else legacyFrameActions.delete(clip);
+}
+
+function dispatchLegacyClipPointer(event, type) {
+    if (!running || !legacyClipActions.size || !event.isPrimary) return;
+    const onStage = type !== "pointerleave" && stage.contains(event.target);
+    const e = legacyClipEvent;
+    for (const clip of [...legacyClipActions]) {
+        if (clip.detached || !clip.node.isConnected) continue;
+        const inside = onStage && clip.node.contains(event.target);
+        const wasInside = clip.legacyPointerInside;
+        clip.legacyPointerInside = inside;
+        let flags = 0;
+        if (inside !== Boolean(wasInside))
+            flags |= clip.legacyPressed ? (inside ? e.dragOver : e.dragOut) : (inside ? e.rollOver : e.rollOut);
+        if (type === "pointermove" && onStage) flags |= e.mouseMove;
+        if (type === "pointerdown" && event.button === 0 && onStage) {
+            flags |= e.mouseDown;
+            if (inside) { clip.legacyPressed = true; flags |= e.press; }
+        }
+        if (type === "pointerup" && event.button === 0) {
+            if (onStage) flags |= e.mouseUp;
+            if (clip.legacyPressed) flags |= inside ? e.release : e.releaseOutside;
+            clip.legacyPressed = false;
+        }
+        if (type === "pointercancel") clip.legacyPressed = false;
+        if (flags) clip.runLegacyClipEvent(flags);
+    }
+}
+
+class Clip {
     constructor(id, node, ancestors = [], parent, layer, bindType = true, bundle = parent?.bundle ?? mainBundle) {
         this.id = id;
         this.node = node;
@@ -3942,6 +4169,12 @@ const legacy = createLegacyRuntime({
     }
     elapsed() { return Math.trunc(performance.now() - playbackEpoch); }
     legacyContext() { return legacy.context(this); }
+    runLegacyClipEvent(flags, key = 0) {
+        for (const [mask, expectedKey, action] of this.legacyClipHandlers ?? []) {
+            const matched = flags & mask;
+            if ((matched & ~legacyClipEvent.keyPress) || (matched && key === expectedKey)) this.run(action);
+        }
+    }
 
 )JS" R"JS(    duplicateLegacy(source, name, depth) {
         depth = Math.trunc(Number(depth));
@@ -4005,6 +4238,7 @@ const legacy = createLegacyRuntime({
             if (this.detached) {
                 this.detached = false;
                 if (this.bundle.actions.length) legacy.start(this);
+                if (this.parentLayer?.row[12]) registerLegacyClipActions(this, this.parentLayer.row[12]);
                 for (const layer of this.layers.values()) layer.child?.start();
                 this.refreshMasks();
                 this.syncStream(true);
@@ -4014,6 +4248,11 @@ const legacy = createLegacyRuntime({
         if (!this.frame) this.seek(1, false);
         this.started = true;
         if (this.bundle.actions.length) legacy.start(this);
+        if (this.parentLayer?.row[12]) {
+            registerLegacyClipActions(this, this.parentLayer.row[12]);
+            this.runLegacyClipEvent(legacyClipEvent.initialize);
+            this.runLegacyClipEvent(legacyClipEvent.construct);
+        }
         const primed = this.bundle.primedClips;
         if (primed && this.animated && !primed.has(this.id))
             for (const url of timelineAssetUrls(this.bundle.scene, this.bundle.page, [this.id], primed, 4)) rasterImage(url);
@@ -4025,6 +4264,7 @@ const legacy = createLegacyRuntime({
         for (const layer of this.layers.values()) layer.child?.start();
         if (dispatchAdded) this.node.dispatchEvent(scriptEvent("addedToStage"));
         if (this.frame === 1) this.enterFrame();
+        if (this.legacyClipHandlers) this.runLegacyClipEvent(legacyClipEvent.load);
         this.syncStream(true);
     }
 
@@ -4281,7 +4521,13 @@ const legacy = createLegacyRuntime({
     }
 
     detach() {
+        if (this.detached) return;
         this.detached = true;
+        if (this.legacyClipHandlers) {
+            this.runLegacyClipEvent(legacyClipEvent.unload);
+            registerLegacyClipActions(this, null);
+            this.legacyPointerInside = this.legacyPressed = false;
+        }
         if (this.bundle.actions.length) legacy.detach(this);
         this.releaseStream();
         for (const layer of this.layers.values()) layer.child?.detach();
@@ -4323,6 +4569,8 @@ const legacy = createLegacyRuntime({
                     this.childList.invalidateNames();
                 }
                 old.row = row;
+                if (old.child?.started && !old.child.detached && previous[12] !== row[12])
+                    registerLegacyClipActions(old.child, row[12]);
                 const geometryOnly = previous[3] === row[3] && previous[6] === row[6] &&
                     previous[8] === row[8] && previous[9] === row[9] &&
                     previous[10] === row[10] && previous[11] === row[11];
@@ -4443,6 +4691,8 @@ function animate(time) {
             }
             frameDispatch.length = 0;
             legacy.tick();
+            if (legacyFrameActions.size)
+                for (const clip of [...legacyFrameActions]) if (clip.node.isConnected) clip.runLegacyClipEvent(legacyClipEvent.enterFrame);
             root.tick();
             for (const reference of scriptedNodes) {
                 const node = reference.deref();
@@ -4569,9 +4819,14 @@ try {
     running = true;
     root.start();
     loaderNode.dispatchEvent(scriptEvent("complete"));
-    if (actions.length) {
+    {
+        for (const type of ["pointermove", "pointerdown", "pointerleave"])
+            stage.addEventListener(type, event => dispatchLegacyClipPointer(event, type), {passive: true});
+        for (const type of ["pointerup", "pointercancel"])
+            document.addEventListener(type, event => dispatchLegacyClipPointer(event, type), {passive: true});
         document.addEventListener("keydown", event => {
             if (!running || (event.target !== document.body && !stage.contains(event.target))) return;
+            if (!actions.length && !legacyClipActions.size) return;
             const code = event.keyCode;
             if (code) legacy.key(code, true);
             if ((event.target === document.body || event.target === stage) && [32, 37, 38, 39, 40].includes(code))
@@ -4582,8 +4837,15 @@ try {
             if (key && !event.repeat)
                 for (const node of stage.querySelectorAll("[data-avm1-keys]"))
                     legacyButtonKeys.get(node)?.(key);
+            if (legacyClipActions.size)
+                for (const clip of [...legacyClipActions]) if (clip.node.isConnected)
+                    clip.runLegacyClipEvent(legacyClipEvent.keyDown | (key && !event.repeat ? legacyClipEvent.keyPress : 0), key);
         }, true);
-        window.addEventListener("keyup", event => legacy.key(event.keyCode, false));
+        window.addEventListener("keyup", event => {
+            legacy.key(event.keyCode, false);
+            if (running && legacyClipActions.size)
+                for (const clip of [...legacyClipActions]) if (clip.node.isConnected) clip.runLegacyClipEvent(legacyClipEvent.keyUp);
+        });
         window.addEventListener("blur", () => legacy.clearKeys());
     }
     requestAnimationFrame(animate);

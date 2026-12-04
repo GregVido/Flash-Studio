@@ -386,6 +386,8 @@ export class ConvertedClasses {
             },
             native: (name, ...args) => this.#hooks.native(name, ...args),
             nativeClass: name => this.#hooks.nativeClass(name),
+            int: value => value | 0,
+            uint: value => value >>> 0,
             nativeSymbol: name => this.#hooks.nativeSymbol(name),
             sortOn,
             object: as3Object,

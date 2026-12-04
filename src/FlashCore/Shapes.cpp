@@ -5,6 +5,7 @@
 #include <cmath>
 #include <format>
 #include <map>
+#include <numeric>
 
 namespace flash
 {
@@ -244,24 +245,30 @@ Asset render_shape_svg(const ShapeDrawing& drawing, const Movie* movie, bool pat
     std::vector<Fill> fills(drawing.fills.size());
     std::vector<Stroke> lines(1);
     std::vector<unsigned> fill_index(drawing.fills.size());
-    std::vector<bool> shared_edge(drawing.fills.size());
+    std::iota(fill_index.begin(), fill_index.end(), 0u);
+    const auto representative = [&](unsigned index)
+    {
+        while (index != fill_index[index])
+        {
+            fill_index[index] = fill_index[fill_index[index]];
+            index = fill_index[index];
+        }
+        return index;
+    };
     for (const auto& edge : drawing.edges)
     {
-        const auto first = (std::min)(edge.fill0, edge.fill1);
-        const auto last = (std::max)(edge.fill0, edge.fill1);
-        if (first && last - first == 1)
-            shared_edge[last] = true;
+        if (!edge.fill0 || !edge.fill1 || edge.fill0 == edge.fill1)
+            continue;
+        const auto left = representative(edge.fill0), right = representative(edge.fill1);
+        if (left != right && same_fill(drawing.fills[left], drawing.fills[right]))
+            fill_index[(std::max)(left, right)] = (std::min)(left, right);
     }
-    for (std::size_t i = 1; i < drawing.fills.size(); ++i)
+    for (unsigned i = 1; i < drawing.fills.size(); ++i)
     {
         // One outline avoids a hairline from separately antialiasing both sides of a shared edge.
-        if (shared_edge[i] && same_fill(drawing.fills[i - 1], drawing.fills[i]))
-            fill_index[i] = fill_index[i - 1];
-        else
-        {
-            fill_index[i] = static_cast<unsigned>(i);
+        fill_index[i] = representative(i);
+        if (fill_index[i] == i)
             fills[i].paint = svg_paint(drawing.fills[i], character, serial);
-        }
     }
     for (std::size_t i = 1; i < drawing.strokes.size(); ++i)
     {
@@ -293,10 +300,12 @@ Asset render_shape_svg(const ShapeDrawing& drawing, const Movie* movie, bool pat
         "width=\"{:g}\" height=\"{:g}\" "
         "viewBox=\"{} {} {} {}\">\n", static_cast<double>(width) / 20.0, static_cast<double>(height) / 20.0,
         bounds[0], bounds[2], width, height);
+    // Keep the editor's size limit while allowing more detailed shapes in the web export.
+    const auto svg_limit = paths ? 16 * 1024 * 1024 : max_text_size;
     const auto append_path = [&](std::string path)
     {
-        if (path.size() > max_text_size - svg.size())
-            throw std::runtime_error("Le SVG produit dépasse 2 Mio.");
+        if (path.size() > svg_limit - svg.size())
+            throw std::runtime_error(std::format("Le SVG produit dépasse {} Mio.", svg_limit / (1024 * 1024)));
         svg += path;
     };
     std::map<unsigned, EmbeddedBitmap> textures;

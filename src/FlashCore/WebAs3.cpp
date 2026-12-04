@@ -25,14 +25,14 @@ bool browser_type(std::string_view name)
         "DropShadowFilter", "BevelFilter", "DisplacementMapFilter", "ColorMatrixFilter", "Timer", "Point", "Rectangle", "Matrix", "ColorTransform", "EventDispatcher",
         "TextField", "TextFormat", "StyleSheet", "Font", "ByteArray", "LocalConnection", "URLRequest", "URLRequestHeader",
         "URLVariables", "URLLoader", "Socket", "XMLSocket", "Sound", "SoundTransform", "SoundLoaderContext",
-        "Loader", "LoaderContext", "ApplicationDomain", "XML", "XMLList", "Dictionary", "FileReference",
+        "Loader", "LoaderContext", "ApplicationDomain", "XML", "XMLList", "Dictionary", "FileReference", "Camera", "Video",
         "FileFilter", "JPEGEncoderOptions", "PNGEncoderOptions"});
 }
 
 bool flash_event(std::string_view name)
 {
     return in(name, {"Event", "MouseEvent", "KeyboardEvent", "FocusEvent", "TextEvent", "TimerEvent", "IOErrorEvent",
-        "ErrorEvent", "StatusEvent", "ProgressEvent", "DataEvent", "HTTPStatusEvent", "SecurityErrorEvent", "AsyncErrorEvent"});
+        "ErrorEvent", "StatusEvent", "ActivityEvent", "ProgressEvent", "DataEvent", "HTTPStatusEvent", "SecurityErrorEvent", "AsyncErrorEvent"});
 }
 
 std::vector<std::string_view> scan(std::string_view source)
@@ -405,7 +405,8 @@ class Compiler
                 if (field == "MAX_VALUE") return {id == "int" ? "2147483647" : "4294967295"};
                 fail("Constante entière à porter");
             }
-            expect("(");
+            if (!eat("("))
+                return {id == "int" ? "clip.int" : "clip.uint"};
             auto value = convert(id, expression().text);
             expect(")");
             return {std::move(value)};
@@ -448,7 +449,7 @@ class Compiler
             expect(")");
             return {"clip.cast(" + value + ", " + json_string(id) + ')'};
         }
-        if (browser_type(id) || in(id, {"DisplayObject", "InteractiveObject", "DisplayObjectContainer", "BitmapFilter"}))
+        if (browser_type(id) || flash_event(id) || in(id, {"DisplayObject", "InteractiveObject", "DisplayObjectContainer", "BitmapFilter"}))
             return {"clip.nativeClass(" + json_string(id) + ')'};
         if (scope_.static_method && scope_.statics.contains(id))
             return {"clip.staticView[" + json_string(id) + ']', {}, true};
@@ -459,7 +460,7 @@ class Compiler
                 "numChildren", "addChild", "addChildAt", "removeChild", "removeChildAt", "getChildAt", "getChildByName", "getChildIndex",
                 "setChildIndex", "swapChildren", "swapChildrenAt", "contains", "graphics", "mouseX", "mouseY",
                 "getBounds", "getRect", "hitTestPoint", "hitTestObject", "localToGlobal", "globalToLocal",
-                "cacheAsBitmap", "mouseEnabled", "mouseChildren", "buttonMode", "useHandCursor", "x", "y", "alpha", "visible",
+                "cacheAsBitmap", "mouseEnabled", "mouseChildren", "buttonMode", "useHandCursor", "name", "x", "y", "alpha", "visible",
                 "width", "height", "scaleX", "scaleY", "rotation", "filters", "blendMode", "transform",
                 "connect", "close", "connected", "flush", "bytesAvailable", "bytesPending", "endian", "send"})))
             return {"clip.view[" + json_string(id) + ']', {}, true};
