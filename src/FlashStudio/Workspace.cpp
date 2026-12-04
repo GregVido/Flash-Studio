@@ -1076,6 +1076,9 @@ void Workspace::build()
     }
     place(bar, views, 0);
     auto view_actions = horizontal(5);
+    resource_script_action_ = ContentControl();
+    resource_script_action_.Visibility(Visibility::Collapsed);
+    view_actions.Children().Append(resource_script_action_);
     replace_ = Button();
     replace_.Content(box_value(tr(L"Remplacer…")));
     replace_.FontSize(12);
@@ -1728,7 +1731,25 @@ void Workspace::show_page(std::size_t page)
         const auto index = matches_[i];
         if (selected_ == index)
             restore = static_cast<int>(i - page_start_);
-        rows.push_back(box_value(hstring(indexed_rows_[index].title)));
+        const auto& title = indexed_rows_[index].title;
+        if (const auto script = resource_script_button(index, true))
+        {
+            Grid content;
+            content.ColumnSpacing(8);
+            column(content, 1, GridUnitType::Star);
+            column(content, 1, GridUnitType::Auto);
+            auto caption = label(title, 14);
+            caption.VerticalAlignment(VerticalAlignment::Center);
+            place(content, caption, 0);
+            place(content, script, 0, 1);
+            ListViewItem item;
+            item.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+            item.Content(content);
+            Automation::AutomationProperties::SetName(item, hstring(title));
+            rows.push_back(item);
+        }
+        else
+            rows.push_back(box_value(hstring(title)));
     }
     {
         const UpdatingSelection updating(refreshing_);
@@ -1750,6 +1771,9 @@ void Workspace::select_tag(std::optional<std::size_t> index, std::optional<View>
         return;
     const bool changed = selected_ != index;
     selected_ = index;
+    const auto linked_script = index && mode_ != Mode::scripts ? resource_script_button(*index, false) : Button{nullptr};
+    resource_script_action_.Content(linked_script);
+    resource_script_action_.Visibility(linked_script ? Visibility::Visible : Visibility::Collapsed);
     const bool editable_shape = index && flash::is_editable_shape(movie_->tags()[*index].code);
     shape_edit_.Visibility(editable_shape ? Visibility::Visible : Visibility::Collapsed);
     if (changed)

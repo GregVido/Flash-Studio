@@ -129,6 +129,7 @@ private:
     void fill_package(const winrt::Microsoft::UI::Xaml::Controls::TreeViewNode& node, std::size_t index);
     winrt::Microsoft::UI::Xaml::Controls::TreeViewNode package_node(std::size_t index);
     void select_script(std::size_t index, std::optional<unsigned> method = {}, View view = View::source);
+    winrt::Microsoft::UI::Xaml::Controls::Button resource_script_button(std::size_t index, bool compact);
     void jump_to_member();
     void select_source_member(std::size_t index);
     void jump_to_code_line(std::size_t line);
@@ -255,6 +256,7 @@ private:
     winrt::Microsoft::UI::Xaml::Window window_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::Grid root_{nullptr}, inspector_{nullptr}, abc_tools_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::Grid resource_preview_{nullptr};
+    winrt::Microsoft::UI::Xaml::Controls::ContentControl resource_script_action_{nullptr};
     std::shared_ptr<Html5Progress> html5_progress_;
     winrt::Microsoft::UI::Xaml::Controls::Button html5_details_{nullptr};
     struct FontView;

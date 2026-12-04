@@ -2,6 +2,7 @@
 #include "Compression.hpp"
 
 #include <Windows.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <format>
@@ -307,6 +308,8 @@ void Movie::resolve_names()
                     {
                         if (!id && tag.code == 76 && !tag.parent && !name.empty())
                             document_class_ = name;
+                        if (id && tag.code == 76 && !name.empty())
+                            resource_scripts_[id].emplace_back(name);
                         symbols[id] = std::move(name);
                     }
                 }
@@ -318,6 +321,15 @@ void Movie::resolve_names()
                 if (!name.empty() && name.size() <= 4096)
                     symbols.try_emplace(id, std::move(name));
             }
+            if (tag.code == 59)
+            {
+                const auto id = input.u16();
+                if (id && input.remaining() && input.u8() != 0)
+                    resource_scripts_[id].emplace_back(i);
+            }
+            if (tag.code == 12 && tag.parent && input.remaining() && input.u8() != 0)
+                if (const auto& parent = tags_[*tag.parent]; parent.code == 39 && parent.character_id)
+                    resource_scripts_[*parent.character_id].emplace_back(i);
             if (tag.code == 82)
                 input.skip(4);
             if (tag.code == 82 || tag.code == 43)
@@ -340,7 +352,14 @@ void Movie::resolve_names()
             characters_.try_emplace(*tag.character_id, i);
             if (const auto found = symbols.find(*tag.character_id); found != symbols.end())
                 tag.name = found->second;
+            if ((tag.code == 7 || tag.code == 34) && has_avm1_actions(*this, i))
+                resource_scripts_[*tag.character_id].emplace_back(i);
         }
+    }
+    for (auto& [id, links] : resource_scripts_)
+    {
+        std::ranges::sort(links);
+        links.erase(std::ranges::unique(links).begin(), links.end());
     }
 }
 
@@ -348,6 +367,15 @@ std::optional<std::size_t> Movie::character(unsigned id) const
 {
     const auto found = characters_.find(id);
     return found == characters_.end() ? std::nullopt : std::optional{found->second};
+}
+
+std::span<const ResourceScript> Movie::resource_scripts(std::size_t index) const
+{
+    const auto id = tags_.at(index).character_id;
+    if (id)
+        if (const auto found = resource_scripts_.find(*id); found != resource_scripts_.end())
+            return found->second;
+    return {};
 }
 
 ByteView Movie::data(std::size_t index) const

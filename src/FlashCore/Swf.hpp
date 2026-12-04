@@ -11,12 +11,15 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 
 namespace flash
 {
 using Bytes = std::vector<std::uint8_t>;
 using ByteView = std::span<const std::uint8_t>;
+// A SymbolClass name or the index of a directly associated AVM1 script tag.
+using ResourceScript = std::variant<std::string, std::size_t>;
 
 enum class Category { timeline, scripts, images, shapes, sounds, text, fonts, sprites, binary, other };
 std::wstring_view category_name(Category category);
@@ -58,6 +61,7 @@ public:
     const std::vector<Tag>& tags() const noexcept { return tags_; }
     ByteView data(std::size_t index) const;
     std::optional<std::size_t> character(unsigned id) const;
+    std::span<const ResourceScript> resource_scripts(std::size_t index) const;
     const std::optional<std::string>& document_class() const noexcept { return document_class_; }
     const std::string& recovery_notice() const noexcept { return recovery_notice_; }
     ByteView uncompressed() const noexcept { return bytes_; }
@@ -81,6 +85,7 @@ private:
     Bytes bytes_;
     std::vector<Tag> tags_;
     std::unordered_map<unsigned, std::size_t> characters_;
+    std::unordered_map<unsigned, std::vector<ResourceScript>> resource_scripts_;
     std::optional<std::string> document_class_;
     std::string recovery_notice_;
 };

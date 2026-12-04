@@ -47,6 +47,18 @@ std::wstring package_title(std::wstring_view package)
     return package.empty() ? tr(L"Package par défaut") : std::wstring(package);
 }
 
+std::wstring avm1_script_name(const flash::Movie& movie, std::size_t index)
+{
+    return widen(flash::tag_name(movie.tags()[index].code)) + std::format(L" #{}", index);
+}
+
+std::wstring resource_script_name(const flash::Movie& movie, const flash::ResourceScript& script)
+{
+    if (const auto* name = std::get_if<std::string>(&script))
+        return widen(*name);
+    return avm1_script_name(movie, std::get<std::size_t>(script));
+}
+
 TreeViewNode navigation_node(wchar_t icon, std::wstring_view title, unsigned tint)
 {
     TreeViewNode node;
@@ -428,7 +440,7 @@ fire_and_forget Workspace::index_scripts()
             }
             else if (flash::has_avm1_actions(*movie, tag))
             {
-                auto name = widen(flash::tag_name(code)) + std::format(L" #{}", tag);
+                const auto name = avm1_script_name(*movie, tag);
                 add(tag, {}, {}, L"ActionScript 1/2", name, name);
             }
         }
@@ -789,6 +801,66 @@ void Workspace::resolve_script_target()
     refresh_scripts();
 }
 
+Button Workspace::resource_script_button(std::size_t index, bool compact)
+{
+    const auto links = movie_->resource_scripts(index);
+    if (links.empty())
+        return nullptr;
+
+    Button button;
+    constexpr wchar_t script_icon = L'\uE943';
+    const bool multiple = links.size() > 1;
+    const auto caption = multiple ? tr(L"Scripts liés") : tr(L"Ouvrir le script lié");
+    const auto description = multiple ? std::wstring(caption) :
+        std::wstring(caption) + L" · " + resource_script_name(*movie_, links.front());
+    Automation::AutomationProperties::SetName(button, hstring(description));
+    ToolTipService::SetToolTip(button, box_value(hstring(description)));
+    if (compact)
+    {
+        button.Content(glyph(script_icon, 12, accent));
+        button.Width(30);
+        button.Height(28);
+        button.Padding(pad(0));
+    }
+    else
+    {
+        button.Content(icon_label(script_icon, multiple ? caption : tr(L"Script lié"), accent, 12));
+        button.FontSize(12);
+    }
+
+    const auto navigate = [weak = weak_from_this(), source = std::weak_ptr(movie_)](const flash::ResourceScript& link)
+    {
+        const auto owner = weak.lock();
+        const auto movie = source.lock();
+        if (!owner || !movie || owner->movie_ != movie || owner->closed_ || owner->busy_ || owner->source_session_)
+            return;
+        if (const auto* tag = std::get_if<std::size_t>(&link))
+            owner->open_script_target({*tag, {}, avm1_script_name(*movie, *tag), {}, {}, View::source});
+        else
+            owner->open_script_target({{}, {}, resource_script_name(*movie, link), {}, {}, View::source});
+    };
+    if (!multiple)
+        button.Click([navigate, link = links.front()](auto&&, auto&&) { navigate(link); });
+    else
+        button.Click([weak = weak_from_this(), source = std::weak_ptr(movie_), index, navigate](const Windows::Foundation::IInspectable& sender, auto&&)
+        {
+            const auto owner = weak.lock();
+            const auto movie = source.lock();
+            if (!owner || !movie || owner->movie_ != movie || owner->closed_ || owner->busy_ || owner->source_session_)
+                return;
+            MenuFlyout list;
+            for (const auto& link : movie->resource_scripts(index))
+            {
+                MenuFlyoutItem item;
+                item.Text(hstring(resource_script_name(*movie, link)));
+                item.Click([navigate, link](auto&&, auto&&) { navigate(link); });
+                list.Items().Append(item);
+            }
+            list.ShowAt(sender.as<FrameworkElement>());
+        });
+    return button;
+}
+
 void Workspace::refresh_gallery(bool keep_page)
 {
     if (!movie_ || mode_ != Mode::resources)
@@ -861,6 +933,13 @@ void Workspace::refresh_gallery(bool keep_page)
             thumbnail.Margin(pad(8));
             art.Children().Append(thumbnail);
             images.emplace_back(index, thumbnail);
+        }
+        if (const auto script = resource_script_button(index, true))
+        {
+            script.HorizontalAlignment(HorizontalAlignment::Right);
+            script.VerticalAlignment(VerticalAlignment::Top);
+            script.Margin(pad(5));
+            art.Children().Append(script);
         }
         place(card, art, 0);
         auto caption = label(name, 12, primary, true);
