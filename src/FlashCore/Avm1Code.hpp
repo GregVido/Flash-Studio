@@ -3,6 +3,30 @@
 
 namespace flash::script
 {
+ByteView placement_actions(unsigned code, ByteView payload);
+
+struct Avm1ClipAction
+{
+    unsigned events, key;
+    ByteView actions;
+};
+
+inline std::vector<Avm1ClipAction> avm1_clip_actions(ByteView bytes, unsigned version)
+{
+    Reader input(bytes);
+    const auto flags = [&]() -> unsigned { return version >= 6 ? input.u32() : input.u16(); };
+    input.skip(2);
+    flags();
+    std::vector<Avm1ClipAction> result;
+    while (const auto events = flags())
+    {
+        Reader event(input.take(input.u32()));
+        const auto key = events & 0x20000 ? event.u8() : 0u;
+        result.push_back({events, key, event.take(event.remaining())});
+    }
+    return result;
+}
+
 struct Avm1Function
 {
     std::string name;

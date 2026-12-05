@@ -23,6 +23,12 @@ public:
     std::string take() && { return std::move(value_); }
     std::size_t size() const noexcept { return value_.size(); }
     void truncate(std::size_t size) { value_.resize(size); }
+    void insert(std::size_t offset, std::string_view text)
+    {
+        if (text.size() > limit_ - value_.size())
+            throw std::runtime_error("Le texte produit dépasse la limite d’export.");
+        value_.insert(offset, text);
+    }
 private:
     std::size_t limit_;
     std::string value_;
@@ -34,9 +40,13 @@ public:
     explicit Expressions(std::size_t limit = 4096) : limit_(limit) {}
     bool empty() const noexcept { return items_.empty(); }
     std::size_t size() const noexcept { return items_.size(); }
-    void push(std::string value)
+    void push(std::string value, std::optional<std::size_t> origin = {})
     {
-        push(Value{std::move(value), {}});
+        push(Value{std::move(value), {}, origin});
+    }
+    std::optional<std::size_t> top_origin() const noexcept
+    {
+        return items_.empty() ? std::nullopt : items_.back().origin;
     }
     std::string pop()
     {
@@ -69,6 +79,7 @@ private:
     {
         std::string text;
         std::optional<unsigned> precedence;
+        std::optional<std::size_t> origin;
         std::string_view ungrouped() const;
     };
     void push(Value value);

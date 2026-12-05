@@ -1,4 +1,5 @@
 #include "ActionScript.hpp"
+#include "Avm1Code.hpp"
 
 namespace flash::script
 {
@@ -245,6 +246,33 @@ std::string render_script(const Movie& movie, std::size_t index, bool source)
     {
     case 7: case 34:
         return render_button(movie.data(index), code == 34, source);
+    case 26: case 70: case 94:
+    {
+        const auto events = script::placement_actions(code, movie.data(index));
+        if (events.empty())
+            return "// Aucun script AVM1 sur cette instance.\n";
+        script::Output output;
+        constexpr std::string_view names[]{"load", "enterFrame", "unload", "mouseMove", "mouseDown", "mouseUp",
+            "keyDown", "keyUp", "data", "initialize", "press", "release", "releaseOutside", "rollOver", "rollOut",
+            "dragOver", "dragOut", "keyPress", "construct"};
+        for (const auto& [mask, key, actions] : script::avm1_clip_actions(events, movie.header().version))
+        {
+            std::string label;
+            for (unsigned bit = 0; bit < std::size(names); ++bit)
+                if (mask & (1u << bit))
+                {
+                    if (!label.empty())
+                        label += ", ";
+                    label += names[bit];
+                    if (bit == 17)
+                        label += std::format(" {}", key);
+                }
+            output.add(std::format("// Événement du clip · {}\n", label.empty() ? std::format("0x{:X}", mask) : label));
+            output.add(script::avm1(actions, source));
+            output.add("\n");
+        }
+        return std::move(output).take();
+    }
     case 59:
         input.skip(2);
         [[fallthrough]];
@@ -267,6 +295,11 @@ bool has_avm1_actions(const Movie& movie, std::size_t index)
     const auto code = movie.tags().at(index).code;
     if (code == 12 || code == 59)
         return true;
+    if (code == 26 || code == 70 || code == 94)
+    {
+        const auto bytes = movie.data(index);
+        return !bytes.empty() && (bytes.front() & 128);
+    }
     if (code != 7 && code != 34)
         return false;
     try { return button_actions(movie.data(index), code == 34).has_value(); }

@@ -1,4 +1,5 @@
 #include "Binary.hpp"
+#include "Avm1Code.hpp"
 #include "ShapeEditing.hpp"
 #include "WebExport.hpp"
 
@@ -297,7 +298,7 @@ void place_object(Display& display, unsigned code, ByteView payload, unsigned fr
         item.name = input.cstring();
     if (flags & 64)
         item.clip_end = input.u16();
-    if (!item.id)
+    if (!item.id && !actions)
         return;
     if ((extra & 32) || omitted)
     {
@@ -623,6 +624,17 @@ FramePreview Scene::render(unsigned frame, std::optional<std::size_t> sprite, Bo
 }
 }
 
+ByteView script::placement_actions(unsigned code, ByteView payload)
+{
+    if ((code != 26 && code != 70 && code != 94) || payload.empty() || !(payload.front() & 128))
+        return {};
+    Display display;
+    ByteView actions;
+    bool ignored = false;
+    place_object(display, code, payload, 0, &ignored, &actions);
+    return actions;
+}
+
 struct TimelinePreview::State
 {
     State(std::shared_ptr<const Movie> movie, std::optional<std::size_t> sprite)
@@ -867,22 +879,16 @@ std::string store_action(std::vector<std::string>& actions, std::string code)
 void read_clip_actions(Instance& item, ByteView payload, unsigned version, std::size_t tag,
     std::vector<std::string>& actions, ExportReport& report, WasmProgram* wasm)
 {
-    Reader input(payload);
     item.clip_actions.clear();
-    input.skip(2);
-    const auto flags = [&]() -> unsigned { return version >= 6 ? input.u32() : input.u16(); };
-    flags(); // Aggregate mask, followed by the flags for each action record.
-    while (const auto events = flags())
+    for (const auto& [events, key, bytes] : script::avm1_clip_actions(payload, version))
     {
-        Reader event(input.take(input.u32()));
-        const auto key = events & 0x20000 ? event.u8() : 0u;
         if (events & ~0x7feffu)
             omission(report, std::format("Placement {} : événements AVM1 non convertis (0x{:X}).", tag, events & ~0x7feffu));
         if (!(events & 0x7feffu))
             continue;
         try
         {
-            auto code = frame_action(event.take(event.remaining()), wasm);
+            auto code = frame_action(bytes, wasm);
             if (code.empty())
                 continue;
             item.clip_actions.push_back({events & 0x7feffu, key, static_cast<unsigned>(actions.size())});

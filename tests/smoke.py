@@ -435,6 +435,101 @@ def check(exe, folder, asc=None):
     assert "this.onEnterFrame = function()" in source and "this.Count = 7;" in source and "(0 || 1)" in source
     assert "Pile d’expressions incomplète" not in source
     assert "catch (register1)" in source and "finally {" in source and "with (" in source
+
+    # The compiler dispatches switch cases with comparisons against a single register.
+    def legacy_branches(*parts):
+        code = bytearray()
+        labels, branches = {}, []
+        for part in parts:
+            if isinstance(part, str):
+                labels[part] = len(code)
+            elif isinstance(part, tuple):
+                opcode, target = part
+                branches.append((len(code), target))
+                code.extend(legacy_action(opcode, b"\0\0"))
+            else:
+                code.extend(part)
+        for offset, target in branches:
+            struct.pack_into("<h", code, offset + 3, labels[target] - (offset + 5))
+        return bytes(code)
+
+    saved_selector = legacy_action(0x87, b"\x03")
+    selector = legacy_action(0x96, b"\x04\x03")
+    choose_color = legacy_branches(
+        legacy_action(0x96, b"\x04\x02"), saved_selector, legacy_push(1), b"\x66", (0x9d, "one"),
+        selector, legacy_push("palette"), b"\x1c", legacy_push("second"), b"\x4e\x66",
+        (0x9d, "two"), (0x99, "fallback"),
+        "one", legacy_push("one"), b"\x26", (0x99, "join"),
+        "two", legacy_push("two"), b"\x26", (0x99, "join"),
+        "fallback", legacy_push("fallback"), b"\x26",
+        "join", legacy_action(0x96, b"\x04\x01") + legacy_push("choice") + selector + b"\x4f",
+    )
+    method = legacy_action(0x8e, b"selectColor\0\x01\0\x03\x01\0\x02color\0" +
+                           struct.pack("<H", len(choose_color))) + choose_color
+    expression_joins = legacy_branches(
+        legacy_push("first"), b"\x1c\x4c", (0x9d, "trace"), b"\x17",
+        legacy_push("second"), b"\x1c\x4c\x12", (0x9d, "trace"), b"\x17",
+        legacy_push("third"), b"\x1c", "trace", b"\x26",
+        legacy_push("skipCall"), b"\x1c", (0x9d, "discard"), legacy_push(0, "sideEffect"), b"\x3d",
+        "discard", b"\x17",
+    )
+    bounded_loop = legacy_branches(
+        legacy_push("count", 0), b"\x3c",
+        "head", legacy_push("count"), b"\x1c", legacy_push(4), b"\x48\x12", (0x9d, "end"),
+        legacy_push("count"), b"\x1c", legacy_push(2), b"\x66\x12", (0x9d, "advance"), (0x99, "end"),
+        "advance", legacy_push("count", "count"), b"\x1c\x50\x1d", (0x99, "head"),
+        "end", b"\0",
+    )
+    iterate = legacy_branches(
+        "head", legacy_push(0, "nextItem"), b"\x3d", legacy_action(0x87, b"\x04"),
+        legacy_action(0x96, b"\x03"), b"\x49", (0x9d, "end"),
+        legacy_action(0x96, b"\x04\x04"), b"\x26", (0x99, "head"), "end", b"\0",
+    )
+    method += legacy_action(0x9b, b"iterate\0\0\0" + struct.pack("<H", len(iterate))) + iterate
+    discarded_calls = legacy_branches(
+        legacy_push("skipTail"), b"\x1c", (0x9d, "discard"),
+        legacy_push(0, "firstCall"), b"\x3d", legacy_push("in between"), b"\x26",
+        legacy_push(0, "secondCall"), b"\x3d", "discard", b"\x17\0",
+    )
+    fixture = folder / "Structures AVM1.swf"
+    load = legacy_push("clip chargé") + b"\x26\0"
+    clip_events = struct.pack("<HIII", 0, 1, 1, len(load)) + load + struct.pack("<I", 0)
+    legacy_structure = (rectangle(880, 880) + struct.pack("<HH", 24 * 256, 1) +
+                        tag(12, method + expression_joins + bounded_loop[:-1] + discarded_calls) +
+                        tag(39, struct.pack("<HH", 1, 1) + tag(1) + tag(0)) +
+                        tag(26, struct.pack("<BHH", 130, 1, 1) + clip_events) + tag(1) + tag(0))
+    fixture.write_bytes(b"FWS\x07" + struct.pack("<I", len(legacy_structure) + 8) + legacy_structure)
+    structure_source = run("decompile", fixture, "0")
+    for expected in ["function selectColor(color)", "var register3 = color;", "switch (register3)",
+                     "case 1:", "case palette.second:", "default:", "this.choice = register3;", "while (count < 4)",
+                     "while (true) {\n        var register4 = nextItem();", "break;",
+                     "trace((first || (second && third)));", "    sideEffect();",
+                     '    firstCall();\n    trace("in between");\n    secondCall();']:
+        assert expected in structure_source, structure_source
+    assert "reconstruction partielle" not in structure_source and "Saut →" not in structure_source
+    assert "trace(\"clip chargé\");" in run("decompile", fixture, "4")
+    assert "Événement du clip · load" in run("disasm", fixture, "4")
+    if node := shutil.which("node"):
+        subprocess.run([node, "--input-type=module", "-e", """
+            import assert from "node:assert/strict";
+            import {readFileSync} from "node:fs";
+            import {runInNewContext} from "node:vm";
+            const trace = [], nextItems = [4, 5];
+            const globals = {first:false, second:true, third:true, skipCall:false, skipTail:false, palette:{second:2},
+                trace: value => trace.push(value), sideEffect: () => trace.push("side"),
+                firstCall: () => trace.push("firstCall"), secondCall: () => trace.push("secondCall"),
+                nextItem: () => nextItems.shift()};
+            runInNewContext(readFileSync(0, "utf8"), globals);
+            assert.equal(globals.count, 2);
+            const clip = {};
+            for (const color of [1, 2, 3]) {
+                globals.selectColor.call(clip, color);
+                assert.equal(clip.choice, color);
+            }
+            globals.iterate();
+            assert.deepEqual(trace, [true, "side", "firstCall", "in between", "secondCall", "one", "two", "fallback", 4, 5]);
+        """], input=structure_source, encoding="utf-8", check=True, timeout=15)
+
     web_legacy = folder / "html5-avm1-branches"
     run("export-html5", legacy_movie, web_legacy)
     web_legacy_wasm = folder / "html5-avm1-wasm"
