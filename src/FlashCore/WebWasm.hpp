@@ -14,6 +14,7 @@ struct WasmFunction
 struct WasmProgram
 {
     std::vector<WasmFunction> functions;
+    std::array<std::optional<unsigned>, 4> avm1_arithmetic;
     Bytes binary() const;
     Bytes movie(std::string_view scene, std::string_view scripts) const;
 };

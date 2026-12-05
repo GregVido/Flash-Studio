@@ -1,4 +1,5 @@
 #include "Workspace.hpp"
+#include "../FlashCore/Avm1Editing.hpp"
 #include "UiStyle.hpp"
 #include "../FlashCore/ClassEditing.hpp"
 
@@ -51,6 +52,8 @@ std::wstring package_title(std::wstring_view package)
 
 std::wstring avm1_script_name(const flash::Movie& movie, std::size_t index)
 {
+    if (const auto name = flash::avm1_class_name(movie, index); !name.empty())
+        return widen(name);
     return widen(flash::tag_name(movie.tags()[index].code)) + std::format(L" #{}", index);
 }
 
@@ -299,12 +302,14 @@ void Workspace::update_layout()
     const bool gallery_selection = gallery_mode && selected_.has_value();
     const auto visibility = [](bool visible) { return visible ? Visibility::Visible : Visibility::Collapsed; };
     const auto* type = class_open ? &script_entries_[*selected_script_].module->classes()[*script_entries_[*selected_script_].type] : nullptr;
-    const auto linkable = type && !type->interface_type && type->declaration.starts_with("public ") &&
-        movie_->document_class() != type->qualified && flash::supports_as3_class_creation(*movie_);
+    const auto legacy_class = script_mode && selected_script_ &&
+        !flash::avm1_class_name(*movie_, script_entries_[*selected_script_].tag).empty();
+    const auto linkable = legacy_class || (type && !type->interface_type && type->declaration.starts_with("public ") &&
+        movie_->document_class() != type->qualified && flash::supports_as3_class_creation(*movie_));
     link_class_.Visibility(visibility(linkable));
     if (linkable)
     {
-        const auto linked = !movie_->script_resources(flash::ResourceScript{type->qualified}).empty();
+        const auto linked = !legacy_class && !movie_->script_resources(flash::ResourceScript{type->qualified}).empty();
         const auto caption = tr(linked ? L"Gérer la liaison…" : L"Lier une ressource…");
         if (Automation::AutomationProperties::GetName(link_class_) != caption)
         {
@@ -317,7 +322,7 @@ void Workspace::update_layout()
     gallery_back_.Visibility(visibility(gallery_selection));
     categories_.Visibility(visibility(!script_mode));
     script_navigation_.Visibility(visibility(script_mode));
-    source_create_.IsEnabled(movie_ && flash::supports_as3_class_creation(*movie_) && !source_session_);
+    source_create_.IsEnabled(movie_ && (flash::supports_as3_class_creation(*movie_) || flash::supports_avm1_classes(*movie_)) && !source_session_);
     outline_.Visibility(visibility(outline_open));
     toggle_outline_.Visibility(visibility(class_open));
     outline_column_.Width({outline_open ? (root_.ActualWidth() < 990 ? 173.0 : 233.0) : 0.0, GridUnitType::Pixel});
@@ -459,8 +464,11 @@ Windows::Foundation::IAsyncAction Workspace::index_scripts()
             }
             else if (flash::has_avm1_actions(*movie, tag))
             {
-                const auto name = avm1_script_name(*movie, tag);
-                add(tag, {}, {}, L"ActionScript 1/2", name, name);
+                const auto qualified = avm1_script_name(*movie, tag);
+                const auto legacy_class = !flash::avm1_class_name(*movie, tag).empty();
+                const auto split = legacy_class ? qualified.rfind(L'.') : std::wstring::npos;
+                add(tag, {}, {}, split == std::wstring::npos ? L"ActionScript 1/2" : L"ActionScript 1/2." + qualified.substr(0, split),
+                    split == std::wstring::npos ? qualified : qualified.substr(split + 1), qualified);
             }
         }
         std::ranges::sort(entries, [](const ScriptEntry& left, const ScriptEntry& right)
@@ -524,11 +532,12 @@ void Workspace::refresh_scripts()
         const auto& entry = script_entries_[i];
         if (entry.search_key.find(query) == std::wstring::npos && lower(entry.package).find(query) == std::wstring::npos)
             continue;
+        const auto is_class = entry.type || !flash::avm1_class_name(*movie_, entry.tag).empty();
         std::size_t parent = 0;
         auto remainder = std::wstring_view(entry.package);
         for (unsigned level = 0; ; ++level)
         {
-            const auto separator = entry.type && level < 31 ? remainder.find(L'.') : std::wstring_view::npos;
+            const auto separator = is_class && level < 31 ? remainder.find(L'.') : std::wstring_view::npos;
             auto segment = std::wstring(remainder.substr(0, separator));
             const auto [it, inserted] = packages_[parent].children.try_emplace(segment, packages_.size());
             parent = it->second;
@@ -541,7 +550,7 @@ void Workspace::refresh_scripts()
         }
         groups += packages_[parent].entries.empty();
         packages_[parent].entries.push_back(i);
-        count += entry.type.has_value();
+        count += is_class;
     }
     const auto summary = std::format(L"{} {} · {} {}", count, count == 1 ? tr(L"classe") : tr(L"classes"),
         groups, groups == 1 ? tr(L"groupe") : tr(L"groupes"));
@@ -585,7 +594,8 @@ void Workspace::fill_package(const TreeViewNode& node, std::size_t index)
     for (const auto entry_index : package.entries)
     {
         const auto& entry = script_entries_[entry_index];
-        auto item = navigation_node(entry.type ? L'\uE943' : L'\uE8A5', entry.name, entry.type ? code_accent : primary);
+        const auto is_class = entry.type || !flash::avm1_class_name(*movie_, entry.tag).empty();
+        auto item = navigation_node(is_class ? L'\uE943' : L'\uE8A5', entry.name, is_class ? code_accent : primary);
         item.Content().as<FrameworkElement>().Tag(box_value(static_cast<std::uint64_t>(entry_index)));
         node.Children().Append(item);
         if (entry_index == selected_script_)
@@ -967,7 +977,11 @@ void Workspace::update_script_resource()
     };
     Button preview;
     preview.Padding(pad(7, 4, 9, 4));
-    preview.Content(build_preview(links.front()));
+    const auto visible = std::ranges::find_if(links, [&](std::size_t index)
+    {
+        return !movie_->tags()[index].name.starts_with("__Packages.");
+    });
+    preview.Content(build_preview(visible == links.end() ? links.front() : *visible));
     const auto caption = links.size() == 1 ? tr(L"Ouvrir la ressource liée") : tr(L"Ressources liées au script");
     Automation::AutomationProperties::SetName(preview, caption);
     ToolTipService::SetToolTip(preview, box_value(caption));

@@ -48,6 +48,7 @@ constexpr auto names = []
     result[0x2A] = "Throw";
     result[0x2B] = "CastOp";
     result[0x2C] = "ImplementsOp";
+    result[0x2D] = "FSCommand2";
     result[0x30] = "RandomNumber";
     result[0x31] = "MBStringLength";
     result[0x32] = "CharToAscii";
@@ -98,6 +99,7 @@ constexpr auto names = []
     result[0x83] = "GetURL";
     result[0x87] = "StoreRegister";
     result[0x88] = "ConstantPool";
+    result[0x89] = "StrictMode";
     result[0x8A] = "WaitForFrame";
     result[0x8B] = "SetTarget";
     result[0x8C] = "GotoLabel";
@@ -244,7 +246,8 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
     if (depth > 32)
         throw std::runtime_error("Trop de blocs AVM1 imbriqués.");
     const auto actions = avm1_actions(bytes);
-    Expressions stack;
+    constexpr std::size_t expression_limit = 64 * 1024;
+    Expressions stack(expression_limit);
     const std::string indent(depth * 4, ' ');
     struct Conditional
     {
@@ -253,6 +256,9 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
         Expressions entry;
         bool in_else{};
         std::optional<std::size_t> loop_back;
+        std::string test;
+        std::size_t opening{}, body{};
+        std::optional<std::string> left;
     };
     std::vector<Conditional> conditionals;
     struct LogicalExpression
@@ -264,6 +270,7 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
     };
     std::vector<LogicalExpression> logical;
     std::optional<std::size_t> logical_pop;
+    std::size_t skip_until = 0;
     std::set<std::string> declared_registers;
     auto statement = [&](std::string_view text)
     {
@@ -273,9 +280,18 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
     {
         while (!conditionals.empty() && conditionals.back().end <= at)
         {
-            if (stack.size() != conditionals.back().entry.size())
-                stack = conditionals.back().entry;
+            auto block = std::move(conditionals.back());
             conditionals.pop_back();
+            if (block.left && output.size() == block.body && stack.size() == block.entry.size() + 1)
+            {
+                const auto right = stack.pop();
+                stack = std::move(block.entry);
+                stack.as3_conditional(block.test, *block.left, right);
+                output.truncate(block.opening);
+                continue;
+            }
+            if (stack.size() != block.entry.size())
+                stack = std::move(block.entry);
             statement("}");
         }
     };
@@ -307,6 +323,8 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
     {
         const auto offset = action.offset;
         const auto op = action.code;
+        if (offset < skip_until)
+            continue;
         close(offset);
         while (!logical.empty() && logical.back().end == offset)
         {
@@ -330,7 +348,10 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
         {
             auto block = std::move(conditionals.back());
             conditionals.pop_back();
+            if (!block.test.empty() && output.size() == block.body && stack.size() == block.entry.size() + 1)
+                block.left = stack.pop();
             statement("} else {");
+            block.body = output.size();
             stack = block.entry;
             block.in_else = true;
             conditionals.push_back(std::move(block));
@@ -392,8 +413,13 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
             operands = std::format("→ {:04X}", avm1_branch(action));
         else if (op == 0x81)
             operands = std::format("{}", args.u16());
-        else if (op == 0x87)
-            operands = std::format("register{}", args.u8());
+        else if (op == 0x87 || op == 0x89)
+        {
+            if (op == 0x87)
+                operands = std::format("register{}", args.u8());
+            else
+                operands = args.u8() ? "on" : "off";
+        }
         else if (op == 0x8B || op == 0x8C)
             operands = quote(args.cstring());
         else if (op == 0x83)
@@ -435,6 +461,20 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
                 operands.empty() ? "" : "  ", operands));
             if (!nested.empty())
                 render(nested, false, output, depth + 1, constants);
+            if (action.handler)
+            {
+                const auto& handler = *action.handler;
+                if (handler.caught)
+                {
+                    statement(handler.reg ? std::format("Catch register{}", *handler.reg) : "Catch " + handler.name);
+                    render(*handler.caught, false, output, depth + 1, constants);
+                }
+                if (handler.cleanup)
+                {
+                    statement("Finally");
+                    render(*handler.cleanup, false, output, depth + 1, constants);
+                }
+            }
             continue;
         }
 
@@ -466,7 +506,16 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
             stack.push(std::format("{}({}, {}, {})", op == 0x15 ? "substring" : "mbsubstring", value, start, count));
             break;
         }
-        case 0x17: statement(stack.pop() + ';'); break;
+        case 0x17:
+            if (!stack.empty())
+            {
+                const auto value = stack.pop();
+                const auto at = at_offset(offset);
+                if (at == actions.begin() || std::prev(at)->code != 0x87 ||
+                    value != std::format("register{}", Reader(std::prev(at)->args).u8()))
+                    statement(value + ';');
+            }
+            break;
         case 0x18: stack.push("int(" + stack.pop() + ')'); break;
         case 0x20: statement("setTarget(" + stack.pop() + ");"); break;
         case 0x1C: stack.push(variable(stack.pop())); break;
@@ -497,6 +546,22 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
         }
         case 0x25: statement("removeMovieClip(" + stack.pop() + ");"); break;
         case 0x26: statement("trace(" + stack.pop() + ");"); break;
+        case 0x27:
+        {
+            const auto target = stack.pop(), lock = stack.pop(), constrained = stack.pop();
+            if (constrained == "false" || constrained == "0")
+                statement(std::format("startDrag({}, {});", target, lock));
+            else
+            {
+                const auto bottom = stack.pop(), right = stack.pop(), top = stack.pop(), left = stack.pop();
+                if (constrained != "true" && constrained != "1")
+                    statement(std::format("if ({}) startDrag({}, {}, {}, {}, {}, {}); else startDrag({}, {});",
+                        condition(constrained, false), target, lock, left, top, right, bottom, target, lock));
+                else
+                    statement(std::format("startDrag({}, {}, {}, {}, {}, {});", target, lock, left, top, right, bottom));
+            }
+            break;
+        }
         case 0x28: statement("stopDrag();"); break;
         case 0x2A: statement("throw " + stack.pop() + ';'); break;
         case 0x2B:
@@ -505,6 +570,16 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
             stack.push(type + '(' + value + ')');
             break;
         }
+        case 0x2C:
+        {
+            const auto type = stack.pop();
+            const auto count = literal_count(stack.pop());
+            statement(std::format("// {} implements {}", type, stack.arguments(count, false)));
+            break;
+        }
+        case 0x2D:
+            stack.push("fscommand2(" + stack.arguments(literal_count(stack.pop()), false) + ')');
+            break;
         case 0x30: stack.push("random(" + stack.pop() + ')'); break;
         case 0x32: case 0x33: case 0x36: case 0x37:
             stack.push(std::string(op == 0x32 ? "ord(" : op == 0x33 ? "chr(" : op == 0x36 ? "mbord(" : "mbchr(") + stack.pop() + ')');
@@ -553,6 +628,37 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
         }
         case 0x44: stack.push("typeof (" + stack.pop() + ')'); break;
         case 0x45: stack.push("targetPath(" + stack.pop() + ')'); break;
+        case 0x46: case 0x55:
+        {
+            auto object = stack.pop();
+            if (op == 0x46)
+                object = variable(object);
+            const auto first = std::next(at_offset(offset));
+            if (actions.end() - first < 4 || first[0].code != 0x87 || first[1].code != 0x96 ||
+                first[1].args.size() != 1 || first[1].args[0] != 2 || first[2].code != 0x49 || first[3].code != 0x9D)
+            {
+                statement("// Enumerate " + object + " · voir les instructions.");
+                stack.push("undefined");
+                break;
+            }
+            const auto finish = avm1_branch(first[3]);
+            const auto destination = at_offset(finish);
+            if (destination <= first + 4 || std::prev(destination)->code != 0x99 ||
+                avm1_branch(*std::prev(destination)) != static_cast<std::int64_t>(first->offset) ||
+                (finish != static_cast<std::int64_t>(end) &&
+                    (destination == actions.end() || finish != static_cast<std::int64_t>(destination->offset))))
+            {
+                statement("// Enumerate " + object + " · voir les instructions.");
+                stack.push("undefined");
+                break;
+            }
+            const auto name = std::format("register{}", Reader(first->args).u8());
+            const auto declaration = declared_registers.insert(name).second ? "var " : "";
+            statement(std::format("for ({}{} in {}) {{", declaration, name, object));
+            conditionals.push_back({static_cast<std::size_t>(finish), std::nullopt, stack, false, std::prev(destination)->offset});
+            skip_until = first[3].next;
+            break;
+        }
         case 0x4A: stack.push("Number(" + stack.pop() + ')'); break;
         case 0x4B: stack.push("String(" + stack.pop() + ')'); break;
         case 0x4C: stack.duplicate(); break;
@@ -594,6 +700,12 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
         }
         case 0x66: stack.binary("==="); break;
         case 0x67: case 0x68: stack.binary(">"); break;
+        case 0x69:
+        {
+            const auto base = stack.pop(), type = stack.pop();
+            statement(std::format("{}.prototype = new {}();", type, base));
+            break;
+        }
         case 0x81: statement(std::format("gotoAndStop({});", std::stoul(operands) + 1)); break;
         case 0x83: statement("getURL(" + operands + ");"); break;
         case 0x87:
@@ -605,6 +717,22 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
             break;
         }
         case 0x88: case 0x96: break;
+        case 0x89: statement("// StrictMode " + operands); break;
+        case 0x8A: case 0x8D:
+        {
+            const auto first = at_offset(offset);
+            Reader wait(action.args);
+            const auto frame = op == 0x8A ? std::to_string(unsigned{wait.u16()} + 1) : stack.pop();
+            const auto count = wait.u8();
+            const auto remain = static_cast<std::size_t>(actions.end() - first - 1);
+            const auto finish = count < remain ? (first + 1 + count)->offset : end;
+            if (finish > action.next)
+            {
+                statement("ifFrameLoaded (" + frame + ") {");
+                conditionals.push_back({finish, std::nullopt, stack});
+            }
+            break;
+        }
         case 0x8B: statement("setTarget(" + operands + ");"); break;
         case 0x8C: statement("gotoAndStop(" + operands + ");"); break;
         case 0x8E: case 0x9B:
@@ -630,6 +758,29 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
             render(nested, true, output, depth + 1 + static_cast<unsigned>(conditionals.size()), constants);
             statement("}");
             break;
+        case 0x8F:
+        {
+            const auto& handler = *action.handler;
+            const auto inner = depth + 1 + static_cast<unsigned>(conditionals.size());
+            statement("try {");
+            render(nested, true, output, inner, constants);
+            statement("}");
+            if (handler.caught)
+            {
+                const auto name = handler.reg ? std::format("register{}", *handler.reg) : identifier(handler.name, "error");
+                statement("catch (" + name + ") {");
+                render(*handler.caught, true, output, inner, constants);
+                statement("}");
+            }
+            if (handler.cleanup || !handler.caught)
+            {
+                statement("finally {");
+                if (handler.cleanup)
+                    render(*handler.cleanup, true, output, inner, constants);
+                statement("}");
+            }
+            break;
+        }
         case 0x99:
             if (avm1_branch(action) != static_cast<std::int64_t>(action.next) &&
                 (conditionals.empty() || (conditionals.back().loop_back != offset &&
@@ -688,9 +839,11 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
                     }
                 }
             }
-            statement(std::string(loop == loops.end() ? "if (" : "while (") + condition(test, true) + ") {");
+            const auto opening = output.size();
+            auto positive = condition(test, true);
+            statement(std::string(loop == loops.end() ? "if (" : "while (") + positive + ") {");
             conditionals.push_back({finish, otherwise, stack, false,
-                loop == loops.end() ? std::nullopt : std::optional{loop->second}});
+                loop == loops.end() ? std::nullopt : std::optional{loop->second}, std::move(positive), opening, output.size()});
             break;
         }
         case 0x9A:
@@ -718,7 +871,7 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth,
         catch (const std::runtime_error& error)
         {
             statement(std::format("// 0x{:04X} : {}", offset, error.what()));
-            stack = Expressions{};
+            stack = Expressions{expression_limit};
         }
     }
     close(end);

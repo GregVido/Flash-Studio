@@ -30,11 +30,13 @@ function propertyKey(object, input, folded) {
 
 export function createLegacyRuntime(hooks) {
     const wrappers = new WeakMap(), objects = new WeakMap(), globals = new WeakMap();
+    const classes = new WeakMap(), initialized = new WeakSet(), bases = new WeakMap(), interfaces = new WeakMap();
     const activeFrames = new Set(), frameQueue = [];
     const clipTimers = new WeakMap(), timers = new Map();
-    const keys = new Set();
+    const keys = new Set(), keyListeners = new Set();
     let lastKey = 0, callDepth = 0;
     const Key = { isDown: value => keys.has(Number(value)), getCode: () => lastKey,
+        addListener: value => keyListeners.add(value), removeListener: value => keyListeners.delete(value),
         LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, SPACE: 32, ENTER: 13,
         SHIFT: 16, CONTROL: 17, ESCAPE: 27, TAB: 9, BACKSPACE: 8, DELETEKEY: 46 };
     const getRoot = clip => {
@@ -44,12 +46,35 @@ export function createLegacyRuntime(hooks) {
     function globalScope(clip) {
         let scope = globals.get(clip.bundle);
         if (scope) return scope;
+        const bindings = new Map();
+        const normalize = name => foldNames(clip) ? String(name).toLowerCase() : String(name);
+        const LegacyObject = function(value) { return value == null ? Object.create(null) : Object(value); };
+        LegacyObject.registerClass = (name, type) => {
+            if (type == null) return bindings.delete(normalize(name));
+            if (typeof type !== "function") return false;
+            bindings.set(normalize(name), type);
+            return true;
+        };
+        classes.set(clip.bundle, bindings);
         scope = Object.assign(Object.create(null), {
-            Math, Key, Object, Array, Number, String, Boolean, Date, parseInt, parseFloat, isNaN, isFinite,
+            Math, Key, Object: LegacyObject, Array, Number, String, Boolean, Date, parseInt, parseFloat, isNaN, isFinite,
             NaN, Infinity, MovieClip: function MovieClip() {},
             Sound: function(target) { return hooks.sound(clip, objects.get(target)?.clip); },
             Color: function(target) { return hooks.color(objects.get(target)?.view); }
         });
+        scope.ASSetPropFlags = (object, properties, set = 0, clear = 0) => {
+            if (object == null) return;
+            const keys = properties == null ? Object.keys(object) : String(properties).split(",");
+            for (const name of keys) {
+                const key = propertyKey(object, name, foldNames(clip));
+                const descriptor = Object.getOwnPropertyDescriptor(object, key);
+                if (!descriptor?.configurable || protectedKeys.has(key)) continue;
+                if ((Number(set) | Number(clear)) & 1) descriptor.enumerable = !(Number(set) & 1);
+                if ((Number(set) | Number(clear)) & 4 && "writable" in descriptor) descriptor.writable = !(Number(set) & 4);
+                if (Number(set) & 2) descriptor.configurable = false;
+                Object.defineProperty(object, key, descriptor);
+            }
+        };
         scope.setInterval = function(...args) { return schedule(objects.get(this)?.clip ?? clip, true, args); };
         scope.setTimeout = function(...args) { return schedule(objects.get(this)?.clip ?? clip, false, args); };
         scope.clearInterval = scope.clearTimeout = cancel;
@@ -114,7 +139,8 @@ export function createLegacyRuntime(hooks) {
                     const field = aliases.get(key);
                     return percentages.has(key) ? (view[field] ?? 1) * 100 : view[field];
                 }
-                if (has(values, key)) return values[key];
+                const ownKey = propertyKey(values, key, folded);
+                if (Reflect.has(values, ownKey)) return Reflect.get(values, ownKey, result);
                 if (clip) {
                     const layer = clip.namedLayer(key);
                     if (layer) return wrap(layer.child, layer.view);
@@ -128,6 +154,10 @@ export function createLegacyRuntime(hooks) {
                     hooks.hitTest(view, objects.get(first)?.view, first, y, shape);
                 else if (key === normalize("duplicateMovieClip")) method = (name, depth) => hooks.clone(clip, name, depth);
                 else if (key === normalize("removeMovieClip")) method = () => hooks.remove(clip);
+                else if (key === normalize("attachMovie")) method = (symbol, name, depth, init) => hooks.attach?.(clip, symbol, name, depth, init);
+                else if (key === normalize("createEmptyMovieClip")) method = (name, depth) => hooks.attach?.(clip, null, name, depth);
+                else if (key === normalize("startDrag")) method = (lock, ...bounds) => hooks.drag?.(clip, lock, bounds);
+                else if (key === normalize("stopDrag")) method = () => hooks.drag?.();
                 else if (key === normalize("getDepth")) method = () => clip?.parentLayer?.row[0] ?? 0;
                 else if (key === normalize("swapDepths")) method = value => hooks.swapDepths?.(clip,
                     objects.get(value)?.clip ?? value);
@@ -162,7 +192,7 @@ export function createLegacyRuntime(hooks) {
                     view[aliases.get(key)] = percentages.has(key) ? Number(value) / 100 : value;
                 } else if (key === "text" && view.text !== undefined) view.text = value;
                 else {
-                    values[key] = value;
+                    if (!Reflect.set(values, propertyKey(values, key, folded), value, result)) return true;
                     if (clip) {
                         if (key === frameKey) {
                             if (typeof value === "function" && clip.started && !clip.detached) activeFrames.add(clip);
@@ -198,17 +228,31 @@ export function createLegacyRuntime(hooks) {
         if (!clip) return undefined;
         const path = input == null ? "" : String(input);
         if (!path) return wrap(clip);
+        if (path === "..") return wrap(clip.parent);
         const absolute = path.startsWith("/");
         const tokens = path.includes("/") ? path.split("/") : path.split(".");
         let value = wrap(absolute ? getRoot(clip) : clip);
+        let first = !absolute;
         for (const token of tokens)
-            if (token && token !== ".") value = member(value, token === ".." ? "_parent" : token, foldNames(clip));
+            if (token && token !== ".") {
+                const name = token === ".." ? "_parent" : token;
+                value = first && name === "_global" ? globalScope(clip) :
+                    member(value, name, foldNames(clip)) ?? (first ? member(globalScope(clip), name, foldNames(clip)) : undefined);
+                first = false;
+            }
         return value;
     }
     function member(object, key, folded) {
         if (object == null) return undefined;
         const name = objects.has(object) ? String(key) : propertyKey(object, key, folded);
-        return protectedKeys.has(name) ? undefined : object[name];
+        if (protectedKeys.has(name)) return undefined;
+        if (object[name] !== undefined || name.toLowerCase() !== "addproperty") return object[name];
+        return function(name, get, set) {
+            const key = propertyKey(this, name, folded);
+            if (protectedKeys.has(key) || typeof get !== "function") return false;
+            return Reflect.defineProperty(this, key, { get, set: typeof set === "function" ? set : undefined,
+                enumerable: true, configurable: true });
+        };
     }
     const toClip = (clip, input) => objects.get(resolve(clip, input))?.clip;
     function variableAddress(clip, input) {
@@ -245,17 +289,25 @@ export function createLegacyRuntime(hooks) {
         let target = clip, steps = 20000;
         const locals = Object.create(null);
         const registers = [];
+        const scopes = [];
         const global = globalScope(clip);
         const folded = foldNames(clip);
         const thisValue = initialThis;
         const scope = key => has(locals, key) ? locals : parent?.scope(key);
         const varAddress = input => {
             const path = folded ? String(input).toLowerCase() : String(input);
+            for (let i = scopes.length - 1; i >= 0; --i) {
+                const object = scopes[i];
+                const key = propertyKey(object, path, folded);
+                if (object != null && Reflect.has(Object(object), key)) return [object, key];
+            }
             const local = scope(path);
             return local ? [local, path] : variableAddress(target, path);
         };
         const api = {
-            registers, locals, scope, constants: parent?.constants ?? [],
+            registers, locals, scope, wasm: clip.bundle.wasm, constants: parent?.constants ?? [],
+            pushScope(value) { scopes.push(value); },
+            popScope() { scopes.pop(); },
             step: () => {
                 if (--steps <= 0) throw new Error("Boucle ActionScript 1/2 interrompue.");
                 return true;
@@ -302,6 +354,13 @@ export function createLegacyRuntime(hooks) {
                 if (typeof fn === "function") return construct ? Reflect.construct(fn, args) : fn.apply(direct ? wrap(target) : object, args);
             },
             arguments: argumentsFrom,
+            enumerate(stack, value) {
+                stack.push(null);
+                if (value == null) return;
+                const keys = [];
+                for (const key in Object(value)) if (!protectedKeys.has(key)) keys.push(key);
+                for (let i = keys.length - 1; i >= 0; --i) stack.push(keys[i]);
+            },
             object(stack) {
                 const count = Number(stack.pop()) | 0;
                 const result = Object.create(null);
@@ -312,17 +371,27 @@ export function createLegacyRuntime(hooks) {
             function(parameters, flags, extended, body) {
                 const captured = target ?? clip;
                 const constants = api.constants;
-                return function(...args) {
+                const capturedScopes = scopes.slice();
+                const fn = function(...args) {
                     if (callDepth >= 128) return undefined;
                     ++callDepth;
                     try {
                         const receiver = this ?? wrap(captured);
                         const local = context(captured, api, receiver);
                         local.constants = constants;
+                        for (const scope of capturedScopes) local.pushScope(scope);
+                        const base = bases.get(fn);
+                        const superValue = !base ? undefined : new Proxy((...args) => base.apply(receiver, args), {
+                            get(_, name) {
+                                const value = Reflect.get(base.prototype, propertyKey(base.prototype, name, folded), receiver);
+                                return typeof value === "function" ? value.bind(receiver) : value;
+                            },
+                        });
                         let register = 1;
                         if (!extended || !(flags & 8)) local.locals.arguments = args;
+                        if (!extended || !(flags & 32)) local.locals.super = superValue;
                         if (extended) {
-                            const preloads = [[1, receiver], [4, args], [16, undefined], [64, wrap(getRoot(captured))],
+                            const preloads = [[1, receiver], [4, args], [16, superValue], [64, wrap(getRoot(captured))],
                                 [128, wrap(captured.parent)], [256, global]];
                             for (const [mask, value] of preloads) if (flags & mask) local.registers[register++] = value;
                         }
@@ -333,14 +402,43 @@ export function createLegacyRuntime(hooks) {
                         return body(local);
                     } finally { --callDepth; }
                 };
+                return fn;
             },
             extend(type, base) {
-                if (typeof type === "function" && typeof base === "function") type.prototype = Object.create(base.prototype);
+                if (typeof type === "function" && typeof base === "function") {
+                    type.prototype = Object.create(base.prototype);
+                    bases.set(type, base);
+                }
+            },
+            implement(stack) {
+                const type = stack.pop();
+                const list = argumentsFrom(stack);
+                if (typeof type === "function") interfaces.set(type.prototype, list);
+            },
+            instanceOf(value, type) {
+                if (value == null || typeof type !== "function") return false;
+                if (value instanceof type) return true;
+                for (let proto = Object.getPrototypeOf(Object(value)); proto; proto = Object.getPrototypeOf(proto))
+                    if (interfaces.get(proto)?.includes(type)) return true;
+                return false;
             },
             path(value) { return objects.has(value) ? targetPath(value) : undefined; },
             typeOf(value) { return objects.get(value)?.clip ? "movieclip" : value === null ? "null" : typeof value; },
             clone(value, name, depth) { return hooks.clone(toClip(target, value), name, depth); },
             remove(value) { hooks.remove(toClip(target, value)); },
+            startDrag(stack) {
+                const value = stack.pop(), lock = stack.pop(), constrain = stack.pop();
+                const bounds = constrain ? [stack.pop(), stack.pop(), stack.pop(), stack.pop()].reverse() : [];
+                hooks.drag?.(toClip(target, value), lock, bounds);
+            },
+            stopDrag() { hooks.drag?.(); },
+            fscommand(args) { return hooks.command?.(...args); },
+            getURL(url, name, flags) {
+                const destination = flags & 2 ? toClip(target, name) : target;
+                if (flags & 3 || flags >> 6)
+                    hooks.request?.(target ?? clip, destination, url, name, flags);
+                else hooks.navigate(clip, url, name);
+            },
             navigate(url, destination) { hooks.navigate(clip, url, destination); },
         };
         return api;
@@ -348,7 +446,21 @@ export function createLegacyRuntime(hooks) {
     return {
         context, wrap,
         start(clip) {
-            if (typeof clip.variables[foldNames(clip) ? "onenterframe" : "onEnterFrame"] === "function") activeFrames.add(clip);
+            const view = wrap(clip), folded = foldNames(clip);
+            if (!initialized.has(clip)) {
+                initialized.add(clip);
+                globalScope(clip);
+                const symbols = clip.bundle.scene.legacySymbols;
+                const bindings = classes.get(clip.bundle);
+                for (const [name, id] of Object.entries(symbols ?? {})) {
+                    const constructor = id === clip.id && bindings.get(folded ? name.toLowerCase() : name);
+                    if (!constructor) continue;
+                    Object.setPrototypeOf(clip.variables, constructor.prototype);
+                    try { constructor.call(view); } catch (error) { hooks.problem?.(error); }
+                    break;
+                }
+            }
+            if (typeof member(view, "onEnterFrame", folded) === "function") activeFrames.add(clip);
         },
         detach(clip) {
             activeFrames.delete(clip);
@@ -359,7 +471,7 @@ export function createLegacyRuntime(hooks) {
             for (const clip of activeFrames) frameQueue.push(clip);
             for (const clip of frameQueue) {
                 if (!activeFrames.has(clip)) continue;
-                const callback = clip.variables[foldNames(clip) ? "onenterframe" : "onEnterFrame"];
+                const callback = member(wrap(clip), "onEnterFrame", foldNames(clip));
                 if (typeof callback !== "function") continue;
                 try { callback.call(wrap(clip)); }
                 catch (error) { hooks.problem?.(error); }
@@ -370,7 +482,17 @@ export function createLegacyRuntime(hooks) {
             const [object, name] = variableAddress(clip, path);
             return { owner: objects.get(object)?.clip, name };
         },
-        key(code, down) { lastKey = code; if (down) keys.add(code); else keys.delete(code); },
+        key(code, down) {
+            lastKey = code;
+            if (down) keys.add(code); else keys.delete(code);
+            for (const listener of keyListeners) {
+                if (objects.get(listener)?.clip?.detached) { keyListeners.delete(listener); continue; }
+                const callback = member(listener, down ? "onKeyDown" : "onKeyUp", true);
+                if (typeof callback === "function") {
+                    try { callback.call(listener); } catch (error) { hooks.problem?.(error); }
+                }
+            }
+        },
         clearKeys() { keys.clear(); }
     };
 }

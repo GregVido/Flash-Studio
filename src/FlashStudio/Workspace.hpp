@@ -245,6 +245,7 @@ private:
     bool source_save_in_progress() const;
     void build_source_editor(const winrt::Microsoft::UI::Xaml::Controls::Grid& preview);
     winrt::fire_and_forget create_class(std::optional<unsigned> character = {});
+    winrt::fire_and_forget create_legacy_class(std::string qualified, std::optional<unsigned> character);
     winrt::fire_and_forget link_selected_class();
     winrt::fire_and_forget link_selected_resource();
     winrt::fire_and_forget edit_resource_link(unsigned character, std::optional<std::string> qualified);

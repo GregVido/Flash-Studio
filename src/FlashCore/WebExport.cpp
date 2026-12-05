@@ -3778,7 +3778,7 @@ const classHooks = {
     },
 };
 function makeBundle(scene, actions, definitions, page, address = page, wasm = undefined) {
-    const bundle = { id: bundleSequence++, scene, actions, page, symbols: new Map(), initialized: new Set(), assetKeys: new Map(),
+    const bundle = { id: bundleSequence++, scene, actions, page, wasm, symbols: new Map(), initialized: new Set(), assetKeys: new Map(),
         source: new URL(scene.workspace?.source ?? address, page) };
     for (const [id, clip] of Object.entries(scene.clips))
         if (id !== "0" && clip.type && !bundle.symbols.has(clip.type)) bundle.symbols.set(clip.type, Number(id));
@@ -3867,6 +3867,18 @@ displayViews.set(stage, stageView);
 displayNodes.set(stageView, stage);
 
 )JS" R"JS(const legacyOwners = new WeakMap(), legacyFields = new WeakMap();
+const legacyLoads = new WeakMap();
+let draggedLegacy;
+stage.addEventListener("pointermove", () => {
+    if (!draggedLegacy) return;
+    const { clip, parent, dx, dy, bounds } = draggedLegacy;
+    if (clip.detached) { draggedLegacy = null; return; }
+    const point = positionIn(parent);
+    if (!point) return;
+    const x = point.x + dx, y = point.y + dy;
+    clip.view.x = bounds ? Math.max(bounds[0], Math.min(bounds[2], x)) : x;
+    clip.view.y = bounds ? Math.max(bounds[1], Math.min(bounds[3], y)) : y;
+});
 function bindLegacyField(clip, field, variable) {
     const {owner, name} = legacy.binding(clip, variable);
     if (!owner) return;
@@ -3917,6 +3929,25 @@ const legacy = createLegacyRuntime({
         return false;
     },
     clone(clip, name, depth) { return clip?.parent?.duplicateLegacy(clip, name, depth); },
+    attach(clip, symbol, name, depth, init) {
+        return clip?.attachLegacy(symbol, name, depth, init);
+    },
+    drag(clip, lock, raw) {
+        draggedLegacy = null;
+        if (!clip?.parent) return;
+        const parent = clip.parent.node;
+        const point = positionIn(parent);
+        const rect = raw.map(Number);
+        const bounds = rect.length === 4 && rect.every(Number.isFinite) ?
+            [Math.min(rect[0], rect[2]), Math.min(rect[1], rect[3]), Math.max(rect[0], rect[2]), Math.max(rect[1], rect[3])] : null;
+        if (!point) return;
+        draggedLegacy = {clip, parent, bounds,
+            dx: lock ? 0 : clip.view.x - point.x, dy: lock ? 0 : clip.view.y - point.y};
+        if (lock) {
+            clip.view.x = bounds ? Math.max(bounds[0], Math.min(bounds[2], point.x)) : point.x;
+            clip.view.y = bounds ? Math.max(bounds[1], Math.min(bounds[3], point.y)) : point.y;
+        }
+    },
     remove(clip) { clip?.parent?.removeLegacy(clip); },
     swapDepths(clip, target) { clip?.parent?.swapLegacyDepth(clip, target); },
     bounds(view, target) {
@@ -3986,6 +4017,54 @@ const legacy = createLegacyRuntime({
     navigate(clip, url, target) {
         if (url && !/^\s*(?:javascript|fscommand):/i.test(String(url)))
             browserMedia.navigate(url, target || "_self", value => movieAddress(value, clip.bundle));
+    },
+    request(clip, target, url, name, flags) {
+        if (!url || /^\s*(?:javascript|fscommand|data):/i.test(String(url))) return;
+        const method = flags >> 6;
+        const data = new URLSearchParams();
+        if (method) for (const [key, value] of Object.entries(clip.variables))
+            if (value != null && typeof value !== "object" && typeof value !== "function") data.set(key, String(value));
+        const request = {url: String(url), method: method === 2 ? "POST" : "GET",
+            data: data.toString(), contentType: "application/x-www-form-urlencoded"};
+        if (flags & 1) {
+            if (!target) return;
+            const [address, options] = browserMedia.requestOptions(request, value => httpAddress(value, clip.bundle.source));
+            fetch(address, options).then(response => {
+                if (!response.ok) throw new Error("HTTP " + response.status + " · " + address.pathname);
+                return response.text();
+            }).then(text => {
+                if (target.detached) return;
+                const context = target.legacyContext();
+                for (const [key, value] of new URLSearchParams(text)) context.setMember(legacy.wrap(target), key, value);
+                const view = legacy.wrap(target), callback = context.member(view, "onData");
+                if (typeof callback === "function") callback.call(view, text);
+            }).catch(scriptProblem);
+        } else if (flags & 2) {
+            if (!target) return;
+            let loader = legacyLoads.get(target);
+            if (!loader) {
+                loader = scriptLoader(clip.bundle);
+                target.view.addChild(loader);
+                legacyLoads.set(target, loader);
+            }
+            loader.load(request);
+        } else if (method !== 2)
+            browserMedia.navigate(request, name || "_self", value => httpAddress(value, clip.bundle.source));
+        else {
+            const [address] = browserMedia.requestOptions(request, value => httpAddress(value, clip.bundle.source));
+            const form = document.createElement("form");
+            form.method = "post";
+            form.action = address.href;
+            form.target = name || "_self";
+            for (const [key, value] of data) {
+                const field = document.createElement("input");
+                field.type = "hidden"; field.name = key; field.value = value;
+                form.append(field);
+            }
+            document.body.append(form);
+            form.submit();
+            form.remove();
+        }
     }
 });
 
@@ -4196,6 +4275,42 @@ class Clip {
         return legacy.wrap(layer.child, layer.view);
     }
 
+    attachLegacy(symbol, name, depth, init) {
+        depth = Number(depth);
+        if (!Number.isSafeInteger(depth)) return undefined;
+        const {scene} = this.bundle;
+        if (symbol === null) scene.clips[-1] ??= {frames: [[[], [], null, null, []]], labels: {}, streams: []};
+        const keys = scene.legacySymbols;
+        const key = String(symbol);
+        const fallback = scene.swfVersion <= 6 ? Object.keys(keys ?? {}).find(item => item.toLowerCase() === key.toLowerCase()) : key;
+        const id = symbol === null ? -1 : keys?.[key] ?? keys?.[fallback];
+        if (id === undefined || !scene.clips[id]) return undefined;
+        this.layers.get(depth)?.child?.detach();
+        const layer = this.makeLayer([depth, id, [1, 0, 0, 1, 0, 0], 1, String(name), 0, true]);
+        layer.dynamic = true;
+        this.layers.set(depth, layer);
+        this.namedLayers = null;
+        this.refreshMasks();
+        const view = legacy.wrap(layer.child, layer.view);
+        if (init) for (const [key, value] of Object.entries(init)) layer.child.legacyContext().setMember(view, key, value);
+        layer.child.start();
+        return view;
+    }
+
+    initializeLegacy() {
+        if (this.parent || this.id !== 0) return;
+        const initializers = this.bundle.scene.legacyInitializers;
+        if (!initializers) return;
+        const executed = this.bundle.legacyInitialized ??= new Set();
+        for (const [frame, action] of initializers) {
+            if (frame > this.frame) break;
+            if (!executed.has(action)) {
+                executed.add(action);
+                this.run(action);
+            }
+        }
+    }
+
     removeLegacy(clip) {
         const layer = clip.parentLayer;
         if (!layer?.dynamic || this.layers.get(layer.row[0]) !== layer) return;
@@ -4247,6 +4362,7 @@ class Clip {
         }
         if (!this.frame) this.seek(1, false);
         this.started = true;
+        this.initializeLegacy();
         if (this.bundle.actions.length) legacy.start(this);
         if (this.parentLayer?.row[12]) {
             registerLegacyClipActions(this, this.parentLayer.row[12]);
@@ -4585,6 +4701,7 @@ class Clip {
             }
         }
         this.frame = target;
+        if (this.started) this.initializeLegacy();
         if (changed) this.refreshMasks();
         if (this.parent && this.parentLayer.opacity < 1) this.parent.updateLayerBlend(this.parentLayer);
         if (addedClips) {
@@ -5223,8 +5340,18 @@ ExportReport write_package(const Movie& movie, const std::filesystem::path& sour
         share_visual = [&](const Asset& asset) { return shared_visual(asset, packages.destination, destination, *packages.visuals, report); };
     if (progress) progress(WebExportStage::timeline, 55);
     auto scene = web::export_timeline(movie, destination, report, actions, scripts.clips, share_visual,
-        phase(WebExportStage::timeline, 55, 24));
+        phase(WebExportStage::timeline, 55, 24), module.empty() ? nullptr : &wasm);
     scene.pop_back();
+    if (!scripts.legacy_initializers.empty())
+    {
+        scene += ",\"legacyInitializers\":[";
+        for (const auto& [frame, code] : scripts.legacy_initializers)
+        {
+            scene += std::format("[{},{}],", frame, actions.size());
+            actions.push_back("clip => {\n" + code + '}');
+        }
+        scene.back() = ']';
+    }
     scene += ",\"swfVersion\":" + std::to_string(movie.header().version);
     if (!movie.recovery_notice().empty())
         scene += ",\"recoveredSource\":true";

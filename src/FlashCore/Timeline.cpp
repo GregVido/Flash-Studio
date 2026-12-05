@@ -847,9 +847,9 @@ void array_json(std::string& text, const Range& values, Emit emit)
     text += ']';
 }
 
-void merge_frame_action(const Movie& movie, std::size_t index, std::string& code, ExportReport& report)
+void merge_frame_action(const Movie& movie, std::size_t index, std::string& code, ExportReport& report, WasmProgram* wasm)
 {
-    try { code += frame_action(movie.data(index)); }
+    try { code += frame_action(movie.data(index), wasm); }
     catch (const std::exception& error)
     {
         omission(report, std::format("Script du tag {} : {}", index, error.what()));
@@ -865,7 +865,7 @@ std::string store_action(std::vector<std::string>& actions, std::string code)
 }
 
 void read_clip_actions(Instance& item, ByteView payload, unsigned version, std::size_t tag,
-    std::vector<std::string>& actions, ExportReport& report)
+    std::vector<std::string>& actions, ExportReport& report, WasmProgram* wasm)
 {
     Reader input(payload);
     item.clip_actions.clear();
@@ -882,7 +882,7 @@ void read_clip_actions(Instance& item, ByteView payload, unsigned version, std::
             continue;
         try
         {
-            auto code = frame_action(event.take(event.remaining()));
+            auto code = frame_action(event.take(event.remaining()), wasm);
             if (code.empty())
                 continue;
             item.clip_actions.push_back({events & 0x7feffu, key, static_cast<unsigned>(actions.size())});
@@ -895,7 +895,7 @@ void read_clip_actions(Instance& item, ByteView payload, unsigned version, std::
     }
 }
 
-std::string buttons_json(const Movie& movie, std::size_t index, std::vector<std::string>& actions, ExportReport& report)
+std::string buttons_json(const Movie& movie, std::size_t index, std::vector<std::string>& actions, ExportReport& report, WasmProgram* wasm)
 {
     const auto modern = movie.tags()[index].code == 34;
     Reader input(movie.data(index));
@@ -937,7 +937,7 @@ std::string buttons_json(const Movie& movie, std::size_t index, std::vector<std:
     std::map<unsigned, std::string> keys;
     if (!modern)
     {
-        try { handlers[0] = frame_action(input.take(input.remaining())); }
+        try { handlers[0] = frame_action(input.take(input.remaining()), wasm); }
         catch (const std::exception& error) { omission(report, std::format("Bouton {} : {}", index, error.what())); }
     }
     else if (offset)
@@ -958,7 +958,7 @@ std::string buttons_json(const Movie& movie, std::size_t index, std::vector<std:
             const auto key = event.u8();
             try
             {
-                const auto code = frame_action(event.take(event.remaining()));
+                const auto code = frame_action(event.take(event.remaining()), wasm);
                 constexpr std::array<std::uint8_t, 8> supported{8, 4, 1, 2, 64, 16, 32, 128};
                 for (std::size_t i = 0; i < supported.size(); ++i)
                     if (flags & supported[i])
@@ -1001,7 +1001,7 @@ std::string buttons_json(const Movie& movie, std::size_t index, std::vector<std:
 
 std::string timeline_json(const Movie& movie, std::optional<std::size_t> sprite, std::vector<std::string>& actions,
     ExportReport& report, const std::set<unsigned>& visual, const ScriptAsset* script, const std::filesystem::path& destination,
-    std::map<unsigned, std::set<unsigned>>& morph_ratios)
+    std::map<unsigned, std::set<unsigned>>& morph_ratios, WasmProgram* wasm)
 {
     Display display, previous;
     std::string frames = "[";
@@ -1129,7 +1129,7 @@ std::string timeline_json(const Movie& movie, std::optional<std::size_t> sprite,
                     const auto depth = input.u16();
                     place_object(display, tag, movie.data(i), frame, &omitted, &clip_events);
                     if (const auto placed = display.layers.find(depth); placed != display.layers.end())
-                        read_clip_actions(placed->second, clip_events, movie.header().version, i, actions, report);
+                        read_clip_actions(placed->second, clip_events, movie.header().version, i, actions, report, wasm);
                 }
                 else
                     place_object(display, tag, movie.data(i), frame, &omitted);
@@ -1143,7 +1143,7 @@ std::string timeline_json(const Movie& movie, std::optional<std::size_t> sprite,
                 display.layers.erase(input.u16());
                 break;
             case 9: display.background = {input.u8(), input.u8(), input.u8()}; break;
-            case 12: merge_frame_action(movie, i, action, report); break;
+            case 12: merge_frame_action(movie, i, action, report, wasm); break;
             case 15:
             {
                 const auto id = input.u16();
@@ -1273,7 +1273,7 @@ static std::string solid_color_property(const ShapeDrawing& drawing)
 
 std::string export_timeline(const Movie& movie, const std::filesystem::path& destination, ExportReport& report,
     std::vector<std::string>& actions, const std::map<unsigned, ScriptAsset>& scripts,
-    const std::function<std::string(const Asset&)>& share_visual, const std::function<void(unsigned)>& progress)
+    const std::function<std::string(const Asset&)>& share_visual, const std::function<void(unsigned)>& progress, WasmProgram* wasm)
 {
     std::filesystem::create_directories(destination / "assets");
     std::string assets = "{", audios = "{", audio_timing = "{", buttons = "{", clips = "{";
@@ -1308,7 +1308,7 @@ std::string export_timeline(const Movie& movie, const std::filesystem::path& des
             }
             if (tag.code == 7 || tag.code == 34)
             {
-                auto button = buttons_json(movie, index, actions, report);
+                auto button = buttons_json(movie, index, actions, report, wasm);
                 if (const auto script = scripts.find(id); script != scripts.end() && !script->second.type.empty())
                 {
                     button.pop_back();
@@ -1408,7 +1408,7 @@ std::string export_timeline(const Movie& movie, const std::filesystem::path& des
     {
         const auto script = scripts.find(id);
         entry(clips, id, timeline_json(movie, sprite, actions, report, visual,
-            script == scripts.end() ? nullptr : &script->second, destination, morph_ratios));
+            script == scripts.end() ? nullptr : &script->second, destination, morph_ratios, wasm));
     };
     add_timeline(0, {});
     std::size_t visited = 0;
@@ -1450,25 +1450,24 @@ std::string export_timeline(const Movie& movie, const std::filesystem::path& des
             }
     }
     std::map<std::string, unsigned> exports;
-    if (!actions.empty())
-        for (std::size_t i = 0; i < movie.tags().size(); ++i)
-            if (movie.tags()[i].code == 56)
+    for (std::size_t i = 0; i < movie.tags().size(); ++i)
+        if (movie.tags()[i].code == 56)
+        {
+            try
             {
-                try
+                Reader input(movie.data(i));
+                const auto count = input.u16();
+                for (unsigned symbol = 0; symbol < count; ++symbol)
                 {
-                    Reader input(movie.data(i));
-                    const auto count = input.u16();
-                    for (unsigned symbol = 0; symbol < count; ++symbol)
-                    {
-                        const auto id = input.u16();
-                        exports.try_emplace(input.cstring(), id);
-                    }
-                }
-                catch (const std::runtime_error& error)
-                {
-                    omission(report, std::format("ExportAssets {} : {}", i, error.what()));
+                    const auto id = input.u16();
+                    exports.try_emplace(input.cstring(), id);
                 }
             }
+            catch (const std::runtime_error& error)
+            {
+                omission(report, std::format("ExportAssets {} : {}", i, error.what()));
+            }
+        }
     std::string legacy_symbols = "{";
     for (const auto& [name, id] : exports)
     {

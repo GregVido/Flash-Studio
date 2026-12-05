@@ -1,4 +1,5 @@
 #include "Binary.hpp"
+#include "Avm1Editing.hpp"
 #include "Compression.hpp"
 
 #include <Windows.h>
@@ -349,6 +350,17 @@ void Movie::resolve_names()
             if ((tag.code == 7 || tag.code == 34) && has_avm1_actions(*this, i))
                 resource_scripts_[*tag.character_id].emplace_back(i);
         }
+    }
+    if (supports_avm1_classes(*this))
+    {
+        std::unordered_map<std::string, std::size_t> classes;
+        for (std::size_t index = 0; index < tags_.size(); ++index)
+            if (const auto name = avm1_class_name(*this, index); !name.empty())
+                classes.try_emplace(std::string(name), index);
+        for (auto& [id, links] : resource_scripts_)
+            if (const auto qualified = avm1_resource_class(*this, id))
+                if (const auto found = classes.find(*qualified); found != classes.end())
+                    links.emplace_back(found->second);
     }
     for (auto& [id, links] : resource_scripts_)
     {

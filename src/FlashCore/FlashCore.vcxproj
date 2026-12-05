@@ -67,6 +67,7 @@
     <ClCompile Include="ClassEditing.cpp" />
     <ClCompile Include="AbcLink.cpp" />
     <ClCompile Include="Avm1.cpp" />
+    <ClCompile Include="Avm1Editing.cpp" />
     <ClCompile Include="Avm2.cpp" />
     <ClCompile Include="Avm2Code.cpp" />
     <ClCompile Include="Avm2StringEval.cpp" />

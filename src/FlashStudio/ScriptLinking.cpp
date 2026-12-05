@@ -1,4 +1,5 @@
 #include "UiStyle.hpp"
+#include "../FlashCore/Avm1Editing.hpp"
 #include "../FlashCore/ClassEditing.hpp"
 
 #include <algorithm>
@@ -137,12 +138,13 @@ fire_and_forget Workspace::link_selected_class()
     const auto lifetime = shared_from_this();
     const auto movie = movie_;
     const auto& entry = script_entries_[*selected_script_];
-    if (!entry.type || !flash::supports_as3_class_creation(*movie))
+    const auto legacy = !flash::avm1_class_name(*movie, entry.tag).empty() && flash::supports_avm1_classes(*movie);
+    if (!legacy && (!entry.type || !flash::supports_as3_class_creation(*movie)))
         co_return;
-    const auto& type = entry.module->classes()[*entry.type];
-    if (!linkable_class(type))
+    const auto* type = entry.type ? &entry.module->classes()[*entry.type] : nullptr;
+    if (!legacy && !linkable_class(*type))
         co_return;
-    const auto qualified = type.qualified;
+    const auto qualified = to_string(entry.qualified);
     try
     {
         const auto lookup = class_base_lookup(script_entries_);
@@ -156,8 +158,8 @@ fire_and_forget Workspace::link_selected_class()
                 continue;
             const auto [item, inserted] = compatible.try_emplace(resource.code);
             if (inserted)
-                item->second = flash::inherits_resource_base(resource.code, type.base, lookup);
-            if (item->second)
+                item->second = legacy ? resource.code == 39 : flash::inherits_resource_base(resource.code, type->base, lookup);
+            if (item->second && (!legacy || (!resource.parent && !resource.name.starts_with("__Packages."))))
             {
                 auto caption = resource_caption(resource);
                 choices.push_back({caption, lower(caption), *resource.character_id});
@@ -196,8 +198,10 @@ fire_and_forget Workspace::link_selected_resource()
     const auto movie = movie_;
     const auto tag = *selected_;
     const auto& resource = movie->tags()[tag];
-    const auto parent_type = flash::as3_resource_base(resource.code);
-    if (!resource.character_id || parent_type.empty() || !flash::supports_as3_class_creation(*movie))
+    const auto legacy = flash::supports_avm1_classes(*movie);
+    const auto parent_type = legacy ? std::string_view("MovieClip") : flash::as3_resource_base(resource.code);
+    if (!resource.character_id || (legacy ? resource.code != 39 || resource.parent || resource.name.starts_with("__Packages.") :
+        parent_type.empty() || !flash::supports_as3_class_creation(*movie)))
         co_return;
     const auto character = *resource.character_id;
     try
@@ -206,19 +210,30 @@ fire_and_forget Workspace::link_selected_resource()
             co_await index_scripts();
         if (closed_ || movie_ != movie || selected_ != tag || busy_)
             co_return;
-        std::optional<std::string> current;
-        for (const auto& link : movie->resource_scripts(tag))
-            if (const auto name = std::get_if<std::string>(&link))
-            {
-                current = *name;
-                break;
-            }
+        auto current = legacy ? flash::avm1_resource_class(*movie, character) : std::nullopt;
+        if (!legacy)
+            for (const auto& link : movie->resource_scripts(tag))
+                if (const auto name = std::get_if<std::string>(&link))
+                {
+                    current = *name;
+                    break;
+                }
         const auto lookup = class_base_lookup(script_entries_);
         std::optional<std::size_t> selected;
         std::vector<Choice> choices;
         for (std::size_t i = 0; i < script_entries_.size(); ++i)
         {
             const auto& entry = script_entries_[i];
+            if (legacy)
+            {
+                if (const auto name = flash::avm1_class_name(*movie, entry.tag); !name.empty())
+                {
+                    choices.push_back({entry.qualified, entry.search_key, i});
+                    if (current == name)
+                        selected = i;
+                }
+                continue;
+            }
             if (!entry.type)
                 continue;
             const auto& type = entry.module->classes()[*entry.type];
@@ -283,8 +298,10 @@ fire_and_forget Workspace::edit_resource_link(unsigned character, std::optional<
     try
     {
         co_await resume_background();
-        if (auto result = flash::set_as3_resource_class(*movie, character,
-            qualified ? std::optional<std::string_view>(*qualified) : std::nullopt, insertions))
+        const auto name = qualified ? std::optional<std::string_view>(*qualified) : std::nullopt;
+        auto result = flash::supports_avm1_classes(*movie) ? flash::set_avm1_resource_class(*movie, character, name, insertions) :
+            flash::set_as3_resource_class(*movie, character, name, insertions);
+        if (result)
         {
             edited = std::make_shared<flash::Movie>(std::move(*result));
             rows = index_rows(*edited);

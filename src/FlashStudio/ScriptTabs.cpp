@@ -1,4 +1,5 @@
 #include "UiStyle.hpp"
+#include "../FlashCore/Avm1Editing.hpp"
 
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <algorithm>
@@ -79,7 +80,7 @@ void Workspace::remember_script_tab()
 
 void Workspace::track_script_tab(const ScriptEntry& entry)
 {
-    if (active_document_ && entry.type && !current_script_tab())
+    if (active_document_ && (entry.type || !flash::avm1_class_name(*movie_, entry.tag).empty()) && !current_script_tab())
         documents_[*active_document_].script_tabs.push_back({{entry.tag, entry.qualified, abc_method_}, view_});
     refresh_script_tabs();
 }
@@ -136,7 +137,7 @@ void Workspace::refresh_script_tabs()
         {
             return std::ranges::none_of(script_entries_, [&](const ScriptEntry& entry)
             {
-                return entry.type && entry.tag == tab.script.tag && entry.qualified == tab.script.qualified;
+                return entry.tag == tab.script.tag && entry.qualified == tab.script.qualified;
             });
         });
     const auto* active = current_script_tab();

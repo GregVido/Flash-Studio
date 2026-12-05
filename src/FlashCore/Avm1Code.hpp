@@ -40,6 +40,13 @@ struct Avm1Action
     unsigned code{};
     ByteView args, nested;
     std::optional<Avm1Function> function;
+    struct Handler
+    {
+        std::string name;
+        std::optional<unsigned> reg;
+        std::optional<ByteView> caught, cleanup;
+    };
+    std::optional<Handler> handler;
 };
 
 inline std::vector<Avm1Action> avm1_actions(ByteView bytes)
@@ -65,6 +72,24 @@ inline std::vector<Avm1Action> avm1_actions(ByteView bytes)
         {
             const auto size = args.u16();
             action.nested = args.remaining() >= size ? args.take(size) : stream.take(size);
+        }
+        else if (action.code == 0x8F)
+        {
+            const auto flags = args.u8();
+            const auto body = args.u16(), caught = args.u16(), cleanup = args.u16();
+            auto& handler = action.handler.emplace();
+            if (flags & 4)
+                handler.reg = args.u8();
+            else
+                handler.name = args.cstring();
+            const auto total = static_cast<std::size_t>(body) + caught + cleanup;
+            Reader blocks(args.remaining() >= total ? args.take(total) : stream.take(total));
+            action.nested = blocks.take(body);
+            const auto catch_body = blocks.take(caught), finally_body = blocks.take(cleanup);
+            if (flags & 1)
+                handler.caught = catch_body;
+            if (flags & 2)
+                handler.cleanup = finally_body;
         }
         action.next = stream.position();
         result.push_back(std::move(action));

@@ -21,6 +21,8 @@ public:
         value_ += text;
     }
     std::string take() && { return std::move(value_); }
+    std::size_t size() const noexcept { return value_.size(); }
+    void truncate(std::size_t size) { value_.resize(size); }
 private:
     std::size_t limit_;
     std::string value_;

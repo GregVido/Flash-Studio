@@ -12,7 +12,7 @@ namespace flash::web
 {
 std::string json_string(std::string_view value);
 void omission(ExportReport& report, std::string message);
-std::string frame_action(ByteView input);
+std::string frame_action(ByteView input, WasmProgram* wasm = nullptr);
 
 struct ScriptAsset
 {
@@ -50,6 +50,7 @@ struct WebProgram
 {
     std::map<unsigned, ScriptAsset> clips;
     std::map<std::string, WebClass, std::less<>> classes;
+    std::vector<std::pair<unsigned, std::string>> legacy_initializers;
 };
 
 struct WebFunction
@@ -85,5 +86,5 @@ WebProgram movie_scripts(const Movie& movie, ExportReport& report, std::set<std:
 std::string export_timeline(const Movie& movie, const std::filesystem::path& destination, ExportReport& report,
     std::vector<std::string>& actions, const std::map<unsigned, ScriptAsset>& scripts,
     const std::function<std::string(const Asset&)>& share_visual = {},
-    const std::function<void(unsigned)>& progress = {});
+    const std::function<void(unsigned)>& progress = {}, WasmProgram* wasm = nullptr);
 }

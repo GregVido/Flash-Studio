@@ -39,15 +39,27 @@ std::string read_value(Reader& args)
     }
 }
 
-std::string compile(ByteView bytes, unsigned depth);
+std::string compile(ByteView bytes, unsigned depth, WasmProgram* wasm, bool shared_stack = false);
 
-std::string instruction(const script::Avm1Action& action, unsigned depth)
+std::string instruction(const script::Avm1Action& action, unsigned depth, WasmProgram* wasm)
 {
     Reader args(action.args);
     const auto binary = [](std::string_view op, std::string_view cast = "")
     {
         return std::format("{{ const b = s.pop(), a = s.pop(); s.push({}(a) {} {}(b)); }}\n", cast, op, cast);
     };
+    if (wasm && action.code >= 0x0A && action.code <= 0x0D)
+    {
+        const auto operation = action.code - 0x0A;
+        auto& index = wasm->avm1_arithmetic[operation];
+        if (!index)
+        {
+            index = static_cast<unsigned>(wasm->functions.size());
+            wasm->functions.push_back({2, 0, 0, {0x20, 0, 0x20, 1, static_cast<std::uint8_t>(0xA0 + operation)}});
+        }
+        return std::format("{{ const b = Number(s.pop()), a = Number(s.pop()); s.push(e.wasm?.[{}]?.(a, b) ?? (a {} b)); }}\n",
+            *index, "+-*/"[operation]);
+    }
     switch (action.code)
     {
     case 0x04: return "e.timeline(\"nextFrame\");\n";
@@ -79,8 +91,13 @@ std::string instruction(const script::Avm1Action& action, unsigned depth)
     case 0x24: return "{ const d = s.pop(), n = s.pop(); e.clone(s.pop(), n, d); }\n";
     case 0x25: return "e.remove(s.pop());\n";
     case 0x26: return "console.log(s.pop());\n";
+    case 0x27: return "e.startDrag(s);\n";
+    case 0x28: return "e.stopDrag();\n";
     case 0x29: return binary("<", "String");
     case 0x2A: return "throw s.pop();\n";
+    case 0x2B: return "{ const value = s.pop(), type = s.pop(); s.push(e.instanceOf(value, type) ? value : null); }\n";
+    case 0x2C: return "e.implement(s);\n";
+    case 0x2D: return "s.push(e.fscommand(e.arguments(s)));\n";
     case 0x30: return "s.push(Math.floor(Math.random() * Math.max(0, s.pop() | 0)));\n";
     case 0x32: case 0x36: return "s.push(String(s.pop()).charCodeAt(0) || 0);\n";
     case 0x33: case 0x37: return "s.push(String.fromCharCode(s.pop()));\n";
@@ -97,6 +114,7 @@ std::string instruction(const script::Avm1Action& action, unsigned depth)
     case 0x43: return "s.push(e.object(s));\n";
     case 0x44: return "s.push(e.typeOf(s.pop()));\n";
     case 0x45: return "s.push(e.path(s.pop()));\n";
+    case 0x46: return "e.enumerate(s, e.variable(s.pop()));\n";
     case 0x47: return binary("+");
     case 0x48: return binary("<");
     case 0x49: return binary("==");
@@ -110,7 +128,8 @@ std::string instruction(const script::Avm1Action& action, unsigned depth)
     case 0x51: return "s.push(Number(s.pop()) - 1);\n";
     case 0x52: case 0x53: return std::format("{{ const k = s.pop(), o = s.pop(); s.push(e.callMethod(o, k, s, {})); }}\n",
         action.code == 0x53 ? "true" : "false");
-    case 0x54: return "{ const b = s.pop(), a = s.pop(); s.push(typeof b === \"function\" && a instanceof b); }\n";
+    case 0x54: return "{ const type = s.pop(); s.push(e.instanceOf(s.pop(), type)); }\n";
+    case 0x55: return "e.enumerate(s, s.pop());\n";
     case 0x60: return binary("&");
     case 0x61: return binary("|");
     case 0x62: return binary("^");
@@ -139,6 +158,7 @@ std::string instruction(const script::Avm1Action& action, unsigned depth)
         }
         return result + "];\n";
     }
+    case 0x89: return std::format("e.strict = {};\n", args.u8() ? "true" : "false");
     case 0x8B: return "e.setTarget(" + json_string(args.cstring()) + ");\n";
     case 0x8C: return "e.timeline(\"seek\", " + json_string(args.cstring()) + ");\n";
     case 0x8E: case 0x9B:
@@ -152,10 +172,30 @@ std::string instruction(const script::Avm1Action& action, unsigned depth)
         }
         parameters += ']';
         auto value = std::format("e.function({}, {}, {}, e => {{\n{}}})",
-            parameters, fn.flags, action.code == 0x8E ? "true" : "false", compile(fn.body, depth + 1));
+            parameters, fn.flags, action.code == 0x8E ? "true" : "false", compile(fn.body, depth + 1, wasm));
         if (fn.name.empty()) return "s.push(" + value + ");\n";
         return "e.define(" + json_string(fn.name) + ", " + value + ");\n";
     }
+    case 0x8F:
+    {
+        const auto& handler = *action.handler;
+        auto result = "try {\n" + compile(action.nested, depth + 1, wasm, true) + '}';
+        if (handler.caught)
+        {
+            result += " catch (caught) {\n";
+            if (handler.reg)
+                result += std::format("e.registers[{}] = caught;\n", *handler.reg);
+            else
+                result += "e.define(" + json_string(handler.name) + ", caught);\n";
+            result += compile(*handler.caught, depth + 1, wasm, true) + '}';
+        }
+        if (handler.cleanup || !handler.caught)
+            result += " finally {\n" + (handler.cleanup ? compile(*handler.cleanup, depth + 1, wasm, true) : "") + '}';
+        return result + '\n';
+    }
+    case 0x94:
+        return "e.pushScope(s.pop());\ntry {\n" + compile(action.nested, depth + 1, wasm, true) +
+            "} finally { e.popScope(); }\n";
     case 0x96:
     {
         std::string result;
@@ -172,9 +212,7 @@ std::string instruction(const script::Avm1Action& action, unsigned depth)
     case 0x9A:
     {
         const auto flags = args.u8();
-        if (flags & 0xC3)
-            throw std::runtime_error("Chargement externe AS1/AS2 à porter.");
-        return "{ const target = s.pop(); e.navigate(s.pop(), target); }\n";
+        return std::format("{{ const target = s.pop(); e.getURL(s.pop(), target, {}); }}\n", flags);
     }
     case 0x9E: return "e.callFrame(s.pop());\n";
     case 0x9F:
@@ -188,7 +226,7 @@ std::string instruction(const script::Avm1Action& action, unsigned depth)
     }
 }
 
-std::string compile(ByteView bytes, unsigned depth)
+std::string compile(ByteView bytes, unsigned depth, WasmProgram* wasm, bool shared_stack)
 {
     if (depth > 32)
         throw std::runtime_error("Trop de fonctions AVM1 imbriquées.");
@@ -223,15 +261,17 @@ std::string compile(ByteView bytes, unsigned depth)
         branches.emplace(item.offset, address);
     }
     script::Output output(8 * 1024 * 1024);
-    output.add("const s = [];\n");
+    if (!shared_stack)
+        output.add("const s = [];\n");
     if (branches.empty())
     {
         for (const auto& item : actions)
-            if (item.code) output.add(instruction(item, depth));
+            if (item.code) output.add(instruction(item, depth, wasm));
         return std::move(output).take();
     }
     // A JavaScript case is emitted per basic block. The browser never reads or decodes AVM1 bytecode.
-    output.add("let block = 0;\nwhile (e.step()) {\nswitch (block) {\n");
+    const auto dispatch = std::format("dispatch{}", depth);
+    output.add("let block = 0;\n" + dispatch + ": while (e.step()) {\nswitch (block) {\n");
     for (auto start = blocks.begin(), next = std::next(start); next != blocks.end(); ++start, ++next)
     {
         output.add(std::format("case {}:\n", *start));
@@ -256,24 +296,24 @@ std::string compile(ByteView bytes, unsigned depth)
             }
             else
             {
-                output.add(instruction(item, depth));
+                output.add(instruction(item, depth, wasm));
                 terminal = item.code == 0x3E || item.code == 0x2A;
             }
         }
         if (!terminal)
         {
-            if (*next == end) output.add("return;\n");
+            if (*next == end) output.add("break " + dispatch + ";\n");
             else output.add(std::format("block = {};\nbreak;\n", *next));
         }
     }
-    output.add("default: return;\n}\n}\n");
+    output.add("default: break " + dispatch + ";\n}\n}\n");
     return std::move(output).take();
 }
 }
 
-std::string frame_action(ByteView input)
+std::string frame_action(ByteView input, WasmProgram* wasm)
 {
-    auto body = compile(input, 0);
+    auto body = compile(input, 0, wasm);
     return body.empty() ? std::string{} : "{\nconst e = clip.legacyContext();\n" + body + "}\n";
 }
 }

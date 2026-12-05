@@ -410,10 +410,19 @@ def check(exe, folder, asc=None):
     closure = legacy_action(0x9b, b"\0\0\0" + struct.pack("<H", len(on_frame))) + on_frame
     rhs = b"\x17" + legacy_push(1)
     or_else = legacy_push(0) + b"\x4c" + legacy_action(0x9d, struct.pack("<h", len(rhs))) + rhs + b"\x26"
+    protected = legacy_push("caught") + b"\x2a"
+    handler = legacy_action(0x96, b"\x04\x01") + b"\x26"
+    cleanup = legacy_push("finally") + b"\x26"
+    attempt = (legacy_action(0x8f, struct.pack("<BHHHB", 7, len(protected), len(handler), len(cleanup), 1)) +
+               protected + handler + cleanup)
+    with_body = legacy_push("sample") + b"\x1c\x26"
+    scoped = (legacy_push("sample", 12, 1) + b"\x43" +
+              legacy_action(0x94, struct.pack("<H", len(with_body))) + with_body)
     legacy_actions = (legacy_action(0x9b, b"choose\0\x01\0n\0" + struct.pack("<H", len(legacy_function))) +
                       legacy_function + legacy_push(2, 1, "choose") + b"\x3d\x26" +
                       legacy_push(5, 1, "choose") + b"\x3d\x26" + or_else +
-                      legacy_push("this") + b"\x1c" + legacy_push("onEnterFrame") + closure + b"\x4f\0")
+                      legacy_push("this") + b"\x1c" + legacy_push("onEnterFrame") + closure + b"\x4f" +
+                      attempt + scoped + legacy_push(3, 5) + b"\x0a\x26\0")
     legacy_movie = folder / "Conditions AVM1.swf"
     envelope = struct.pack("<BIHHIHH", 2, 0, 0, 0, 22050, 16384, 32768)
     legacy_sound = tag(14, struct.pack("<HBI", 11, 0x3e, 2) + b"\0\0\0\0")
@@ -425,6 +434,7 @@ def check(exe, folder, asc=None):
     assert "function choose(n)" in source and "if (" in source and "return 9;" in source and "return 4;" in source
     assert "this.onEnterFrame = function()" in source and "this.Count = 7;" in source and "(0 || 1)" in source
     assert "Pile d’expressions incomplète" not in source
+    assert "catch (register1)" in source and "finally {" in source and "with (" in source
     web_legacy = folder / "html5-avm1-branches"
     run("export-html5", legacy_movie, web_legacy)
     web_legacy_wasm = folder / "html5-avm1-wasm"
@@ -449,7 +459,7 @@ def check(exe, folder, asc=None):
             const trace = [];
             console.log = value => trace.push(value);
             actions[0](clip);
-            assert.deepEqual(trace, [9, 4, 1]);
+            assert.deepEqual(trace, [9, 4, 1, "caught", "finally", 12, 8]);
             runtime.tick();
             const api = clip.legacyContext();
             assert.equal(api.variable("COUNT"), 7);

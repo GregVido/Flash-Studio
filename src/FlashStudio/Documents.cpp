@@ -1,5 +1,6 @@
 #include "Workspace.hpp"
 #include "UiStyle.hpp"
+#include "../FlashCore/Avm1Editing.hpp"
 
 #include <Windows.h>
 #include <shlobj.h>
@@ -228,7 +229,7 @@ bool Workspace::apply_document_edit(const std::shared_ptr<const flash::Movie>& p
         if (next != script.tag)
         {
             const auto code = previous->tags()[script.tag].code;
-            if (code != 72 && code != 82)
+            if (code != 72 && code != 82 && flash::avm1_class_name(*previous, script.tag).empty())
                 script.qualified = widen(flash::tag_name(code)) + std::format(L" #{}", next);
             else if (script.qualified == format_message(L"Bloc ABC #{}", script.tag))
                 script.qualified = format_message(L"Bloc ABC #{}", next);

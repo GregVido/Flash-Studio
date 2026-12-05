@@ -200,6 +200,7 @@ WebProgram movie_scripts(const Movie& movie, ExportReport& report, std::set<std:
     WebProgram result;
     std::map<std::size_t, AbcModule> modules;
     Classes classes;
+    unsigned frame = 1;
     for (std::size_t tag = 0; tag < movie.tags().size(); ++tag)
     {
         const auto code = movie.tags()[tag].code;
@@ -214,11 +215,20 @@ WebProgram movie_scripts(const Movie& movie, ExportReport& report, std::set<std:
                     if (!classes.emplace(type.qualified, ClassInput{tag, &type}).second)
                         omission(report, std::format("ABC {} : classe {} définie plusieurs fois.", tag, type.qualified));
             }
+            else if (code == 1 && !movie.tags()[tag].parent)
+                ++frame;
             else if (code == 59)
             {
                 Reader initialize(movie.data(tag));
                 const auto sprite = initialize.u16();
-                result.clips[sprite].legacy_initializer += frame_action(initialize.take(initialize.remaining()));
+                auto body = frame_action(initialize.take(initialize.remaining()), wasm);
+                if (!body.empty())
+                {
+                    if (movie.tags()[tag].parent)
+                        result.clips[sprite].legacy_initializer += body;
+                    else
+                        result.legacy_initializers.emplace_back(frame, std::move(body));
+                }
             }
         }
         catch (const std::exception& error) { omission(report, std::format("Script du tag {} : {}", tag, error.what())); }

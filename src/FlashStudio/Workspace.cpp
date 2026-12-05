@@ -1,4 +1,5 @@
 #include "Workspace.hpp"
+#include "../FlashCore/Avm1Editing.hpp"
 #include "../FlashCore/ClassEditing.hpp"
 #include "../FlashCore/ShapeEditing.hpp"
 #include "UiStyle.hpp"
@@ -1770,8 +1771,12 @@ void Workspace::select_tag(std::optional<std::size_t> index, std::optional<View>
     const auto linked_script = index && mode_ != Mode::scripts ? resource_script_button(*index, false) : Button{nullptr};
     resource_script_action_.Content(linked_script);
     resource_script_action_.Visibility(linked_script ? Visibility::Visible : Visibility::Collapsed);
+    const bool legacy_link = index && movie_->tags()[*index].code == 39 && !movie_->tags()[*index].parent &&
+        !movie_->tags()[*index].name.starts_with("__Packages.") && flash::supports_avm1_classes(*movie_);
     const bool linkable = index && mode_ != Mode::scripts && movie_->tags()[*index].character_id &&
-        !flash::as3_resource_base(movie_->tags()[*index].code).empty() && flash::supports_as3_class_creation(*movie_);
+        (legacy_link || (!flash::as3_resource_base(movie_->tags()[*index].code).empty() && flash::supports_as3_class_creation(*movie_)));
+    if (linkable)
+        link_resource_.Content(icon_label(L'\uE71B', tr(legacy_link ? L"Liaison AS2…" : L"Liaison AS3…"), primary, 12));
     link_resource_.Visibility(linkable ? Visibility::Visible : Visibility::Collapsed);
     const bool editable_shape = index && flash::is_editable_shape(movie_->tags()[*index].code);
     shape_edit_.Visibility(editable_shape ? Visibility::Visible : Visibility::Collapsed);
@@ -1852,6 +1857,8 @@ void Workspace::set_view(View view)
         if (selected_)
         {
             const auto& tag = movie_->tags()[*selected_];
+            if (mode_ == Mode::scripts && selected_script_ && !flash::avm1_class_name(*movie_, *selected_).empty())
+                detail_title_.Text(script_entries_[*selected_script_].qualified);
             detail_meta_.Text(format_message(L"Tag {}  ·  0x{:X}  ·  {} octets", *selected_, tag.offset, tag.size));
         }
         else

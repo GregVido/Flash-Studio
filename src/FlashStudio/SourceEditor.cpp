@@ -1,4 +1,5 @@
 #include "UiStyle.hpp"
+#include "../FlashCore/Avm1Editing.hpp"
 #include "../FlashCore/Avm2Code.hpp"
 #include "../FlashCore/ClassEditing.hpp"
 
@@ -151,7 +152,8 @@ void Workspace::set_source_editing(bool editing)
     script_pin_.IsEnabled(!editing);
     script_search_.IsEnabled(!editing);
     scripts_.IsEnabled(!editing);
-    source_create_.IsEnabled(!editing && movie_ && flash::supports_as3_class_creation(*movie_));
+    source_create_.IsEnabled(!editing && movie_ &&
+        (flash::supports_as3_class_creation(*movie_) || flash::supports_avm1_classes(*movie_)));
     members_.IsEnabled(!editing);
     for (const auto& child : abc_tools_.Children())
         if (const auto control = child.try_as<Control>())
@@ -431,11 +433,13 @@ fire_and_forget Workspace::edit_class()
 
 fire_and_forget Workspace::create_class(std::optional<unsigned> character)
 {
-    if (busy_ || source_preparing_ || (!character && mode_ != Mode::scripts) || !movie_ ||
-        !flash::supports_as3_class_creation(*movie_))
+    if (busy_ || source_preparing_ || (!character && mode_ != Mode::scripts) || !movie_)
         co_return;
     const auto lifetime = shared_from_this();
     const auto movie = movie_;
+    const auto legacy = flash::supports_avm1_classes(*movie);
+    if (!legacy && !flash::supports_as3_class_creation(*movie))
+        co_return;
     try
     {
         std::string parent_type;
@@ -444,7 +448,7 @@ fire_and_forget Workspace::create_class(std::optional<unsigned> character)
             const auto tag = movie->character(*character);
             if (!tag)
                 co_return;
-            parent_type = flash::as3_resource_base(movie->tags()[*tag].code);
+            parent_type = legacy ? "MovieClip" : flash::as3_resource_base(movie->tags()[*tag].code);
             if (parent_type.empty())
                 co_return;
         }
@@ -453,8 +457,14 @@ fire_and_forget Workspace::create_class(std::optional<unsigned> character)
         input.PlaceholderText(tr(L"exemple.outils.MaClasse"));
         input.MaxLength(240);
         if (!character && selected_script_)
-            if (const auto& package = script_entries_[*selected_script_].package; !package.empty())
-                input.Text(package + L".");
+        {
+            const auto& entry = script_entries_[*selected_script_];
+            if (entry.type && !entry.package.empty())
+                input.Text(entry.package + L".");
+            else if (!flash::avm1_class_name(*movie, entry.tag).empty())
+                if (const auto dot = entry.qualified.rfind(L'.'); dot != std::wstring::npos)
+                    input.Text(entry.qualified.substr(0, dot + 1));
+        }
         TextBlock feedback = label(L"", 12, danger);
         feedback.TextWrapping(TextWrapping::Wrap);
         StackPanel fields;
@@ -463,7 +473,7 @@ fire_and_forget Workspace::create_class(std::optional<unsigned> character)
         ComboBox bases;
         if (character)
             fields.Children().Append(label(format_message(L"Ressource #{} · classe de base {}", *character, widen(parent_type)), 12, secondary));
-        else
+        else if (!legacy)
         {
             bases.Header(box_value(tr(L"Classe de base")));
             bases.HorizontalAlignment(HorizontalAlignment::Stretch);
@@ -472,6 +482,8 @@ fire_and_forget Workspace::create_class(std::optional<unsigned> character)
             bases.SelectedIndex(0);
             fields.Children().Append(bases);
         }
+        else
+            fields.Children().Append(label(tr(L"Classe ActionScript 2 dérivée de MovieClip"), 12, secondary));
         fields.Children().Append(feedback);
         ContentDialog prompt;
         prompt.XamlRoot(root_.XamlRoot());
@@ -490,7 +502,8 @@ fire_and_forget Workspace::create_class(std::optional<unsigned> character)
             }
             else if (std::ranges::any_of(script_entries_, [&](const ScriptEntry& entry)
             {
-                return entry.type && entry.qualified == std::wstring_view(name);
+                return (entry.type || !flash::avm1_class_name(*movie_, entry.tag).empty()) &&
+                    entry.qualified == std::wstring_view(name);
             }))
             {
                 feedback.Text(tr(L"Cette classe existe déjà dans le SWF."));
@@ -500,6 +513,11 @@ fire_and_forget Workspace::create_class(std::optional<unsigned> character)
         if (co_await prompt.ShowAsync() != ContentDialogResult::Primary || closed_ || movie_ != movie)
             co_return;
         const std::wstring qualified(input.Text());
+        if (legacy)
+        {
+            create_legacy_class(to_string(input.Text()), character);
+            co_return;
+        }
         const auto split = qualified.rfind(L'.');
         const auto package = split == std::wstring::npos ? std::wstring{} : qualified.substr(0, split);
         const auto name = split == std::wstring::npos ? qualified : qualified.substr(split + 1);
@@ -513,6 +531,53 @@ fire_and_forget Workspace::create_class(std::optional<unsigned> character)
         begin_class_source({0, {}, {}, package, name, qualified, {}}, std::move(parent_type), character);
     }
     catch (const hresult_error& error) { if (!closed_) status(error.message(), true); }
+}
+
+fire_and_forget Workspace::create_legacy_class(std::string qualified, std::optional<unsigned> character)
+{
+    const auto lifetime = shared_from_this();
+    const auto movie = movie_;
+    const apartment_context ui;
+    busy_ = true;
+    status(tr(L"Création de la classe ActionScript 2…"));
+    std::shared_ptr<const flash::Movie> edited;
+    std::vector<std::size_t> insertions;
+    std::vector<Row> rows;
+    std::wstring problem;
+    co_await resume_background();
+    try
+    {
+        auto result = flash::add_avm1_class(*movie, qualified, insertions);
+        if (character)
+        {
+            std::vector<std::size_t> added;
+            if (auto linked = flash::set_avm1_resource_class(result, *character, qualified, added))
+                result = std::move(*linked);
+            const auto first = insertions.front(), count = insertions.size();
+            for (const auto index : added)
+                insertions.push_back(index < first ? index : index < first + count ? first : index - count);
+            std::ranges::sort(insertions);
+        }
+        edited = std::make_shared<flash::Movie>(std::move(result));
+        rows = index_rows(*edited);
+    }
+    catch (const std::exception& error) { problem = widen(error.what()); }
+    co_await ui;
+    if (closed_)
+        co_return;
+    busy_ = false;
+    if (!problem.empty())
+    {
+        status(localized_error(problem), true);
+        co_return;
+    }
+    const auto active = movie_ == movie;
+    if (apply_document_edit(movie, std::move(edited), std::move(rows), {}, false, insertions))
+    {
+        if (active)
+            open_script_target({{}, {}, widen(qualified), {}, {}, View::source});
+        status(tr(L"Modifications appliquées au SWF"));
+    }
 }
 
 fire_and_forget Workspace::begin_class_source(ScriptEntry script, std::string parent_type, std::optional<unsigned> character)

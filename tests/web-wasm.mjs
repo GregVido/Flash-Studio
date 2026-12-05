@@ -145,14 +145,18 @@ if (process.argv[3]) {
         assert.equal(calls, 11);
     } finally { Math.min = min; }
 } else {
-    assert.equal(program, undefined);
+    const arithmetic = program?.[0];
+    assert.equal(typeof arithmetic, "function");
+    let numericCalls = 0;
+    const wasm = {0: (...args) => { ++numericCalls; return arithmetic(...args); }};
     const trace = [];
     const {createLegacyRuntime} = await load("avm1.js");
     const runtime = createLegacyRuntime({writeVariable() {}, owner() {}});
-    const clip = {started: true, view: {}, variables: Object.create(null), bundle: {scene}, namedLayer() {}};
+    const clip = {started: true, view: {}, variables: Object.create(null), bundle: {scene, wasm}, namedLayer() {}};
     clip.legacyContext = () => runtime.context(clip);
     const log = console.log;
     try { console.log = value => trace.push(value); actions[0](clip); }
     finally { console.log = log; }
-    assert.deepEqual(trace, [9, 4, 1]);
+    assert.deepEqual(trace, [9, 4, 1, "caught", "finally", 12, 8]);
+    assert.equal(numericCalls, 1);
 }
