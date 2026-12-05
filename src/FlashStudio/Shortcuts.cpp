@@ -21,6 +21,7 @@ struct Shortcut
 };
 
 constexpr Shortcut shortcuts[]{
+    {VirtualKey::N, ctrl, L"new", L"Ctrl+N", L"Créer un SWF"},
     {VirtualKey::O, ctrl, L"open", L"Ctrl+O", L"Ouvrir un SWF"},
     {VirtualKey::O, ctrl | shift, L"folder", L"Ctrl+Maj+O", L"Ouvrir un dossier"},
     {VirtualKey::E, ctrl | shift, L"workspace", L"Ctrl+Maj+E", L"Afficher ou masquer l’espace de travail"},
@@ -28,8 +29,9 @@ constexpr Shortcut shortcuts[]{
     {VirtualKey::Tab, ctrl, L"next", L"Ctrl+Tab", L"SWF suivant"},
     {VirtualKey::Tab, ctrl | shift, L"previous", L"Ctrl+Maj+Tab", L"SWF précédent"},
     {VirtualKey::Number1, ctrl, L"resources", L"Ctrl+1", L"Ressources"},
-    {VirtualKey::Number2, ctrl, L"scripts", L"Ctrl+2", L"Scripts"},
-    {VirtualKey::Number3, ctrl, L"tags", L"Ctrl+3", L"Tags"},
+    {VirtualKey::Number2, ctrl, L"stage", L"Ctrl+2", L"Scène"},
+    {VirtualKey::Number3, ctrl, L"scripts", L"Ctrl+3", L"Scripts"},
+    {VirtualKey::Number4, ctrl, L"tags", L"Ctrl+4", L"Tags SWF"},
     {VirtualKey::F, ctrl, L"", L"Ctrl+F", L"Rechercher dans la vue active"},
     {VirtualKey::F, ctrl | shift, L"search", L"Ctrl+Maj+F", L"Rechercher dans le SWF"},
     {VirtualKey::S, ctrl, L"save", L"Ctrl+S", L"Enregistrer"},
@@ -62,6 +64,8 @@ bool Workspace::run_shortcut(std::wstring_view action)
         return false;
     if (action == L"open")
         open_dialog();
+    else if (action == L"new")
+        new_movie();
     else if (action == L"folder")
         open_folder_dialog();
     else if (action == L"workspace")
@@ -79,6 +83,8 @@ bool Workspace::run_shortcut(std::wstring_view action)
     }
     else if (action == L"resources")
         switch_mode(Mode::resources);
+    else if (action == L"stage")
+        switch_mode(Mode::stage);
     else if (action == L"scripts")
         switch_mode(Mode::scripts);
     else if (action == L"tags")

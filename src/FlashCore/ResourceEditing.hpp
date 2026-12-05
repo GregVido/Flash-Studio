@@ -26,6 +26,8 @@ ResourceEdit create_sprite(const Movie& movie);
 ResourceEdit create_text(const Movie& movie, unsigned width, unsigned height, std::string_view text);
 ResourceEdit import_sound(const Movie& movie, const std::filesystem::path& audio);
 ResourceEdit create_binary(const Movie& movie, ByteView bytes);
+bool can_replace_raw_data(unsigned code) noexcept;
+ResourceEdit replace_raw_data(const Movie& movie, std::size_t tag, ByteView bytes);
 
 unsigned available_character_id(const Movie& movie);
 ResourceEdit insert_symbol(const Movie& movie, unsigned code, ByteView payload, std::optional<std::size_t> before = {});

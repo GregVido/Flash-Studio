@@ -77,20 +77,19 @@ TreeViewNode navigation_node(wchar_t icon, std::wstring_view title, unsigned tin
 
 void Workspace::build_modes(const Grid& workspace)
 {
-    StackPanel tabs;
-    tabs.Padding(pad(6, 10, 6, 6));
+    auto tabs = horizontal(6);
+    tabs.Padding(pad(14, 8, 14, 8));
     tabs.Spacing(6);
     tabs.Background(brush(base));
-    const wchar_t* names[]{tr(L"Ressources"), L"Scripts", L"Tags"};
-    static constexpr wchar_t icons[]{L'\uE8B7', L'\uE943', L'\uE8A9'};
+    const wchar_t* names[]{tr(L"Bibliothèque"), tr(L"Scène"), L"Scripts", tr(L"Tags SWF")};
+    static constexpr wchar_t icons[]{L'\uE8B7', L'\uE7F4', L'\uE943', L'\uE8A9'};
     for (std::size_t i = 0; i < mode_tabs_.size(); ++i)
     {
         auto& tab = mode_tabs_[i];
-        tab.Width(44);
-        tab.Height(44);
-        tab.Padding(pad(0));
+        tab.MinHeight(34);
+        tab.Padding(pad(12, 4, 12, 4));
         tab.CornerRadius({8, 8, 8, 8});
-        tab.Content(glyph(icons[i], 19));
+        tab.Content(icon_label(icons[i], names[i], primary, 13));
         Automation::AutomationProperties::SetName(tab, names[i]);
         ToolTipService::SetToolTip(tab, box_value(names[i]));
         tab.IsEnabled(false);
@@ -245,6 +244,9 @@ void Workspace::build_gallery()
     titles.Children().Append(gallery_title_);
     titles.Children().Append(gallery_count_);
     place(title, titles, 0);
+    column(title, 1, GridUnitType::Auto);
+    build_creation_menu();
+    place(title, create_, 0, 1);
     gallery_back_ = Button();
     gallery_back_.Content(glyph(L'\uE72B', 16));
     gallery_back_.VerticalAlignment(VerticalAlignment::Center);
@@ -296,6 +298,7 @@ void Workspace::update_layout()
         return;
     const bool script_mode = mode_ == Mode::scripts;
     const bool gallery_mode = mode_ == Mode::resources;
+    const bool stage_mode = mode_ == Mode::stage;
     const bool class_open = script_mode && selected_script_ && script_entries_[*selected_script_].type;
     const auto outline_checked = toggle_outline_.IsChecked();
     const bool outline_open = class_open && outline_checked && outline_checked.Value();
@@ -320,8 +323,9 @@ void Workspace::update_layout()
     listing_.Visibility(visibility(mode_ == Mode::tags));
     gallery_.Visibility(visibility(gallery_mode && !gallery_selection));
     gallery_back_.Visibility(visibility(gallery_selection));
-    categories_.Visibility(visibility(!script_mode));
+    categories_.Visibility(visibility(!script_mode && !stage_mode));
     script_navigation_.Visibility(visibility(script_mode));
+    stage_workspace_.Visibility(visibility(stage_mode));
     source_create_.IsEnabled(movie_ && (flash::supports_as3_class_creation(*movie_) || flash::supports_avm1_classes(*movie_)) && !source_session_);
     outline_.Visibility(visibility(outline_open));
     toggle_outline_.Visibility(visibility(class_open));
@@ -361,11 +365,14 @@ void Workspace::switch_mode(Mode mode)
         mode_tabs_[i].BorderBrush(brush(checked ? accent : base));
         mode_tabs_[i].Background(brush(checked ? selected_surface : base));
     }
-    sidebar_title_.Text(mode == Mode::scripts ? tr(L"Explorateur de scripts") : mode == Mode::tags ? tr(L"Catégories") : tr(L"Bibliothèque"));
-    select_tag({});
-    if (movie_ && mode != Mode::scripts)
+    sidebar_title_.Text(mode == Mode::scripts ? tr(L"Explorateur de scripts") : mode == Mode::tags ? tr(L"Catégories") :
+        mode == Mode::stage ? tr(L"Scène principale") : tr(L"Bibliothèque"));
+    select_tag({}, mode == Mode::stage ? std::optional{View::frame} : std::nullopt);
+    if (movie_ && (mode == Mode::tags || mode == Mode::resources))
         populate_categories();
-    if (mode == Mode::tags)
+    if (mode == Mode::stage)
+        refresh_stage_workspace();
+    else if (mode == Mode::tags)
         refresh_tags();
     else if (mode == Mode::resources)
     {

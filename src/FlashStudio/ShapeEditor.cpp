@@ -250,7 +250,7 @@ struct Workspace::ShapeEdit
 {
     std::shared_ptr<const flash::Movie> movie;
     TabViewItem document_tab{nullptr};
-    std::size_t tag{};
+    std::optional<std::size_t> tag;
     Window window{nullptr};
     WebView2 web{nullptr};
     hstring initial;
@@ -315,12 +315,14 @@ bool Workspace::shape_editor_for(std::size_t index) const
     return shape_session_ && shape_session_->document_tab == documents_[index].tab;
 }
 
-fire_and_forget Workspace::edit_shape(std::optional<unsigned> sprite_frame)
+fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bool main_stage)
 {
-    if (closed_ || busy_ || source_session_ || !movie_ || !selected_ || !active_document_)
+    if (closed_ || busy_ || source_session_ || !movie_ || !active_document_ ||
+        (main_stage ? (!timeline_frame || mode_ != Mode::stage) : !selected_))
         co_return;
-    const auto& resource = movie_->tags()[*selected_];
-    if (sprite_frame ? resource.code != 39 : !flash::is_editable_shape(resource.code))
+    const auto* resource = main_stage ? nullptr : &movie_->tags()[*selected_];
+    if (timeline_frame ? (movie_->header().version < 3 || (resource && resource->code != 39)) :
+        (!resource || !flash::is_editable_shape(resource->code)))
         co_return;
     if (shape_session_)
     {
@@ -332,34 +334,35 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> sprite_frame)
     auto session = std::make_shared<ShapeEdit>();
     session->movie = movie_;
     session->document_tab = documents_[*active_document_].tab;
-    session->tag = *selected_;
-    session->timeline_frame = sprite_frame;
+    session->tag = main_stage ? std::nullopt : selected_;
+    session->timeline_frame = timeline_frame;
     shape_session_ = session;
-    const auto title = resource.name.empty() ? std::wstring(sprite_frame ? L"Sprite" : tr(L"Forme")) + L" #" +
-        std::to_wstring(resource.character_id.value_or(0)) : widen(resource.name);
-    const auto editor_title = sprite_frame ? tr(L"Éditeur de timeline") : tr(L"Éditeur de formes");
-    const auto editor_url = sprite_frame ? timeline_url : url;
+    const auto title = !resource ? std::wstring(tr(L"Scène principale")) : resource->name.empty() ?
+        std::wstring(timeline_frame ? L"MovieClip" : tr(L"Forme")) + L" #" + std::to_wstring(resource->character_id.value_or(0)) :
+        widen(resource->name);
+    const auto editor_title = timeline_frame ? tr(L"Éditeur de timeline") : tr(L"Éditeur de formes");
+    const auto editor_url = timeline_frame ? timeline_url : url;
     const auto french = language() == Language::french;
     const apartment_context ui;
     std::wstring error;
     co_await resume_background();
     try
     {
-        if (sprite_frame)
+        if (timeline_frame)
         {
             JsonObject message;
             text(message, L"action", L"open");
             text(message, L"locale", french ? L"fr" : L"en");
             text(message, L"title", title);
-            number(message, L"frame", *sprite_frame);
+            number(message, L"frame", *timeline_frame);
             number(message, L"count", std::max(1u, flash::frame_count(*session->movie, session->tag)));
             number(message, L"fps", flash::playback_fps(*session->movie));
             session->initial = message.Stringify();
         }
         else
         {
-            const auto drawing = flash::read_shape_drawing(resource.code, session->movie->data(session->tag));
-            if (session->movie->tags()[session->tag].character_id != drawing.character)
+            const auto drawing = flash::read_shape_drawing(resource->code, session->movie->data(*session->tag));
+            if (session->movie->tags()[*session->tag].character_id != drawing.character)
                 throw std::runtime_error("Identifiant de la forme SWF invalide.");
             session->initial = serialize_drawing(*session->movie, drawing, title, french);
         }
@@ -421,7 +424,7 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> sprite_frame)
         });
         place(pane, title_bar, 0);
         Grid content;
-        auto loading = label(sprite_frame ? tr(L"Chargement de la timeline…") : tr(L"Chargement de l’éditeur de formes…"), 15);
+        auto loading = label(timeline_frame ? tr(L"Chargement de la timeline…") : tr(L"Chargement de l’éditeur de formes…"), 15);
         loading.HorizontalAlignment(HorizontalAlignment::Center);
         loading.VerticalAlignment(VerticalAlignment::Center);
         session->web = WebView2();
@@ -471,10 +474,10 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> sprite_frame)
             event.Cancel(event.Uri() != editor_url);
         });
         web.NewWindowRequested([](auto&&, const CoreWebView2NewWindowRequestedEventArgs& event) { event.Handled(true); });
-        web.NavigationCompleted([loading, sprite_frame](auto&&, const CoreWebView2NavigationCompletedEventArgs& event)
+        web.NavigationCompleted([loading, timeline_frame](auto&&, const CoreWebView2NavigationCompletedEventArgs& event)
         {
             if (!event.IsSuccess())
-                loading.Text(sprite_frame ? tr(L"Impossible de charger la timeline.") :
+                loading.Text(timeline_frame ? tr(L"Impossible de charger la timeline.") :
                     tr(L"Impossible de charger l’éditeur de formes."));
         });
         web.WebMessageReceived([weak, weak_session, loading, editor_url](auto&&, const CoreWebView2WebMessageReceivedEventArgs& event)
@@ -557,6 +560,10 @@ fire_and_forget Workspace::load_timeline_frame(std::shared_ptr<ShapeEdit> sessio
                 number(item, L"character", instance.character);
                 number(item, L"x", instance.x);
                 number(item, L"y", instance.y);
+                JsonArray matrix;
+                for (const auto value : instance.matrix)
+                    matrix.Append(JsonValue::CreateNumberValue(value));
+                item.SetNamedValue(L"matrix", matrix);
                 text(item, L"name", widen(instance.name));
                 item.SetNamedValue(L"mask", JsonValue::CreateBooleanValue(instance.mask));
                 item.SetNamedValue(L"visible", JsonValue::CreateBooleanValue(instance.visible));
@@ -647,6 +654,13 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
                 }
                 if (item.HasKey(L"name"))
                     edit.name = winrt::to_string(item.GetNamedString(L"name"));
+                if (item.HasKey(L"matrix"))
+                {
+                    const auto matrix = item.GetNamedArray(L"matrix");
+                    if (matrix.Size() != 4)
+                        invalid_drawing();
+                    edit.matrix = {matrix.GetNumberAt(0), matrix.GetNumberAt(1), matrix.GetNumberAt(2), matrix.GetNumberAt(3)};
+                }
                 instances.push_back(std::move(edit));
             }
 
@@ -662,12 +676,12 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
                 edited = std::make_shared<flash::Movie>(edited->replace_text(*tag, winrt::to_string(item.GetNamedString(L"text"))));
             }
             if (!instances.empty())
-                edited = std::make_shared<flash::Movie>(flash::replace_sprite_frames(*edited, session->tag, instances, insertions));
+                edited = std::make_shared<flash::Movie>(flash::replace_timeline_frames(*edited, session->tag, instances, insertions));
         }
         else
         {
-            auto draft = decode_draft(*session->movie, session->tag, message);
-            edited = std::make_shared<flash::Movie>(flash::replace_shape_drawing(*session->movie, session->tag, draft));
+            auto draft = decode_draft(*session->movie, *session->tag, message);
+            edited = std::make_shared<flash::Movie>(flash::replace_shape_drawing(*session->movie, *session->tag, draft));
         }
         rows = index_rows(*edited);
     }

@@ -525,6 +525,96 @@ Movie Movie::insert_timeline_records(std::size_t before, ByteView records, std::
     return decode(updated, std::move(updated));
 }
 
+namespace
+{
+void write_stage_header(Bytes& bytes, const StageSettings& stage, unsigned frames)
+{
+    const std::array bounds{stage.left, stage.right, stage.top, stage.bottom};
+    unsigned width = 1;
+    for (const auto edge : bounds)
+        width = std::max(width, signed_width(edge));
+    const auto maximum_rate = static_cast<double>(UINT16_MAX) / 256;
+    if (width > 31 || stage.left >= stage.right || stage.top >= stage.bottom ||
+        !std::isfinite(stage.fps) || stage.fps < 1.0 / 256 || stage.fps > maximum_rate || frames > UINT16_MAX)
+        throw std::runtime_error("Dimensions ou cadence de scène invalides.");
+    BitWriter bits(bytes);
+    bits.bits(width, 5);
+    for (const auto edge : bounds)
+        bits.signed_bits(edge, width);
+    put16(bytes, static_cast<std::uint16_t>(std::lround(stage.fps * 256)));
+    put16(bytes, static_cast<std::uint16_t>(frames));
+}
+
+void swf_length(Bytes& bytes)
+{
+    for (unsigned i = 0; i < 4; ++i)
+        bytes[4 + i] = static_cast<std::uint8_t>(bytes.size() >> (8 * i));
+}
+}
+
+Movie Movie::create(const StageSettings& stage, bool action_script_3)
+{
+    Bytes bytes{'F', 'W', 'S', 10, 0, 0, 0, 0};
+    write_stage_header(bytes, stage, 1);
+    put_tag_header(bytes, 69, 4);
+    put32(bytes, action_script_3 ? 8u : 0u);
+    put_tag_header(bytes, 9, 3);
+    append(bytes, stage.background);
+    put_tag_header(bytes, 1, 0);
+    put_tag_header(bytes, 0, 0);
+    swf_length(bytes);
+    return decode(bytes, std::move(bytes));
+}
+
+StageSettings Movie::stage_settings() const
+{
+    const auto& h = header();
+    StageSettings stage{h.left, h.right, h.top, h.bottom, h.frames_per_second};
+    for (std::size_t i = 0; i < tags_.size() && tags_[i].code != 1 && tags_[i].code != 0; i = tags_[i].next_sibling)
+        if (tags_[i].code == 9 && tags_[i].size == 3)
+            std::ranges::copy(data(i), stage.background.begin());
+    return stage;
+}
+
+Movie Movie::replace_stage_settings(const StageSettings& stage, std::optional<std::size_t>& insertion) const
+{
+    insertion.reset();
+    const auto original = uncompressed();
+    Bytes updated(original.begin(), original.begin() + 8);
+    write_stage_header(updated, stage, header_.frame_count);
+    if (stage.background == stage_settings().background)
+        append(updated, original.subspan(tag_offset_));
+    else
+    {
+        std::optional<std::size_t> background;
+        std::size_t first_frame = 0;
+        for (; first_frame < tags_.size() && tags_[first_frame].code != 1 && tags_[first_frame].code != 0;
+            first_frame = tags_[first_frame].next_sibling)
+            if (tags_[first_frame].code == 9 && tags_[first_frame].size == 3)
+                background = first_frame;
+        if (!background && first_frame == tags_.size())
+            throw std::runtime_error("Impossible de localiser la scène principale.");
+        const auto& destination = tags_[background.value_or(first_frame)];
+        append(updated, original.subspan(tag_offset_, destination.header_offset - tag_offset_));
+        put_tag_header(updated, 9, 3);
+        append(updated, stage.background);
+        append(updated, original.subspan(background ? destination.offset + destination.size : destination.header_offset));
+        if (!background)
+            insertion = first_frame;
+    }
+    swf_length(updated);
+    return decode(updated, std::move(updated));
+}
+
+Movie Movie::replace_root_records(ByteView records) const
+{
+    const auto original = uncompressed();
+    Bytes updated(original.begin(), original.begin() + tag_offset_);
+    append(updated, records);
+    swf_length(updated);
+    return decode(updated, std::move(updated));
+}
+
 Bytes Movie::compressed() const
 {
     Bytes result;

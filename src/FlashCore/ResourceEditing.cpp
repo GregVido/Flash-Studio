@@ -2,6 +2,8 @@
 
 #include "Binary.hpp"
 #include "ClassEditing.hpp"
+#include "Abc.hpp"
+#include "ShapeEditing.hpp"
 
 #include <bitset>
 #include <charconv>
@@ -141,6 +143,38 @@ ResourceEdit create_binary(const Movie& movie, ByteView bytes)
     put32(payload, 0);
     append(payload, bytes);
     return insert_symbol(movie, 87, payload);
+}
+
+bool can_replace_raw_data(unsigned code) noexcept
+{
+    switch (code)
+    {
+    case 0: case 1: case 39: case 56: case 57: case 69: case 71: case 76: case 86:
+        return false;
+    default:
+        return true;
+    }
+}
+
+ResourceEdit replace_raw_data(const Movie& movie, std::size_t index, ByteView bytes)
+{
+    const auto& tag = movie.tags().at(index);
+    if (!can_replace_raw_data(tag.code))
+        throw std::runtime_error("Ce tag doit être modifié avec son éditeur dédié.");
+    if (tag.character_id && (bytes.size() < 2 || Reader(bytes).u16() != *tag.character_id))
+        throw std::runtime_error("Conservez l’identifiant du symbole dans le contenu importé.");
+    if (tag.code == 87 && bytes.size() < 6)
+        throw std::runtime_error("En-tête de ressource binaire tronqué.");
+    if (tag.code == 9 && bytes.size() != 3)
+        throw std::runtime_error("Une couleur de fond SWF contient exactement trois octets.");
+    auto updated = movie.replace_tag(index, bytes);
+    if (tag.code == 72 || tag.code == 82)
+        (void)AbcModule(abc_bytecode(updated, index));
+    else if (is_editable_shape(tag.code))
+        (void)read_shape_drawing(tag.code, bytes);
+    else if (tag.code == 37 || tag.code == 11 || tag.code == 33)
+        (void)extract_text(updated, index);
+    return {std::move(updated), index, {}};
 }
 
 std::optional<std::string> export_identifier(const Movie& movie, unsigned character)

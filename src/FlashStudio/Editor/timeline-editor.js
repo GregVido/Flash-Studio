@@ -11,6 +11,7 @@ const messages = {
     play: 'Lire', pause: 'Pause', instances: 'Instances', depth: 'Profondeur', find: 'Nom, type, profondeur…',
     properties: 'Propriétés', select: 'Sélectionnez une instance dans la scène ou la liste.',
     name: 'Nom d’instance', renameHint: 'Le nom peut être utilisé dans les scripts. Vérifiez leurs références après l’avoir modifié.',
+    scaleX: 'Échelle X (%)', scaleY: 'Échelle Y (%)', rotation: 'Rotation (°)',
     text: 'Texte initial du symbole', textHint: 'Ce texte est partagé par toutes les instances du symbole.',
     shortcuts: 'Flèches · Déplacer   •   Espace + glisser · Panoramique', loading: 'Chargement de l’image…',
     discardTitle: 'Fermer la timeline ?', discardBody: 'Les modifications de la timeline seront perdues.',
@@ -26,6 +27,7 @@ const messages = {
     play: 'Play', pause: 'Pause', instances: 'Instances', depth: 'Depth', find: 'Name, type, depth…',
     properties: 'Properties', select: 'Select an instance in the scene or the list.',
     name: 'Instance name', renameHint: 'Scripts may use this name. Check their references after changing it.',
+    scaleX: 'Scale X (%)', scaleY: 'Scale Y (%)', rotation: 'Rotation (°)',
     text: 'Symbol’s initial text', textHint: 'All instances of this symbol share this text.',
     shortcuts: 'Arrows · Move   •   Space + drag · Pan', loading: 'Loading frame…',
     discardTitle: 'Close the timeline?', discardBody: 'Your timeline edits will be discarded.',
@@ -50,6 +52,7 @@ const key = (depth, index = frame) => `${index}:${depth}`;
 const item = () => current?.frame === frame ? current.instances.find(i => i.depth === selected) : null;
 const editOf = i => instances.get(key(i.depth));
 const position = i => [editOf(i)?.x ?? i.x, editOf(i)?.y ?? i.y];
+const matrixOf = i => editOf(i)?.matrix ?? i.matrix;
 const nameOf = i => editOf(i)?.name ?? i.name;
 const textOf = i => texts.get(i.character)?.text ?? i.text;
 const dirty = () => instances.size > 0 || texts.size > 0;
@@ -123,7 +126,8 @@ function normalized(i, fields) {
     delete edit.y;
   }
   if (edit.name === i.name) delete edit.name;
-  return 'x' in edit || 'name' in edit ? edit : undefined;
+  if (edit.matrix?.every((value, index) => value === i.matrix[index])) delete edit.matrix;
+  return 'x' in edit || 'name' in edit || 'matrix' in edit ? edit : undefined;
 }
 
 function updateSelected(fields) {
@@ -216,9 +220,8 @@ function present(data, resetView) {
 }
 
 function refreshLayer(i, point = position(i)) {
-  const node = layers.get(i.depth);
-  if (!node) return;
-  node.setAttribute('transform', `translate(${point[0] - i.x} ${point[1] - i.y})`);
+  const node = layers.get(i.depth)?.firstElementChild;
+  if (node) node.setAttribute('transform', `matrix(${[...matrixOf(i), ...point].join(' ')})`);
 }
 
 function refreshText(i) {
@@ -248,8 +251,8 @@ function showSelection(point) {
   const box = node?.getBBox();
   const visible = box && (box.width > 0 || box.height > 0);
   const minimum = 5 * view.width / Math.max(1, canvas.clientWidth);
-  selection.setAttribute('x', visible ? box.x + x - i.x : x - minimum);
-  selection.setAttribute('y', visible ? box.y + y - i.y : y - minimum);
+  selection.setAttribute('x', visible ? box.x : x - minimum);
+  selection.setAttribute('y', visible ? box.y : y - minimum);
   selection.setAttribute('width', visible ? Math.max(box.width, minimum) : minimum * 2);
   selection.setAttribute('height', visible ? Math.max(box.height, minimum) : minimum * 2);
 }
@@ -296,6 +299,11 @@ function showFields() {
   const [x, y] = position(i);
   $('x').value = px(x);
   $('y').value = px(y);
+  const [a, b, c, d] = matrixOf(i);
+  const sign = a * d - b * c < 0 ? -1 : 1;
+  $('scaleX').value = Number((Math.hypot(a, b) * 100).toFixed(3));
+  $('scaleY').value = Number((Math.hypot(c, d) * 100 * sign).toFixed(3));
+  $('rotation').value = Number((Math.atan2(b, a) * 180 / Math.PI).toFixed(3));
   $('text-box').hidden = typeof i.text !== 'string';
   $('text').value = textOf(i) ?? '';
 }
@@ -426,6 +434,30 @@ for (const axis of ['x', 'y']) {
     if (!Number.isFinite(event.target.valueAsNumber)) { showFields(); return; }
     const [x, y] = position(i);
     updateSelected({ x, y, [axis]: twips(event.target.valueAsNumber) });
+  });
+}
+for (const field of ['scaleX', 'scaleY', 'rotation']) {
+  $(field).addEventListener('change', event => {
+    const i = item(), value = event.target.valueAsNumber;
+    if (!i || !Number.isFinite(value)) { showFields(); return; }
+    let [a, b, c, d] = matrixOf(i);
+    const angle = Math.atan2(b, a);
+    const scale = Math.max(-1000000, Math.min(1000000, value)) / 100;
+    if (field === 'rotation') {
+      const delta = value % 360 * Math.PI / 180 - angle;
+      const cos = Math.cos(delta), sin = Math.sin(delta);
+      [a, b, c, d] = [cos * a - sin * b, sin * a + cos * b, cos * c - sin * d, sin * c + cos * d];
+    } else if (field === 'scaleX') {
+      const length = Math.hypot(a, b);
+      [a, b] = length ? [a * scale / length, b * scale / length] : [scale, 0];
+    } else {
+      const sign = a * d - b * c < 0 ? -1 : 1;
+      const length = Math.hypot(c, d) * sign;
+      [c, d] = length ? [c * scale / length, d * scale / length] : [-Math.sin(angle) * scale, Math.cos(angle) * scale];
+    }
+    const matrix = [a, b, c, d].map(component => Math.round(component * 65536) / 65536);
+    if (matrix.some(component => component < -16384 || component >= 16384)) { showFields(); return; }
+    updateSelected({ matrix });
   });
 }
 $('text').addEventListener('change', event => {

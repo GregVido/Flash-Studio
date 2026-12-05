@@ -32,7 +32,7 @@
 namespace studio
 {
 enum class View { details, source, instructions, hex, frame };
-enum class Mode { resources, scripts, tags };
+enum class Mode { resources, stage, scripts, tags };
 enum class Export { asset, raw, source, instructions, pcode, graph };
 enum class AbcEdit { pool_string, import };
 enum class CodeReferenceKind { call, constructor, type };
@@ -102,6 +102,7 @@ private:
         std::optional<ScriptCatalog> catalog;
         char disk_compression = 'F';
         bool dirty = false;
+        std::wstring unsaved_name;
     };
     struct FramePlayback;
     struct ScriptTarget
@@ -118,6 +119,11 @@ private:
     void sync_shape_theme();
     winrt::fire_and_forget show_settings();
     void build_modes(const winrt::Microsoft::UI::Xaml::Controls::Grid& header);
+    void build_stage_workspace(const winrt::Microsoft::UI::Xaml::Controls::Grid& sidebar);
+    void refresh_stage_workspace();
+    winrt::fire_and_forget new_movie();
+    winrt::fire_and_forget edit_stage_settings();
+    winrt::fire_and_forget replace_raw_data();
     void build_script_browser(const winrt::Microsoft::UI::Xaml::Controls::Grid& sidebar);
     void build_outline(const winrt::Microsoft::UI::Xaml::Controls::Grid& preview);
     void build_gallery();
@@ -236,7 +242,7 @@ private:
     struct SourceEdit;
     struct ShapeEdit;
     static std::filesystem::path editor_assets();
-    winrt::fire_and_forget edit_shape(std::optional<unsigned> sprite_frame = {});
+    winrt::fire_and_forget edit_shape(std::optional<unsigned> timeline_frame = {}, bool main_stage = false);
     winrt::fire_and_forget load_timeline_frame(std::shared_ptr<ShapeEdit> session);
     winrt::fire_and_forget save_shape(std::shared_ptr<ShapeEdit> session, winrt::hstring message);
     void close_shape_editor();
@@ -251,7 +257,7 @@ private:
     winrt::fire_and_forget link_selected_resource();
     winrt::fire_and_forget edit_resource_link(unsigned character, std::optional<std::string> qualified);
     enum class Creation { image, bitmap, shape, clip, text, sound, binary_file, binary_empty, frames, placement, frame_script };
-    enum class AfterCreation { resource, timeline, script, identifier };
+    enum class AfterCreation { resource, timeline, script, identifier, keep_selection };
     void build_creation_menu();
     winrt::Microsoft::UI::Xaml::Controls::MenuFlyout timeline_creation_menu();
     std::optional<std::filesystem::path> pick_creation_file(Creation kind);
@@ -300,6 +306,9 @@ private:
     winrt::Microsoft::UI::Xaml::Controls::ComboBox abc_owner_{nullptr}, abc_method_list_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::MenuFlyoutSubItem animation_export_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::Grid frame_bar_{nullptr};
+    winrt::Microsoft::UI::Xaml::Controls::StackPanel stage_workspace_{nullptr};
+    winrt::Microsoft::UI::Xaml::Controls::TextBlock stage_dimensions_{nullptr}, stage_timing_{nullptr}, stage_vm_{nullptr};
+    winrt::Microsoft::UI::Xaml::Controls::Button raw_edit_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::Slider frame_seek_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::TextBlock frame_counter_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::Button frame_play_{nullptr}, frame_previous_{nullptr}, frame_next_{nullptr};
@@ -334,7 +343,8 @@ private:
     winrt::Microsoft::UI::Xaml::Controls::MediaPlayerElement audio_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::ProgressRing progress_{nullptr};
     std::array<winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton, 5> tabs_{};
-    std::array<winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton, 3> mode_tabs_{};
+    std::array<winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton, 4> mode_tabs_{};
+    unsigned untitled_sequence_ = 0;
     winrt::Microsoft::UI::Xaml::Controls::Grid gallery_{nullptr}, script_navigation_{nullptr}, outline_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::TextBlock sidebar_title_{nullptr}, script_status_{nullptr},
         gallery_title_{nullptr}, gallery_count_{nullptr}, outline_count_{nullptr};

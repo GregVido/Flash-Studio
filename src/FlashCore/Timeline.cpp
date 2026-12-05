@@ -586,8 +586,11 @@ FramePreview Scene::render(unsigned frame, std::optional<std::size_t> sprite, Bo
     {
         editor_instances->reserve(display.layers.size());
         for (const auto& [depth, item] : display.layers)
-            editor_instances->push_back({depth, item.id, item.name, static_cast<std::int32_t>(item.transform.x),
-                static_cast<std::int32_t>(item.transform.y), item.clip_end > depth, item.visible});
+        {
+            const auto& p = item.transform;
+            editor_instances->push_back({depth, item.id, item.name, static_cast<std::int32_t>(p.x),
+                static_cast<std::int32_t>(p.y), item.clip_end > depth, item.visible, {p.a, p.b, p.c, p.d}});
+        }
         if (!bounds_.valid)
         {
             bounds_.add(-200, -200);
@@ -937,24 +940,26 @@ FramePreview render_frame(const Movie& movie, unsigned frame, std::optional<std:
     return Scene(movie).render(frame, sprite);
 }
 
-EditableSpriteFrame edit_frame_preview(const Movie& movie, std::size_t sprite, unsigned frame)
+EditableSpriteFrame edit_frame_preview(const Movie& movie, std::optional<std::size_t> sprite, unsigned frame)
 {
     EditableSpriteFrame result;
     result.preview = Scene(movie).render(frame, sprite, nullptr, &result.instances);
     return result;
 }
 
-Movie replace_sprite_frames(const Movie& movie, std::size_t sprite, std::span<const SpriteInstanceEdit> edits,
+Movie replace_timeline_frames(const Movie& movie, std::optional<std::size_t> sprite, std::span<const SpriteInstanceEdit> edits,
     std::vector<std::size_t>& insertions)
 {
     const auto frames = frame_count(movie, sprite);
     if (edits.empty())
         throw std::runtime_error("Aucune instance modifiée.");
+    if (movie.header().version < 3)
+        throw std::runtime_error("L’édition des instances nécessite un SWF de version 3 ou supérieure.");
     std::map<unsigned, std::map<unsigned, const SpriteInstanceEdit*>> by_frame;
     for (const auto& edit : edits)
     {
         if (!edit.frame || edit.frame > frames || !edit.depth || edit.depth > UINT16_MAX ||
-            (!edit.position && !edit.name) || !by_frame[edit.frame].try_emplace(edit.depth, &edit).second)
+            (!edit.position && !edit.name && !edit.matrix) || !by_frame[edit.frame].try_emplace(edit.depth, &edit).second)
             throw std::runtime_error("Modification de timeline invalide.");
         if (edit.name && (edit.name->size() > 4096 || edit.name->find('\0') != std::string::npos ||
             (movie.header().version < 6 && std::ranges::any_of(*edit.name, [](unsigned char ch) { return ch >= 128; }))))
@@ -962,8 +967,10 @@ Movie replace_sprite_frames(const Movie& movie, std::size_t sprite, std::span<co
     }
 
     const auto& tags = movie.tags();
-    const auto base = tags[sprite].offset;
-    const auto original = movie.data(sprite);
+    if (tags.empty())
+        throw std::runtime_error("Image introuvable dans la timeline.");
+    const auto base = sprite ? tags[*sprite].offset : tags.front().header_offset;
+    const auto original = sprite ? movie.data(*sprite) : movie.uncompressed().subspan(base);
     Bytes result;
     std::vector<std::size_t> inserted;
     unsigned frame = 1;
@@ -975,9 +982,10 @@ Movie replace_sprite_frames(const Movie& movie, std::size_t sprite, std::span<co
         const Position& p, std::string_view name, std::size_t before)
     {
         Bytes move;
-        move.push_back(1 | (edit.position ? 4 : 0) | (edit.name ? 32 : 0));
+        const auto matrix_changed = edit.position || edit.matrix;
+        move.push_back(1 | (matrix_changed ? 4 : 0) | (edit.name ? 32 : 0));
         put16(move, static_cast<std::uint16_t>(depth));
-        if (edit.position)
+        if (matrix_changed)
             write_matrix(move, {p.a, p.d, p.c, p.b, static_cast<std::int32_t>(p.x), static_cast<std::int32_t>(p.y)});
         if (edit.name)
         {
@@ -989,7 +997,8 @@ Movie replace_sprite_frames(const Movie& movie, std::size_t sprite, std::span<co
         inserted.push_back(before);
     };
 
-    for (auto index = sprite + 1; index < tags[sprite].next_sibling && wanted != by_frame.end();
+    const auto end = sprite ? tags[*sprite].next_sibling : tags.size();
+    for (auto index = sprite ? *sprite + 1 : 0; index < end && wanted != by_frame.end();
         index = tags[index].next_sibling)
     {
         if (tags[index].code == 0)
@@ -1014,6 +1023,13 @@ Movie replace_sprite_frames(const Movie& movie, std::size_t sprite, std::span<co
                     position.x = (*edit->position)[0];
                     position.y = (*edit->position)[1];
                 }
+                if (edit->matrix)
+                {
+                    position.a = (*edit->matrix)[0];
+                    position.b = (*edit->matrix)[1];
+                    position.c = (*edit->matrix)[2];
+                    position.d = (*edit->matrix)[3];
+                }
                 const auto name = edit->name ? std::string_view(*edit->name) : std::string_view(found->second.name);
                 write_move(result, depth, *edit, position, name, index);
             }
@@ -1032,9 +1048,9 @@ Movie replace_sprite_frames(const Movie& movie, std::size_t sprite, std::span<co
         ++frame;
     }
     if (wanted != by_frame.end())
-        throw std::runtime_error("Image introuvable dans la timeline du sprite.");
+        throw std::runtime_error("Image introuvable dans la timeline.");
     append(result, original.subspan(cursor));
-    auto updated = movie.replace_tag(sprite, result);
+    auto updated = sprite ? movie.replace_tag(*sprite, result) : movie.replace_root_records(result);
     insertions = std::move(inserted);
     return updated;
 }

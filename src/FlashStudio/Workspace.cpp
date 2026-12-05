@@ -176,8 +176,7 @@ std::optional<std::filesystem::path> dialog(const Window& window, bool save, std
         (folder ? FOS_PICKFOLDERS : 0)));
     if (save && !extension.empty())
     {
-        if (!format)
-            check_hresult(picker->SetDefaultExtension(wildcard.c_str() + 2));
+        check_hresult(picker->SetDefaultExtension(format && *format == DocumentFormat::xml ? L"xml" : wildcard.c_str() + 2));
         const std::wstring name(suggested);
         check_hresult(picker->SetFileName(name.c_str()));
         if (format)
@@ -770,9 +769,14 @@ void Workspace::build()
 
     auto actions = horizontal(8);
     actions.VerticalAlignment(VerticalAlignment::Center);
+    Button create_movie;
+    create_movie.Content(icon_label(L'\uE710', tr(L"Nouveau SWF"), on_accent));
+    create_movie.Background(brush(accent));
+    create_movie.Padding(pad(12, 8, 12, 8));
+    create_movie.Click([this](auto&&, auto&&) { new_movie(); });
+    actions.Children().Append(create_movie);
     open_ = Button();
-    open_.Content(icon_label(L'\uE838', tr(L"Ouvrir"), on_accent));
-    open_.Background(brush(accent));
+    open_.Content(icon_label(L'\uE838', tr(L"Ouvrir")));
     open_.Padding(pad(14, 8, 14, 8));
     open_.Click([this](auto&&, auto&&) { open_dialog(); });
     save_ = Button();
@@ -807,8 +811,6 @@ void Workspace::build()
     file_commands.Flyout(file_menu);
     actions.Children().Append(file_commands);
     actions.Children().Append(save_);
-    build_creation_menu();
-    actions.Children().Append(create_);
     place(header, actions, 0);
     auto utility_actions = horizontal(6);
     utility_actions.VerticalAlignment(VerticalAlignment::Center);
@@ -858,6 +860,12 @@ void Workspace::build()
     {
         if (!movie_ || source_session_)
             return;
+        if (mode_ == Mode::stage)
+        {
+            args.Handled(true);
+            show_global_search();
+            return;
+        }
         if (mode_ == Mode::resources && selected_)
         {
             const UpdatingSelection updating(refreshing_);
@@ -881,8 +889,8 @@ void Workspace::build()
     workarea_.BorderThickness(pad(0, 1, 0, 1));
     workarea_.BorderBrush(brush(stroke));
     Grid workspace;
-    column(workspace, 58);
-    column(workspace, 1, GridUnitType::Star);
+    row(workspace);
+    row(workspace, 1, GridUnitType::Star);
     build_modes(workspace);
     Grid content;
     const auto side_column = column(content, 232);
@@ -895,7 +903,7 @@ void Workspace::build()
             folder_pane_.DisplayMode(args.NewSize().Width >= 1450 ? SplitViewDisplayMode::Inline : SplitViewDisplayMode::Overlay);
         update_layout();
     });
-    place(workspace, content, 0, 1);
+    place(workspace, content, 1);
     workarea_.Child(workspace);
     main.Children().Append(workarea_);
 
@@ -920,6 +928,7 @@ void Workspace::build()
             refresh_tags();
     });
     place(sidebar, categories_, 1);
+    build_stage_workspace(sidebar);
     build_script_browser(sidebar);
     place(content, sidebar, 0);
 
@@ -1093,6 +1102,12 @@ void Workspace::build()
     Automation::AutomationProperties::SetName(replace_, tr(L"Remplacer les données binaires"));
     replace_.Click([this](auto&&, auto&&) { edit_tag(); });
     view_actions.Children().Append(replace_);
+    raw_edit_ = Button();
+    raw_edit_.Content(box_value(tr(L"Importer le contenu du tag…")));
+    raw_edit_.FontSize(12);
+    raw_edit_.Visibility(Visibility::Collapsed);
+    raw_edit_.Click([this](auto&&, auto&&) { replace_raw_data(); });
+    view_actions.Children().Append(raw_edit_);
     shape_edit_ = Button();
     shape_edit_.Content(box_value(tr(L"Éditer la forme")));
     shape_edit_.FontSize(12);
@@ -1296,7 +1311,7 @@ void Workspace::build()
     emblem.HorizontalAlignment(HorizontalAlignment::Center);
     emblem.Source(logo);
     welcome.Children().Append(emblem);
-    auto question = label(tr(L"Ouvrir une animation Flash"), 26, primary, true);
+    auto question = label(L"Flash Studio", 32, primary, true);
     question.HorizontalAlignment(HorizontalAlignment::Center);
     welcome.Children().Append(question);
     auto instructions = label(tr(L"Glissez un fichier SWF ou un dossier dans cette fenêtre"), 14, secondary);
@@ -1311,6 +1326,11 @@ void Workspace::build()
     auto welcome_actions = horizontal(8);
     welcome_actions.HorizontalAlignment(HorizontalAlignment::Center);
     welcome_actions.Margin(pad(0, 7, 0, 0));
+    Button blank_movie;
+    blank_movie.Content(icon_label(L'\uE710', tr(L"Créer un SWF"), on_accent));
+    blank_movie.Background(brush(accent));
+    blank_movie.Click([this](auto&&, auto&&) { new_movie(); });
+    welcome_actions.Children().Append(blank_movie);
     welcome_actions.Children().Append(choose);
     welcome_actions.Children().Append(choose_folder);
     welcome.Children().Append(welcome_actions);
@@ -1820,8 +1840,8 @@ void Workspace::select_tag(std::optional<std::size_t> index, std::optional<View>
     }
     else
     {
-        detail_title_.Text(tr(L"Aperçu du fichier"));
-        detail_meta_.Text(tr(L"Sélectionnez un tag pour l’inspecter"));
+        detail_title_.Text(tr(mode_ == Mode::stage ? L"Scène principale" : L"Aperçu du fichier"));
+        detail_meta_.Text(tr(mode_ == Mode::stage ? L"Aperçu de la timeline" : L"Sélectionnez un tag pour l’inspecter"));
     }
     export_.IsEnabled(!busy_);
     export_asset_.IsEnabled(index.has_value());
@@ -1839,6 +1859,8 @@ void Workspace::select_tag(std::optional<std::size_t> index, std::optional<View>
     if (view_ == View::frame && !scene)
         next = View::details;
     replace_.Visibility(can_replace ? Visibility::Visible : Visibility::Collapsed);
+    raw_edit_.Visibility(mode_ == Mode::tags && index && flash::can_replace_raw_data(movie_->tags()[*index].code) ?
+        Visibility::Visible : Visibility::Collapsed);
     if (!index || (!script && (view_ == View::source || view_ == View::instructions)))
         next = View::details;
     if (changed && script && next == View::details)
@@ -2396,6 +2418,7 @@ Windows::Foundation::IAsyncOperation<bool> Workspace::save_document(std::size_t 
 {
     const auto lifetime = shared_from_this();
     auto& document = documents_.at(index);
+    choose_path |= document.path.empty();
     if (!choose_path && !document.dirty)
         co_return true;
     const auto movie = document.movie;
@@ -2407,7 +2430,7 @@ Windows::Foundation::IAsyncOperation<bool> Workspace::save_document(std::size_t 
         auto destination = document.path;
         if (choose_path)
         {
-            const auto chosen = dialog(window_, true, L".swf", document.path.stem().wstring(), &format);
+            const auto chosen = dialog(window_, true, L".swf", document.path.empty() ? document.unsaved_name : document.path.stem().wstring(), &format);
             if (!chosen)
                 co_return false;
             destination = *chosen;
@@ -2494,7 +2517,7 @@ fire_and_forget Workspace::export_folder_html5()
     const auto selected = file_;
     flash::WebMovieOverrides open_movies;
     for (const auto& document : documents_)
-        if (document.dirty)
+        if (document.dirty && !document.path.empty())
             open_movies.emplace_back(document.path, document.movie);
     busy_ = true;
     folder_export_.IsEnabled(false);
@@ -2774,13 +2797,13 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
     if (!destination)
         co_return;
     const auto folder = html5 ? folder_root() : std::filesystem::path{};
-    const auto title = source.stem().wstring();
+    const auto title = source.empty() ? documents_[*active_document_].unsaved_name : source.stem().wstring();
     const auto html_suffix = backend == flash::WebBackend::webassembly ? L"-html5-wasm" : L"-html5";
     const auto name = title + (html5 ? html_suffix : !visual_format.empty() ? tr(L"-visuels-") + visual_format.substr(1) :
         project ? tr(L"-projet") : tr(L"-ressources"));
     auto target = *destination / name;
     std::shared_ptr<Html5Progress> progress;
-    if (html5) progress = begin_html5_export({source.filename().wstring()}, backend);
+    if (html5) progress = begin_html5_export({source.empty() ? title + L".swf" : source.filename().wstring()}, backend);
     else
     {
         busy_ = true;

@@ -66,7 +66,7 @@ MenuFlyoutItem command(const wchar_t* title, std::function<void()> run)
 void Workspace::build_creation_menu()
 {
     create_ = DropDownButton();
-    create_.Content(icon_label(L'\uE710', tr(L"Créer")));
+    create_.Content(icon_label(L'\uE710', tr(L"Ajouter une ressource")));
     create_.IsEnabled(false);
     MenuFlyout menu;
     const auto image = command(L"Importer une image…", [this] { create_resource(Creation::image); });
@@ -82,34 +82,15 @@ void Workspace::build_creation_menu()
     for (const auto& item : {image, bitmap, shape, clip, text, sound})
         menu.Items().Append(item);
     menu.Items().Append(binary);
-    menu.Items().Append(MenuFlyoutSeparator());
-    const auto script = command(L"Nouvelle classe ActionScript…", [this]
-    {
-        if (!movie_ || busy_ || source_session_ || source_preparing_ || shape_session_)
-            return;
-        if (mode_ != Mode::scripts)
-            switch_mode(Mode::scripts);
-        create_class();
-    });
-    const auto frames = command(L"Ajouter des images à la timeline…", [this] { create_resource(Creation::frames); });
-    const auto placement = command(L"Placer une ressource…", [this] { create_resource(Creation::placement); });
-    const auto frame_script = command(L"Nouveau script d’image AVM1…", [this] { create_resource(Creation::frame_script); });
-    menu.Items().Append(script);
-    menu.Items().Append(frame_script);
-    menu.Items().Append(frames);
-    menu.Items().Append(placement);
-    menu.Opening([this, image, bitmap, clip, text, sound, binary, script, frame_script](auto&&, auto&&)
+    menu.Opening([this, image, bitmap, clip, text, sound, binary](auto&&, auto&&)
     {
         const auto version = movie_ ? movie_->header().version : 0;
-        const auto as3 = movie_ && flash::supports_as3_class_creation(*movie_);
         image.IsEnabled(version >= 2);
         bitmap.IsEnabled(version >= 2);
         clip.IsEnabled(version >= 3);
         sound.IsEnabled(version >= 4);
         text.IsEnabled(version >= 4);
         binary.IsEnabled(version >= 9);
-        script.IsEnabled(movie_ && (as3 || flash::supports_avm1_classes(*movie_)));
-        frame_script.IsEnabled(version >= 3 && !as3);
     });
     create_.Flyout(menu);
 }
@@ -444,14 +425,17 @@ fire_and_forget Workspace::apply_creation(std::shared_ptr<const flash::Movie> mo
     }
     const auto active = movie_ == movie;
     const auto selected = destination == AfterCreation::timeline ? sprite : std::optional{tag};
-    if (!apply_document_edit(movie, std::move(updated), std::move(rows), selected, false, insertions) || !active)
+    const auto code = destination == AfterCreation::keep_selection ? updated->tags()[tag].code : 0;
+    const bool scripts_changed = destination == AfterCreation::keep_selection &&
+        (code == 12 || code == 59 || code == 72 || code == 82);
+    if (!apply_document_edit(movie, std::move(updated), std::move(rows), selected, scripts_changed, insertions) || !active)
         co_return;
     if (destination == AfterCreation::script)
         open_script_target({tag, {}, std::format(L"DoAction #{}", tag), {}, {}, View::source});
     else if (destination == AfterCreation::timeline)
     {
-        if (!sprite && mode_ != Mode::tags)
-            switch_mode(Mode::tags);
+        if (!sprite && mode_ != Mode::stage)
+            switch_mode(Mode::stage);
         else if (sprite && mode_ == Mode::scripts)
             switch_mode(Mode::resources);
         select_tag(sprite, View::frame);

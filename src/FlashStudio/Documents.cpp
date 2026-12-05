@@ -48,7 +48,7 @@ void Workspace::build_documents()
     documents_bar_.IsAddTabButtonVisible(true);
     documents_bar_.TabWidthMode(TabViewWidthMode::SizeToContent);
     Automation::AutomationProperties::SetName(documents_bar_, tr(L"Documents SWF ouverts"));
-    documents_bar_.AddTabButtonClick([this](auto&&, auto&&) { open_dialog(); });
+    documents_bar_.AddTabButtonClick([this](auto&&, auto&&) { new_movie(); });
     documents_bar_.SelectionChanged([this](auto&&, auto&&)
     {
         const auto index = documents_bar_.SelectedIndex();
@@ -114,7 +114,7 @@ void Workspace::add_document(std::filesystem::path path, std::shared_ptr<const f
     std::optional<std::size_t> initial_tag)
 {
     for (std::size_t i = 0; i < documents_.size(); ++i)
-        if (CompareStringOrdinal(documents_[i].path.c_str(), -1, path.c_str(), -1, TRUE) == CSTR_EQUAL)
+        if (!path.empty() && CompareStringOrdinal(documents_[i].path.c_str(), -1, path.c_str(), -1, TRUE) == CSTR_EQUAL)
         {
             activate_document(i);
             return;
@@ -122,9 +122,11 @@ void Workspace::add_document(std::filesystem::path path, std::shared_ptr<const f
     TabViewItem tab;
     tab.Header(box_value(hstring(path.filename().wstring())));
     const auto index = documents_.size();
-    const auto compression = movie->header().compression;
+    const auto untitled = path.empty();
+    const auto compression = untitled ? 'C' : movie->header().compression;
     documents_.push_back({std::move(path), std::move(movie), std::move(rows), tab,
-        initial_tag ? Mode::tags : Mode::resources, View::details, initial_tag, {}, {}, {}, {}, compression});
+        untitled ? Mode::stage : initial_tag ? Mode::tags : Mode::resources, View::details, initial_tag, {}, {}, {}, {},
+        compression, untitled, untitled ? format_message(L"Sans titre {}", ++untitled_sequence_) : std::wstring{}});
     {
         const UpdatingSelection updating(refreshing_);
         documents_bar_.TabItems().Append(tab);
@@ -201,7 +203,7 @@ void Workspace::activate_document(std::size_t index)
 void Workspace::update_tab_label(std::size_t index)
 {
     const auto& document = documents_[index];
-    const auto caption = document.path.filename().wstring() + (document.dirty ? L" *" : L"");
+    const auto caption = (document.path.empty() ? document.unsaved_name : document.path.filename().wstring()) + (document.dirty ? L" *" : L"");
     document.tab.Header(box_value(hstring(caption)));
     ToolTipService::SetToolTip(document.tab, box_value(hstring(document.path.wstring())));
     if (active_document_ == index)
@@ -295,7 +297,8 @@ Windows::Foundation::IAsyncOperation<bool> Workspace::confirm_document_close(std
     ContentDialog prompt;
     prompt.XamlRoot(root_.XamlRoot());
     prompt.Title(box_value(tr(L"Enregistrer les modifications ?")));
-    auto message = label(documents_[index].path.filename().wstring());
+    const auto& document = documents_[index];
+    auto message = label(document.path.empty() ? document.unsaved_name : document.path.filename().wstring());
     message.TextWrapping(TextWrapping::Wrap);
     prompt.Content(message);
     prompt.PrimaryButtonText(tr(L"Enregistrer"));
@@ -422,7 +425,8 @@ void Workspace::remember_session()
         JsonObject session;
         JsonArray opened;
         for (const auto& document : documents_)
-            opened.Append(JsonValue::CreateStringValue(document.path.wstring()));
+            if (!document.path.empty())
+                opened.Append(JsonValue::CreateStringValue(document.path.wstring()));
         session.SetNamedValue(L"files", opened);
         if (active_document_)
             session.SetNamedValue(L"active", JsonValue::CreateStringValue(documents_[*active_document_].path.wstring()));

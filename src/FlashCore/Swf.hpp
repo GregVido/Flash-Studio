@@ -49,6 +49,13 @@ struct Header
     unsigned frame_count;
 };
 
+struct StageSettings
+{
+    std::int32_t left = 0, right = 12800, top = 0, bottom = 9600;
+    double fps = 24;
+    std::array<std::uint8_t, 3> background{255, 255, 255};
+};
+
 class Movie
 {
 public:
@@ -56,6 +63,9 @@ public:
     static Movie open_for_conversion(const std::filesystem::path& path);
     static Movie parse(ByteView bytes);
     static Movie import_xml(ByteView xml);
+    static Movie create(const StageSettings& stage, bool action_script_3);
+    StageSettings stage_settings() const;
+    Movie replace_stage_settings(const StageSettings& stage, std::optional<std::size_t>& insertion) const;
 
     const Header& header() const noexcept { return header_; }
     const std::vector<Tag>& tags() const noexcept { return tags_; }
@@ -71,6 +81,7 @@ public:
     Movie replace_tag(std::size_t index, ByteView replacement, std::optional<unsigned> new_code = {}) const;
     Movie insert_root_tag(std::size_t before, unsigned code, ByteView payload) const;
     Movie insert_timeline_records(std::size_t before, ByteView records, std::optional<unsigned> frame_count = {}) const;
+    Movie replace_root_records(ByteView records) const;
     Movie replace_binary(std::size_t index, ByteView replacement) const;
     Movie replace_text(std::size_t index, std::string_view utf8) const;
     Movie replace_image(std::size_t index, ByteView encoded) const;
@@ -113,6 +124,7 @@ struct SpriteInstance
     std::string name;
     std::int32_t x, y;
     bool mask, visible;
+    std::array<double, 4> matrix;
 };
 
 struct EditableSpriteFrame
@@ -126,6 +138,7 @@ struct SpriteInstanceEdit
     unsigned frame, depth;
     std::optional<std::array<std::int32_t, 2>> position;
     std::optional<std::string> name;
+    std::optional<std::array<double, 4>> matrix;
 };
 
 enum class AnimationFormat { gif, apng, svg };
@@ -160,8 +173,8 @@ unsigned frame_count(const Movie& movie, std::optional<std::size_t> sprite = {})
 double playback_fps(const Movie& movie) noexcept;
 std::wstring_view animation_extension(AnimationFormat format) noexcept;
 FramePreview render_frame(const Movie& movie, unsigned frame, std::optional<std::size_t> sprite = {});
-EditableSpriteFrame edit_frame_preview(const Movie& movie, std::size_t sprite, unsigned frame);
-Movie replace_sprite_frames(const Movie& movie, std::size_t sprite, std::span<const SpriteInstanceEdit> edits,
+EditableSpriteFrame edit_frame_preview(const Movie& movie, std::optional<std::size_t> sprite, unsigned frame);
+Movie replace_timeline_frames(const Movie& movie, std::optional<std::size_t> sprite, std::span<const SpriteInstanceEdit> edits,
     std::vector<std::size_t>& insertions);
 void render_sprite_frames(const Movie& movie, std::size_t sprite, const std::function<void(unsigned, FramePreview)>& accept);
 SpriteAnimation export_sprite_animation(const Movie& movie, std::size_t sprite, AnimationFormat format, double scale = 1);
