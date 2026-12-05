@@ -327,6 +327,32 @@ void place_object(Display& display, unsigned code, ByteView payload, unsigned fr
     display.layers[depth] = item;
 }
 
+void apply_display_tag(Display& display, const Movie& movie, std::size_t tag, unsigned frame)
+{
+    const auto code = movie.tags()[tag].code;
+    switch (code)
+    {
+    case 4: case 26: case 70: case 94:
+        place_object(display, code, movie.data(tag), frame);
+        break;
+    case 5: case 28:
+    {
+        Reader input(movie.data(tag));
+        if (code == 5)
+            input.skip(2);
+        display.layers.erase(input.u16());
+        break;
+    }
+    case 9:
+    {
+        Reader input(movie.data(tag));
+        display.background = {input.u8(), input.u8(), input.u8()};
+        break;
+    }
+    default: break;
+    }
+}
+
 Display display_at(const Movie& movie, std::optional<std::size_t> sprite, unsigned frame)
 {
     Display display;
@@ -334,29 +360,9 @@ Display display_at(const Movie& movie, std::optional<std::size_t> sprite, unsign
     for (std::size_t i = sprite ? *sprite + 1 : 0; i < movie.tags().size(); i = movie.tags()[i].next_sibling)
     {
         const auto code = movie.tags()[i].code;
-        switch (code)
-        {
-        case 0: return display;
-        case 1: if (current++ == frame) return display; break;
-        case 4: case 26: case 70: case 94:
-            place_object(display, code, movie.data(i), current);
+        if (code == 0 || (code == 1 && current++ == frame))
             break;
-        case 5: case 28:
-        {
-            Reader input(movie.data(i));
-            if (code == 5)
-                input.skip(2);
-            display.layers.erase(input.u16());
-            break;
-        }
-        case 9:
-        {
-            Reader input(movie.data(i));
-            display.background = {input.u8(), input.u8(), input.u8()};
-            break;
-        }
-        default: break;
-        }
+        apply_display_tag(display, movie, i, current);
     }
     return display;
 }
@@ -372,7 +378,8 @@ class Scene
 {
 public:
     explicit Scene(const Movie& movie) : movie_(movie) {}
-    FramePreview render(unsigned frame, std::optional<std::size_t> sprite, Bounds* viewport = nullptr);
+    FramePreview render(unsigned frame, std::optional<std::size_t> sprite, Bounds* viewport = nullptr,
+        std::vector<SpriteInstance>* editor_instances = nullptr);
     Bounds measure(unsigned frame, std::size_t sprite)
     {
         draw(frame, sprite);
@@ -390,6 +397,7 @@ private:
     std::set<std::size_t> defined_;
     std::size_t shape_bytes_ = 0, cached_layers_ = 0;
     Bounds bounds_;
+    bool editing_ = false;
     std::string definitions_, objects_;
     unsigned omissions_ = 0, visited_ = 0, mask_ = 0;
 };
@@ -422,7 +430,8 @@ const Shape* Scene::shape(std::size_t index)
             }
             else
             {
-                const auto asset = code == 11 || code == 33 ? std::optional{text_svg(movie_, index)} : extract(movie_, index);
+                const auto asset = code == 11 || code == 33 ? std::optional{text_svg(movie_, index)} :
+                    code == 37 ? std::optional{edit_text_svg(movie_, index)} : extract(movie_, index);
                 if (!asset || asset->extension != L".svg")
                     return nullptr;
                 Reader input(movie_.data(index));
@@ -477,7 +486,7 @@ void Scene::layers(const Display& display, unsigned frame, const Position& paren
         if (!index || item.opacity == 0)
             continue;
         const auto code = movie_.tags()[*index].code;
-        const auto vector = code == 2 || code == 22 || code == 32 || code == 83 || code == 11 || code == 33 ||
+        const auto vector = code == 2 || code == 22 || code == 32 || code == 83 || code == 11 || code == 33 || code == 37 ||
             movie_.tags()[*index].category == Category::images;
         const auto outline = vector ? shape(*index) : nullptr;
         if (item.clip_end > at)
@@ -485,9 +494,14 @@ void Scene::layers(const Display& display, unsigned frame, const Position& paren
             if (outline)
             {
                 const auto id = ++mask_;
-                add(definitions_, std::format("<clipPath id=\"mask-{}\"><g transform=\"{}\">", id, transform(item.transform)));
+                add(definitions_, std::format("<clipPath id=\"mask-{}\">", id));
+                if (editing_ && depth == 0)
+                    add(definitions_, std::format("<g data-mask-depth=\"{}\">", at));
+                add(definitions_, std::format("<g transform=\"{}\">", transform(item.transform)));
                 add(definitions_, outline->paths);
-                add(definitions_, "</g></clipPath>\n");
+                add(definitions_, editing_ && depth == 0 ? "</g></g></clipPath>\n" : "</g></clipPath>\n");
+                if (editing_ && depth == 0)
+                    bounds_.add(outline->bounds, item.transform);
                 clips.push_back({item.clip_end, id});
             }
             else
@@ -503,6 +517,8 @@ void Scene::layers(const Display& display, unsigned frame, const Position& paren
             ++omissions_;
         for (const auto& clip : clips)
             add(objects_, std::format("<g clip-path=\"url(#mask-{})\">", clip.id));
+        if (editing_ && depth == 0)
+            add(objects_, std::format("<g data-depth=\"{}\">", at));
         add(objects_, std::format("<g transform=\"{}\" opacity=\"{:g}\">\n", transform(item.transform), item.opacity));
         const auto world = parent * item.transform;
         if (outline)
@@ -522,7 +538,7 @@ void Scene::layers(const Display& display, unsigned frame, const Position& paren
             }
             layers(child->second, local, world, depth + 1);
         }
-        add(objects_, "</g>\n");
+        add(objects_, editing_ && depth == 0 ? "</g></g>\n" : "</g>\n");
         for (std::size_t i = 0; i < clips.size(); ++i)
             add(objects_, "</g>");
     }
@@ -558,9 +574,23 @@ Display Scene::draw(unsigned frame, std::optional<std::size_t> sprite)
     return display;
 }
 
-FramePreview Scene::render(unsigned frame, std::optional<std::size_t> sprite, Bounds* viewport)
+FramePreview Scene::render(unsigned frame, std::optional<std::size_t> sprite, Bounds* viewport,
+    std::vector<SpriteInstance>* editor_instances)
 {
+    editing_ = editor_instances != nullptr;
     const auto display = draw(frame, sprite);
+    if (editor_instances)
+    {
+        editor_instances->reserve(display.layers.size());
+        for (const auto& [depth, item] : display.layers)
+            editor_instances->push_back({depth, item.id, item.name, static_cast<std::int32_t>(item.transform.x),
+                static_cast<std::int32_t>(item.transform.y), item.clip_end > depth, item.visible});
+        if (!bounds_.valid)
+        {
+            bounds_.add(-200, -200);
+            bounds_.add(200, 200);
+        }
+    }
     bool viewport_changed = false;
     if (sprite && viewport)
     {
@@ -646,6 +676,108 @@ double playback_fps(const Movie& movie) noexcept
 FramePreview render_frame(const Movie& movie, unsigned frame, std::optional<std::size_t> sprite)
 {
     return Scene(movie).render(frame, sprite);
+}
+
+EditableSpriteFrame edit_frame_preview(const Movie& movie, std::size_t sprite, unsigned frame)
+{
+    EditableSpriteFrame result;
+    result.preview = Scene(movie).render(frame, sprite, nullptr, &result.instances);
+    return result;
+}
+
+Movie replace_sprite_frames(const Movie& movie, std::size_t sprite, std::span<const SpriteInstanceEdit> edits,
+    std::vector<std::size_t>& insertions)
+{
+    const auto frames = frame_count(movie, sprite);
+    if (edits.empty())
+        throw std::runtime_error("Aucune instance modifiée.");
+    std::map<unsigned, std::map<unsigned, const SpriteInstanceEdit*>> by_frame;
+    for (const auto& edit : edits)
+    {
+        if (!edit.frame || edit.frame > frames || !edit.depth || edit.depth > UINT16_MAX ||
+            (!edit.position && !edit.name) || !by_frame[edit.frame].try_emplace(edit.depth, &edit).second)
+            throw std::runtime_error("Modification de timeline invalide.");
+        if (edit.name && (edit.name->size() > 4096 || edit.name->find('\0') != std::string::npos ||
+            (movie.header().version < 6 && std::ranges::any_of(*edit.name, [](unsigned char ch) { return ch >= 128; }))))
+            throw std::runtime_error("Nom d’instance invalide pour cette version du SWF.");
+    }
+
+    const auto& tags = movie.tags();
+    const auto base = tags[sprite].offset;
+    const auto original = movie.data(sprite);
+    Bytes result;
+    std::vector<std::size_t> inserted;
+    unsigned frame = 1;
+    std::size_t cursor = 0;
+    Display display;
+    auto wanted = by_frame.begin();
+
+    const auto write_move = [&](Bytes& out, unsigned depth, const SpriteInstanceEdit& edit,
+        const Position& p, std::string_view name, std::size_t before)
+    {
+        Bytes move;
+        move.push_back(1 | (edit.position ? 4 : 0) | (edit.name ? 32 : 0));
+        put16(move, static_cast<std::uint16_t>(depth));
+        if (edit.position)
+            write_matrix(move, {p.a, p.d, p.c, p.b, static_cast<std::int32_t>(p.x), static_cast<std::int32_t>(p.y)});
+        if (edit.name)
+        {
+            move.insert(move.end(), name.begin(), name.end());
+            move.push_back(0);
+        }
+        put_tag_header(out, 26, move.size());
+        append(out, move);
+        inserted.push_back(before);
+    };
+
+    for (auto index = sprite + 1; index < tags[sprite].next_sibling && wanted != by_frame.end();
+        index = tags[index].next_sibling)
+    {
+        if (tags[index].code == 0)
+            break;
+        if (tags[index].code != 1)
+        {
+            apply_display_tag(display, movie, index, frame);
+            continue;
+        }
+        if (wanted->first == frame)
+        {
+            const auto offset = tags[index].header_offset - base;
+            append(result, original.subspan(cursor, offset - cursor));
+            for (const auto& [depth, edit] : wanted->second)
+            {
+                const auto found = display.layers.find(depth);
+                if (found == display.layers.end())
+                    throw std::runtime_error("Instance absente de cette image.");
+                auto position = found->second.transform;
+                if (edit->position)
+                {
+                    position.x = (*edit->position)[0];
+                    position.y = (*edit->position)[1];
+                }
+                const auto name = edit->name ? std::string_view(*edit->name) : std::string_view(found->second.name);
+                write_move(result, depth, *edit, position, name, index);
+            }
+            cursor = tags[index].offset + tags[index].size - base;
+            append(result, original.subspan(offset, cursor - offset));
+
+            // Restore the original fields before the next frame's authored control records.
+            if (frame < frames)
+                for (const auto& [depth, edit] : wanted->second)
+                {
+                    const auto& instance = display.layers.at(depth);
+                    write_move(result, depth, *edit, instance.transform, instance.name, tags[index].next_sibling);
+                }
+            ++wanted;
+        }
+        ++frame;
+    }
+    if (wanted != by_frame.end())
+        throw std::runtime_error("Image introuvable dans la timeline du sprite.");
+    append(result, original.subspan(cursor));
+    auto updated = movie.replace_tag(sprite, result);
+    insertions = std::move(inserted);
+    return updated;
 }
 
 void render_sprite_frames(const Movie& movie, std::size_t sprite, const std::function<void(unsigned, FramePreview)>& accept)

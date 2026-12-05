@@ -66,7 +66,9 @@ The **Scripts** tree groups classes by nested ActionScript package. Open classes
 2. Edit in place. **Ctrl+Space** suggests local names, SWF classes and Flash API types. Choosing a class can also insert its import.
 3. Select **Apply** or press **Ctrl+S** in the editor. The compiler reports errors in the draft. After a successful compile, save the modified SWF.
 
-AS3 source editing targets ABC 46.16. Install the optional compiler tools from the [build instructions](#enable-actionscript-compilation). For a method that cannot be reconstructed as source, use **Instructions** to inspect the available bytecode.
+AS3 source editing targets ABC 46.16 and detects the [compiler tools](#enable-actionscript-compilation) when you first compile. For a method that cannot be reconstructed as source, use **Instructions** to inspect the available bytecode.
+
+Open a public class and choose **Link a resource…** to associate it with a symbol in the same SWF. In the library, **AS3 linkage…** also lets you choose a compatible class, create a class linked to the resource, or remove the current linkage.
 
 ### Make obfuscated code easier to read
 
@@ -205,13 +207,15 @@ Include `[build]` in the last commit message you push to run **Build Windows** o
 
 ### Enable ActionScript compilation
 
-Install Java and run the setup script from the repository.
+Install Java. On the first AS3 compilation, Flash Studio uses the tools in `tools/as3/` beside the executable or downloads the missing files to `%LOCALAPPDATA%/Flash Studio/tools/as3/`. It verifies the SHA-256 hashes of downloaded files. Later compilations can run offline.
+
+To prepare a portable install, run the setup script from the repository.
 
 ```powershell
 .\scripts\install-as3-tools.ps1 -ApplicationDirectory $app
 ```
 
-The editor looks for `asc.jar` and `playerglobal.swc` or `builtin.abc` in `tools/as3/` beside the executable. After setup, supported AS3 compilation runs locally. [Setup script](scripts/install-as3-tools.ps1)
+[Setup script](scripts/install-as3-tools.ps1)
 
 ## Command line
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cmath>
+
 #include "Swf.hpp"
 
 #include <algorithm>
@@ -172,6 +174,62 @@ inline Matrix read_matrix(Reader& reader)
     return matrix;
 }
 
+class BitWriter
+{
+public:
+    explicit BitWriter(Bytes& out) : out_(out) {}
+    void bits(std::uint32_t value, unsigned count)
+    {
+        for (unsigned i = count; i != 0; --i)
+        {
+            if (!offset_)
+                out_.push_back(0);
+            out_.back() |= static_cast<std::uint8_t>(((value >> (i - 1)) & 1) << (7 - offset_));
+            offset_ = (offset_ + 1) % 8;
+        }
+    }
+    void signed_bits(std::int32_t value, unsigned count) { bits(static_cast<std::uint32_t>(value), count); }
+    void align() { offset_ = 0; }
+private:
+    Bytes& out_;
+    unsigned offset_{};
+};
+
+inline unsigned signed_width(std::int32_t value)
+{
+    return static_cast<unsigned>(std::bit_width(value < 0 ? ~static_cast<std::uint32_t>(value) :
+        static_cast<std::uint32_t>(value))) + 1;
+}
+
+inline void write_matrix(Bytes& out, const Matrix& matrix)
+{
+    BitWriter bits(out);
+    const auto fixed = [](double value)
+    {
+        if (!std::isfinite(value) || value < -16384 || value > 1073741823.0 / 65536)
+            throw std::runtime_error("Matrice SWF hors limites.");
+        return static_cast<std::int32_t>(std::lround(value * 65536));
+    };
+    const auto pair = [&](std::int32_t x, std::int32_t y)
+    {
+        const auto width = std::max(signed_width(x), signed_width(y));
+        if (width > 31)
+            throw std::runtime_error("Matrice SWF hors limites.");
+        bits.bits(width, 5);
+        bits.signed_bits(x, width);
+        bits.signed_bits(y, width);
+    };
+    const bool scale = matrix.scale_x != 1 || matrix.scale_y != 1;
+    const bool skew = matrix.skew_x != 0 || matrix.skew_y != 0;
+    bits.bits(scale, 1);
+    if (scale)
+        pair(fixed(matrix.scale_x), fixed(matrix.scale_y));
+    bits.bits(skew, 1);
+    if (skew)
+        pair(fixed(matrix.skew_y), fixed(matrix.skew_x));
+    pair(matrix.x, matrix.y);
+}
+
 inline void put16(Bytes& bytes, std::uint16_t value)
 {
     bytes.push_back(static_cast<std::uint8_t>(value));
@@ -182,6 +240,14 @@ inline void put32(Bytes& bytes, std::uint32_t value)
 {
     put16(bytes, static_cast<std::uint16_t>(value));
     put16(bytes, static_cast<std::uint16_t>(value >> 16));
+}
+
+inline void put_tag_header(Bytes& bytes, unsigned code, std::size_t size, bool long_header = false)
+{
+    const auto short_size = long_header ? std::size_t{63} : (std::min)(std::size_t{63}, size);
+    put16(bytes, static_cast<std::uint16_t>((code << 6) | short_size));
+    if (short_size == 63)
+        put32(bytes, static_cast<std::uint32_t>(size));
 }
 
 inline void append(Bytes& bytes, ByteView suffix)

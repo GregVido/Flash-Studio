@@ -74,6 +74,7 @@ struct Workspace::SourceEdit
     std::wstring id;
     bool dirty = false;
     bool saving = false;
+    std::optional<unsigned> character;
 
     bool new_class() const
     {
@@ -132,7 +133,8 @@ void Workspace::build_source_editor(const Grid& preview)
 void Workspace::set_source_editing(bool editing)
 {
     busy_ = editing;
-    for (const auto& control : {open_, save_, global_search_, source_edit_, document_class_, gallery_back_, replace_, shape_edit_})
+    for (const auto& control : {open_, save_, global_search_, source_edit_, document_class_, gallery_back_, replace_, shape_edit_,
+        sprite_edit_, link_class_, link_resource_})
         control.IsEnabled(!editing);
     for (const auto& control : {categories_, tags_})
         control.IsEnabled(!editing);
@@ -427,19 +429,30 @@ fire_and_forget Workspace::edit_class()
         begin_class_source(std::move(script));
 }
 
-fire_and_forget Workspace::create_class()
+fire_and_forget Workspace::create_class(std::optional<unsigned> character)
 {
-    if (busy_ || source_preparing_ || mode_ != Mode::scripts || !movie_ || !flash::supports_as3_class_creation(*movie_))
+    if (busy_ || source_preparing_ || (!character && mode_ != Mode::scripts) || !movie_ ||
+        !flash::supports_as3_class_creation(*movie_))
         co_return;
     const auto lifetime = shared_from_this();
     const auto movie = movie_;
     try
     {
+        std::string parent_type;
+        if (character)
+        {
+            const auto tag = movie->character(*character);
+            if (!tag)
+                co_return;
+            parent_type = flash::as3_resource_base(movie->tags()[*tag].code);
+            if (parent_type.empty())
+                co_return;
+        }
         TextBox input;
         input.Header(box_value(tr(L"Nom complet de la classe")));
         input.PlaceholderText(tr(L"exemple.outils.MaClasse"));
         input.MaxLength(240);
-        if (selected_script_)
+        if (!character && selected_script_)
             if (const auto& package = script_entries_[*selected_script_].package; !package.empty())
                 input.Text(package + L".");
         TextBlock feedback = label(L"", 12, danger);
@@ -447,10 +460,22 @@ fire_and_forget Workspace::create_class()
         StackPanel fields;
         fields.Spacing(8);
         fields.Children().Append(input);
+        ComboBox bases;
+        if (character)
+            fields.Children().Append(label(format_message(L"Ressource #{} · classe de base {}", *character, widen(parent_type)), 12, secondary));
+        else
+        {
+            bases.Header(box_value(tr(L"Classe de base")));
+            bases.HorizontalAlignment(HorizontalAlignment::Stretch);
+            for (const auto name : {L"Object", L"flash.display.MovieClip", L"flash.display.Sprite"})
+                bases.Items().Append(box_value(name));
+            bases.SelectedIndex(0);
+            fields.Children().Append(bases);
+        }
         fields.Children().Append(feedback);
         ContentDialog prompt;
         prompt.XamlRoot(root_.XamlRoot());
-        prompt.Title(box_value(tr(L"Nouvelle classe ActionScript")));
+        prompt.Title(box_value(tr(character ? L"Nouvelle classe liée" : L"Nouvelle classe ActionScript")));
         prompt.Content(fields);
         prompt.PrimaryButtonText(tr(L"Créer"));
         prompt.CloseButtonText(tr(L"Annuler"));
@@ -478,12 +503,19 @@ fire_and_forget Workspace::create_class()
         const auto split = qualified.rfind(L'.');
         const auto package = split == std::wstring::npos ? std::wstring{} : qualified.substr(0, split);
         const auto name = split == std::wstring::npos ? qualified : qualified.substr(split + 1);
-        begin_class_source({0, {}, {}, package, name, qualified, {}});
+        if (character)
+        {
+            if (mode_ != Mode::scripts)
+                switch_mode(Mode::scripts);
+        }
+        else if (bases.SelectedIndex() > 0)
+            parent_type = to_string(unbox_value<hstring>(bases.SelectedItem()));
+        begin_class_source({0, {}, {}, package, name, qualified, {}}, std::move(parent_type), character);
     }
     catch (const hresult_error& error) { if (!closed_) status(error.message(), true); }
 }
 
-fire_and_forget Workspace::begin_class_source(ScriptEntry script)
+fire_and_forget Workspace::begin_class_source(ScriptEntry script, std::string parent_type, std::optional<unsigned> character)
 {
     if (busy_ || source_preparing_ || !movie_)
         co_return;
@@ -507,7 +539,12 @@ fire_and_forget Workspace::begin_class_source(ScriptEntry script)
             {
                 const auto package = script.package.empty() ? std::string{} : " " + to_string(hstring(script.package));
                 const auto name = to_string(hstring(script.name));
-                source = std::format("package{}\n{{\n    public class {}\n    {{\n        public function {}()\n        {{\n        }}\n    }}\n}}\n", package, name, name);
+                const auto imports = parent_type.empty() ? "" : "    import " + parent_type + ";\n\n";
+                const auto parent = parent_type.empty() ? "" : " extends " + parent_type.substr(parent_type.rfind('.') + 1);
+                const auto super = parent_type.empty() ? "" :
+                    parent_type == "flash.display.BitmapData" ? "            super(1, 1);\n" : "            super();\n";
+                source = std::format("package{}\n{{\n{}    public class {}{}\n    {{\n        public function {}()\n        {{\n{}        }}\n    }}\n}}\n",
+                    package, imports, name, parent, name, super);
             }
         }
         catch (const std::exception& problem) { error = problem.what(); }
@@ -524,11 +561,12 @@ fire_and_forget Workspace::begin_class_source(ScriptEntry script)
         if (script.type && view_ != View::source)
             set_view(View::source);
         start_source_edit({movie, script, std::move(source), line, script.type ? View::source : previous_view,
-            {}, {}, !script.type}, script.qualified);
+            {}, {}, !script.type, false, character}, script.qualified);
         if (!script.type)
         {
             detail_title_.Text(script.qualified);
-            detail_meta_.Text(tr(L"Nouvelle classe ActionScript"));
+            detail_meta_.Text(character ? format_message(L"Nouvelle classe liée à la ressource #{}", *character) :
+                tr(L"Nouvelle classe ActionScript"));
         }
     }
     catch (const hresult_error& error) { if (!closed_) status(error.message(), true); }
@@ -714,19 +752,13 @@ fire_and_forget Workspace::save_editor_source(std::string source)
     {
         session->saving = true;
         set_editor_state(tr(method ? L"Assemblage et validation du P-code…" : L"Compilation et validation du bloc ABC…"));
-        if (script && !find_class_compiler(true))
-        {
-            session->saving = false;
-            set_editor_state(editor_hint());
-            co_return;
-        }
-        const auto compiler = class_compiler_;
         const auto qualified = script ? to_string(hstring(script->qualified)) : std::string{};
         const auto french = language() == Language::french;
         const apartment_context ui_thread;
         co_await resume_background();
         std::shared_ptr<flash::Movie> edited;
         std::vector<Row> rows;
+        std::vector<std::size_t> insertions;
         bool unchanged = false;
         try
         {
@@ -739,9 +771,38 @@ fire_and_forget Workspace::save_editor_source(std::string source)
             }
             else
             {
+                auto compiler = find_class_compiler(false);
+                if (compiler.empty())
+                {
+                    co_await ui_thread;
+                    if (closed_ || source_session_ != session)
+                        co_return;
+                    set_editor_state(tr(L"Téléchargement des outils ActionScript 3…"));
+                    co_await resume_background();
+                    compiler = find_class_compiler(true);
+                    co_await ui_thread;
+                    if (closed_ || source_session_ != session)
+                        co_return;
+                    set_editor_state(tr(L"Compilation et validation du bloc ABC…"));
+                    co_await resume_background();
+                }
+                std::size_t abc_insertion{};
                 auto result = script->type ?
                     flash::compile_as3_class(*session->movie, script->tag, qualified, source, compiler, french) :
-                    flash::add_as3_class(*session->movie, qualified, source, compiler, french);
+                    flash::add_as3_class(*session->movie, qualified, source, compiler, french, &abc_insertion);
+                if (!script->type)
+                {
+                    insertions.push_back(abc_insertion);
+                    if (session->character)
+                    {
+                        std::vector<std::size_t> links;
+                        if (auto linked = flash::set_as3_resource_class(result, *session->character, qualified, links))
+                            result = std::move(*linked);
+                        for (const auto index : links)
+                            insertions.push_back(index - (index > abc_insertion ? 1 : 0));
+                        std::ranges::sort(insertions);
+                    }
+                }
                 unchanged = script->type && std::ranges::equal(result.uncompressed(), session->movie->uncompressed());
                 if (!unchanged)
                     edited = std::make_shared<flash::Movie>(std::move(result));
@@ -749,6 +810,7 @@ fire_and_forget Workspace::save_editor_source(std::string source)
             if (edited)
                 rows = index_rows(*edited);
         }
+        catch (const hresult_error& error) { problem = error.message(); }
         catch (const std::exception& error) { problem = widen(error.what()); }
         co_await ui_thread;
         if (closed_ || source_session_ != session)
@@ -777,7 +839,7 @@ fire_and_forget Workspace::save_editor_source(std::string source)
             }
             else
             {
-                apply_document_edit(session->movie, std::move(edited), std::move(rows), {}, !script->type);
+                apply_document_edit(session->movie, std::move(edited), std::move(rows), {}, false, insertions);
                 open_script_target({script->type ? std::optional{script->tag} : std::nullopt,
                     {}, script->qualified, {}, session->line, View::source});
             }
@@ -790,7 +852,7 @@ fire_and_forget Workspace::save_editor_source(std::string source)
     if (!closed_ && source_session_ == session)
     {
         session->saving = false;
-        set_editor_state(problem, true);
+        set_editor_state(localized_error(problem), true);
     }
 }
 }

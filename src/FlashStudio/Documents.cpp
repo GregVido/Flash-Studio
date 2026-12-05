@@ -211,16 +211,40 @@ void Workspace::update_tab_label(std::size_t index)
 }
 
 bool Workspace::apply_document_edit(const std::shared_ptr<const flash::Movie>& previous,
-    std::shared_ptr<const flash::Movie> edited, std::vector<Row> rows, std::optional<std::size_t> tag, bool scripts_changed)
+    std::shared_ptr<const flash::Movie> edited, std::vector<Row> rows, std::optional<std::size_t> tag, bool scripts_changed,
+    std::span<const std::size_t> insertions)
 {
     const auto found = std::ranges::find(documents_, previous, &OpenDocument::movie);
     if (found == documents_.end())
         return false;
     const auto index = static_cast<std::size_t>(found - documents_.begin());
+    const auto remap = [&](std::size_t old)
+    {
+        return old + static_cast<std::size_t>(std::ranges::upper_bound(insertions, old) - insertions.begin());
+    };
+    const auto remap_script = [&](ScriptSelection& script)
+    {
+        const auto next = remap(script.tag);
+        if (next != script.tag)
+        {
+            const auto code = previous->tags()[script.tag].code;
+            if (code != 72 && code != 82)
+                script.qualified = widen(flash::tag_name(code)) + std::format(L" #{}", next);
+            else if (script.qualified == format_message(L"Bloc ABC #{}", script.tag))
+                script.qualified = format_message(L"Bloc ABC #{}", next);
+        }
+        script.tag = next;
+    };
     found->movie = std::move(edited);
     found->dirty = true;
     if (tag)
         found->tag = tag;
+    else if (found->tag)
+        found->tag = remap(*found->tag);
+    if (found->script)
+        remap_script(*found->script);
+    for (auto& tab : found->script_tabs)
+        remap_script(tab.script);
     found->catalog.reset();
     if (scripts_changed)
     {
@@ -230,11 +254,14 @@ bool Workspace::apply_document_edit(const std::shared_ptr<const flash::Movie>& p
     update_tab_label(index);
     if (active_document_ == index)
     {
-        const auto selected = tag ? tag : selected_;
+        const auto selected = tag ? tag : selected_ ? std::optional(remap(*selected_)) : std::nullopt;
         const auto view = view_;
         const auto filter = (mode_ == Mode::scripts ? script_search_ : mode_ == Mode::resources ? gallery_search_ : search_).Text();
-        const auto script = !scripts_changed && selected_script_ && script_entries_[*selected_script_].type ?
-            std::optional<ScriptSelection>{{*selected_, script_entries_[*selected_script_].qualified, abc_method_}} : std::nullopt;
+        auto script = !scripts_changed && selected_script_ ?
+            std::optional<ScriptSelection>{{script_entries_[*selected_script_].tag,
+                script_entries_[*selected_script_].qualified, abc_method_}} : std::nullopt;
+        if (script)
+            remap_script(*script);
         movie_ = found->movie;
         indexed_rows_ = std::move(rows);
         update_document();

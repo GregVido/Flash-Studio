@@ -57,13 +57,7 @@ const TagType& type_for(unsigned code)
     return code < by_code.size() ? *by_code[code] : unknown;
 }
 
-void put_tag_header(Bytes& bytes, unsigned code, std::size_t size, bool long_header)
-{
-    const auto short_size = long_header ? std::size_t{63} : (std::min)(std::size_t{63}, size);
-    put16(bytes, static_cast<std::uint16_t>((code << 6) | short_size));
-    if (short_size == 63)
-        put32(bytes, static_cast<std::uint32_t>(size));
-}
+
 }
 
 std::wstring_view category_name(Category category)
@@ -360,7 +354,17 @@ void Movie::resolve_names()
     {
         std::ranges::sort(links);
         links.erase(std::ranges::unique(links).begin(), links.end());
+        if (const auto index = character(id))
+            for (const auto& link : links)
+                if (const auto name = std::get_if<std::string>(&link))
+                    class_resources_[*name].push_back(*index);
+                else
+                    action_resources_[std::get<std::size_t>(link)].push_back(*index);
     }
+    for (auto& [name, resources] : class_resources_)
+        std::ranges::sort(resources);
+    for (auto& [tag, resources] : action_resources_)
+        std::ranges::sort(resources);
 }
 
 std::optional<std::size_t> Movie::character(unsigned id) const
@@ -375,6 +379,23 @@ std::span<const ResourceScript> Movie::resource_scripts(std::size_t index) const
     if (id)
         if (const auto found = resource_scripts_.find(*id); found != resource_scripts_.end())
             return found->second;
+    return {};
+}
+
+std::span<const std::size_t> Movie::script_resources(const ResourceScript& script) const
+{
+    if (const auto name = std::get_if<std::string>(&script))
+    {
+        const auto found = class_resources_.find(*name);
+        if (found != class_resources_.end())
+            return found->second;
+    }
+    else
+    {
+        const auto found = action_resources_.find(std::get<std::size_t>(script));
+        if (found != action_resources_.end())
+            return found->second;
+    }
     return {};
 }
 

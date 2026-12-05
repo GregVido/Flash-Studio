@@ -9,6 +9,7 @@
 #include <array>
 #include <format>
 #include <memory>
+#include <unordered_set>
 
 #pragma comment(lib, "Ole32.lib")
 
@@ -460,7 +461,7 @@ Movie compile_as3_class(const Movie& movie, std::size_t tag, std::string_view na
 }
 
 Movie add_as3_class(const Movie& movie, std::string_view name, std::string_view source,
-    const std::filesystem::path& compiler, bool french)
+    const std::filesystem::path& compiler, bool french, std::size_t* insertion)
 {
     if (!valid_as3_class_name(name))
         throw std::runtime_error("Invalid ActionScript class or package name.");
@@ -480,7 +481,187 @@ Movie add_as3_class(const Movie& movie, std::string_view name, std::string_view 
     payload.insert(payload.end(), name.begin(), name.end());
     payload.push_back(0);
     append(payload, abc);
-    return movie.insert_root_tag(static_cast<std::size_t>(before - tags.begin()), 82, payload);
+    const auto index = static_cast<std::size_t>(before - tags.begin());
+    auto updated = movie.insert_root_tag(index, 82, payload);
+    if (insertion)
+        *insertion = index;
+    return updated;
+}
+
+std::string_view as3_resource_base(unsigned code) noexcept
+{
+    switch (code)
+    {
+    case 39: return "flash.display.MovieClip";
+    case 7: case 34: return "flash.display.SimpleButton";
+    case 2: case 22: case 32: case 83: return "flash.display.Shape";
+    case 6: case 20: case 21: case 35: case 36: case 90: return "flash.display.BitmapData";
+    case 14: return "flash.media.Sound";
+    case 10: case 48: case 75: case 91: return "flash.text.Font";
+    case 37: return "flash.text.TextField";
+    case 87: return "flash.utils.ByteArray";
+    default: return {};
+    }
+}
+
+bool inherits_resource_base(unsigned code, std::string_view base, const As3ClassBase& lookup)
+{
+    const auto required = as3_resource_base(code);
+    if (required.empty())
+        return false;
+    std::unordered_set<std::string_view> visited;
+    while (!base.empty() && visited.insert(base).second)
+    {
+        if (base == required || (code == 39 && base == "flash.display.Sprite"))
+            return true;
+        base = lookup(base);
+    }
+    return false;
+}
+
+std::optional<Movie> set_as3_resource_class(const Movie& movie, unsigned character,
+    std::optional<std::string_view> qualified, std::vector<std::size_t>& insertions)
+{
+    const auto resource = movie.character(character);
+    if (!supports_as3_class_creation(movie) || !character || !resource)
+        throw std::runtime_error("La liaison nécessite une ressource d’un SWF ActionScript 3.");
+    const auto& tags = movie.tags();
+    const auto root_of = [&](std::size_t index)
+    {
+        while (tags[index].parent)
+            index = *tags[index].parent;
+        return index;
+    };
+    auto after = tags[root_of(*resource)].next_sibling;
+    if (qualified)
+    {
+        struct Type { std::size_t tag; std::string base; bool concrete; bool ambiguous = false; };
+        std::unordered_map<std::string, Type> classes;
+        for (std::size_t index = 0; index < tags.size(); ++index)
+        {
+            if (!abc_tag(tags[index].code) || tags[index].parent)
+                continue;
+            try
+            {
+                const AbcModule abc(abc_bytecode(movie, index));
+                for (const auto& type : abc.classes())
+                    if (const auto [it, added] = classes.try_emplace(type.qualified, Type{index, type.base,
+                        !type.interface_type && type.declaration.starts_with("public ")}); !added)
+                        it->second.ambiguous = true;
+            }
+            catch (const std::runtime_error&) {}
+        }
+        const auto found = classes.find(std::string(*qualified));
+        if (found == classes.end() || found->second.ambiguous || !found->second.concrete)
+            throw std::runtime_error("Choisissez une classe ActionScript 3 publique du SWF.");
+        const auto base_of = [&](std::string_view name) -> std::string_view
+        {
+            const auto base = classes.find(std::string(name));
+            if (base == classes.end() || base->second.ambiguous)
+                return {};
+            after = std::max(after, tags[base->second.tag].next_sibling);
+            return base->second.base;
+        };
+        if (!inherits_resource_base(tags[*resource].code, found->second.base, base_of))
+            throw std::runtime_error("La classe ne dérive pas du type ActionScript attendu pour cette ressource.");
+        after = std::max(after, tags[found->second.tag].next_sibling);
+        if (after >= tags.size())
+            throw std::runtime_error("Aucune image principale pour la liaison ActionScript.");
+    }
+
+    struct LinkTag { std::size_t index; unsigned frame; Bytes payload; unsigned count; bool changed; };
+    std::vector<LinkTag> links;
+    unsigned existing = 0, matching = 0, frame = 1, ready_frame = 1;
+    std::optional<std::size_t> original_tag;
+    unsigned original_frame = 0;
+    for (std::size_t index = 0; index < tags.size(); index = tags[index].next_sibling)
+    {
+        if (index == after)
+            ready_frame = frame;
+        if (tags[index].code == 1)
+            ++frame;
+        if (tags[index].code != 76)
+            continue;
+        Reader input(movie.data(index));
+        const auto count = input.u16();
+        LinkTag link{index, frame, Bytes(2), 0, false};
+        for (unsigned i = 0; i < count; ++i)
+        {
+            const auto id = input.u16();
+            const auto name = input.cstring();
+            if (id == character)
+            {
+                ++existing;
+                matching += qualified && *qualified == name;
+                if (!original_tag)
+                {
+                    original_tag = index;
+                    original_frame = frame;
+                }
+                link.changed = true;
+                continue;
+            }
+            if (qualified && *qualified == name)
+                throw std::runtime_error("Cette classe est déjà liée à un autre symbole ou au document.");
+            put16(link.payload, id);
+            link.payload.insert(link.payload.end(), name.begin(), name.end());
+            link.payload.push_back(0);
+            ++link.count;
+        }
+        append(link.payload, movie.data(index).subspan(input.position()));
+        links.push_back(std::move(link));
+    }
+    if ((!qualified && !existing) || (qualified && existing == 1 && matching == 1))
+        return {};
+    if (qualified && original_tag)
+    {
+        if (ready_frame > original_frame)
+            throw std::runtime_error("La classe est définie après l’image de la liaison actuelle.");
+        after = std::max(after, *original_tag);
+        ready_frame = original_frame;
+    }
+
+    const auto append_link = [&](Bytes& payload)
+    {
+        put16(payload, static_cast<std::uint16_t>(character));
+        payload.insert(payload.end(), qualified->begin(), qualified->end());
+        payload.push_back(0);
+    };
+    if (qualified)
+    {
+        const auto target = std::ranges::find_if(links, [&](const LinkTag& link)
+        {
+            return link.index >= after && link.frame == ready_frame && link.count < UINT16_MAX;
+        });
+        if (target != links.end())
+        {
+            Bytes entry;
+            append_link(entry);
+            target->payload.insert(target->payload.begin() + 2, entry.begin(), entry.end());
+            ++target->count;
+            target->changed = true;
+            qualified.reset();
+        }
+    }
+
+    std::optional<Movie> edited;
+    for (const auto& link : links)
+    {
+        if (!link.changed)
+            continue;
+        auto payload = link.payload;
+        payload[0] = static_cast<std::uint8_t>(link.count);
+        payload[1] = static_cast<std::uint8_t>(link.count >> 8);
+        edited = (edited ? *edited : movie).replace_tag(link.index, payload);
+    }
+    if (qualified)
+    {
+        Bytes payload{1, 0};
+        append_link(payload);
+        edited = (edited ? *edited : movie).insert_root_tag(after, 76, payload);
+        insertions.push_back(after);
+    }
+    return edited;
 }
 }
 

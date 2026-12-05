@@ -1,4 +1,5 @@
 #include "Workspace.hpp"
+#include "../FlashCore/ClassEditing.hpp"
 #include "../FlashCore/ShapeEditing.hpp"
 #include "UiStyle.hpp"
 #include "ResourceIds.h"
@@ -35,7 +36,7 @@ using Windows::Foundation::IInspectable;
 
 namespace
 {
-constexpr std::size_t tags_per_page = 64;
+constexpr std::size_t tags_per_batch = 64;
 
 const std::array<std::pair<flash::Category, wchar_t>, 10> filters{{
     {flash::Category::timeline, L'\uE81E'}, {flash::Category::scripts, L'\uE943'},
@@ -684,8 +685,6 @@ void Workspace::start(const std::filesystem::path& initial_file, std::optional<s
         close_shape_editor();
         close_frame_player();
         if (html5_progress_) html5_progress_->close();
-        if (thumbnails_cancel_)
-            thumbnails_cancel_->store(true, std::memory_order_relaxed);
     });
     build();
     set_window_icon(window_);
@@ -929,7 +928,6 @@ void Workspace::build()
     row(results);
     row(results);
     row(results, 1, GridUnitType::Star);
-    row(results);
     auto controls = StackPanel();
     controls.Spacing(10);
     controls.Margin(pad(17, 18, 17, 12));
@@ -952,29 +950,16 @@ void Workspace::build()
         if (refreshing_)
             return;
         const auto index = tags_.SelectedIndex();
-        const auto slot = page_start_ + static_cast<std::size_t>(std::max(index, 0));
-        select_tag(index >= 0 && slot < page_end_ ? std::optional{matches_[slot]} : std::nullopt);
+        select_tag(index >= 0 && static_cast<std::size_t>(index) < tags_loaded_ ?
+            std::optional{matches_[index]} : std::nullopt);
     });
+    watch_list_scroll(tags_, false);
     place(results, tags_, 2);
     empty_list_ = label(tr(L"Aucun tag correspondant"), 13, secondary);
     empty_list_.Margin(pad(18, 20, 12, 0));
     empty_list_.VerticalAlignment(VerticalAlignment::Top);
     empty_list_.Visibility(Visibility::Collapsed);
     place(results, empty_list_, 2);
-    auto pagination = horizontal(8);
-    pagination.Margin(pad(13, 6, 13, 10));
-    previous_page_ = Button();
-    previous_page_.Content(box_value(tr(L"Précédent")));
-    previous_page_.Click([this](auto&&, auto&&) { if (page_) show_page(page_ - 1); });
-    next_page_ = Button();
-    next_page_.Content(box_value(tr(L"Suivant")));
-    next_page_.Click([this](auto&&, auto&&) { if (page_end_ < matches_.size()) show_page(page_ + 1); });
-    page_label_ = label(L"", 12, secondary);
-    page_label_.VerticalAlignment(VerticalAlignment::Center);
-    pagination.Children().Append(previous_page_);
-    pagination.Children().Append(next_page_);
-    pagination.Children().Append(page_label_);
-    place(results, pagination, 3);
     listing_.Child(results);
     place(content, listing_, 0, 1);
     build_gallery();
@@ -1000,6 +985,17 @@ void Workspace::build()
     info.Children().Append(detail_title_);
     info.Children().Append(detail_meta_);
     place(detail, info, 0, 1);
+    column(detail, 1, GridUnitType::Auto);
+    script_resource_ = ContentControl();
+    script_resource_.Visibility(Visibility::Collapsed);
+    script_resource_.VerticalAlignment(VerticalAlignment::Center);
+    place(detail, script_resource_, 0, 2);
+    link_resource_ = Button();
+    link_resource_.Content(icon_label(L'\uE71B', tr(L"Liaison AS3…"), primary, 12));
+    link_resource_.VerticalAlignment(VerticalAlignment::Center);
+    link_resource_.Visibility(Visibility::Collapsed);
+    link_resource_.Click([this](auto&&, auto&&) { link_selected_resource(); });
+    place(detail, link_resource_, 0, 2);
     export_ = DropDownButton();
     export_.Content(box_value(tr(L"Exporter")));
     export_.VerticalAlignment(VerticalAlignment::Center);
@@ -1092,6 +1088,12 @@ void Workspace::build()
     shape_edit_.Visibility(Visibility::Collapsed);
     shape_edit_.Click([this](auto&&, auto&&) { edit_shape(); });
     view_actions.Children().Append(shape_edit_);
+    sprite_edit_ = Button();
+    sprite_edit_.Content(box_value(tr(L"Éditer la timeline")));
+    sprite_edit_.FontSize(12);
+    sprite_edit_.Visibility(Visibility::Collapsed);
+    sprite_edit_.Click([this](auto&&, auto&&) { edit_shape(displayed_frame()); });
+    view_actions.Children().Append(sprite_edit_);
     source_edit_ = Button();
     source_edit_.Content(box_value(tr(L"Éditer le code")));
     source_edit_.FontSize(12);
@@ -1700,7 +1702,6 @@ void Workspace::refresh_tags()
     const auto category = category_filter();
     const auto query = lower(search_.Text().c_str());
     const auto numeric = number(query);
-    std::size_t page = 0;
     for (std::size_t i = 0; i < movie_->tags().size(); ++i)
     {
         const auto& tag = movie_->tags()[i];
@@ -1709,28 +1710,35 @@ void Workspace::refresh_tags()
         if (!query.empty() && numeric != i && numeric != tag.code &&
             indexed_rows_[i].search_key.find(query) == std::wstring::npos)
             continue;
-        if (selected_ == i)
-            page = matches_.size() / tags_per_page;
         matches_.push_back(i);
     }
     empty_list_.Visibility(matches_.empty() ? Visibility::Visible : Visibility::Collapsed);
     list_count_.Text(std::format(L"Tags  ·  {}", matches_.size()));
-    show_page(page);
+    const auto found = std::ranges::find(matches_, selected_.value_or(SIZE_MAX));
+    const auto slot = static_cast<std::size_t>(found - matches_.begin());
+    const UpdatingSelection updating(refreshing_);
+    tags_loaded_ = 0;
+    tags_.Items().Clear();
+    if (tags_scroll_)
+        tags_scroll_.ChangeView({}, 0.0, {}, true);
+    append_tags(found == matches_.end() ? 0 : slot + 1);
+    if (found != matches_.end())
+    {
+        tags_.SelectedIndex(static_cast<int>(slot));
+        tags_.ScrollIntoView(tags_.SelectedItem());
+    }
+    else if (selected_)
+        select_tag(std::nullopt);
 }
 
-void Workspace::show_page(std::size_t page)
+void Workspace::append_tags(std::size_t minimum)
 {
-    page_ = page;
-    page_start_ = page * tags_per_page;
-    page_end_ = std::min(page_start_ + tags_per_page, matches_.size());
-    std::vector<IInspectable> rows;
-    rows.reserve(page_end_ - page_start_);
-    int restore = -1;
-    for (std::size_t i = page_start_; i < page_end_; ++i)
+    const UpdatingSelection updating(refreshing_);
+    const auto end = std::min(matches_.size(), std::max(minimum, tags_loaded_ + tags_per_batch));
+    const auto items = tags_.Items();
+    for (; tags_loaded_ < end; ++tags_loaded_)
     {
-        const auto index = matches_[i];
-        if (selected_ == index)
-            restore = static_cast<int>(i - page_start_);
+        const auto index = matches_[tags_loaded_];
         const auto& title = indexed_rows_[index].title;
         if (const auto script = resource_script_button(index, true))
         {
@@ -1746,23 +1754,11 @@ void Workspace::show_page(std::size_t page)
             item.HorizontalContentAlignment(HorizontalAlignment::Stretch);
             item.Content(content);
             Automation::AutomationProperties::SetName(item, hstring(title));
-            rows.push_back(item);
+            items.Append(item);
         }
         else
-            rows.push_back(box_value(hstring(title)));
+            items.Append(box_value(hstring(title)));
     }
-    {
-        const UpdatingSelection updating(refreshing_);
-        tags_.ItemsSource(single_threaded_observable_vector<IInspectable>(std::move(rows)));
-        tags_.SelectedIndex(restore);
-        if (restore >= 0)
-            tags_.ScrollIntoView(tags_.SelectedItem());
-    }
-    previous_page_.IsEnabled(page_ != 0);
-    next_page_.IsEnabled(page_end_ != matches_.size());
-    page_label_.Text(matches_.empty() ? L"" : std::format(L"{}–{} / {}", page_start_ + 1, page_end_, matches_.size()));
-    if (restore < 0)
-        select_tag(std::nullopt);
 }
 
 void Workspace::select_tag(std::optional<std::size_t> index, std::optional<View> desired_view)
@@ -1774,8 +1770,13 @@ void Workspace::select_tag(std::optional<std::size_t> index, std::optional<View>
     const auto linked_script = index && mode_ != Mode::scripts ? resource_script_button(*index, false) : Button{nullptr};
     resource_script_action_.Content(linked_script);
     resource_script_action_.Visibility(linked_script ? Visibility::Visible : Visibility::Collapsed);
+    const bool linkable = index && mode_ != Mode::scripts && movie_->tags()[*index].character_id &&
+        !flash::as3_resource_base(movie_->tags()[*index].code).empty() && flash::supports_as3_class_creation(*movie_);
+    link_resource_.Visibility(linkable ? Visibility::Visible : Visibility::Collapsed);
     const bool editable_shape = index && flash::is_editable_shape(movie_->tags()[*index].code);
     shape_edit_.Visibility(editable_shape ? Visibility::Visible : Visibility::Collapsed);
+    sprite_edit_.Visibility(index && movie_->tags()[*index].code == 39 ? Visibility::Visible : Visibility::Collapsed);
+    update_script_resource();
     if (changed)
     {
         abc_.reset();
@@ -2939,35 +2940,6 @@ fire_and_forget Workspace::edit_abc(AbcEdit operation)
         set_view(View::instructions);
     }
     status(tr(L"Modifications appliquées au SWF"));
-}
-
-bool Workspace::find_class_compiler(bool prompt)
-{
-    if (std::filesystem::is_regular_file(class_compiler_))
-        return true;
-    class_compiler_.clear();
-    std::array<wchar_t, 32768> path{};
-    const auto used = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-    if (used && used < path.size())
-    {
-        const auto folder = std::filesystem::path(path.data()).parent_path();
-        for (const auto& candidate : {folder / L"tools" / L"as3" / L"asc.jar", folder / L"asc.jar"})
-            if (std::filesystem::is_regular_file(candidate))
-            {
-                class_compiler_ = candidate;
-                return true;
-            }
-    }
-    if (prompt)
-    {
-        status(tr(L"Sélectionnez asc.jar pour la compilation ActionScript."));
-        if (const auto compiler = dialog(window_, false, L".jar"))
-        {
-            class_compiler_ = *compiler;
-            return true;
-        }
-    }
-    return false;
 }
 
 fire_and_forget Workspace::edit_tag()

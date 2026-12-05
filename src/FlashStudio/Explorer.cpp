@@ -4,6 +4,7 @@
 
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Markup.h>
+#include <winrt/Microsoft.UI.Dispatching.h>
 #include <algorithm>
 #include <format>
 #include <map>
@@ -14,6 +15,7 @@ namespace studio
 using namespace ui;
 using namespace winrt::Microsoft::UI::Xaml::Controls::Primitives;
 using namespace winrt::Microsoft::UI::Xaml::Media::Imaging;
+using winrt::Windows::Foundation::IInspectable;
 using namespace winrt::Windows::Storage::Streams;
 
 namespace
@@ -21,7 +23,7 @@ namespace
 constexpr unsigned code_accent = 0x83DCCC;
 constexpr unsigned image_accent = 0x9FB5FF;
 constexpr unsigned art_surface = 0x232C3B;
-constexpr std::size_t assets_per_page = 24;
+constexpr std::size_t assets_per_batch = 24;
 
 bool has_thumbnail(const flash::Tag& tag)
 {
@@ -109,6 +111,7 @@ void Workspace::build_script_browser(const Grid& sidebar)
     row(script_navigation_);
     row(script_navigation_);
     row(script_navigation_);
+    row(script_navigation_);
     row(script_navigation_, 1, GridUnitType::Star);
     script_search_ = TextBox();
     script_search_.PlaceholderText(tr(L"Rechercher une classe…"));
@@ -131,9 +134,15 @@ void Workspace::build_script_browser(const Grid& sidebar)
     place(script_navigation_, document_class_, 2);
     source_create_ = Button();
     source_create_.HorizontalAlignment(HorizontalAlignment::Stretch);
-    source_create_.Content(icon_label(L'\uE710', tr(L"Nouvelle classe")));
+    source_create_.Content(icon_label(L'\uE710', tr(L"Nouvelle classe…")));
     source_create_.Click([this](auto&&, auto&&) { create_class(); });
     place(script_navigation_, source_create_, 3);
+    link_class_ = Button();
+    link_class_.HorizontalAlignment(HorizontalAlignment::Stretch);
+    link_class_.Content(icon_label(L'\uE71B', tr(L"Lier une ressource…")));
+    link_class_.Visibility(Visibility::Collapsed);
+    link_class_.Click([this](auto&&, auto&&) { link_selected_class(); });
+    place(script_navigation_, link_class_, 4);
     scripts_ = TreeView();
     scripts_.SelectionMode(TreeViewSelectionMode::Single);
     scripts_.ItemTemplate(Markup::XamlReader::Load(LR"(
@@ -166,7 +175,7 @@ void Workspace::build_script_browser(const Grid& sidebar)
                 select_script(static_cast<std::size_t>(index));
         }
     });
-    place(script_navigation_, scripts_, 4);
+    place(script_navigation_, scripts_, 5);
     place(sidebar, script_navigation_, 1);
 }
 
@@ -223,7 +232,6 @@ void Workspace::build_gallery()
     row(gallery_);
     row(gallery_);
     row(gallery_, 1, GridUnitType::Star);
-    row(gallery_);
 
     Grid title;
     column(title, 1, GridUnitType::Star);
@@ -244,6 +252,13 @@ void Workspace::build_gallery()
         const UpdatingSelection updating(refreshing_);
         tiles_.SelectedIndex(-1);
         select_tag({});
+        const auto weak = weak_from_this();
+        root_.DispatcherQueue().TryEnqueue([weak]
+        {
+            if (const auto owner = weak.lock(); owner && owner->mode_ == Mode::resources &&
+                !owner->selected_ && owner->gallery_scroll_)
+                owner->gallery_scroll_.ChangeView({}, owner->gallery_offset_, {}, true);
+        });
     });
     place(gallery_, title, 0);
 
@@ -263,24 +278,13 @@ void Workspace::build_gallery()
         const auto tile = tiles_.SelectedItem().try_as<GridViewItem>();
         if (!tile)
             return;
+        gallery_offset_ = gallery_scroll_ ? gallery_scroll_.VerticalOffset() : 0;
         const auto index = static_cast<std::size_t>(unbox_value<std::uint64_t>(tile.Tag()));
         select_tag(index, movie_->tags()[index].category == flash::Category::sprites ? View::frame : View::details);
     });
     Automation::AutomationProperties::SetName(tiles_, tr(L"Galerie des ressources"));
+    watch_list_scroll(tiles_, true);
     place(gallery_, tiles_, 2);
-    auto navigation = horizontal(8);
-    gallery_previous_ = Button();
-    gallery_previous_.Content(box_value(tr(L"Précédent")));
-    gallery_previous_.Click([this](auto&&, auto&&) { if (gallery_page_) { --gallery_page_; refresh_gallery(true); } });
-    gallery_next_ = Button();
-    gallery_next_.Content(box_value(tr(L"Suivant")));
-    gallery_next_.Click([this](auto&&, auto&&) { ++gallery_page_; refresh_gallery(true); });
-    gallery_page_label_ = label(L"", 12, secondary);
-    gallery_page_label_.VerticalAlignment(VerticalAlignment::Center);
-    navigation.Children().Append(gallery_previous_);
-    navigation.Children().Append(gallery_next_);
-    navigation.Children().Append(gallery_page_label_);
-    place(gallery_, navigation, 3);
 }
 
 void Workspace::update_layout()
@@ -294,6 +298,20 @@ void Workspace::update_layout()
     const bool outline_open = class_open && outline_checked && outline_checked.Value();
     const bool gallery_selection = gallery_mode && selected_.has_value();
     const auto visibility = [](bool visible) { return visible ? Visibility::Visible : Visibility::Collapsed; };
+    const auto* type = class_open ? &script_entries_[*selected_script_].module->classes()[*script_entries_[*selected_script_].type] : nullptr;
+    const auto linkable = type && !type->interface_type && type->declaration.starts_with("public ") &&
+        movie_->document_class() != type->qualified && flash::supports_as3_class_creation(*movie_);
+    link_class_.Visibility(visibility(linkable));
+    if (linkable)
+    {
+        const auto linked = !movie_->script_resources(flash::ResourceScript{type->qualified}).empty();
+        const auto caption = tr(linked ? L"Gérer la liaison…" : L"Lier une ressource…");
+        if (Automation::AutomationProperties::GetName(link_class_) != caption)
+        {
+            link_class_.Content(icon_label(L'\uE71B', caption));
+            Automation::AutomationProperties::SetName(link_class_, caption);
+        }
+    }
     listing_.Visibility(visibility(mode_ == Mode::tags));
     gallery_.Visibility(visibility(gallery_mode && !gallery_selection));
     gallery_back_.Visibility(visibility(gallery_selection));
@@ -313,8 +331,6 @@ void Workspace::switch_mode(Mode mode)
 {
     if (source_session_)
         return;
-    if (thumbnails_cancel_)
-        thumbnails_cancel_->store(true, std::memory_order_relaxed);
     if (mode != mode_ && mode_ == Mode::scripts)
     {
         remember_script_tab();
@@ -353,7 +369,7 @@ void Workspace::switch_mode(Mode mode)
             const auto tag = *previous_asset_;
             select_tag(tag, movie_->tags()[tag].category == flash::Category::sprites ? View::frame : View::details);
         }
-        refresh_gallery(true);
+        refresh_gallery();
     }
     else if (scripts_indexed_)
     {
@@ -369,8 +385,6 @@ void Workspace::switch_mode(Mode mode)
 void Workspace::reset_explorer()
 {
     const UpdatingSelection updating(refreshing_);
-    if (thumbnails_cancel_)
-        thumbnails_cancel_->store(true, std::memory_order_relaxed);
     selected_script_.reset();
     previous_script_.reset();
     previous_asset_.reset();
@@ -388,13 +402,18 @@ void Workspace::reset_explorer()
     script_search_.Text(L"");
     gallery_search_.Text(L"");
     visible_assets_.clear();
-    gallery_page_ = 0;
+    gallery_loaded_ = 0;
+    gallery_offset_ = 0;
+    tiles_.Items().Clear();
+    tags_loaded_ = 0;
+    matches_.clear();
+    tags_.Items().Clear();
     script_errors_ = 0;
     scripts_indexed_ = false;
     scripts_loading_ = false;
 }
 
-fire_and_forget Workspace::index_scripts()
+Windows::Foundation::IAsyncAction Workspace::index_scripts()
 {
     if (!movie_)
         co_return;
@@ -861,18 +880,190 @@ Button Workspace::resource_script_button(std::size_t index, bool compact)
     return button;
 }
 
-void Workspace::refresh_gallery(bool keep_page)
+void Workspace::update_script_resource()
+{
+    const auto revision = ++resource_preview_version_;
+    script_resource_.Content(nullptr);
+    script_resource_.Visibility(Visibility::Collapsed);
+    if (mode_ != Mode::scripts || !selected_script_)
+        return;
+    const auto& script = script_entries_[*selected_script_];
+    const auto links = movie_->script_resources(script.type ?
+        flash::ResourceScript{winrt::to_string(script.qualified)} : flash::ResourceScript{script.tag});
+    if (links.empty())
+        return;
+
+    const auto current = [weak = weak_from_this(), revision]
+    {
+        const auto owner = weak.lock();
+        return owner && !owner->closed_ && owner->resource_preview_version_ == revision;
+    };
+    const auto navigate = [weak = weak_from_this(), current](std::size_t tag)
+    {
+        if (const auto owner = weak.lock(); owner && current() && !owner->source_session_ && !owner->busy_)
+        {
+            owner->switch_mode(Mode::resources);
+            {
+                const UpdatingSelection updating(owner->refreshing_);
+                owner->categories_.SelectedIndex(0);
+                owner->gallery_search_.Text(L"");
+            }
+            owner->refresh_gallery();
+            owner->select_tag(tag, owner->movie_->tags()[tag].code == 39 ? View::frame : View::details);
+        }
+    };
+    const auto caption_for = [&](std::size_t index)
+    {
+        const auto& tag = movie_->tags()[index];
+        return std::format(L"{} #{}", widen(flash::tag_name(tag.code)), tag.character_id.value_or(0));
+    };
+    const auto build_preview = [&](std::size_t index)
+    {
+        const auto& tag = movie_->tags()[index];
+        auto card = horizontal(8);
+        auto details = StackPanel();
+        details.VerticalAlignment(VerticalAlignment::Center);
+        if (has_thumbnail(tag) || tag.category == flash::Category::fonts)
+        {
+            Grid art;
+            art.Width(48);
+            art.Height(36);
+            art.Background(brush(art_surface));
+            art.CornerRadius({5, 5, 5, 5});
+            art.Children().Append(glyph(resource_icon(tag.category), 17, image_accent));
+            Image image;
+            image.Stretch(Stretch::Uniform);
+            image.Margin(pad(2));
+            art.Children().Append(image);
+            card.Children().Append(art);
+            load_resource_picture(index, image, current);
+        }
+        else
+            card.Children().Append(glyph(resource_icon(tag.category), 19, accent));
+        details.Children().Append(label(caption_for(index), 12, primary, true));
+        if (tag.category == flash::Category::text)
+        {
+            try
+            {
+                auto value = widen(flash::extract_text(*movie_, index));
+                if (!value.empty())
+                {
+                    if (value.size() > 160)
+                        value = value.substr(0, 157) + L"…";
+                    auto sample = label(value, 12, secondary);
+                    sample.MaxWidth(158);
+                    sample.MaxLines(2);
+                    sample.TextWrapping(TextWrapping::WrapWholeWords);
+                    details.Children().Append(sample);
+                }
+            }
+            catch (const std::exception&) {}
+        }
+        else
+            details.Children().Append(label(links.size() == 1 ? tr(L"Ressource liée") :
+                format_message(L"{} ressources liées", links.size()), 11, secondary));
+        card.Children().Append(details);
+        return card;
+    };
+    Button preview;
+    preview.Padding(pad(7, 4, 9, 4));
+    preview.Content(build_preview(links.front()));
+    const auto caption = links.size() == 1 ? tr(L"Ouvrir la ressource liée") : tr(L"Ressources liées au script");
+    Automation::AutomationProperties::SetName(preview, caption);
+    ToolTipService::SetToolTip(preview, box_value(caption));
+    if (links.size() == 1)
+        preview.Click([navigate, tag = links.front()](auto&&, auto&&) { navigate(tag); });
+    else
+    {
+        Flyout flyout;
+        StackPanel choices;
+        choices.Spacing(4);
+        for (const auto index : links)
+        {
+            Button open;
+            open.HorizontalAlignment(HorizontalAlignment::Stretch);
+            open.HorizontalContentAlignment(HorizontalAlignment::Left);
+            open.Content(box_value(hstring(caption_for(index))));
+            open.Click([navigate, index, weak = make_weak(flyout)](auto&&, auto&&)
+            {
+                if (const auto popup = weak.get())
+                    popup.Hide();
+                navigate(index);
+            });
+            choices.Children().Append(open);
+        }
+        ScrollViewer list;
+        list.MaxHeight(340);
+        list.Content(choices);
+        flyout.Content(list);
+        preview.Flyout(flyout);
+    }
+    script_resource_.Content(preview);
+    script_resource_.Visibility(Visibility::Visible);
+}
+
+void Workspace::watch_list_scroll(const ListViewBase& list, bool gallery)
+{
+    list.Loaded([weak = weak_from_this(), gallery](const IInspectable& sender, auto&&)
+    {
+        const auto owner = weak.lock();
+        if (!owner || owner->closed_)
+            return;
+        auto& current = gallery ? owner->gallery_scroll_ : owner->tags_scroll_;
+        const auto find_scroll = [](const auto& self, const DependencyObject& element) -> ScrollViewer
+        {
+            if (const auto viewer = element.try_as<ScrollViewer>())
+                return viewer;
+            for (int i = 0; i < VisualTreeHelper::GetChildrenCount(element); ++i)
+                if (const auto viewer = self(self, VisualTreeHelper::GetChild(element, i)))
+                    return viewer;
+            return nullptr;
+        };
+        const auto control = sender.as<ListViewBase>();
+        control.ApplyTemplate();
+        const auto viewer = find_scroll(find_scroll, control);
+        if (!viewer || viewer == current)
+            return;
+        current = viewer;
+        const auto append_near_end = [weak, gallery](auto&&, auto&&)
+        {
+            const auto owner = weak.lock();
+            if (!owner || owner->closed_ || owner->mode_ != (gallery ? Mode::resources : Mode::tags) ||
+                (gallery && owner->selected_))
+                return;
+            auto& pending = gallery ? owner->gallery_scroll_pending_ : owner->tags_scroll_pending_;
+            const auto viewer = gallery ? owner->gallery_scroll_ : owner->tags_scroll_;
+            const auto loaded = gallery ? owner->gallery_loaded_ : owner->tags_loaded_;
+            const auto available = gallery ? owner->visible_assets_.size() : owner->matches_.size();
+            if (pending || loaded >= available || viewer.ViewportHeight() <= 0 ||
+                viewer.ScrollableHeight() - viewer.VerticalOffset() > std::max(120.0, viewer.ViewportHeight() * .45))
+                return;
+            pending = owner->root_.DispatcherQueue().TryEnqueue([weak, gallery]
+            {
+                if (const auto owner = weak.lock(); owner && !owner->closed_)
+                {
+                    (gallery ? owner->gallery_scroll_pending_ : owner->tags_scroll_pending_) = false;
+                    if (gallery && owner->mode_ == Mode::resources && !owner->selected_)
+                        owner->append_gallery();
+                    else if (!gallery && owner->mode_ == Mode::tags)
+                        owner->append_tags();
+                }
+            });
+        };
+        viewer.ViewChanged(append_near_end);
+        viewer.SizeChanged(append_near_end);
+        viewer.RegisterPropertyChangedCallback(ScrollViewer::ExtentHeightProperty(), append_near_end);
+    });
+}
+
+void Workspace::refresh_gallery()
 {
     if (!movie_ || mode_ != Mode::resources)
         return;
-    if (thumbnails_cancel_)
-        thumbnails_cancel_->store(true, std::memory_order_relaxed);
     const UpdatingSelection updating(refreshing_);
     const auto query = lower(gallery_search_.Text().c_str());
     const auto named = number(query.starts_with(L'#') ? std::wstring_view(query).substr(1) : std::wstring_view(query));
     const auto category = category_filter();
-    if (!keep_page)
-        gallery_page_ = 0;
     visible_assets_.clear();
     for (std::size_t i = 0; i < movie_->tags().size(); ++i)
     {
@@ -885,21 +1076,27 @@ void Workspace::refresh_gallery(bool keep_page)
     }
     if (!category && query.empty())
         std::ranges::stable_partition(visible_assets_, [&](std::size_t index) { return has_thumbnail(movie_->tags()[index]); });
-    const auto first = std::min(gallery_page_ * assets_per_page, visible_assets_.size());
-    const auto end = std::min(first + assets_per_page, visible_assets_.size());
-    const auto page = std::span(visible_assets_).subspan(first, end - first);
-    if (std::ranges::find(page, selected_.value_or(SIZE_MAX)) == page.end())
+    if (selected_ && std::ranges::find(visible_assets_, *selected_) == visible_assets_.end())
         select_tag({});
     gallery_title_.Text(category ? hstring(tr(flash::category_name(*category).data())) : hstring(tr(L"Ressources")));
     gallery_count_.Text(visible_assets_.empty() ? tr(L"Aucune ressource dans cette sélection") :
         std::format(L"{} {}", visible_assets_.size(), visible_assets_.size() == 1 ? tr(L"ressource") : tr(L"ressources")));
-    gallery_page_label_.Text(visible_assets_.empty() ? L"" : std::format(L"{}–{} / {}", first + 1, end, visible_assets_.size()));
-    gallery_previous_.IsEnabled(gallery_page_ != 0);
-    gallery_next_.IsEnabled(end < visible_assets_.size());
+    gallery_loaded_ = 0;
+    gallery_offset_ = 0;
     tiles_.Items().Clear();
-    std::vector<std::pair<std::size_t, Image>> images;
-    for (auto slot = first; slot < end; ++slot)
+    if (gallery_scroll_)
+        gallery_scroll_.ChangeView({}, 0.0, {}, true);
+    append_gallery();
+}
+
+void Workspace::append_gallery()
+{
+    const UpdatingSelection updating(refreshing_);
+    const auto end = std::min(gallery_loaded_ + assets_per_batch, visible_assets_.size());
+    const auto tiles = tiles_.Items();
+    for (; gallery_loaded_ < end; ++gallery_loaded_)
     {
+        const auto slot = gallery_loaded_;
         const auto index = visible_assets_[slot];
         const auto& tag = movie_->tags()[index];
         GridViewItem tile;
@@ -932,7 +1129,29 @@ void Workspace::refresh_gallery(bool keep_page)
             thumbnail.Stretch(Stretch::Uniform);
             thumbnail.Margin(pad(8));
             art.Children().Append(thumbnail);
-            images.emplace_back(index, thumbnail);
+            auto request = std::make_shared<unsigned>();
+            thumbnail.Loaded([weak = weak_from_this(), document = std::weak_ptr(movie_), request, index](
+                const IInspectable& sender, auto&&)
+            {
+                const auto owner = weak.lock();
+                const auto movie = document.lock();
+                if (!owner || owner->closed_ || !movie || movie != owner->movie_)
+                    return;
+                const auto generation = ++*request;
+                owner->load_resource_picture(index, sender.as<Image>(), [weak, document, request, generation]
+                {
+                    const auto owner = weak.lock();
+                    return owner && !owner->closed_ && owner->movie_ == document.lock() && generation == *request;
+                });
+            });
+            thumbnail.Unloaded([request](const IInspectable& sender, auto&&)
+            {
+                ++*request;
+                const auto image = sender.as<Image>();
+                image.Source(nullptr);
+                if (const auto art = image.Parent().try_as<Grid>())
+                    art.Children().GetAt(0).as<UIElement>().Visibility(Visibility::Visible);
+            });
         }
         if (const auto script = resource_script_button(index, true))
         {
@@ -946,71 +1165,51 @@ void Workspace::refresh_gallery(bool keep_page)
         caption.Margin(pad(9, 8, 9, 8));
         place(card, caption, 1);
         tile.Content(card);
-        tiles_.Items().Append(tile);
-        if (selected_ == index)
-            tiles_.SelectedIndex(static_cast<int>(slot - first));
+        tiles.Append(tile);
     }
-    load_thumbnails(std::move(images));
 }
 
-fire_and_forget Workspace::load_thumbnails(std::vector<std::pair<std::size_t, Image>> tiles)
+fire_and_forget Workspace::load_resource_picture(std::size_t index, Image image, std::function<bool()> current)
 {
-    if (tiles.empty())
-        co_return;
-    auto lifetime = shared_from_this();
+    const auto lifetime = shared_from_this();
     const auto movie = movie_;
-    const auto cancelled = std::make_shared<std::atomic_bool>(false);
-    thumbnails_cancel_ = cancelled;
     const apartment_context ui;
     try
     {
-        for (const auto& [index, image] : tiles)
+        co_await resume_background();
+        const auto code = movie->tags()[index].code;
+        const auto asset = code == 39 ? std::optional{flash::render_frame(*movie, 1, index).image} :
+            code == 11 || code == 33 ? std::optional{flash::text_svg(*movie, index)} :
+            movie->tags()[index].category == flash::Category::fonts ? std::optional{flash::font_svg(*movie, index)} :
+            flash::extract(*movie, index);
+        co_await ui;
+        if (!current() || !asset || asset->bytes.size() > 2 * 1024 * 1024)
+            co_return;
+        InMemoryRandomAccessStream stream;
+        DataWriter writer(stream);
+        writer.WriteBytes(asset->bytes);
+        co_await writer.StoreAsync();
+        writer.DetachStream();
+        stream.Seek(0);
+        ImageSource source{nullptr};
+        if (asset->extension == L".svg")
         {
-            co_await resume_background();
-            if (cancelled->load(std::memory_order_relaxed))
-                co_return;
-            std::optional<flash::Asset> asset;
-            try
-            {
-                const auto code = movie->tags()[index].code;
-                asset = code == 11 || code == 33 ? flash::text_svg(*movie, index) : flash::extract(*movie, index);
-            }
-            catch (const std::runtime_error&) {}
-            co_await ui;
-            if (closed_ || cancelled->load(std::memory_order_relaxed))
-                co_return;
-            if (!asset || asset->bytes.size() > 2 * 1024 * 1024)
-                continue;
-            try
-            {
-                InMemoryRandomAccessStream stream;
-                DataWriter writer(stream);
-                writer.WriteBytes(asset->bytes);
-                co_await writer.StoreAsync();
-                writer.DetachStream();
-                stream.Seek(0);
-                ImageSource source{nullptr};
-                if (asset->extension == L".svg")
-                {
-                    SvgImageSource svg;
-                    if (co_await svg.SetSourceAsync(stream) == SvgImageSourceLoadStatus::Success)
-                        source = svg;
-                }
-                else
-                {
-                    BitmapImage bitmap;
-                    bitmap.DecodePixelWidth(230);
-                    co_await bitmap.SetSourceAsync(stream);
-                    source = bitmap;
-                }
-                if (source && !closed_ && !cancelled->load(std::memory_order_relaxed))
-                {
-                    auto art = image.Parent().as<Grid>();
-                    image.Source(source);
-                    art.Children().GetAt(0).as<UIElement>().Visibility(Visibility::Collapsed);
-                }
-            }
-            catch (const hresult_error&) {}
+            SvgImageSource svg;
+            if (co_await svg.SetSourceAsync(stream) == SvgImageSourceLoadStatus::Success)
+                source = svg;
+        }
+        else
+        {
+            BitmapImage bitmap;
+            bitmap.DecodePixelWidth(230);
+            co_await bitmap.SetSourceAsync(stream);
+            source = bitmap;
+        }
+        if (source && current())
+        {
+            image.Source(source);
+            if (const auto art = image.Parent().try_as<Grid>())
+                art.Children().GetAt(0).as<UIElement>().Visibility(Visibility::Collapsed);
         }
     }
     catch (const hresult_error&) {}

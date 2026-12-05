@@ -448,6 +448,60 @@ std::string extract_text(const Movie& movie, std::size_t index)
     throw std::runtime_error("Ce tag ne contient pas de texte pris en charge.");
 }
 
+Asset edit_text_svg(const Movie& movie, std::size_t index)
+{
+    const auto field = edit_field(movie.data(index));
+    const auto [left, right, top, bottom] = field.bounds;
+    const auto width = std::max(1, right - left);
+    const auto height = std::max(1, bottom - top);
+    const auto id = std::format("field-{}", index);
+    const auto initial = extract_text(movie, index);
+    const auto font = std::max(1u, field.font_height);
+    const auto anchor = field.alignment == 1 ? "end" : field.alignment == 2 ? "middle" : "start";
+    const auto x = field.alignment == 1 ? right - double(field.right_margin) :
+        field.alignment == 2 ? (left + double(right)) / 2 : left + double(field.left_margin);
+    auto svg = std::format("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{:g}\" height=\"{:g}\" "
+        "viewBox=\"{} {} {} {}\"><defs><clipPath id=\"{}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/>"
+        "</clipPath></defs><g clip-path=\"url(#{})\">", width / 20.0, height / 20.0, left, top, width, height,
+        id, left, top, width, height, id);
+    const auto line_step = std::max(1.0, font + double(field.leading));
+    svg += std::format("<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"none\" pointer-events=\"all\"{}/>"
+        "<text x=\"{:g}\" y=\"{:g}\" data-line-step=\"{:g}\" font-family=\"sans-serif\" font-size=\"{}\" "
+        "text-anchor=\"{}\" fill=\"#{:02x}{:02x}{:02x}\" fill-opacity=\"{:g}\" xml:space=\"preserve\">",
+        left, top, width, height, field.layout & 8 ? " stroke=\"#000\"" : "", x, top + double(font), line_step, font, anchor,
+        field.color[0], field.color[1], field.color[2], field.color[3] / 255.0);
+    auto y = top + double(font);
+    // The editor previews initial text. HTML formatting and script-driven values are evaluated by the player.
+    bool markup = false;
+    for (std::size_t from = 0; from < initial.size() && y <= bottom + double(font) && svg.size() < max_text_size;)
+    {
+        const auto end = initial.find_first_of("\r\n", from);
+        const auto line = std::string_view(initial).substr(from, end == std::string::npos ? end : end - from);
+        svg += std::format("<tspan x=\"{:g}\" y=\"{:g}\">", x, y);
+        for (const char c : line)
+        {
+            if ((field.layout & 2) && c == '<')
+                markup = true;
+            if (!markup)
+            {
+                if (c == '<') svg += "&lt;";
+                else if (c == '>') svg += "&gt;";
+                else if (c == '&') svg += "&amp;";
+                else if (static_cast<unsigned char>(c) >= 32 || c == '\t') svg += c;
+            }
+            if (c == '>')
+                markup = false;
+        }
+        svg += "</tspan>";
+        if (end == std::string::npos)
+            break;
+        from = end + 1 + (initial[end] == '\r' && end + 1 < initial.size() && initial[end + 1] == '\n');
+        y += line_step;
+    }
+    svg += "</text></g></svg>";
+    return {L".svg", Bytes(svg.begin(), svg.end())};
+}
+
 std::string web::text_field_json(const Movie& movie, std::size_t index)
 {
     const auto field = edit_field(movie.data(index));

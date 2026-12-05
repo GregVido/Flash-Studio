@@ -62,6 +62,7 @@ public:
     ByteView data(std::size_t index) const;
     std::optional<std::size_t> character(unsigned id) const;
     std::span<const ResourceScript> resource_scripts(std::size_t index) const;
+    std::span<const std::size_t> script_resources(const ResourceScript& script) const;
     const std::optional<std::string>& document_class() const noexcept { return document_class_; }
     const std::string& recovery_notice() const noexcept { return recovery_notice_; }
     ByteView uncompressed() const noexcept { return bytes_; }
@@ -86,6 +87,8 @@ private:
     std::vector<Tag> tags_;
     std::unordered_map<unsigned, std::size_t> characters_;
     std::unordered_map<unsigned, std::vector<ResourceScript>> resource_scripts_;
+    std::unordered_map<std::string, std::vector<std::size_t>> class_resources_;
+    std::unordered_map<std::size_t, std::vector<std::size_t>> action_resources_;
     std::optional<std::string> document_class_;
     std::string recovery_notice_;
 };
@@ -101,6 +104,27 @@ struct FramePreview
     Asset image;
     unsigned omitted{};
     bool viewport_changed = false;
+};
+
+struct SpriteInstance
+{
+    unsigned depth, character;
+    std::string name;
+    std::int32_t x, y;
+    bool mask, visible;
+};
+
+struct EditableSpriteFrame
+{
+    FramePreview preview;
+    std::vector<SpriteInstance> instances;
+};
+
+struct SpriteInstanceEdit
+{
+    unsigned frame, depth;
+    std::optional<std::array<std::int32_t, 2>> position;
+    std::optional<std::string> name;
 };
 
 enum class AnimationFormat { gif, apng, svg };
@@ -135,6 +159,9 @@ unsigned frame_count(const Movie& movie, std::optional<std::size_t> sprite = {})
 double playback_fps(const Movie& movie) noexcept;
 std::wstring_view animation_extension(AnimationFormat format) noexcept;
 FramePreview render_frame(const Movie& movie, unsigned frame, std::optional<std::size_t> sprite = {});
+EditableSpriteFrame edit_frame_preview(const Movie& movie, std::size_t sprite, unsigned frame);
+Movie replace_sprite_frames(const Movie& movie, std::size_t sprite, std::span<const SpriteInstanceEdit> edits,
+    std::vector<std::size_t>& insertions);
 void render_sprite_frames(const Movie& movie, std::size_t sprite, const std::function<void(unsigned, FramePreview)>& accept);
 SpriteAnimation export_sprite_animation(const Movie& movie, std::size_t sprite, AnimationFormat format, double scale = 1);
 ExportReport export_all(const Movie& movie, const std::filesystem::path& destination);
@@ -196,6 +223,7 @@ Asset visual_asset(const Movie& movie, std::size_t index);
 Asset convert_image(const Asset& image, std::wstring_view extension, double scale = 1);
 std::string extract_text(const Movie& movie, std::size_t index);
 Asset text_svg(const Movie& movie, std::size_t index);
+Asset edit_text_svg(const Movie& movie, std::size_t index);
 Asset font_svg(const Movie& movie, std::size_t index);
 struct FontPreview
 {

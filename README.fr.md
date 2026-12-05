@@ -66,7 +66,9 @@ L’arborescence **Scripts** regroupe les classes par packages imbriqués. Ouvre
 2. Éditez sur place. **Ctrl+Espace** propose les noms locaux, les classes du SWF et les types de l’API Flash. Choisir une classe peut aussi ajouter son import.
 3. Cliquez sur **Appliquer** ou utilisez **Ctrl+S** dans l’éditeur. Les erreurs du compilateur restent visibles dans le brouillon. Une fois la compilation réussie, enregistrez le SWF modifié.
 
-L’édition du source AS3 prend en charge ABC 46.16. Installez les outils facultatifs du compilateur avec les [instructions de compilation](#activer-la-compilation-actionscript). Pour une méthode dont le source ne peut pas être reconstruit, ouvrez **Instructions** pour lire le bytecode disponible.
+L’édition du source AS3 prend en charge ABC 46.16 et détecte les [outils de compilation](#activer-la-compilation-actionscript) à la première compilation. Pour une méthode dont le source ne peut pas être reconstruit, ouvrez **Instructions** pour lire le bytecode disponible.
+
+Ouvrez une classe publique et choisissez **Lier une ressource…** pour l’associer à un symbole du même SWF. Dans la bibliothèque, **Liaison AS3…** permet aussi de choisir une classe compatible, de créer une classe liée à la ressource ou de retirer la liaison existante.
 
 ### Clarifier un script obfusqué
 
@@ -205,13 +207,15 @@ Ajoutez `[build]` au message du dernier commit du push pour lancer **Build Windo
 
 ### Activer la compilation ActionScript
 
-Installez Java et exécutez le script d’installation depuis le dépôt.
+Installez Java. La première compilation AS3 réutilise les outils présents dans `tools/as3/` à côté de l’exécutable ou télécharge les fichiers manquants dans `%LOCALAPPDATA%/Flash Studio/tools/as3/`. Flash Studio vérifie les sommes SHA-256 des fichiers téléchargés. Les compilations suivantes peuvent s’effectuer hors ligne.
+
+Pour préparer une installation portable, exécutez le script depuis le dépôt.
 
 ```powershell
 .\scripts\install-as3-tools.ps1 -ApplicationDirectory $app
 ```
 
-L’éditeur recherche `asc.jar` et `playerglobal.swc` ou `builtin.abc` dans `tools/as3/` à côté de l’exécutable. Après installation, la compilation AS3 prise en charge s’effectue localement. [Script d’installation](scripts/install-as3-tools.ps1)
+[Script d’installation](scripts/install-as3-tools.ps1)
 
 ## Ligne de commande
 

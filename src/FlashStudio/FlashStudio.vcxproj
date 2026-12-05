@@ -59,6 +59,8 @@
     <ClCompile Include="FramePlayer.cpp" />
     <ClCompile Include="SearchWindow.cpp" />
     <ClCompile Include="SourceEditor.cpp" />
+    <ClCompile Include="CompilerTools.cpp" />
+    <ClCompile Include="ScriptLinking.cpp" />
     <ClCompile Include="ShapeEditor.cpp" />
     <ClCompile Include="ScriptTabs.cpp" />
     <ClCompile Include="UiLanguage.cpp" />
@@ -90,6 +92,9 @@
   <Target Name="CopySourceEditor" AfterTargets="Build">
     <Copy SourceFiles="@(EditorAsset)"
           DestinationFiles="@(EditorAsset->'$(OutDir)Editor\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\scripts\as3-tools.json"
+          DestinationFolder="$(OutDir)tools"
           SkipUnchangedFiles="true" />
   </Target>
   <Target Name="DeduplicateWindowsAppSdkInitializer" BeforeTargets="WarnCompileDuplicatedFilename">

@@ -105,33 +105,6 @@ std::int32_t coordinate(std::int64_t value)
     return static_cast<std::int32_t>(value);
 }
 
-class BitWriter
-{
-public:
-    explicit BitWriter(Bytes& out) : out_(out) {}
-    void bits(std::uint32_t value, unsigned count)
-    {
-        for (unsigned i = count; i != 0; --i)
-        {
-            if (!offset_)
-                out_.push_back(0);
-            out_.back() |= static_cast<std::uint8_t>(((value >> (i - 1)) & 1) << (7 - offset_));
-            offset_ = (offset_ + 1) % 8;
-        }
-    }
-    void signed_bits(std::int32_t value, unsigned count) { bits(static_cast<std::uint32_t>(value), count); }
-    void align() { offset_ = 0; }
-private:
-    Bytes& out_;
-    unsigned offset_{};
-};
-
-unsigned signed_width(std::int32_t value)
-{
-    return static_cast<unsigned>(std::bit_width(value < 0 ? ~static_cast<std::uint32_t>(value) :
-        static_cast<std::uint32_t>(value))) + 1;
-}
-
 void write_bounds(Bytes& out, const std::array<std::int32_t, 4>& bounds)
 {
     BitWriter bits(out);
@@ -145,34 +118,6 @@ void write_bounds(Bytes& out, const std::array<std::int32_t, 4>& bounds)
         bits.signed_bits(value, size);
 }
 
-void write_matrix(Bytes& out, const Matrix& matrix)
-{
-    BitWriter bits(out);
-    const auto fixed = [](double value)
-    {
-        if (!std::isfinite(value) || value < -16384 || value > 1073741823.0 / 65536)
-            throw std::runtime_error("Matrice de remplissage hors limites.");
-        return static_cast<std::int32_t>(std::lround(value * 65536));
-    };
-    const auto pair = [&](std::int32_t x, std::int32_t y)
-    {
-        const auto width = std::max(signed_width(x), signed_width(y));
-        if (width > 31)
-            throw std::runtime_error("Matrice de remplissage hors limites.");
-        bits.bits(width, 5);
-        bits.signed_bits(x, width);
-        bits.signed_bits(y, width);
-    };
-    const bool scale = matrix.scale_x != 1 || matrix.scale_y != 1;
-    const bool skew = matrix.skew_x != 0 || matrix.skew_y != 0;
-    bits.bits(scale, 1);
-    if (scale)
-        pair(fixed(matrix.scale_x), fixed(matrix.scale_y));
-    bits.bits(skew, 1);
-    if (skew)
-        pair(fixed(matrix.skew_y), fixed(matrix.skew_x));
-    pair(matrix.x, matrix.y);
-}
 
 void write_color(Bytes& out, const ShapeColor& color, bool alpha)
 {

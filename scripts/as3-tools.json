@@ -1,0 +1,17 @@
+[
+  {
+    "name": "asc.jar",
+    "url": "https://ftp.mozilla.org/pub/js/tamarin/builds/milestones/tamarin-central-01/asc.jar",
+    "sha256": "EDDF909E25D557578E2D365B92889CAD1DB6A59E099E97F306C9FC3B48806D32"
+  },
+  {
+    "name": "builtin.abc",
+    "url": "https://ftp.mozilla.org/pub/js/tamarin/builds/milestones/tamarin-central-01/builtin.abc",
+    "sha256": "90090BA78E0A8C13E04BC930CA4399DCFFA0653228119F69C6AC5544AA044D17"
+  },
+  {
+    "name": "playerglobal.swc",
+    "url": "https://fpdownload.macromedia.com/get/flashplayer/updaters/32/playerglobal32_0.swc",
+    "sha256": "7D4D6168D27603CFB3B750302448E354E0BBC1BDD58F5D101C3DCF6891E9BB65"
+  }
+]
