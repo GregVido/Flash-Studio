@@ -70,6 +70,7 @@ public:
     std::string export_xml() const;
     Movie replace_tag(std::size_t index, ByteView replacement, std::optional<unsigned> new_code = {}) const;
     Movie insert_root_tag(std::size_t before, unsigned code, ByteView payload) const;
+    Movie insert_timeline_records(std::size_t before, ByteView records, std::optional<unsigned> frame_count = {}) const;
     Movie replace_binary(std::size_t index, ByteView replacement) const;
     Movie replace_text(std::size_t index, std::string_view utf8) const;
     Movie replace_image(std::size_t index, ByteView encoded) const;

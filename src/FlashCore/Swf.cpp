@@ -489,6 +489,42 @@ Movie Movie::insert_root_tag(std::size_t before, unsigned code, ByteView payload
     return decode(updated, std::move(updated));
 }
 
+Movie Movie::insert_timeline_records(std::size_t before, ByteView records, std::optional<unsigned> count) const
+{
+    const auto& next = tags_.at(before);
+    if (records.empty() || (count && (!*count || *count > UINT16_MAX)))
+        throw std::runtime_error("Insertion de timeline invalide.");
+    const auto patch_count = [count](Bytes& bytes, std::size_t offset)
+    {
+        if (count)
+        {
+            bytes[offset] = static_cast<std::uint8_t>(*count);
+            bytes[offset + 1] = static_cast<std::uint8_t>(*count >> 8);
+        }
+    };
+    if (next.parent)
+    {
+        const auto sprite = *next.parent;
+        const auto original = data(sprite);
+        const auto offset = next.header_offset - tags_[sprite].offset;
+        Bytes payload;
+        append(payload, original.first(offset));
+        append(payload, records);
+        append(payload, original.subspan(offset));
+        patch_count(payload, 2);
+        return replace_tag(sprite, payload);
+    }
+    const ByteView original = bytes_;
+    Bytes updated;
+    append(updated, original.first(next.header_offset));
+    append(updated, records);
+    append(updated, original.subspan(next.header_offset));
+    patch_count(updated, tag_offset_ - 2);
+    for (unsigned i = 0; i < 4; ++i)
+        updated[4 + i] = static_cast<std::uint8_t>(updated.size() >> (8 * i));
+    return decode(updated, std::move(updated));
+}
+
 Bytes Movie::compressed() const
 {
     Bytes result;

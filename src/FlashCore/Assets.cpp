@@ -1,4 +1,5 @@
 #include "Binary.hpp"
+#include "ResourceEditing.hpp"
 #include "Compression.hpp"
 
 #include <Windows.h>
@@ -806,10 +807,21 @@ bool is_bitmap_tag(unsigned code) noexcept
     return code == 6 || code == 20 || code == 21 || code == 35 || code == 36 || code == 90;
 }
 
-Movie Movie::replace_image(std::size_t index, ByteView encoded) const
+namespace
 {
-    if (!is_bitmap_tag(tags().at(index).code) || !tags()[index].character_id)
-        throw std::runtime_error("Cette ressource n’est pas une image bitmap.");
+Bytes bitmap_payload(unsigned character, unsigned width, unsigned height, ByteView pixels)
+{
+    Bytes payload;
+    put16(payload, static_cast<std::uint16_t>(character));
+    payload.push_back(5);
+    put16(payload, static_cast<std::uint16_t>(width));
+    put16(payload, static_cast<std::uint16_t>(height));
+    append(payload, deflate_zlib(pixels));
+    return payload;
+}
+
+Bytes encode_bitmap(unsigned character, ByteView encoded, bool alpha)
+{
     const ImageApartment apartment;
     const auto factory = image_factory();
     const auto frame = image_frame(*factory.Get(), encoded);
@@ -818,7 +830,6 @@ Movie Movie::replace_image(std::size_t index, ByteView encoded) const
     const auto count = pixel_count(width, height);
     if (width > UINT16_MAX || height > UINT16_MAX)
         throw std::runtime_error("Dimensions trop grandes pour une image SWF.");
-    const bool alpha = header().version >= 3;
     ComPtr<IWICFormatConverter> converter;
     check_image(factory->CreateFormatConverter(&converter));
     check_image(converter->Initialize(frame.Get(), alpha ? GUID_WICPixelFormat32bppPBGRA : GUID_WICPixelFormat32bppBGRA,
@@ -833,20 +844,11 @@ Movie Movie::replace_image(std::size_t index, ByteView encoded) const
         if (!alpha)
             pixels[offset] = 0;
     }
-    Bytes payload;
-    put16(payload, static_cast<std::uint16_t>(*tags()[index].character_id));
-    payload.push_back(5);
-    put16(payload, static_cast<std::uint16_t>(width));
-    put16(payload, static_cast<std::uint16_t>(height));
-    append(payload, deflate_zlib(pixels));
-    return replace_tag(index, payload, alpha ? 36u : 20u);
+    return bitmap_payload(character, width, height, pixels);
 }
 
-Movie Movie::replace_sound(std::size_t index, const std::filesystem::path& audio) const
+Bytes encode_sound(unsigned character, const std::filesystem::path& audio)
 {
-    const auto& tag = tags().at(index);
-    if (tag.code != 14 || !tag.character_id)
-        throw std::runtime_error("Cette ressource n’est pas un son indépendant.");
     if (std::filesystem::file_size(audio) > max_file_size)
         throw std::runtime_error("Le fichier audio dépasse 256 Mio.");
     const auto check_audio = [](HRESULT result)
@@ -885,7 +887,7 @@ Movie Movie::replace_sound(std::size_t index, const std::filesystem::path& audio
     check_audio(reader->SetCurrentMediaType(stream, nullptr, output.Get()));
 
     Bytes payload;
-    put16(payload, static_cast<std::uint16_t>(*tag.character_id));
+    put16(payload, static_cast<std::uint16_t>(character));
     payload.push_back(static_cast<std::uint8_t>(0x32 | ((std::ranges::find(rates, rate) - rates.begin()) << 2) |
         (channels == 2 ? 1 : 0)));
     put32(payload, 0);
@@ -920,7 +922,82 @@ Movie Movie::replace_sound(std::size_t index, const std::filesystem::path& audio
     const auto samples = pcm_size / block_size;
     for (unsigned i = 0; i < 4; ++i)
         payload[3 + i] = static_cast<std::uint8_t>(samples >> (8 * i));
-    return replace_tag(index, payload);
+    return payload;
+}
+}
+
+Movie Movie::replace_image(std::size_t index, ByteView encoded) const
+{
+    const auto& tag = tags().at(index);
+    if (!is_bitmap_tag(tag.code) || !tag.character_id)
+        throw std::runtime_error("Cette ressource n’est pas une image bitmap.");
+    const bool alpha = header().version >= 3;
+    return replace_tag(index, encode_bitmap(*tag.character_id, encoded, alpha), alpha ? 36u : 20u);
+}
+
+ResourceEdit import_bitmap(const Movie& movie, ByteView encoded)
+{
+    if (movie.header().version < 2)
+        throw std::runtime_error("Les nouveaux bitmaps nécessitent un SWF de version 2 ou supérieure.");
+    const bool alpha = movie.header().version >= 3;
+    return insert_symbol(movie, alpha ? 36u : 20u, encode_bitmap(available_character_id(movie), encoded, alpha));
+}
+
+ResourceEdit create_bitmap(const Movie& movie, unsigned width, unsigned height, ResourceColor color)
+{
+    if (movie.header().version < 2)
+        throw std::runtime_error("Les nouveaux bitmaps nécessitent un SWF de version 2 ou supérieure.");
+    if (width > UINT16_MAX || height > UINT16_MAX)
+        throw std::runtime_error("Dimensions trop grandes pour une image SWF.");
+    const auto count = pixel_count(width, height);
+    const bool alpha = movie.header().version >= 3;
+    const auto premultiply = [alpha, a = color[3]](unsigned channel)
+    {
+        return static_cast<std::uint8_t>(alpha ? (channel * a + 127) / 255 : channel);
+    };
+    const std::array pixel{alpha ? color[3] : std::uint8_t{0}, premultiply(color[0]), premultiply(color[1]), premultiply(color[2])};
+    Bytes pixels(count * 4);
+    for (std::size_t offset = 0; offset < pixels.size(); offset += pixel.size())
+        std::ranges::copy(pixel, pixels.begin() + offset);
+    return insert_symbol(movie, alpha ? 36u : 20u, bitmap_payload(available_character_id(movie), width, height, pixels));
+}
+
+std::pair<unsigned, unsigned> bitmap_dimensions(const Movie& movie, std::size_t tag)
+{
+    const auto code = movie.tags().at(tag).code;
+    if (code == 20 || code == 36)
+    {
+        Reader payload(movie.data(tag));
+        payload.skip(3);
+        const auto width = payload.u16(), height = payload.u16();
+        pixel_count(width, height);
+        return {width, height};
+    }
+    const auto asset = extract(movie, tag);
+    if (!is_bitmap_tag(code) || !asset)
+        throw std::runtime_error("Impossible de lire les dimensions du bitmap.");
+    const ImageApartment apartment;
+    const auto factory = image_factory();
+    const auto frame = image_frame(*factory.Get(), asset->bytes);
+    UINT width{}, height{};
+    check_image(frame->GetSize(&width, &height));
+    pixel_count(width, height);
+    return {width, height};
+}
+
+Movie Movie::replace_sound(std::size_t index, const std::filesystem::path& audio) const
+{
+    const auto& tag = tags().at(index);
+    if (tag.code != 14 || !tag.character_id)
+        throw std::runtime_error("Cette ressource n’est pas un son indépendant.");
+    return replace_tag(index, encode_sound(*tag.character_id, audio));
+}
+
+ResourceEdit import_sound(const Movie& movie, const std::filesystem::path& audio)
+{
+    if (movie.header().version < 4)
+        throw std::runtime_error("Ce format audio nécessite un SWF de version 4 ou supérieure.");
+    return insert_symbol(movie, 14, encode_sound(available_character_id(movie), audio));
 }
 
 std::string binary_swf_summary(ByteView data)

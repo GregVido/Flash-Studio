@@ -1,4 +1,5 @@
 #include "ShapeEditing.hpp"
+#include "ResourceEditing.hpp"
 
 #include <cmath>
 #include <map>
@@ -604,5 +605,73 @@ Movie replace_shape_drawing(const Movie& movie, std::size_t tag, const ShapeDraw
     if (checked.character != drawing.character || checked.edges.size() < drawing.edges.size())
         throw std::runtime_error("La forme réencodée est invalide.");
     return movie.replace_tag(tag, payload);
+}
+
+ResourceEdit create_shape(const Movie& movie, ShapePreset preset, unsigned width, unsigned height, ResourceColor color)
+{
+    if (!width || !height || width > 16384 || height > 16384)
+        throw std::runtime_error("Dimensions de forme invalides (1 à 16 384 px).");
+    const unsigned version = movie.header().version >= 8 ? 4u : movie.header().version >= 3 ? 3u : 1u;
+    const unsigned tag = version == 4 ? 83u : version == 3 ? 32u : 2u;
+    const auto w = static_cast<std::int32_t>(width * 20), h = static_cast<std::int32_t>(height * 20);
+    ShapeDrawing drawing;
+    drawing.version = version;
+    drawing.character = available_character_id(movie);
+    drawing.fills.push_back(ShapePaint{.color = color});
+    const auto edge = [&](ShapePoint from, ShapePoint to, std::optional<ShapePoint> control = {})
+    {
+        drawing.edges.push_back(ShapeEdge{from, to, control, 0, 1, 0, 0});
+    };
+    if (preset == ShapePreset::ellipse)
+    {
+        constexpr double pi = 3.14159265358979323846;
+        const auto point = [w, h](double angle, double radius)
+        {
+            return ShapePoint{static_cast<std::int32_t>(std::lround(w * (1 + std::cos(angle) * radius) / 2)),
+                static_cast<std::int32_t>(std::lround(h * (1 + std::sin(angle) * radius) / 2))};
+        };
+        auto from = point(0, 1);
+        for (unsigned i = 0; i < 8; ++i)
+        {
+            const auto to = point((i + 1) * pi / 4, 1);
+            edge(from, to, point((2 * i + 1) * pi / 8, 1 / std::cos(pi / 8)));
+            from = to;
+        }
+    }
+    else if (preset == ShapePreset::triangle)
+    {
+        edge({w / 2, 0}, {w, h});
+        edge({w, h}, {0, h});
+        edge({0, h}, {w / 2, 0});
+    }
+    else
+    {
+        edge({0, 0}, {w, 0});
+        edge({w, 0}, {w, h});
+        edge({w, h}, {0, h});
+        edge({0, h}, {0, 0});
+    }
+    return insert_symbol(movie, tag, encode_drawing(drawing, movie));
+}
+
+ResourceEdit create_bitmap_shape(const Movie& movie, std::size_t tag)
+{
+    const auto& bitmap = movie.tags().at(tag);
+    if (!is_bitmap_tag(bitmap.code) || !bitmap.character_id || bitmap.parent)
+        throw std::runtime_error("Le bitmap doit appartenir à la bibliothèque du SWF.");
+    const auto [width, height] = bitmap_dimensions(movie, tag);
+    const auto w = static_cast<std::int32_t>(width * 20), h = static_cast<std::int32_t>(height * 20);
+    const std::array<ShapePoint, 5> corners{{{0, 0}, {w, 0}, {w, h}, {0, h}, {0, 0}}};
+    ShapeDrawing drawing;
+    drawing.version = movie.header().version >= 3 ? 3u : 1u;
+    drawing.character = available_character_id(movie);
+    ShapePaint fill;
+    fill.type = 0x41;
+    fill.bitmap = static_cast<std::uint16_t>(*bitmap.character_id);
+    fill.matrix.scale_x = fill.matrix.scale_y = 20;
+    drawing.fills.push_back(fill);
+    for (std::size_t i = 1; i < corners.size(); ++i)
+        drawing.edges.push_back(ShapeEdge{corners[i - 1], corners[i], {}, 0, 1, 0, 0});
+    return insert_symbol(movie, drawing.version == 3 ? 32u : 2u, encode_drawing(drawing, movie), bitmap.next_sibling);
 }
 }

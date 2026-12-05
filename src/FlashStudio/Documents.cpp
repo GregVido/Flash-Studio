@@ -376,6 +376,7 @@ fire_and_forget Workspace::close_document(std::size_t index)
     reset_explorer();
     refresh_script_tabs();
     workarea_.Visibility(Visibility::Collapsed);
+    create_.IsEnabled(false);
     empty_.Visibility(Visibility::Visible);
     window_.Title(L"Flash Studio");
     file_name_.Text(tr(L"Explorateur SWF"));

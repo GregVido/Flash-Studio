@@ -1,4 +1,5 @@
 #include "Binary.hpp"
+#include "ResourceEditing.hpp"
 #include "WebExport.hpp"
 
 #include <Windows.h>
@@ -550,5 +551,27 @@ Movie Movie::replace_text(std::size_t index, std::string_view utf8) const
         payload.push_back(0);
     }
     return replace_tag(index, payload);
+}
+
+ResourceEdit create_text(const Movie& movie, unsigned width, unsigned height, std::string_view text)
+{
+    if (movie.header().version < 4 || !width || !height || width > 16384 || height > 16384)
+        throw std::runtime_error("Dimensions de texte invalides ou version SWF inférieure à 4.");
+    if (text.size() > max_text_size || text.find('\0') != std::string_view::npos)
+        throw std::runtime_error("Texte trop long ou contenant un caractère nul.");
+    const auto decoded = decode_string(text, CP_UTF8, MB_ERR_INVALID_CHARS);
+    const auto value = movie.header().version < 6 ? encode_string(decoded, windows_latin) : std::string(text);
+    const auto right = static_cast<std::int32_t>(width * 20), bottom = static_cast<std::int32_t>(height * 20);
+    Bytes payload;
+    put16(payload, static_cast<std::uint16_t>(available_character_id(movie)));
+    BitWriter rectangle(payload);
+    const auto bits = std::max(signed_width(right), signed_width(bottom));
+    rectangle.bits(bits, 5);
+    for (const auto edge : {0, right, 0, bottom})
+        rectangle.signed_bits(edge, bits);
+    payload.insert(payload.end(), {0xE4, 0, 0, 0, 0, 255, 0});
+    payload.insert(payload.end(), value.begin(), value.end());
+    payload.push_back(0);
+    return insert_symbol(movie, 37, payload);
 }
 }

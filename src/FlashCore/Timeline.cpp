@@ -1,5 +1,7 @@
 #include "Binary.hpp"
 #include "Avm1Code.hpp"
+#include "ClassEditing.hpp"
+#include "ResourceEditing.hpp"
 #include "ShapeEditing.hpp"
 #include "WebExport.hpp"
 
@@ -677,6 +679,251 @@ unsigned frame_count(const Movie& movie, std::optional<std::size_t> sprite)
     if (movie.tags().at(*sprite).code != 39)
         throw std::runtime_error("Le tag sélectionné n’est pas un sprite.");
     return Reader(movie.data(*sprite).subspan(2)).u16();
+}
+
+namespace
+{
+std::size_t frame_marker(const Movie& movie, std::optional<std::size_t> sprite, unsigned frame)
+{
+    (void)frame_count(movie, sprite);
+    const auto limit = sprite ? movie.tags()[*sprite].next_sibling : movie.tags().size();
+    if (frame)
+        for (auto i = sprite ? *sprite + 1 : 0; i < limit; i = movie.tags()[i].next_sibling)
+        {
+            if (movie.tags()[i].code == 0)
+                break;
+            if (movie.tags()[i].code == 1 && --frame == 0)
+                return i;
+        }
+    throw std::runtime_error("Image introuvable dans la timeline.");
+}
+
+void check_name(const Movie& movie, std::string_view name)
+{
+    if (name.size() > 4096 || name.find('\0') != std::string_view::npos ||
+        (movie.header().version < 6 && std::ranges::any_of(name, [](unsigned char ch) { return ch >= 128; })))
+        throw std::runtime_error("Nom d’instance invalide pour cette version du SWF.");
+}
+
+bool reaches_sprite(const Movie& movie, std::size_t start, std::size_t target)
+{
+    std::vector<std::size_t> queue{start};
+    std::set<std::size_t> visited;
+    while (!queue.empty())
+    {
+        const auto current = queue.back();
+        queue.pop_back();
+        if (current == target)
+            return true;
+        const auto code = movie.tags()[current].code;
+        if (!visited.insert(current).second || (code != 39 && code != 7 && code != 34))
+            continue;
+        const auto follow = [&](unsigned id)
+        {
+            if (const auto next = movie.character(id))
+                queue.push_back(*next);
+        };
+        if (code != 39)
+        {
+            Reader input(movie.data(current));
+            input.skip(code == 34 ? 5 : 2);
+            while (const auto flags = input.u8())
+            {
+                follow(input.u16());
+                input.skip(2);
+                read_matrix(input);
+                if (code == 34)
+                {
+                    read_color_transform(input, true);
+                    if (flags & 16) read_filters(input, nullptr);
+                    if (flags & 32) input.skip(1);
+                }
+            }
+            continue;
+        }
+        for (auto i = current + 1; i < movie.tags()[current].next_sibling; i = movie.tags()[i].next_sibling)
+        {
+            const auto placement = movie.tags()[i].code;
+            Reader input(movie.data(i));
+            if (placement == 4)
+                follow(input.u16());
+            else if (placement == 26 || placement == 70 || placement == 94)
+            {
+                const auto flags = input.u8();
+                const auto extra = placement == 26 ? 0u : input.u8();
+                if (!(flags & 2))
+                    continue;
+                input.skip(2);
+                if (extra & 8) input.cstring();
+                follow(input.u16());
+            }
+        }
+    }
+    return false;
+}
+
+void validate_actions(ByteView code, unsigned depth = 0)
+{
+    if (depth >= 32)
+        throw std::runtime_error("Trop de blocs AVM1 imbriqués.");
+    const auto actions = script::avm1_actions(code);
+    if (!depth && (actions.empty() || actions.front().code == 0 || actions.back().code != 0 || actions.back().next != code.size()))
+        throw std::runtime_error("Le script importé doit être un bloc AVM1 complet terminé par End.");
+    for (const auto& action : actions)
+    {
+        if (!action.nested.empty())
+            validate_actions(action.nested, depth + 1);
+        if (action.handler)
+        {
+            if (action.handler->caught) validate_actions(*action.handler->caught, depth + 1);
+            if (action.handler->cleanup) validate_actions(*action.handler->cleanup, depth + 1);
+        }
+    }
+}
+}
+
+ResourceEdit append_timeline_frames(const Movie& movie, std::optional<std::size_t> sprite, unsigned count,
+    bool blank, std::string_view label)
+{
+    (void)frame_count(movie, sprite);
+    check_name(movie, label);
+    if (!label.empty() && movie.header().version < 3)
+        throw std::runtime_error("Les étiquettes d’image nécessitent un SWF de version 3 ou supérieure.");
+    const auto& tags = movie.tags();
+    const auto limit = sprite ? tags[*sprite].next_sibling : tags.size();
+    unsigned existing = 0;
+    Display display;
+    auto before = sprite ? *sprite + 1 : 0;
+    for (; before < limit && tags[before].code != 0; before = tags[before].next_sibling)
+    {
+        existing += tags[before].code == 1;
+        if (!label.empty() && tags[before].code == 43 && tags[before].name == label)
+            throw std::runtime_error("Cette étiquette d’image existe déjà.");
+        if (blank)
+            apply_display_tag(display, movie, before, existing + 1);
+    }
+    if (before >= limit || !count || existing + static_cast<std::uint64_t>(count) > UINT16_MAX)
+        throw std::runtime_error("Nombre d’images ou fin de timeline invalide.");
+    Bytes records;
+    std::size_t inserted = count;
+    for (const auto& [depth, instance] : display.layers)
+    {
+        const bool legacy = movie.header().version < 3;
+        put_tag_header(records, legacy ? 5u : 28u, legacy ? 4u : 2u);
+        if (legacy) put16(records, static_cast<std::uint16_t>(instance.id));
+        put16(records, static_cast<std::uint16_t>(depth));
+        ++inserted;
+    }
+    if (!label.empty())
+    {
+        put_tag_header(records, 43, label.size() + 1);
+        records.insert(records.end(), label.begin(), label.end());
+        records.push_back(0);
+        ++inserted;
+    }
+    const auto first = before + inserted - count;
+    for (unsigned i = 0; i < count; ++i)
+        put_tag_header(records, 1, 0);
+    return {movie.insert_timeline_records(before, records, existing + count), first,
+        std::vector<std::size_t>(inserted, before)};
+}
+
+bool can_place_character(unsigned code)
+{
+    return is_visual_tag(code) || code == 7 || code == 34 || code == 37 || code == 46 || code == 84;
+}
+
+ResourceEdit place_timeline_character(const Movie& movie, std::optional<std::size_t> sprite, unsigned frame,
+    unsigned character, std::int32_t x, std::int32_t y, std::string_view name)
+{
+    const auto before = frame_marker(movie, sprite, frame);
+    const auto index = movie.character(character);
+    const auto& tags = movie.tags();
+    check_name(movie, name);
+    if (!name.empty() && movie.header().version < 3)
+        throw std::runtime_error("Les noms d’instance nécessitent un SWF de version 3 ou supérieure.");
+    if (!index || !can_place_character(tags[*index].code) || tags[*index].parent)
+        throw std::runtime_error("Sélectionnez un symbole graphique de la bibliothèque.");
+    if (sprite && reaches_sprite(movie, *index, *sprite))
+        throw std::runtime_error("Ce placement créerait une référence circulaire entre clips.");
+    if (*index >= sprite.value_or(before))
+        throw std::runtime_error("Ce symbole est défini après la timeline cible. Choisissez une timeline plus tardive.");
+    if (is_bitmap_tag(tags[*index].code))
+    {
+        const auto graphic = create_bitmap_shape(movie, *index);
+        const auto insertion = graphic.insertions.front();
+        const auto moved_sprite = sprite ? std::optional(*sprite + (*sprite >= insertion)) : std::nullopt;
+        auto placed = place_timeline_character(graphic.movie, moved_sprite, frame,
+            *graphic.movie.tags()[graphic.tag].character_id, x, y, name);
+        placed.insertions.front() -= placed.insertions.front() >= insertion;
+        placed.insertions.insert(placed.insertions.begin(), insertion);
+        return placed;
+    }
+
+    Display display;
+    unsigned depth = 0, current_frame = 1;
+    auto highest = [&](const auto& layer) { depth = std::max({depth, layer.first, layer.second.clip_end}); };
+    const auto limit = sprite ? tags[*sprite].next_sibling : tags.size();
+    for (auto i = sprite ? *sprite + 1 : 0; i < limit && tags[i].code != 0; i = tags[i].next_sibling)
+    {
+        if (tags[i].code == 1)
+        {
+            if (current_frame == frame && !name.empty() &&
+                std::ranges::any_of(display.layers, [&](const auto& layer) { return layer.second.name == name; }))
+                throw std::runtime_error("Un autre objet utilise déjà ce nom dans cette image.");
+            ++current_frame;
+        }
+        else
+        {
+            apply_display_tag(display, movie, i, current_frame);
+            if (tags[i].code == 4 || tags[i].code == 26 || tags[i].code == 70 || tags[i].code == 94)
+            {
+                Reader data(movie.data(i));
+                data.skip(tags[i].code == 26 ? 1 : 2);
+                const auto layer = data.u16();
+                depth = std::max(depth, static_cast<unsigned>(layer));
+                if (const auto found = display.layers.find(layer); found != display.layers.end())
+                    highest(*found);
+            }
+        }
+    }
+    if (depth >= UINT16_MAX)
+        throw std::runtime_error("Aucune profondeur disponible pour ce placement.");
+    Bytes payload;
+    const bool legacy = movie.header().version < 3;
+    if (legacy)
+    {
+        put16(payload, static_cast<std::uint16_t>(character));
+        put16(payload, static_cast<std::uint16_t>(depth + 1));
+    }
+    else
+    {
+        payload.push_back(name.empty() ? 6 : 38);
+        put16(payload, static_cast<std::uint16_t>(depth + 1));
+        put16(payload, static_cast<std::uint16_t>(character));
+    }
+    write_matrix(payload, {1, 1, 0, 0, x, y});
+    if (!name.empty())
+    {
+        payload.insert(payload.end(), name.begin(), name.end());
+        payload.push_back(0);
+    }
+    Bytes records;
+    put_tag_header(records, legacy ? 4u : 26u, payload.size());
+    append(records, payload);
+    return {movie.insert_timeline_records(before, records), before, {before}};
+}
+
+ResourceEdit add_avm1_frame_script(const Movie& movie, std::optional<std::size_t> sprite, unsigned frame, ByteView actions)
+{
+    if (movie.header().version < 3 || supports_as3_class_creation(movie))
+        throw std::runtime_error("Les scripts d’image AVM1 nécessitent un film ActionScript 1 ou 2.");
+    const auto before = frame_marker(movie, sprite, frame);
+    validate_actions(actions);
+    Bytes records;
+    put_tag_header(records, 12, actions.size());
+    append(records, actions);
+    return {movie.insert_timeline_records(before, records), before, {before}};
 }
 
 double playback_fps(const Movie& movie) noexcept

@@ -92,6 +92,10 @@ void Workspace::build_frame_player()
     buttons.Children().Append(frame_previous_);
     buttons.Children().Append(frame_play_);
     buttons.Children().Append(frame_next_);
+    DropDownButton add;
+    add.Content(icon_label(L'\uE710', tr(L"Ajouter"), primary, 12));
+    add.Flyout(timeline_creation_menu());
+    buttons.Children().Append(add);
     place(transport, buttons, 0);
     frame_counter_ = label(L"", 12, secondary);
     frame_counter_.VerticalAlignment(VerticalAlignment::Center);

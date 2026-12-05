@@ -61,6 +61,7 @@
     <ClCompile Include="SourceEditor.cpp" />
     <ClCompile Include="CompilerTools.cpp" />
     <ClCompile Include="ScriptLinking.cpp" />
+    <ClCompile Include="ResourceCreation.cpp" />
     <ClCompile Include="ShapeEditor.cpp" />
     <ClCompile Include="ScriptTabs.cpp" />
     <ClCompile Include="UiLanguage.cpp" />

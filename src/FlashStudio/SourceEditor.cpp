@@ -154,6 +154,7 @@ void Workspace::set_source_editing(bool editing)
     scripts_.IsEnabled(!editing);
     source_create_.IsEnabled(!editing && movie_ &&
         (flash::supports_as3_class_creation(*movie_) || flash::supports_avm1_classes(*movie_)));
+    create_.IsEnabled(!editing && movie_);
     members_.IsEnabled(!editing);
     for (const auto& child : abc_tools_.Children())
         if (const auto control = child.try_as<Control>())

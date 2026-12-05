@@ -1,0 +1,44 @@
+#pragma once
+
+#include "Swf.hpp"
+
+#include <array>
+
+namespace flash
+{
+using ResourceColor = std::array<std::uint8_t, 4>;
+
+struct ResourceEdit
+{
+    Movie movie;
+    std::size_t tag;
+    std::vector<std::size_t> insertions;
+};
+
+enum class ShapePreset { rectangle, ellipse, triangle };
+
+ResourceEdit import_bitmap(const Movie& movie, ByteView encoded);
+ResourceEdit create_bitmap(const Movie& movie, unsigned width, unsigned height, ResourceColor color);
+std::pair<unsigned, unsigned> bitmap_dimensions(const Movie& movie, std::size_t tag);
+ResourceEdit create_bitmap_shape(const Movie& movie, std::size_t tag);
+ResourceEdit create_shape(const Movie& movie, ShapePreset preset, unsigned width, unsigned height, ResourceColor color);
+ResourceEdit create_sprite(const Movie& movie);
+ResourceEdit create_text(const Movie& movie, unsigned width, unsigned height, std::string_view text);
+ResourceEdit import_sound(const Movie& movie, const std::filesystem::path& audio);
+ResourceEdit create_binary(const Movie& movie, ByteView bytes);
+
+unsigned available_character_id(const Movie& movie);
+ResourceEdit insert_symbol(const Movie& movie, unsigned code, ByteView payload, std::optional<std::size_t> before = {});
+std::optional<std::string> export_identifier(const Movie& movie, unsigned character);
+ResourceEdit assign_export_identifier(const Movie& movie, unsigned character, std::string_view name);
+
+ResourceEdit append_timeline_frames(const Movie& movie, std::optional<std::size_t> sprite, unsigned count,
+    bool blank, std::string_view label = {});
+bool can_place_character(unsigned code);
+ResourceEdit place_timeline_character(const Movie& movie, std::optional<std::size_t> sprite, unsigned frame,
+    unsigned character, std::int32_t x, std::int32_t y, std::string_view name);
+
+// Simple frame commands are encoded natively. Precompiled AVM1 can also be inserted as a complete action block.
+Bytes compile_frame_commands(std::string_view source, unsigned swf_version);
+ResourceEdit add_avm1_frame_script(const Movie& movie, std::optional<std::size_t> sprite, unsigned frame, ByteView actions);
+}

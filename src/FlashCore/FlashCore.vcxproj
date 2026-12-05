@@ -41,6 +41,8 @@
     <ClCompile Include="Assets.cpp" />
     <ClCompile Include="Shapes.cpp" />
     <ClCompile Include="ShapeEditing.cpp" />
+    <ClCompile Include="ResourceEditing.cpp" />
+    <ClInclude Include="ResourceEditing.hpp" />
     <ClCompile Include="Text.cpp" />
     <ClCompile Include="TextSvg.cpp" />
     <ClCompile Include="Xml.cpp" />

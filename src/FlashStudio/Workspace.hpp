@@ -3,6 +3,7 @@
 #include "../FlashCore/Swf.hpp"
 #include "../FlashCore/Abc.hpp"
 #include "../FlashCore/Search.hpp"
+#include "../FlashCore/ResourceEditing.hpp"
 
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -249,6 +250,16 @@ private:
     winrt::fire_and_forget link_selected_class();
     winrt::fire_and_forget link_selected_resource();
     winrt::fire_and_forget edit_resource_link(unsigned character, std::optional<std::string> qualified);
+    enum class Creation { image, bitmap, shape, clip, text, sound, binary_file, binary_empty, frames, placement, frame_script };
+    enum class AfterCreation { resource, timeline, script, identifier };
+    void build_creation_menu();
+    winrt::Microsoft::UI::Xaml::Controls::MenuFlyout timeline_creation_menu();
+    std::optional<std::filesystem::path> pick_creation_file(Creation kind);
+    winrt::fire_and_forget create_resource(Creation kind);
+    winrt::fire_and_forget assign_export_name();
+    winrt::fire_and_forget apply_creation(std::shared_ptr<const flash::Movie> movie,
+        std::function<flash::ResourceEdit(const flash::Movie&)> operation, AfterCreation destination,
+        std::optional<std::size_t> sprite = {}, unsigned frame = 0, unsigned appended = 0);
     winrt::fire_and_forget edit_class();
     winrt::fire_and_forget begin_class_source(ScriptEntry script, std::string base = {}, std::optional<unsigned> character = {});
     winrt::fire_and_forget begin_method_source(bool simplify = false);
@@ -283,7 +294,7 @@ private:
     winrt::Microsoft::UI::Xaml::Controls::WebView2 source_web_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::Button source_create_{nullptr}, source_edit_{nullptr}, source_save_{nullptr},
         source_cancel_{nullptr}, script_pin_{nullptr}, shape_edit_{nullptr}, sprite_edit_{nullptr},
-        link_class_{nullptr}, link_resource_{nullptr};
+        link_class_{nullptr}, link_resource_{nullptr}, export_name_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::ContentControl script_resource_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::TextBlock source_feedback_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::ComboBox abc_owner_{nullptr}, abc_method_list_{nullptr};
@@ -299,7 +310,7 @@ private:
     winrt::Microsoft::UI::Xaml::Controls::ListView categories_{nullptr}, tags_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::Button open_{nullptr}, save_{nullptr}, replace_{nullptr},
         global_search_{nullptr}, document_class_{nullptr}, deobfuscate_{nullptr};
-    winrt::Microsoft::UI::Xaml::Controls::DropDownButton export_{nullptr};
+    winrt::Microsoft::UI::Xaml::Controls::DropDownButton export_{nullptr}, create_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::MenuFlyoutItem save_as_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::MenuFlyoutSubItem recent_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::SplitView folder_pane_{nullptr};

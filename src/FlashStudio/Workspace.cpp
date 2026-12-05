@@ -807,6 +807,8 @@ void Workspace::build()
     file_commands.Flyout(file_menu);
     actions.Children().Append(file_commands);
     actions.Children().Append(save_);
+    build_creation_menu();
+    actions.Children().Append(create_);
     place(header, actions, 0);
     auto utility_actions = horizontal(6);
     utility_actions.VerticalAlignment(VerticalAlignment::Center);
@@ -996,7 +998,15 @@ void Workspace::build()
     link_resource_.VerticalAlignment(VerticalAlignment::Center);
     link_resource_.Visibility(Visibility::Collapsed);
     link_resource_.Click([this](auto&&, auto&&) { link_selected_resource(); });
-    place(detail, link_resource_, 0, 2);
+    export_name_ = Button();
+    export_name_.Content(icon_label(L'\uE8EC', tr(L"Identifiant d’export…"), primary, 12));
+    export_name_.Visibility(Visibility::Collapsed);
+    export_name_.Click([this](auto&&, auto&&) { assign_export_name(); });
+    auto links = horizontal(6);
+    links.VerticalAlignment(VerticalAlignment::Center);
+    links.Children().Append(export_name_);
+    links.Children().Append(link_resource_);
+    place(detail, links, 0, 2);
     export_ = DropDownButton();
     export_.Content(box_value(tr(L"Exporter")));
     export_.VerticalAlignment(VerticalAlignment::Center);
@@ -1616,6 +1626,7 @@ void Workspace::update_document()
     empty_.Visibility(Visibility::Collapsed);
     workarea_.Visibility(Visibility::Visible);
     global_search_.IsEnabled(true);
+    create_.IsEnabled(!source_session_);
     document_class_.Visibility(movie_->document_class() ? Visibility::Visible : Visibility::Collapsed);
     reset_explorer();
     if (active_document_)
@@ -1778,6 +1789,10 @@ void Workspace::select_tag(std::optional<std::size_t> index, std::optional<View>
     if (linkable)
         link_resource_.Content(icon_label(L'\uE71B', tr(legacy_link ? L"Liaison AS2…" : L"Liaison AS3…"), primary, 12));
     link_resource_.Visibility(linkable ? Visibility::Visible : Visibility::Collapsed);
+    export_name_.Visibility(index && mode_ != Mode::scripts && movie_->header().version >= 5 &&
+        movie_->tags()[*index].character_id && !movie_->tags()[*index].parent &&
+        !movie_->tags()[*index].name.starts_with("__Packages.") && !flash::supports_as3_class_creation(*movie_) ?
+        Visibility::Visible : Visibility::Collapsed);
     const bool editable_shape = index && flash::is_editable_shape(movie_->tags()[*index].code);
     shape_edit_.Visibility(editable_shape ? Visibility::Visible : Visibility::Collapsed);
     sprite_edit_.Visibility(index && movie_->tags()[*index].code == 39 ? Visibility::Visible : Visibility::Collapsed);
@@ -3045,5 +3060,11 @@ fire_and_forget Workspace::edit_tag()
     }
     else
         status(failure, true);
+}
+
+std::optional<std::filesystem::path> Workspace::pick_creation_file(Creation kind)
+{
+    const auto type = kind == Creation::image ? ResourceImport::bitmap : kind == Creation::sound ? ResourceImport::audio : ResourceImport::none;
+    return dialog(window_, false, L"", {}, nullptr, false, false, false, type);
 }
 }
