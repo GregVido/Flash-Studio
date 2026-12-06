@@ -88,6 +88,8 @@ main[data-inspector=off] { grid-template-columns: 102px minmax(0, 1fr); }
 #selection { pointer-events: none; }
 #selection .handle { pointer-events: all; cursor: move; }
 #selection .handle[data-rotate] { cursor: crosshair; }
+#selection .width-handle[data-width-side]:not([data-width-side=center]) { cursor: ns-resize; }
+#selection .width-handle[data-active=true] { fill: var(--guide); }
 #selection .handle[data-resize="0,1"] { cursor: ns-resize; }
 #selection .handle[data-resize="1,0"] { cursor: ew-resize; }
 #selection .handle[data-resize="1,1"] { cursor: nwse-resize; }

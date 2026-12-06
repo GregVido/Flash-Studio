@@ -238,6 +238,14 @@ export function splitEdge(edge, t) {
         [middle, to, control ? round(lerp(control, to, t)) : null, ...styles]];
 }
 
+export function bendEdge(edge, at, delta) {
+    const [from, to, control, ...styles] = edge;
+    const t = Math.max(.15, Math.min(.85, at));
+    const weight = 2 * t * (1 - t);
+    const handle = (control ?? lerp(from, to, .5)).map((value, axis) => value + delta[axis] / weight);
+    return [from, to, round(handle), ...styles];
+}
+
 export function closestEdge(edges, indices, point, limit) {
     let result, best = limit ** 2;
     for (const index of indices) {

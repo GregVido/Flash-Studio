@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import {
-    around, bounds, closestEdge, components, fillPath, penEdges, pencilEdges, primitive,
+    around, bendEdge, bounds, closestEdge, components, fillPath, penEdges, pencilEdges, primitive,
     solid, splitEdge, transform, transformAffine
 } from "../src/FlashStudio/Editor/shape-geometry.js";
+import {
+    bakeWidthProfiles, measureStroke, nearestStrokePoint, strokeOutline, strokePoint, strokeRuns, updateWidthPoint, widthAt
+} from "../src/FlashStudio/Editor/shape-strokes.js";
 
 const paint = { ...solid(), type: 16 };
 const makeBox = (x, y, width, height) => primitive("rectangle", [x, y], [x + width, y + height])
@@ -35,6 +38,8 @@ const split = splitEdge(stroke, .5);
 assert.deepEqual(split.map(edge => edge.slice(3)), [[1, 0, 2, 3], [1, 0, 2, 3]]);
 assert.deepEqual(split[0][1], split[1][0]);
 assert.deepEqual(bounds(split), bounds([stroke]));
+const straight = [[0, 0], [100, 0], null, 2, 1, 3, 0];
+assert.deepEqual(bendEdge(straight, .5, [0, 25]), [[0, 0], [100, 0], [50, 50], 2, 1, 3, 0]);
 
 const path = penEdges([{ point: [0, 0], handle: [100, 0] }, { point: [100, 100], handle: [100, 190] }], false, .2);
 assert.ok(path.length > 1 && path.every(edge => edge[2]));
@@ -49,3 +54,35 @@ assert.deepEqual(bounds(first.indices.map(index => model.edges[index])), [-70, 5
 assert.deepEqual(model.fills[2].matrix, [0, 1, -1, 0, 30, 50]);
 assert.deepEqual(model.fills[1].matrix, [1, 0, 0, 1, 0, 0]);
 console.log("OK — courbes, trous et déplacement des remplissages sans modifier les styles partagés");
+
+const profile = [{ at: .25, left: 10, right: 2 }, { at: .75, left: 18, right: 14 }];
+const style = { width: 8, flags: 0x4001, miter: 1024, paint: solid([20, 40, 60, 160]), profile };
+const strokes = { fills: [solid(), solid()], strokes: [null, style, { ...style, profile: undefined }], edges: [
+    [[0, 0], [100, 0], null, 0, 1, 1, 0],
+    [[200, 0], [220, 0], null, 0, 0, 2, 1]
+] };
+const [run] = strokeRuns(strokes, [0, 1]);
+const measured = measureStroke(strokes, run);
+assert.deepEqual(nearestStrokePoint(measured, [25, 30]), { at: .25, distance: 30 });
+assert.deepEqual(strokePoint(measured, .75).point, [75, 0]);
+assert.deepEqual(widthAt(profile, .5, 8, false), { left: 14, right: 8 });
+assert.deepEqual(updateWidthPoint(profile, { at: .5, left: 4, right: 9 }, .25).map(point => point.at), [.5, .75]);
+const outline = strokeOutline(measured, style, profile)[0];
+assert.ok(outline.length > 8);
+assert.deepEqual(outline.filter(([x]) => [0, 25, 75, 100].includes(x)), [[0, 4], [25, 10], [75, 18], [100, 4],
+    [100, -4], [75, -14], [25, -2], [0, -4]]);
+const baked = bakeWidthProfiles(strokes);
+assert.deepEqual(baked.edges[0], [[0, 0], [100, 0], null, 0, 1, 0, 0]);
+assert.deepEqual(baked.edges.at(-1), strokes.edges[1]);
+assert.deepEqual(baked.fills.at(-1).color, style.paint.color);
+assert.ok(baked.edges.slice(1, -1).every(edge => edge[4] === 2 && edge[5] === 0 && edge[6] === 0));
+assert.equal(strokes.edges[0][5], 1);
+const loop = { ...strokes, edges: makeBox(0, 0, 100, 100).map(([a, b, control]) => [a, b, control, 0, 0, 1, 0]) };
+const ring = measureStroke(loop, strokeRuns(loop, loop.edges.keys())[0]);
+const contours = strokeOutline(ring, style, profile);
+const signedArea = points => points.reduce((area, [x, y], i) => {
+    const [nx, ny] = points[(i + 1) % points.length];
+    return area + x * ny - nx * y;
+}, 0);
+assert.ok(ring.closed && contours.length === 2 && signedArea(contours[0]) * signedArea(contours[1]) < 0);
+console.log("OK — largeur variable, asymétrie, conservation des styles et contour fermé avec trou");

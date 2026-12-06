@@ -1,21 +1,26 @@
 import {
-    around, bounds, closestEdge, components, equalPoint, fillPath, gradientMatrix, paintEdges,
+    around, bendEdge, bounds, closestEdge, components, equalPoint, fillPath, gradientMatrix, paintEdges,
     penEdges, pencilEdges, pointKey, primitive, replaceStyle, solid, splitEdge, strokePath, transformAffine
 } from "./shape-geometry.js";
 import { icon, locale, tools } from "./shape-ui.js";
+import {
+    bakeWidthProfiles, measureStroke, nearestStrokePoint, outlinePath, strokeOutline, strokePoint,
+    strokeRuns, updateWidthPoint, widthAt
+} from "./shape-strokes.js";
 
 const $ = id => document.getElementById(id);
 const canvas = $("canvas"), drawing = $("drawing"), definitions = $("definitions");
 const selection = $("selection"), transient = $("transient");
 const bridge = window.chrome?.webview;
 const shortcuts = Object.fromEntries(tools.flatMap(([, set]) => Object.entries(set).map(([name, key]) => [key.toLowerCase(), name])));
-const drawnTools = new Set(["pen", "pencil", "line", "rectangle", "rounded", "ellipse", "polygon", "star"]);
-const options = { fill: solid(), stroke: solid([25, 75, 81, 255]), thickness: 20, sides: 5, radius: 160, grid: 200 };
+const drawnTools = new Set(["pen", "pencil", "brush", "line", "rectangle", "rounded", "ellipse", "polygon", "star"]);
+const options = { fill: solid(), stroke: solid([25, 75, 81, 255]), thickness: 20, brushSize: 120, sides: 5, radius: 160, grid: 200 };
 let language = locale.fr;
 let model, textures, groups = [], selected, selectedIds = new Set(), currentFill, currentStroke, clipboard;
 let view, tool = "select", gesture, anchors = [], space = false, saving = false;
 let showGrid = false, snap = false, inspectorTab = "geometry";
 let revision = 0, nextRevision = 0, reportedDirty = false;
+let runs = new Map(), widthRun, widthPoint, widthHover;
 const undo = [], redo = [];
 const namespace = "http://www.w3.org/2000/svg";
 const rgba = ([r, g, b, a]) => `rgba(${r},${g},${b},${a / 255})`;
@@ -135,18 +140,22 @@ function drawPaint(paint, id) {
 
 function draw() {
     definitions.replaceChildren();
+    runs = new Map();
     const layers = [];
     for (const group of groups) {
-        const { fills, strokes } = paintEdges(model, group);
+        const { fills } = paintEdges(model, group);
         for (const [index, edges] of fills)
             layers.push({ group, index, edges, stroke: false });
-        for (const [index, edges] of strokes)
-            layers.push({ group, index, edges, stroke: true });
+        for (const run of strokeRuns(model, group.indices)) {
+            run.group = group.id;
+            runs.set(run.start, run);
+            layers.push({ group, index: run.style, edges: run.indices.map(index => model.edges[index]), stroke: true, run });
+        }
     }
     layers.sort((a, b) => a.group.layer - b.group.layer || Number(a.stroke) - Number(b.stroke) || a.index - b.index);
     const palettes = new Map();
     const output = document.createDocumentFragment();
-    for (const { group, index, edges, stroke } of layers) {
+    for (const { group, index, edges, stroke, run } of layers) {
         const key = (stroke ? "stroke-" : "fill-") + index;
         const style = stroke ? model.strokes[index] : model.fills[index];
         const paint = stroke ? style.paint : style;
@@ -170,6 +179,13 @@ function draw() {
         if (!palettes.has(key)) palettes.set(key, drawPaint(paint, key));
         const brush = palettes.get(key);
         if (stroke) {
+            attrs["data-run"] = run.start;
+            const path = style.profile?.length && pathFor(run);
+            if (path) {
+                output.append(svg("path", { ...attrs, d: outlinePath(strokeOutline(path, style, style.profile)),
+                    fill: brush, "fill-rule": "nonzero" }));
+                continue;
+            }
             const caps = ["round", "butt", "square", "round"];
             const joins = ["round", "bevel", "miter", "round"];
             output.append(svg("path", { ...attrs, d: strokePath(edges, style.flags & 4), fill: "none", stroke: brush,
@@ -186,6 +202,10 @@ function drawSelection() {
     const group = findGroup();
     selection.removeAttribute("transform");
     selection.replaceChildren();
+    if (view && tool === "variableWidth") {
+        drawWidthControls();
+        return;
+    }
     if (!group || !view) return;
     const [x0, y0, x1, y1] = selectionBounds();
     const size = scaleUnit();
@@ -658,6 +678,7 @@ function render() {
     if (!selectedIds.has(selected)) selected = [...selectedIds].at(-1);
     draw();
     renderSelection();
+    if (tool === "variableWidth") renderToolOptions();
     const [x0, y0, x1, y1] = bounds(model.edges);
     $("dimensions").textContent = `${inPixels(x1 - x0)} × ${inPixels(y1 - y0)} px · ${model.edges.length}`;
 }
@@ -669,7 +690,7 @@ function renderToolOptions() {
     $("tool-label").textContent = language[tool];
     bar.replaceChildren();
     if (drawnTools.has(tool) || tool === "bucket" || tool === "eyedropper") {
-        const open = tool === "line" || tool === "pencil";
+        const open = tool === "line" || tool === "pencil" || tool === "brush";
         if (!open) {
             const color = options.fill ? options.fill.stops[0]?.color ?? options.fill.color : solid().color;
             bar.append(input(language.fill, "color", hex(color), value => { options.fill = solid([...rgb(value), 255]); renderToolOptions(); }),
@@ -681,7 +702,8 @@ function renderToolOptions() {
         if (tool !== "bucket") {
             bar.append(input(language.stroke, "color", hex(options.stroke.stops[0]?.color ?? options.stroke.color),
                 value => { options.stroke = solid([...rgb(value), 255]); }),
-            input(language.thickness, "number", inPixels(options.thickness), value => { options.thickness = toTwips(value); },
+            input(language.thickness, "number", inPixels(tool === "brush" ? options.brushSize : options.thickness),
+                value => { options[tool === "brush" ? "brushSize" : "thickness"] = toTwips(value); },
                 { min: open ? .05 : 0, max: 3276.75, step: .05 }));
         }
         if (tool === "rounded")
@@ -691,6 +713,7 @@ function renderToolOptions() {
             bar.append(input(language[tool === "star" ? "branches" : "sides"], "number", options.sides, value => { options.sides = value; },
                 { min: 3, max: 32, step: 1 }));
     }
+    if (tool === "variableWidth") widthOptions(bar);
     if (showGrid || snap)
         bar.append(input(language.gridSize, "number", inPixels(options.grid), value => { options.grid = toTwips(value); drawGrid(); },
             { min: 1, max: 9999, step: 1 }));
@@ -700,6 +723,7 @@ function switchTool(value) {
     cancelGesture();
     tool = value;
     anchors = [];
+    widthHover = undefined;
     canvas.dataset.tool = value;
     document.querySelectorAll("[data-tool]").forEach(button => setToggle(button, button.dataset.tool === value));
     if (tool === "gradient" || tool === "bucket") inspectorTab = "appearance";
@@ -720,7 +744,7 @@ function styleForShape(paint, area) {
     return paint;
 }
 
-function addShape(edges, open) {
+function addShape(edges, open, brush = false) {
     const valid = edges.filter(edge => !equalPoint(edge[0], edge[1]) || (edge[2] && !equalPoint(edge[0], edge[2])));
     if (!valid.length || (!open && !options.fill && !options.thickness)) return;
     if (model.edges.length + valid.length > 60000) { notice(language.limitReached, true); return; }
@@ -728,8 +752,10 @@ function addShape(edges, open) {
     commit(() => {
         const fill = !open && options.fill ? model.fills.push(styleForShape(options.fill, area)) - 1 : 0;
         const stroke = open || options.thickness ? model.strokes.push({
-            width: Math.max(1, options.thickness), flags: model.version === 4 && options.stroke.type ? 0x0800 : 0,
-            miter: 1024, paint: styleForShape(options.stroke, area)
+            width: Math.max(1, brush ? options.brushSize : options.thickness),
+            flags: model.version === 4 && options.stroke.type ? 0x0800 : 0,
+            miter: 1024, paint: styleForShape(options.stroke, area),
+            ...(brush ? { profile: [{ at: .5, left: options.brushSize / 2, right: options.brushSize / 2 }] } : {})
         }) - 1 : 0;
         const previous = model.edges.at(-1)?.[6] ?? 0;
         const layer = model.version === 1 || !model.edges.length ? previous : previous + 1;
@@ -814,6 +840,142 @@ function previewTransform(matrix) {
     selection.setAttribute("transform", value);
 }
 
+function pathFor(run) {
+    if (!Object.hasOwn(run, "path")) run.path = measureStroke(model, run);
+    return run.path;
+}
+
+function setWidthProfile(run, profile) {
+    const style = model.strokes[run.style];
+    const remaining = new Set(run.indices);
+    commit(() => {
+        const shared = model.edges.some((edge, index) => edge[5] === run.style && !remaining.has(index));
+        const index = shared ? model.strokes.length : run.style;
+        model.strokes[index] = { ...style, profile };
+        for (const edge of run.indices) model.edges[edge][5] = index;
+        currentStroke = index;
+    });
+}
+
+function widthOptions(bar) {
+    const run = runs.get(widthRun);
+    if (!run) return;
+    const style = model.strokes[run.style];
+    const profile = style.profile ?? [];
+    bar.append(choice(language.widthProfile, [[0, language.widthPreset], [1, language.widthUniform],
+        [2, language.widthTaper], [3, language.widthBulge]], 0, value => {
+        const half = Math.max(1, style.width) / 2;
+        const samples = value === 2 ? [[0, 0], [.35, 1], [1, 0]] : value === 3 ? [[.5, 2]] : [];
+        if (value) {
+            widthPoint = undefined;
+            setWidthProfile(run, samples.map(([at, ratio]) => ({ at, left: half * ratio, right: half * ratio })));
+        }
+    }));
+    const point = profile.find(point => point.at === widthPoint);
+    if (!point) return;
+    for (const side of ["left", "right"])
+        bar.append(input(language[side === "left" ? "widthLeft" : "widthRight"], "number", inPixels(point[side]),
+            value => setWidthProfile(run, updateWidthPoint(profile, { ...point, [side]: toTwips(value) })),
+            { min: 0, max: 1638.35, step: .05 }));
+    const remove = html("button", language.removeWidthPoint);
+    remove.onclick = removeWidthPoint;
+    bar.append(remove);
+}
+
+function removeWidthPoint() {
+    const run = runs.get(widthRun);
+    if (!run || widthPoint === undefined) return;
+    const profile = model.strokes[run.style].profile ?? [];
+    const at = widthPoint;
+    widthPoint = undefined;
+    setWidthProfile(run, profile.filter(point => point.at !== at));
+}
+
+function drawWidthControls() {
+    const drag = gesture?.mode === "width" ? gesture : null;
+    const run = drag?.run ?? runs.get(widthRun);
+    const hover = widthHover && runs.get(widthHover.run);
+    const makeHandles = (path, sample, interactive) => {
+        const { point, normal } = strokePoint(path, sample.at);
+        const size = scaleUnit();
+        const edge = (width, side) => point.map((value, dimension) =>
+            value + normal[dimension] * Math.max(width, 10 * size) * side);
+        const left = edge(sample.left, 1), right = edge(sample.right, -1);
+        const guide = { class: "guide", "vector-effect": "non-scaling-stroke" };
+        const marker = ([x, y], side, r) => svg("circle", {
+            ...guide, class: interactive ? "handle guide-handle width-handle" : "guide-handle",
+            cx: x, cy: y, r: r * size,
+            ...(interactive ? { "data-width-point": sample.at, "data-width-side": side, "data-active": sample.at === widthPoint } : {})
+        });
+        selection.append(svg("path", { ...guide, d: `M${left.join(" ")}L${right.join(" ")}` }),
+            marker(left, "left", 3.5), marker(right, "right", 3.5), marker(point, "center", 4));
+    };
+    if (run) {
+        const path = pathFor(run);
+        const style = model.strokes[run.style];
+        if (path) for (const sample of drag?.profile ?? style.profile ?? [])
+            makeHandles(path, sample, !drag);
+    }
+    if (!drag && hover && pathFor(hover)) {
+        const style = model.strokes[hover.style], path = pathFor(hover);
+        if (hover !== run || !(style.profile ?? []).some(point => Math.abs(point.at - widthHover.at) * path.total <= 9 * scaleUnit()))
+            makeHandles(path, { ...widthAt(style.profile ?? [], widthHover.at, style.width, path.closed), at: widthHover.at }, false);
+    }
+}
+
+function beginWidth(event, handle, hit, point) {
+    const savedPoint = handle?.dataset.widthPoint;
+    const run = savedPoint !== undefined ? runs.get(widthRun) : runs.get(Number(hit?.dataset.run));
+    const path = run && pathFor(run);
+    if (!path) {
+        widthRun = widthPoint = widthHover = undefined;
+        renderToolOptions();
+        drawSelection();
+        return;
+    }
+    const style = model.strokes[run.style], original = style.profile ?? [];
+    const picked = savedPoint !== undefined ? Number(savedPoint) : nearestStrokePoint(path, point).at;
+    const at = path.closed && picked === 1 ? 0 : picked;
+    if (savedPoint === undefined && original.length >= 64) { notice(language.widthLimit, true); return; }
+    widthRun = run.start;
+    widthPoint = at;
+    widthHover = undefined;
+    select(run.group, undefined, run.style);
+    renderToolOptions();
+    const side = handle?.dataset.widthSide;
+    const width = widthAt(original, at, style.width, path.closed);
+    capture(event, { mode: "width", run, path, style, original, at, side, from: point, width,
+        profile: updateWidthPoint(original, { left: width.left, right: width.right, at }) });
+    drawSelection();
+}
+
+function updateWidthGesture(drag, at, asymmetric) {
+    const { path, from, width, side } = drag;
+    if (side === "center") {
+        const found = nearestStrokePoint(path, at).at;
+        return { at: path.closed && found === 1 ? 0 : found, left: width.left, right: width.right };
+    }
+    const { normal: [nx, ny] } = strokePoint(path, drag.at);
+    const delta = (at[0] - from[0]) * nx + (at[1] - from[1]) * ny;
+    const clamp = value => Math.max(0, Math.min(32767, value));
+    const change = side === "right" ? -delta : side === "left" ? delta : Math.abs(delta);
+    const left = asymmetric && (side === "right" || (!side && delta < 0)) ? width.left : clamp(width.left + change);
+    const right = asymmetric && (side === "left" || (!side && delta >= 0)) ? width.right : clamp(width.right + change);
+    return { at: drag.at, left, right };
+}
+
+function previewWidth(drag, point, asymmetric) {
+    const sample = updateWidthGesture(drag, point, asymmetric);
+    drag.profile = updateWidthPoint(drag.original, sample, drag.at);
+    const id = drag.run.start;
+    const brush = drag.style.paint.type ? `url(#stroke-${drag.run.style})` : rgba(drag.style.paint.color);
+    transient.replaceChildren(svg("path", { d: outlinePath(strokeOutline(drag.path, drag.style, drag.profile)),
+        fill: brush, "fill-rule": "nonzero" }));
+    const element = drawing.querySelector(`[data-run="${id}"]`);
+    if (element) element.style.visibility = "hidden";
+    drawSelection();
+}
+
 function fillAxisLength(paint) {
     return paint.type >= 0x40 ? Math.max(1, (textures[paint.bitmap]?.width ?? 32) / 2) : 16384;
 }
@@ -882,7 +1044,23 @@ canvas.addEventListener("pointerdown", event => {
     if (space || tool === "pan" || event.button === 1) {
         canvas.dataset.panning = "true";
         capture(event, { mode: "pan", x: event.clientX, y: event.clientY, startView: [...view] });
-    } else if (tool === "eyedropper") pickStyle(hit);
+    } else if (tool === "variableWidth") beginWidth(event, handle, hit, raw);
+    else if (tool === "bend") {
+        const group = groups.find(group => group.id === hitId);
+        const near = group && closestEdge(model.edges, group.indices, raw, 9 * scaleUnit());
+        if (near) {
+            select(hitId, Number(hit?.dataset.fill), Number(hit?.dataset.stroke));
+            const edge = model.edges[near.index];
+            const matching = group.indices.filter(index => {
+                const candidate = model.edges[index];
+                return (equalPoint(candidate[0], edge[0]) && equalPoint(candidate[1], edge[1]) ||
+                    equalPoint(candidate[0], edge[1]) && equalPoint(candidate[1], edge[0])) &&
+                    (candidate[2] === edge[2] || equalPoint(candidate[2], edge[2]));
+            });
+            capture(event, { mode: "bend", from, ...near, matching });
+        }
+    }
+    else if (tool === "eyedropper") pickStyle(hit);
     else if (tool === "erase") {
         if (hit) removeSelection(new Set([hitId]));
     } else if (tool === "bucket") {
@@ -894,7 +1072,7 @@ canvas.addEventListener("pointerdown", event => {
         const close = anchors.length >= 2 && Math.hypot(raw[0] - anchors[0].point[0], raw[1] - anchors[0].point[1]) <= 9 * scaleUnit();
         if (close) { finishPen(true); return; }
         capture(event, { mode: "pen", from });
-    } else if (tool === "pencil") capture(event, { mode: "pencil", from, points: [from] });
+    } else if (tool === "pencil" || tool === "brush") capture(event, { mode: tool, from, points: [from] });
     else if (drawnTools.has(tool)) capture(event, { mode: "draw", from });
     else if (tool === "gradient") {
         if (handle?.dataset.gradient && findGroup()) {
@@ -932,11 +1110,30 @@ canvas.addEventListener("pointermove", event => {
     $("cursor").textContent = `X ${inPixels(at[0])}  Y ${inPixels(at[1])}`;
     if (!gesture) {
         if (tool === "pen" && anchors.length) previewPen([...anchors, { point: at }]);
+        if (tool === "variableWidth") {
+            const node = event.target.closest("[data-run]");
+            const run = runs.get(Number(node?.dataset.run));
+            const path = run && pathFor(run);
+            if (path) {
+                const near = nearestStrokePoint(path, location(event));
+                widthHover = { run: run.start, at: near.at };
+                drawSelection();
+            } else if (widthHover) {
+                widthHover = undefined;
+                drawSelection();
+            }
+        }
         return;
     }
     const drag = gesture;
     if (drag.pointer !== event.pointerId) return;
     switch (drag.mode) {
+    case "width":
+        previewWidth(drag, location(event), event.altKey);
+        break;
+    case "bend":
+        previewLines([bendEdge(model.edges[drag.index], drag.t, at.map((v, axis) => v - drag.from[axis]))]);
+        break;
     case "pan": {
         const [x, y, width, height] = drag.startView;
         const scale = width / canvas.clientWidth;
@@ -959,11 +1156,15 @@ canvas.addEventListener("pointermove", event => {
     case "pen":
         previewPen([...anchors, { point: drag.from, handle: equalPoint(at, drag.from) ? undefined : at }]);
         break;
-    case "pencil": {
+    case "pencil": case "brush": {
         const previous = drag.points.at(-1);
         if (drag.points.length < 4096 && Math.hypot(at[0] - previous[0], at[1] - previous[1]) >= scaleUnit() * 2)
             drag.points.push(at);
-        previewLines(drag.points.slice(1).map((point, index) => [drag.points[index], point, null]));
+        if (drag.mode === "brush") {
+            const d = "M" + drag.points.map(point => point.join(" ")).join("L");
+            transient.replaceChildren(svg("path", { d, fill: "none", stroke: rgba(options.stroke.stops[0]?.color ?? options.stroke.color),
+                "stroke-width": options.brushSize, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+        } else previewLines(drag.points.slice(1).map((point, index) => [drag.points[index], point, null]));
         break;
     }
     case "marquee": {
@@ -987,6 +1188,9 @@ function cancelGesture() {
     if (["move", "rotate", "resize"].includes(previous.mode)) {
         drawing.querySelectorAll("[data-group][transform]").forEach(item => item.removeAttribute("transform"));
         selection.removeAttribute("transform");
+    } else if (previous.mode === "width") {
+        drawing.querySelector(`[data-run="${previous.run.start}"]`)?.style.removeProperty("visibility");
+        drawSelection();
     } else if (previous.mode === "gradient") {
         const definition = $("fill-" + previous.index);
         definition?.setAttribute(previous.paint.type >= 0x40 ? "patternTransform" : "gradientTransform",
@@ -998,6 +1202,15 @@ canvas.addEventListener("pointerup", event => {
     if (!gesture || gesture.pointer !== event.pointerId) return;
     const drag = gesture, at = location(event, true);
     cancelGesture();
+    if (drag.mode === "width") {
+        const sample = updateWidthGesture(drag, location(event), event.altKey);
+        widthPoint = sample.at;
+        const profile = updateWidthPoint(drag.original, sample, drag.at);
+        if (!drag.original.some(point => point.at === sample.at && point.left === sample.left && point.right === sample.right))
+            setWidthProfile(drag.run, profile);
+        else renderToolOptions();
+        return;
+    }
     if (drag.mode === "pen") {
         const length = Math.hypot(at[0] - drag.from[0], at[1] - drag.from[1]);
         if (!equalPoint(anchors.at(-1)?.point, drag.from) || length > 2 * scaleUnit())
@@ -1017,14 +1230,18 @@ canvas.addEventListener("pointerup", event => {
         renderSelection();
         return;
     }
-    if (drag.mode === "pencil") {
+    if (drag.mode === "pencil" || drag.mode === "brush") {
         if (!equalPoint(at, drag.points.at(-1))) drag.points.push(at);
-        addShape(pencilEdges(drag.points, Math.max(1, scaleUnit() * 1.2)), true);
+        addShape(pencilEdges(drag.points, Math.max(1, scaleUnit() * 1.2)), true, drag.mode === "brush");
         return;
     }
     if (drag.mode === "pan" || equalPoint(at, drag.from)) return;
     if (["move", "rotate", "resize"].includes(drag.mode))
         transformSelection(transformGesture(drag, at, event.shiftKey));
+    else if (drag.mode === "bend") {
+        const control = bendEdge(model.edges[drag.index], drag.t, at.map((v, axis) => v - drag.from[axis]))[2];
+        commit(() => drag.matching.forEach(index => { model.edges[index][2] = control; }));
+    }
     else if (drag.mode === "node") {
         const updated = draftNode(drag.group, drag, at);
         commit(() => drag.group.indices.forEach((index, offset) => model.edges[index].splice(0, 3, ...updated[offset].slice(0, 3))));
@@ -1063,9 +1280,14 @@ function removeSelection(ids = selectedIds) {
 
 function save() {
     if (!model || saving || !revision) return;
+    const exported = bakeWidthProfiles(model);
+    if (!exported || exported.edges.length > 60000 || exported.fills.length > 65536) {
+        notice(language.limitReached, true);
+        return;
+    }
     saving = true;
     updateActions();
-    bridge?.postMessage({ action: "save", ...model });
+    bridge?.postMessage({ action: "save", ...exported });
 }
 
 function close() {
@@ -1157,7 +1379,11 @@ window.addEventListener("keydown", event => {
         cancelGesture();
         anchors = [];
         if (!active) select(undefined);
-    } else if (key === "delete" || key === "backspace") { event.preventDefault(); removeSelection(); }
+    } else if (key === "delete" || key === "backspace") {
+        event.preventDefault();
+        if (tool === "variableWidth") removeWidthPoint();
+        else removeSelection();
+    }
     else if (key === "enter" && tool === "pen" && anchors.length) { event.preventDefault(); finishPen(false); }
     else if (["arrowleft", "arrowright", "arrowup", "arrowdown"].includes(key) && selectedIds.size) {
         event.preventDefault();

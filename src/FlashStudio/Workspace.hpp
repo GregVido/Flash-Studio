@@ -147,8 +147,12 @@ private:
     winrt::fire_and_forget show_global_search(std::optional<flash::SearchArea> area = {});
     winrt::fire_and_forget inspect_constant(std::size_t tag, unsigned index);
     void refresh_gallery();
-    void append_gallery();
     void watch_list_scroll(const winrt::Microsoft::UI::Xaml::Controls::ListViewBase& list, bool gallery);
+    void paint_gallery_card(const winrt::Microsoft::UI::Xaml::Controls::ContainerContentChangingEventArgs& args);
+    struct GalleryThumbnails;
+    void pump_gallery_thumbnails();
+    winrt::fire_and_forget load_gallery_thumbnail(std::size_t index, std::shared_ptr<const flash::Movie> movie,
+        std::function<void(const winrt::Microsoft::UI::Xaml::Media::ImageSource&)> display);
     void update_script_resource();
     winrt::fire_and_forget load_resource_picture(std::size_t index,
         winrt::Microsoft::UI::Xaml::Controls::Image image, std::function<bool()> current);
@@ -377,9 +381,10 @@ private:
     std::optional<unsigned> previous_method_;
     std::optional<flash::Category> previous_category_;
     View previous_script_view_ = View::source;
-    std::size_t gallery_loaded_ = 0, script_errors_ = 0;
+    std::shared_ptr<GalleryThumbnails> gallery_thumbnails_;
+    std::size_t script_errors_ = 0;
     double gallery_offset_ = 0;
-    bool gallery_scroll_pending_ = false, tags_scroll_pending_ = false;
+    bool tags_scroll_pending_ = false;
     bool scripts_indexed_ = false, scripts_loading_ = false;
     Mode mode_ = Mode::resources;
     std::filesystem::path file_;

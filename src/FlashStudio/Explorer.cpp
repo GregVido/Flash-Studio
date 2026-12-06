@@ -7,9 +7,13 @@
 #include <winrt/Microsoft.UI.Xaml.Markup.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
 #include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <deque>
 #include <format>
 #include <map>
 #include <tuple>
+#include <unordered_map>
 
 namespace studio
 {
@@ -24,7 +28,6 @@ namespace
 constexpr unsigned code_accent = 0x83DCCC;
 constexpr unsigned image_accent = 0x9FB5FF;
 constexpr unsigned art_surface = 0x232C3B;
-constexpr std::size_t assets_per_batch = 24;
 
 bool has_thumbnail(const flash::Tag& tag)
 {
@@ -74,6 +77,20 @@ TreeViewNode navigation_node(wchar_t icon, std::wstring_view title, unsigned tin
     return node;
 }
 }
+
+struct Workspace::GalleryThumbnails
+{
+    using Display = std::function<void(const ImageSource&)>;
+    struct Job { std::size_t index; Display display; std::function<bool()> current; };
+    struct Cached { ImageSource source; std::size_t size; };
+    std::weak_ptr<const flash::Movie> movie;
+    std::unordered_map<std::size_t, Cached> cache;
+    std::deque<std::size_t> order;
+    std::vector<Job> pending;
+    std::size_t cache_size{};
+    unsigned active{};
+    bool scheduled{};
+};
 
 void Workspace::build_modes(const Grid& workspace)
 {
@@ -276,15 +293,45 @@ void Workspace::build_gallery()
 
     tiles_ = GridView();
     tiles_.SelectionMode(ListViewSelectionMode::Single);
+    tiles_.ItemTemplate(Markup::XamlReader::Load(LR"XAML(
+<DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+  <Grid Width="154" Height="128" BorderThickness="1" CornerRadius="8">
+    <Grid.RowDefinitions><RowDefinition Height="96"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <Grid CornerRadius="7,7,0,0">
+      <FontIcon FontSize="26"/>
+      <Image Stretch="Uniform" Margin="8" IsHitTestVisible="False"/>
+    </Grid>
+    <TextBlock Grid.Row="1" Margin="9,0" VerticalAlignment="Center" FontSize="12"
+               FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+  </Grid>
+</DataTemplate>)XAML").as<DataTemplate>());
+    tiles_.ItemContainerStyle(Markup::XamlReader::Load(LR"XAML(
+<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="GridViewItem">
+  <Setter Property="Margin" Value="0,0,9,9"/>
+  <Setter Property="Padding" Value="0"/>
+</Style>)XAML").as<Style>());
+    using ItemPhase = Windows::Foundation::TypedEventHandler<ListViewBase, ContainerContentChangingEventArgs>;
+    const ItemPhase paint = [weak = weak_from_this()](auto&&, const auto& args)
+    {
+        if (const auto owner = weak.lock(); owner && !owner->closed_)
+            owner->paint_gallery_card(args);
+    };
+    tiles_.ContainerContentChanging([paint](auto&& sender, const auto& args)
+    {
+        if (!args.InRecycleQueue() && !args.ItemContainer().ContentTemplateRoot())
+            args.RegisterUpdateCallback(paint);
+        else
+            paint(sender, args);
+    });
     tiles_.SelectionChanged([this](auto&&, auto&&)
     {
         if (refreshing_ || mode_ != Mode::resources)
             return;
-        const auto tile = tiles_.SelectedItem().try_as<GridViewItem>();
+        const auto tile = tiles_.SelectedItem();
         if (!tile)
             return;
         gallery_offset_ = gallery_scroll_ ? gallery_scroll_.VerticalOffset() : 0;
-        const auto index = static_cast<std::size_t>(unbox_value<std::uint64_t>(tile.Tag()));
+        const auto index = static_cast<std::size_t>(unbox_value<std::uint64_t>(tile));
         select_tag(index, movie_->tags()[index].category == flash::Category::sprites ? View::frame : View::details);
     });
     Automation::AutomationProperties::SetName(tiles_, tr(L"Galerie des ressources"));
@@ -414,9 +461,16 @@ void Workspace::reset_explorer()
     script_search_.Text(L"");
     gallery_search_.Text(L"");
     visible_assets_.clear();
-    gallery_loaded_ = 0;
     gallery_offset_ = 0;
-    tiles_.Items().Clear();
+    tiles_.ItemsSource(nullptr);
+    if (gallery_thumbnails_ && gallery_thumbnails_->movie.lock() != movie_)
+    {
+        gallery_thumbnails_->pending.clear();
+        gallery_thumbnails_->cache.clear();
+        gallery_thumbnails_->order.clear();
+        gallery_thumbnails_->cache_size = 0;
+        gallery_thumbnails_->movie = movie_;
+    }
     tags_loaded_ = 0;
     matches_.clear();
     tags_.Items().Clear();
@@ -1046,27 +1100,23 @@ void Workspace::watch_list_scroll(const ListViewBase& list, bool gallery)
         if (!viewer || viewer == current)
             return;
         current = viewer;
-        const auto append_near_end = [weak, gallery](auto&&, auto&&)
+        if (gallery)
+            return;
+        const auto append_near_end = [weak](auto&&, auto&&)
         {
             const auto owner = weak.lock();
-            if (!owner || owner->closed_ || owner->mode_ != (gallery ? Mode::resources : Mode::tags) ||
-                (gallery && owner->selected_))
+            if (!owner || owner->closed_ || owner->mode_ != Mode::tags)
                 return;
-            auto& pending = gallery ? owner->gallery_scroll_pending_ : owner->tags_scroll_pending_;
-            const auto viewer = gallery ? owner->gallery_scroll_ : owner->tags_scroll_;
-            const auto loaded = gallery ? owner->gallery_loaded_ : owner->tags_loaded_;
-            const auto available = gallery ? owner->visible_assets_.size() : owner->matches_.size();
-            if (pending || loaded >= available || viewer.ViewportHeight() <= 0 ||
+            const auto viewer = owner->tags_scroll_;
+            if (owner->tags_scroll_pending_ || owner->tags_loaded_ >= owner->matches_.size() || viewer.ViewportHeight() <= 0 ||
                 viewer.ScrollableHeight() - viewer.VerticalOffset() > std::max(120.0, viewer.ViewportHeight() * .45))
                 return;
-            pending = owner->root_.DispatcherQueue().TryEnqueue([weak, gallery]
+            owner->tags_scroll_pending_ = owner->root_.DispatcherQueue().TryEnqueue([weak]
             {
                 if (const auto owner = weak.lock(); owner && !owner->closed_)
                 {
-                    (gallery ? owner->gallery_scroll_pending_ : owner->tags_scroll_pending_) = false;
-                    if (gallery && owner->mode_ == Mode::resources && !owner->selected_)
-                        owner->append_gallery();
-                    else if (!gallery && owner->mode_ == Mode::tags)
+                    owner->tags_scroll_pending_ = false;
+                    if (owner->mode_ == Mode::tags)
                         owner->append_tags();
                 }
             });
@@ -1102,92 +1152,214 @@ void Workspace::refresh_gallery()
     gallery_title_.Text(category ? hstring(tr(flash::category_name(*category).data())) : hstring(tr(L"Ressources")));
     gallery_count_.Text(visible_assets_.empty() ? tr(L"Aucune ressource dans cette sélection") :
         std::format(L"{} {}", visible_assets_.size(), visible_assets_.size() == 1 ? tr(L"ressource") : tr(L"ressources")));
-    gallery_loaded_ = 0;
     gallery_offset_ = 0;
-    tiles_.Items().Clear();
+    std::vector<IInspectable> items;
+    items.reserve(visible_assets_.size());
+    for (const auto index : visible_assets_)
+        items.push_back(box_value(static_cast<std::uint64_t>(index)));
+    tiles_.ItemsSource(single_threaded_observable_vector(std::move(items)));
     if (gallery_scroll_)
         gallery_scroll_.ChangeView({}, 0.0, {}, true);
-    append_gallery();
 }
 
-void Workspace::append_gallery()
+namespace
 {
-    const UpdatingSelection updating(refreshing_);
-    const auto end = std::min(gallery_loaded_ + assets_per_batch, visible_assets_.size());
-    const auto tiles = tiles_.Items();
-    for (; gallery_loaded_ < end; ++gallery_loaded_)
-    {
-        const auto slot = gallery_loaded_;
-        const auto index = visible_assets_[slot];
-        const auto& tag = movie_->tags()[index];
-        GridViewItem tile;
-        tile.Tag(box_value(static_cast<std::uint64_t>(index)));
-        tile.Margin(pad(0, 0, 9, 9));
-        tile.Padding(pad(0));
-        tile.HorizontalContentAlignment(HorizontalAlignment::Stretch);
-        tile.VerticalContentAlignment(VerticalAlignment::Stretch);
-        const auto type = widen(flash::tag_name(tag.code));
-        const auto identity = std::format(L"{}  #{}", type, *tag.character_id);
-        const auto name = tag.name.empty() ? identity : widen(tag.name);
-        Automation::AutomationProperties::SetName(tile, tag.name.empty() ? identity : name + L" · " + identity);
-        ToolTipService::SetToolTip(tile, box_value(hstring(tag.name.empty() ? identity : name + L" · " + identity)));
+void show_thumbnail(const Image& image, const ImageSource& source)
+{
+    image.Source(source);
+    if (const auto art = image.Parent().try_as<Grid>())
+        art.Children().GetAt(0).as<UIElement>().Visibility(source ? Visibility::Collapsed : Visibility::Visible);
+}
 
-        Grid card;
-        card.Width(154);
-        card.Background(brush(surface));
-        card.BorderBrush(brush(stroke));
-        card.BorderThickness(pad(1));
-        card.CornerRadius({8, 8, 8, 8});
-        row(card, 96, GridUnitType::Pixel);
-        row(card);
-        Grid art;
-        art.Background(brush(art_surface));
-        art.CornerRadius({7, 7, 0, 0});
-        art.Children().Append(glyph(resource_icon(tag.category), 26, image_accent));
-        if (has_thumbnail(tag))
+std::optional<flash::Asset> read_resource_picture(const flash::Movie& movie, std::size_t index)
+{
+    const auto& tag = movie.tags()[index];
+    if (tag.code == 39) return flash::render_frame(movie, 1, index).image;
+    if (tag.code == 11 || tag.code == 33) return flash::text_svg(movie, index);
+    if (tag.category == flash::Category::fonts) return flash::font_svg(movie, index);
+    return flash::extract(movie, index);
+}
+
+double svg_dimension(std::string_view header, std::string_view attribute)
+{
+    const auto at = header.find(attribute);
+    if (at == header.npos) return 0;
+    double value{};
+    const auto result = std::from_chars(header.data() + at + attribute.size(), header.data() + header.size(), value);
+    return result.ec == std::errc{} && value > 0 && std::isfinite(value) ? value : 0;
+}
+
+Windows::Foundation::IAsyncOperation<ImageSource> picture_source(const flash::Asset& asset, bool thumbnail)
+{
+    InMemoryRandomAccessStream stream;
+    DataWriter writer(stream);
+    writer.WriteBytes(asset.bytes);
+    co_await writer.StoreAsync();
+    writer.DetachStream();
+    stream.Seek(0);
+    ImageSource source{nullptr};
+    if (asset.extension == L".svg")
+    {
+        SvgImageSource svg;
+        if (thumbnail)
         {
-            Image thumbnail;
-            thumbnail.Stretch(Stretch::Uniform);
-            thumbnail.Margin(pad(8));
-            art.Children().Append(thumbnail);
-            auto request = std::make_shared<unsigned>();
-            thumbnail.Loaded([weak = weak_from_this(), document = std::weak_ptr(movie_), request, index](
-                const IInspectable& sender, auto&&)
+            auto header = std::string_view(reinterpret_cast<const char*>(asset.bytes.data()),
+                std::min<std::size_t>(asset.bytes.size(), 512));
+            header = header.substr(0, header.find('>'));
+            const auto width = svg_dimension(header, " width=\"");
+            const auto height = svg_dimension(header, " height=\"");
+            if (width > 0 && height > 0)
             {
-                const auto owner = weak.lock();
-                const auto movie = document.lock();
-                if (!owner || owner->closed_ || !movie || movie != owner->movie_)
-                    return;
-                const auto generation = ++*request;
-                owner->load_resource_picture(index, sender.as<Image>(), [weak, document, request, generation]
-                {
-                    const auto owner = weak.lock();
-                    return owner && !owner->closed_ && owner->movie_ == document.lock() && generation == *request;
-                });
-            });
-            thumbnail.Unloaded([request](const IInspectable& sender, auto&&)
-            {
-                ++*request;
-                const auto image = sender.as<Image>();
-                image.Source(nullptr);
-                if (const auto art = image.Parent().try_as<Grid>())
-                    art.Children().GetAt(0).as<UIElement>().Visibility(Visibility::Visible);
-            });
+                const auto scale = std::min(136 / width, 80 / height);
+                svg.RasterizePixelWidth(std::max(1.0, width * scale));
+                svg.RasterizePixelHeight(std::max(1.0, height * scale));
+            }
+            else svg.RasterizePixelWidth(136);
         }
-        if (const auto script = resource_script_button(index, true))
-        {
-            script.HorizontalAlignment(HorizontalAlignment::Right);
-            script.VerticalAlignment(VerticalAlignment::Top);
-            script.Margin(pad(5));
-            art.Children().Append(script);
-        }
-        place(card, art, 0);
-        auto caption = label(name, 12, primary, true);
-        caption.Margin(pad(9, 8, 9, 8));
-        place(card, caption, 1);
-        tile.Content(card);
-        tiles.Append(tile);
+        if (co_await svg.SetSourceAsync(stream) == SvgImageSourceLoadStatus::Success)
+            source = svg;
     }
+    else
+    {
+        BitmapImage bitmap;
+        bitmap.DecodePixelWidth(thumbnail ? 136 : 230);
+        co_await bitmap.SetSourceAsync(stream);
+        source = bitmap;
+    }
+    co_return source;
+}
+}
+
+void Workspace::paint_gallery_card(const ContainerContentChangingEventArgs& args)
+{
+    const auto container = args.ItemContainer();
+    const auto card = container.ContentTemplateRoot().try_as<Grid>();
+    if (!card)
+        return;
+    const auto art = card.Children().GetAt(0).as<Grid>();
+    const auto icon = art.Children().GetAt(0).as<FontIcon>();
+    const auto picture = art.Children().GetAt(1).as<Image>();
+    picture.Tag(nullptr);
+    show_thumbnail(picture, nullptr);
+    if (art.Children().Size() > 2)
+        art.Children().RemoveAtEnd();
+    if (args.InRecycleQueue() || !movie_ || !args.Item())
+        return;
+
+    const auto item = args.Item();
+    const auto index = static_cast<std::size_t>(unbox_value<std::uint64_t>(item));
+    if (index >= movie_->tags().size())
+        return;
+    const auto& tag = movie_->tags()[index];
+    const auto identity = std::format(L"{}  #{}", widen(flash::tag_name(tag.code)), tag.character_id.value_or(0));
+    const auto caption = card.Children().GetAt(1).as<TextBlock>();
+    caption.Text(tag.name.empty() ? identity : widen(tag.name));
+    const auto tooltip = tag.name.empty() ? identity : widen(tag.name) + L" · " + identity;
+    Automation::AutomationProperties::SetName(container, tooltip);
+    ToolTipService::SetToolTip(container, box_value(tooltip));
+    card.Background(brush(surface));
+    card.BorderBrush(brush(stroke));
+    art.Background(brush(art_surface));
+    caption.Foreground(brush(primary));
+    icon.Glyph(hstring(std::wstring(1, resource_icon(tag.category))));
+    icon.Foreground(brush(image_accent));
+    if (const auto script = resource_script_button(index, true))
+    {
+        script.HorizontalAlignment(HorizontalAlignment::Right);
+        script.VerticalAlignment(VerticalAlignment::Top);
+        script.Margin(pad(5));
+        art.Children().Append(script);
+    }
+    if (!has_thumbnail(tag))
+        return;
+    if (!gallery_thumbnails_)
+    {
+        gallery_thumbnails_ = std::make_shared<GalleryThumbnails>();
+        gallery_thumbnails_->movie = movie_;
+    }
+    auto& thumbnails = *gallery_thumbnails_;
+    if (const auto cached = thumbnails.cache.find(index); cached != thumbnails.cache.end())
+    {
+        show_thumbnail(picture, cached->second.source);
+        return;
+    }
+
+    picture.Tag(item);
+    const auto current = [weak = weak_from_this(), image = make_weak(picture), item]
+    {
+        const auto owner = weak.lock();
+        const auto picture = image.get();
+        return owner && !owner->closed_ && picture && picture.Tag() == item;
+    };
+    if (thumbnails.pending.size() >= 160)
+        std::erase_if(thumbnails.pending, [](const auto& job) { return !job.current(); });
+    thumbnails.pending.push_back({index, [current, image = make_weak(picture)](const auto& source)
+    {
+        if (current())
+            if (const auto target = image.get())
+                show_thumbnail(target, source);
+    }, current});
+    if (thumbnails.active < 2 && !thumbnails.scheduled)
+        thumbnails.scheduled = root_.DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low,
+            [weak = weak_from_this()] { if (const auto owner = weak.lock()) owner->pump_gallery_thumbnails(); });
+}
+
+void Workspace::pump_gallery_thumbnails()
+{
+    auto& thumbnails = *gallery_thumbnails_;
+    thumbnails.scheduled = false;
+    while (!closed_ && thumbnails.active < 2 && !thumbnails.pending.empty())
+    {
+        auto job = std::move(thumbnails.pending.back());
+        thumbnails.pending.pop_back();
+        if (!job.current())
+            continue;
+        if (const auto cached = thumbnails.cache.find(job.index); cached != thumbnails.cache.end())
+            job.display(cached->second.source);
+        else
+        {
+            ++thumbnails.active;
+            load_gallery_thumbnail(job.index, movie_, std::move(job.display));
+        }
+    }
+}
+
+fire_and_forget Workspace::load_gallery_thumbnail(std::size_t index, std::shared_ptr<const flash::Movie> movie,
+    std::function<void(const ImageSource&)> display)
+{
+    const auto lifetime = shared_from_this();
+    const apartment_context ui;
+    std::optional<flash::Asset> asset;
+    co_await resume_background();
+    try { asset = read_resource_picture(*movie, index); }
+    catch (const std::exception&) {}
+    co_await ui;
+    auto& thumbnails = *gallery_thumbnails_;
+    ImageSource source{nullptr};
+    if (!closed_ && movie_ == movie && asset && asset->bytes.size() <= 2 * 1024 * 1024)
+    {
+        try { source = co_await picture_source(*asset, true); }
+        catch (const hresult_error&) {}
+    }
+    --thumbnails.active;
+    if (!closed_ && movie_ == movie)
+    {
+        const auto size = source ? asset->bytes.size() + 136 * 80 * 4 : 0;
+        if (thumbnails.cache.try_emplace(index, GalleryThumbnails::Cached{source, size}).second)
+        {
+            thumbnails.cache_size += size;
+            thumbnails.order.push_back(index);
+            while (thumbnails.order.size() > 192 || thumbnails.cache_size > 16 * 1024 * 1024)
+            {
+                const auto oldest = thumbnails.cache.find(thumbnails.order.front());
+                thumbnails.cache_size -= oldest->second.size;
+                thumbnails.cache.erase(oldest);
+                thumbnails.order.pop_front();
+            }
+        }
+        display(source);
+    }
+    pump_gallery_thumbnails();
 }
 
 fire_and_forget Workspace::load_resource_picture(std::size_t index, Image image, std::function<bool()> current)
@@ -1198,40 +1370,13 @@ fire_and_forget Workspace::load_resource_picture(std::size_t index, Image image,
     try
     {
         co_await resume_background();
-        const auto code = movie->tags()[index].code;
-        const auto asset = code == 39 ? std::optional{flash::render_frame(*movie, 1, index).image} :
-            code == 11 || code == 33 ? std::optional{flash::text_svg(*movie, index)} :
-            movie->tags()[index].category == flash::Category::fonts ? std::optional{flash::font_svg(*movie, index)} :
-            flash::extract(*movie, index);
+        const auto asset = read_resource_picture(*movie, index);
         co_await ui;
         if (!current() || !asset || asset->bytes.size() > 2 * 1024 * 1024)
             co_return;
-        InMemoryRandomAccessStream stream;
-        DataWriter writer(stream);
-        writer.WriteBytes(asset->bytes);
-        co_await writer.StoreAsync();
-        writer.DetachStream();
-        stream.Seek(0);
-        ImageSource source{nullptr};
-        if (asset->extension == L".svg")
-        {
-            SvgImageSource svg;
-            if (co_await svg.SetSourceAsync(stream) == SvgImageSourceLoadStatus::Success)
-                source = svg;
-        }
-        else
-        {
-            BitmapImage bitmap;
-            bitmap.DecodePixelWidth(230);
-            co_await bitmap.SetSourceAsync(stream);
-            source = bitmap;
-        }
+        auto source = co_await picture_source(*asset, false);
         if (source && current())
-        {
-            image.Source(source);
-            if (const auto art = image.Parent().try_as<Grid>())
-                art.Children().GetAt(0).as<UIElement>().Visibility(Visibility::Collapsed);
-        }
+            show_thumbnail(image, source);
     }
     catch (const hresult_error&) {}
     catch (const std::exception&) {}
