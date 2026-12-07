@@ -81,15 +81,16 @@ TreeViewNode navigation_node(wchar_t icon, std::wstring_view title, unsigned tin
 struct Workspace::GalleryThumbnails
 {
     using Display = std::function<void(const ImageSource&)>;
-    struct Job { std::size_t index; Display display; std::function<bool()> current; };
+    struct Job { std::size_t index; int slot; Display display; std::function<bool()> current; };
     struct Cached { ImageSource source; std::size_t size; };
     std::weak_ptr<const flash::Movie> movie;
     std::unordered_map<std::size_t, Cached> cache;
     std::deque<std::size_t> order;
     std::vector<Job> pending;
     std::size_t cache_size{};
+    winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer timer{nullptr};
+    std::chrono::steady_clock::time_point resume_at{};
     unsigned active{};
-    bool scheduled{};
 };
 
 void Workspace::build_modes(const Grid& workspace)
@@ -293,6 +294,10 @@ void Workspace::build_gallery()
 
     tiles_ = GridView();
     tiles_.SelectionMode(ListViewSelectionMode::Single);
+    tiles_.ItemsPanel(Markup::XamlReader::Load(LR"XAML(
+<ItemsPanelTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+  <ItemsWrapGrid Orientation="Horizontal" CacheLength="1"/>
+</ItemsPanelTemplate>)XAML").as<ItemsPanelTemplate>());
     tiles_.ItemTemplate(Markup::XamlReader::Load(LR"XAML(
 <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
   <Grid Width="154" Height="128" BorderThickness="1" CornerRadius="8">
@@ -1101,7 +1106,19 @@ void Workspace::watch_list_scroll(const ListViewBase& list, bool gallery)
             return;
         current = viewer;
         if (gallery)
+        {
+            viewer.ViewChanging([weak](auto&&, auto&&)
+            {
+                if (const auto owner = weak.lock(); owner && owner->gallery_thumbnails_)
+                    owner->gallery_thumbnails_->resume_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(85);
+            });
+            viewer.ViewChanged([weak](auto&&, const ScrollViewerViewChangedEventArgs& event)
+            {
+                if (const auto owner = weak.lock(); owner && !event.IsIntermediate())
+                    owner->schedule_gallery_thumbnails();
+            });
             return;
+        }
         const auto append_near_end = [weak](auto&&, auto&&)
         {
             const auto owner = weak.lock();
@@ -1293,39 +1310,72 @@ void Workspace::paint_gallery_card(const ContainerContentChangingEventArgs& args
     };
     if (thumbnails.pending.size() >= 160)
         std::erase_if(thumbnails.pending, [](const auto& job) { return !job.current(); });
-    thumbnails.pending.push_back({index, [current, image = make_weak(picture)](const auto& source)
+    thumbnails.pending.push_back({index, args.ItemIndex(), [current, image = make_weak(picture)](const auto& source)
     {
         if (current())
             if (const auto target = image.get())
                 show_thumbnail(target, source);
     }, current});
-    if (thumbnails.active < 2 && !thumbnails.scheduled)
-        thumbnails.scheduled = root_.DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low,
-            [weak = weak_from_this()] { if (const auto owner = weak.lock()) owner->pump_gallery_thumbnails(); });
+    schedule_gallery_thumbnails();
+}
+
+void Workspace::schedule_gallery_thumbnails()
+{
+    if (closed_ || !gallery_thumbnails_ || gallery_thumbnails_->pending.empty() || gallery_thumbnails_->active >= 2)
+        return;
+    auto& thumbnails = *gallery_thumbnails_;
+    if (!thumbnails.timer)
+    {
+        thumbnails.timer = root_.DispatcherQueue().CreateTimer();
+        thumbnails.timer.IsRepeating(false);
+        thumbnails.timer.Tick([weak = weak_from_this()](auto&&, auto&&)
+        {
+            if (const auto owner = weak.lock(); owner && !owner->closed_)
+            {
+                owner->gallery_thumbnails_->timer.Stop();
+                owner->pump_gallery_thumbnails();
+            }
+        });
+    }
+    if (!thumbnails.timer.IsRunning())
+    {
+        const auto delay = std::max(std::chrono::milliseconds(1), std::chrono::ceil<std::chrono::milliseconds>(
+            thumbnails.resume_at - std::chrono::steady_clock::now()));
+        thumbnails.timer.Interval(delay);
+        thumbnails.timer.Start();
+    }
 }
 
 void Workspace::pump_gallery_thumbnails()
 {
     auto& thumbnails = *gallery_thumbnails_;
-    thumbnails.scheduled = false;
+    if (std::chrono::steady_clock::now() < thumbnails.resume_at)
+    {
+        schedule_gallery_thumbnails();
+        return;
+    }
+    std::erase_if(thumbnails.pending, [](const auto& job) { return !job.current(); });
+    const auto panel = tiles_.ItemsPanelRoot().try_as<ItemsWrapGrid>();
+    const auto first = panel ? panel.FirstVisibleIndex() : -1;
+    const auto last = panel ? panel.LastVisibleIndex() : -1;
     while (!closed_ && thumbnails.active < 2 && !thumbnails.pending.empty())
     {
-        auto job = std::move(thumbnails.pending.back());
-        thumbnails.pending.pop_back();
-        if (!job.current())
-            continue;
+        const auto distance = [first, last](const auto& job) { return std::max({first - job.slot, job.slot - last, 0}); };
+        const auto nearest = std::ranges::min_element(thumbnails.pending, {}, distance);
+        auto job = std::move(*nearest);
+        thumbnails.pending.erase(nearest);
         if (const auto cached = thumbnails.cache.find(job.index); cached != thumbnails.cache.end())
             job.display(cached->second.source);
         else
         {
             ++thumbnails.active;
-            load_gallery_thumbnail(job.index, movie_, std::move(job.display));
+            load_gallery_thumbnail(job.index, movie_, std::move(job.display), std::move(job.current));
         }
     }
 }
 
 fire_and_forget Workspace::load_gallery_thumbnail(std::size_t index, std::shared_ptr<const flash::Movie> movie,
-    std::function<void(const ImageSource&)> display)
+    std::function<void(const ImageSource&)> display, std::function<bool()> current)
 {
     const auto lifetime = shared_from_this();
     const apartment_context ui;
@@ -1335,6 +1385,12 @@ fire_and_forget Workspace::load_gallery_thumbnail(std::size_t index, std::shared
     catch (const std::exception&) {}
     co_await ui;
     auto& thumbnails = *gallery_thumbnails_;
+    if (closed_ || movie_ != movie || !current())
+    {
+        --thumbnails.active;
+        schedule_gallery_thumbnails();
+        co_return;
+    }
     ImageSource source{nullptr};
     if (!closed_ && movie_ == movie && asset && asset->bytes.size() <= 2 * 1024 * 1024)
     {
@@ -1359,7 +1415,7 @@ fire_and_forget Workspace::load_gallery_thumbnail(std::size_t index, std::shared
         }
         display(source);
     }
-    pump_gallery_thumbnails();
+    schedule_gallery_thumbnails();
 }
 
 fire_and_forget Workspace::load_resource_picture(std::size_t index, Image image, std::function<bool()> current)

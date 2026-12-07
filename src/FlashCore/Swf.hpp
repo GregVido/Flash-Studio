@@ -125,6 +125,7 @@ struct SpriteInstance
     std::int32_t x, y;
     bool mask, visible;
     std::array<double, 4> matrix;
+    unsigned clip_end{};
 };
 
 struct EditableSpriteFrame
@@ -139,6 +140,8 @@ struct SpriteInstanceEdit
     std::optional<std::array<std::int32_t, 2>> position;
     std::optional<std::string> name;
     std::optional<std::array<double, 4>> matrix;
+    std::optional<unsigned> character;
+    bool remove{};
 };
 
 enum class AnimationFormat { gif, apng, svg };

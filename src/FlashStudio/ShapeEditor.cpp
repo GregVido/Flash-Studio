@@ -1,4 +1,5 @@
 #include "UiStyle.hpp"
+#include "../FlashCore/ResourceEditing.hpp"
 #include "../FlashCore/ShapeEditing.hpp"
 
 #include <cmath>
@@ -249,6 +250,8 @@ flash::ShapeDrawing decode_draft(const flash::Movie& movie, std::size_t index, c
 struct Workspace::ShapeEdit
 {
     std::shared_ptr<const flash::Movie> movie;
+    std::shared_ptr<const flash::Movie> document_movie;
+    std::weak_ptr<ShapeEdit> parent;
     TabViewItem document_tab{nullptr};
     std::optional<std::size_t> tag;
     Window window{nullptr};
@@ -259,7 +262,17 @@ struct Workspace::ShapeEdit
     bool saving = false;
     bool closed = false;
     bool dirty = false;
+    bool drawing_changed = false;
     bool closing = false;
+
+    void close()
+    {
+        if (window && !closed)
+        {
+            closing = true;
+            window.Close();
+        }
+    }
 
     void feedback(std::wstring_view message, bool error = false) const
     {
@@ -280,63 +293,73 @@ struct Workspace::ShapeEdit
 
 void Workspace::close_shape_editor()
 {
-    if (const auto session = shape_session_; session && session->window && !session->closed)
-    {
-        session->closing = true;
-        session->window.Close();
-    }
+    if (const auto child = shape_child_) child->close();
+    if (const auto session = shape_session_) session->close();
 }
 
 void Workspace::sync_shape_theme()
 {
-    const auto session = shape_session_;
-    if (!session || session->closed || !session->web)
-        return;
-    try
+    for (const auto& session : {shape_session_, shape_child_})
     {
-        if (const auto pane = session->window.Content().try_as<FrameworkElement>())
-            pane.RequestedTheme(element_theme());
-        shape_caption_theme(session->window);
-        session->web.DefaultBackgroundColor(color(base));
-        if (const auto web = session->web.CoreWebView2())
+        if (!session || session->closed || !session->web)
+            continue;
+        try
         {
-            JsonObject message;
-            text(message, L"action", L"theme");
-            text(message, L"value", light_theme() ? L"light" : L"dark");
-            web.PostWebMessageAsJson(message.Stringify());
+            if (const auto pane = session->window.Content().try_as<FrameworkElement>())
+                pane.RequestedTheme(element_theme());
+            shape_caption_theme(session->window);
+            session->web.DefaultBackgroundColor(color(base));
+            if (const auto web = session->web.CoreWebView2())
+            {
+                JsonObject message;
+                text(message, L"action", L"theme");
+                text(message, L"value", light_theme() ? L"light" : L"dark");
+                web.PostWebMessageAsJson(message.Stringify());
+            }
         }
+        catch (const hresult_error&) {}
     }
-    catch (const hresult_error&) {}
 }
 
-bool Workspace::has_shape_draft() const { return shape_session_ && shape_session_->dirty; }
+bool Workspace::has_shape_draft() const
+{
+    return (shape_session_ && (shape_session_->dirty || shape_session_->drawing_changed)) ||
+        (shape_child_ && shape_child_->dirty);
+}
 bool Workspace::shape_editor_for(std::size_t index) const
 {
     return shape_session_ && shape_session_->document_tab == documents_[index].tab;
 }
 
-fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bool main_stage)
+fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bool main_stage,
+    std::shared_ptr<ShapeEdit> parent, unsigned character)
 {
-    if (closed_ || busy_ || source_session_ || !movie_ || !active_document_ ||
-        (main_stage ? (!timeline_frame || mode_ != Mode::stage) : !selected_))
+    if (closed_ || busy_ || source_session_ || (!parent && (!movie_ || !active_document_ ||
+        (main_stage ? (!timeline_frame || mode_ != Mode::stage) : !selected_))) ||
+        (parent && (parent != shape_session_ || parent->saving || parent->closed)))
         co_return;
-    const auto* resource = main_stage ? nullptr : &movie_->tags()[*selected_];
-    if (timeline_frame ? (movie_->header().version < 3 || (resource && resource->code != 39)) :
+    const auto movie = parent ? parent->movie : movie_;
+    const auto tag = parent ? movie->character(character) : main_stage ? std::nullopt : selected_;
+    const auto* resource = tag ? &movie->tags()[*tag] : nullptr;
+    if (timeline_frame ? (movie->header().version < 3 || (resource && resource->code != 39)) :
         (!resource || !flash::is_editable_shape(resource->code)))
         co_return;
-    if (shape_session_)
+    auto& active = parent ? shape_child_ : shape_session_;
+    if (active)
     {
-        if (shape_session_->window)
-            shape_session_->window.Activate();
+        if (active->window)
+            active->window.Activate();
         co_return;
     }
     const auto lifetime = shared_from_this();
     auto session = std::make_shared<ShapeEdit>();
-    session->movie = movie_;
-    session->document_tab = documents_[*active_document_].tab;
-    session->tag = main_stage ? std::nullopt : selected_;
+    session->movie = movie;
+    session->parent = parent;
+    session->document_movie = parent ? parent->document_movie : movie;
+    session->document_tab = parent ? parent->document_tab : documents_[*active_document_].tab;
+    session->tag = tag;
     session->timeline_frame = timeline_frame;
-    shape_session_ = session;
+    active = session;
     const auto title = !resource ? std::wstring(tr(L"Scène principale")) : resource->name.empty() ?
         std::wstring(timeline_frame ? L"MovieClip" : tr(L"Forme")) + L" #" + std::to_wstring(resource->character_id.value_or(0)) :
         widen(resource->name);
@@ -357,6 +380,24 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bo
             number(message, L"frame", *timeline_frame);
             number(message, L"count", std::max(1u, flash::frame_count(*session->movie, session->tag)));
             number(message, L"fps", flash::playback_fps(*session->movie));
+            JsonArray symbols;
+            const auto& tags = movie->tags();
+            unsigned available_frame = 1;
+            for (std::size_t index = 0; index < tags.size(); index = tags[index].next_sibling)
+            {
+                const auto& symbol = tags[index];
+                if (symbol.code == 1) ++available_frame;
+                if (!symbol.character_id || symbol.category != flash::Category::shapes)
+                    continue;
+                JsonObject entry;
+                number(entry, L"character", *symbol.character_id);
+                number(entry, L"firstFrame", session->tag ? (index < *session->tag ? 1u : UINT16_MAX + 1u) : available_frame);
+                text(entry, L"name", symbol.name.empty() ? L"" : widen(symbol.name));
+                text(entry, L"type", widen(flash::tag_name(symbol.code)));
+                entry.SetNamedValue(L"editable", JsonValue::CreateBooleanValue(flash::is_editable_shape(symbol.code)));
+                symbols.Append(entry);
+            }
+            message.SetNamedValue(L"symbols", symbols);
             session->initial = message.Stringify();
         }
         else
@@ -374,7 +415,7 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bo
         co_return;
     if (!error.empty())
     {
-        shape_session_.reset();
+        active.reset();
         status(error, true);
         co_return;
     }
@@ -433,10 +474,18 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bo
         content.Children().Append(loading);
         place(pane, content, 1);
         session->window.Content(pane);
-        session->window.AppWindow().Closing([weak_session](auto&&, const Microsoft::UI::Windowing::AppWindowClosingEventArgs& event)
+        session->window.AppWindow().Closing([weak, weak_session](auto&&, const Microsoft::UI::Windowing::AppWindowClosingEventArgs& event)
         {
             const auto edit = weak_session.lock();
-            if (!edit || edit->closing || (!edit->dirty && !edit->saving))
+            if (!edit || edit->closing)
+                return;
+            if (const auto owner = weak.lock(); owner && edit == owner->shape_session_ && owner->shape_child_)
+            {
+                event.Cancel(true);
+                if (owner->shape_child_->window) owner->shape_child_->window.Activate();
+                return;
+            }
+            if (!edit->dirty && !edit->saving && !edit->drawing_changed)
                 return;
             event.Cancel(true);
             if (edit->saving)
@@ -456,8 +505,16 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bo
                 return;
             edit->closed = true;
             edit->web.Close();
-            if (const auto owner = weak.lock(); owner && owner->shape_session_ == edit)
-                owner->shape_session_.reset();
+            if (const auto owner = weak.lock())
+            {
+                if (owner->shape_session_ == edit) owner->shape_session_.reset();
+                if (owner->shape_child_ == edit)
+                {
+                    owner->shape_child_.reset();
+                    if (const auto parent = edit->parent.lock(); parent && !parent->closed)
+                        parent->window.Activate();
+                }
+            }
         });
         session->window.Activate();
         co_await session->web.EnsureCoreWebView2Async();
@@ -503,7 +560,12 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bo
                     loading.Visibility(Visibility::Collapsed);
                 }
                 else if (action == L"close" && !edit->saving)
-                    owner->close_shape_editor();
+                {
+                    if (edit != owner->shape_session_ || !owner->shape_child_)
+                        edit->close();
+                    else if (owner->shape_child_->window)
+                        owner->shape_child_->window.Activate();
+                }
                 else if (action == L"dirty")
                     edit->dirty = payload.GetNamedBoolean(L"value", false);
                 else if (action == L"frame" && edit->timeline_frame && !edit->saving)
@@ -512,6 +574,10 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bo
                         std::max(1u, flash::frame_count(*edit->movie, edit->tag)));
                     owner->load_timeline_frame(edit);
                 }
+                else if (action == L"symbol" && edit->timeline_frame)
+                    owner->load_timeline_symbol(edit, integer(payload.GetNamedNumber(L"character"), 1, UINT16_MAX));
+                else if (action == L"edit-symbol" && edit->timeline_frame)
+                    owner->edit_shape({}, false, edit, integer(payload.GetNamedNumber(L"character"), 1, UINT16_MAX));
                 else if (action == L"save")
                     owner->save_shape(edit, message);
             }
@@ -523,8 +589,8 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bo
     catch (const std::exception& problem) { error = widen(problem.what()); }
     if (!closed_ && !error.empty())
     {
-        close_shape_editor();
-        shape_session_.reset();
+        session->close();
+        if (active == session) active.reset();
         status(error, true);
     }
 }
@@ -537,15 +603,17 @@ fire_and_forget Workspace::load_timeline_frame(std::shared_ptr<ShapeEdit> sessio
     const apartment_context ui;
     session->rendering = true;
     auto frame = *session->timeline_frame;
+    std::shared_ptr<const flash::Movie> movie;
     do
     {
         frame = *session->timeline_frame;
+        movie = session->movie;
         co_await resume_background();
         hstring result;
         std::wstring problem;
         try
         {
-            const auto view = flash::edit_frame_preview(*session->movie, session->tag, frame);
+            const auto view = flash::edit_frame_preview(*movie, session->tag, frame);
             JsonObject message;
             text(message, L"action", L"frame");
             number(message, L"frame", frame);
@@ -558,6 +626,7 @@ fire_and_forget Workspace::load_timeline_frame(std::shared_ptr<ShapeEdit> sessio
                 JsonObject item;
                 number(item, L"depth", instance.depth);
                 number(item, L"character", instance.character);
+                number(item, L"clipEnd", instance.clip_end);
                 number(item, L"x", instance.x);
                 number(item, L"y", instance.y);
                 JsonArray matrix;
@@ -567,14 +636,15 @@ fire_and_forget Workspace::load_timeline_frame(std::shared_ptr<ShapeEdit> sessio
                 text(item, L"name", widen(instance.name));
                 item.SetNamedValue(L"mask", JsonValue::CreateBooleanValue(instance.mask));
                 item.SetNamedValue(L"visible", JsonValue::CreateBooleanValue(instance.visible));
-                if (const auto tag = session->movie->character(instance.character))
+                if (const auto tag = movie->character(instance.character))
                 {
-                    const auto& resource = session->movie->tags()[*tag];
+                    const auto& resource = movie->tags()[*tag];
                     text(item, L"type", widen(flash::tag_name(resource.code)));
                     text(item, L"symbol", widen(resource.name));
+                    item.SetNamedValue(L"editable", JsonValue::CreateBooleanValue(flash::is_editable_shape(resource.code)));
                     if (resource.code == 11 || resource.code == 33 || resource.code == 37)
                     {
-                        try { text(item, L"text", widen(flash::extract_text(*session->movie, *tag))); }
+                        try { text(item, L"text", widen(flash::extract_text(*movie, *tag))); }
                         catch (const std::runtime_error&) {}
                     }
                 }
@@ -588,7 +658,7 @@ fire_and_forget Workspace::load_timeline_frame(std::shared_ptr<ShapeEdit> sessio
         co_await ui;
         if (closed_ || session->closed)
             co_return;
-        if (session->timeline_frame == frame)
+        if (session->timeline_frame == frame && session->movie == movie)
         {
             try
             {
@@ -604,14 +674,52 @@ fire_and_forget Workspace::load_timeline_frame(std::shared_ptr<ShapeEdit> sessio
             }
             catch (const hresult_error& error) { session->feedback(error.message(), true); }
         }
-    } while (session->timeline_frame != frame && !session->saving);
+    } while ((session->timeline_frame != frame || session->movie != movie) && !session->saving);
     session->rendering = false;
+}
+
+fire_and_forget Workspace::load_timeline_symbol(std::shared_ptr<ShapeEdit> session, unsigned character)
+{
+    const auto lifetime = shared_from_this();
+    const auto movie = session->movie;
+    const auto tag = movie->character(character);
+    if (!tag || movie->tags()[*tag].category != flash::Category::shapes)
+        co_return;
+    const apartment_context ui;
+    co_await resume_background();
+    JsonObject result;
+    number(result, L"character", character);
+    try
+    {
+        const auto image = flash::extract(*movie, *tag);
+        if (!image || image->extension != L".svg" || image->bytes.size() > 2 * 1024 * 1024)
+            throw std::runtime_error("Aperçu de la forme indisponible.");
+        text(result, L"action", L"symbol");
+        text(result, L"svg", widen(std::string_view(reinterpret_cast<const char*>(image->bytes.data()), image->bytes.size())));
+    }
+    catch (const std::exception&)
+    {
+        text(result, L"action", L"symbol-error");
+        text(result, L"message", tr(L"Aperçu de la forme indisponible."));
+    }
+    co_await ui;
+    if (!closed_ && !session->closed && session->movie == movie)
+    {
+        try { session->web.CoreWebView2().PostWebMessageAsJson(result.Stringify()); }
+        catch (const hresult_error&) {}
+    }
 }
 
 fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstring message)
 {
     if (closed_ || session->saving || session->closed)
         co_return;
+    if (session == shape_session_ && shape_child_)
+    {
+        session->feedback(tr(L"Fermez l’éditeur de formes avant d’appliquer la timeline."), true);
+        if (shape_child_->window) shape_child_->window.Activate();
+        co_return;
+    }
     if (busy_ || source_session_)
     {
         session->feedback(tr(L"Une autre opération est en cours."), true);
@@ -626,6 +734,7 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
     std::shared_ptr<const flash::Movie> edited;
     std::vector<Row> rows;
     std::vector<std::size_t> insertions;
+    const auto parent = session->parent.lock();
     unsigned target_frame = 1;
     std::wstring problem;
     try
@@ -633,7 +742,9 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
         if (session->timeline_frame)
         {
             const auto payload = JsonObject::Parse(message);
-            const auto limit = std::max(1u, flash::frame_count(*session->movie, session->tag));
+            const auto existing = std::max(1u, flash::frame_count(*session->movie, session->tag));
+            const auto added = static_cast<unsigned>(integer(payload.GetNamedNumber(L"added", 0), 0, UINT16_MAX - existing));
+            const auto limit = existing + added;
             target_frame = static_cast<unsigned>(integer(payload.GetNamedNumber(L"frame"), 1, limit));
             const auto fields = payload.GetNamedArray(L"instances");
             if (fields.Size() > 100'000)
@@ -654,6 +765,9 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
                 }
                 if (item.HasKey(L"name"))
                     edit.name = winrt::to_string(item.GetNamedString(L"name"));
+                if (item.HasKey(L"character"))
+                    edit.character = static_cast<unsigned>(integer(item.GetNamedNumber(L"character"), 1, UINT16_MAX));
+                edit.remove = item.GetNamedBoolean(L"remove", false);
                 if (item.HasKey(L"matrix"))
                 {
                     const auto matrix = item.GetNamedArray(L"matrix");
@@ -675,15 +789,32 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
                     invalid_drawing();
                 edited = std::make_shared<flash::Movie>(edited->replace_text(*tag, winrt::to_string(item.GetNamedString(L"text"))));
             }
+            if (added)
+            {
+                auto result = flash::append_timeline_frames(*edited, session->tag, added, true);
+                insertions = std::move(result.insertions);
+                edited = std::make_shared<flash::Movie>(std::move(result.movie));
+            }
             if (!instances.empty())
-                edited = std::make_shared<flash::Movie>(flash::replace_timeline_frames(*edited, session->tag, instances, insertions));
+            {
+                std::vector<std::size_t> placements;
+                edited = std::make_shared<flash::Movie>(flash::replace_timeline_frames(*edited, session->tag, instances, placements));
+                if (!insertions.empty())
+                {
+                    const auto first = insertions.front(), count = insertions.size();
+                    for (auto& index : placements)
+                        if (index >= first) index -= std::min(index - first, count);
+                }
+                insertions.insert(insertions.end(), placements.begin(), placements.end());
+                std::ranges::sort(insertions);
+            }
         }
         else
         {
             auto draft = decode_draft(*session->movie, *session->tag, message);
             edited = std::make_shared<flash::Movie>(flash::replace_shape_drawing(*session->movie, *session->tag, draft));
         }
-        rows = index_rows(*edited);
+        if (!parent) rows = index_rows(*edited);
     }
     catch (const hresult_error&) { problem = tr(L"Les données du dessin sont invalides."); }
     catch (const std::exception& error) { problem = widen(error.what()); }
@@ -697,13 +828,36 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
         session->feedback(localized_error(problem), true);
         co_return;
     }
-    if (!apply_document_edit(session->movie, std::move(edited), std::move(rows), session->tag, false, insertions))
+    if (parent)
+    {
+        if (parent->closed || parent->movie != session->movie)
+        {
+            session->feedback(tr(L"Le SWF a changé depuis l’ouverture de l’éditeur de formes."), true);
+            co_return;
+        }
+        parent->movie = std::move(edited);
+        parent->drawing_changed = true;
+        try
+        {
+            JsonObject message;
+            text(message, L"action", L"drawing-updated");
+            number(message, L"character", parent->movie->tags()[*session->tag].character_id.value_or(0));
+            parent->web.CoreWebView2().PostWebMessageAsJson(message.Stringify());
+        }
+        catch (const hresult_error&) {}
+        session->close();
+        co_return;
+    }
+    auto selection = session->tag;
+    if (selection)
+        *selection += static_cast<std::size_t>(std::ranges::upper_bound(insertions, *selection) - insertions.begin());
+    if (!apply_document_edit(session->document_movie, std::move(edited), std::move(rows), selection, false, insertions))
     {
         session->feedback(session->timeline_frame ? tr(L"Le SWF a changé depuis l’ouverture de la timeline.") :
             tr(L"Le SWF a changé depuis l’ouverture de l’éditeur de formes."), true);
         co_return;
     }
-    if (session->timeline_frame && selected_ == session->tag && playback_)
+    if (session->timeline_frame && selected_ == selection && playback_)
         seek_frame(target_frame);
     close_shape_editor();
     status(tr(L"Modifications appliquées au SWF"));

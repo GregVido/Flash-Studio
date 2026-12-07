@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data: blob:; base-uri 'none'; form-action 'none'">
   <link rel="stylesheet" href="timeline-editor.css">
   <title>Éditeur de timeline</title>
 </head>
@@ -19,6 +19,7 @@
     <section id="workspace">
       <div class="stage-bar">
         <strong data-label="stage"></strong>
+        <button id="add-symbol" data-label="addSymbol" data-title="addSymbolHint" disabled></button>
         <div class="zoom">
           <button id="zoom-out" aria-label="Zoom −">−</button>
           <output id="zoom"></output>
@@ -30,6 +31,7 @@
         <svg id="stage" xmlns="http://www.w3.org/2000/svg"></svg>
         <span id="stage-status" role="status"></span>
       </div>
+      <div id="frame-strip" class="frame-strip" role="group" data-title="frame"></div>
       <div class="transport">
         <button id="previous" data-title="previous" aria-label="Image précédente">◀</button>
         <button id="play" data-label="play"></button>
@@ -37,6 +39,7 @@
         <input id="seek" type="range" min="1" value="1" data-title="frame">
         <input id="frame" type="number" step="1" min="1" value="1" data-title="frame">
         <output id="total"></output>
+        <button id="add-frame" data-label="addFrame" data-title="addFrameHint" disabled></button>
       </div>
     </section>
     <aside>
@@ -51,6 +54,10 @@
         <p id="empty" data-label="select"></p>
         <div id="fields" hidden>
           <output id="identity"></output>
+          <div class="commands">
+            <button id="edit-symbol" data-label="editSymbol" data-title="editSymbolHint" hidden></button>
+            <button id="remove-instance" data-label="removeInstance" data-title="removeHint"></button>
+          </div>
           <label><span data-label="name"></span><input id="name" maxlength="1024"></label>
           <p class="hint" data-label="renameHint"></p>
           <div class="coordinates">
@@ -79,6 +86,12 @@
       <button id="keep" class="primary" data-label="keep"></button>
       <button id="discard-edits" data-label="discard"></button>
     </div>
+  </dialog>
+  <dialog id="library">
+    <strong data-label="addSymbol"></strong>
+    <input id="symbol-search" type="search" data-placeholder="find" data-title="find">
+    <div id="symbols"></div>
+    <div class="commands"><button id="cancel-library" data-label="cancel"></button></div>
   </dialog>
   <script type="module" src="timeline-editor.js"></script>
 </body>

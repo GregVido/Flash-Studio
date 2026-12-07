@@ -17,6 +17,15 @@ const messages = {
     discardTitle: 'Fermer la timeline ?', discardBody: 'Les modifications de la timeline seront perdues.',
     keep: 'Continuer l’édition', discard: 'Abandonner', unnamed: 'Sans nom', mask: 'Masque', hidden: 'Masquée',
     omitted: n => `${n} éléments ou effets non affichés`,
+    addSymbol: 'Placer une forme…', addSymbolHint: 'Placer une forme de la bibliothèque (I)',
+    addFrame: '+ Image vide', addFrameHint: 'Ajouter une image vide à la fin (F7)',
+    editSymbol: 'Éditer la forme', editSymbolHint: 'Ouvrir l’éditeur de formes (E)',
+    removeInstance: 'Retirer de l’image', removeHint: 'Retirer l’instance de cette image (Suppr)',
+    placementHint: 'Cliquez dans la scène pour placer la forme. Échap pour annuler.',
+    noSymbols: 'Aucune forme disponible dans cette image.',
+    cancel: 'Annuler', shapeChanged: 'Forme modifiée', frameAdded: n => `${n} image${n === 1 ? '' : 's'} ajoutée${n === 1 ? '' : 's'}`,
+    noDepth: 'Aucune profondeur disponible sur cette image.',
+    copiedSymbol: 'copie',
     frames: (n, fps) => `${n} images · ${fps} i/s`,
     dirty: (n, t) => [n && `${n} instance${n > 1 ? 's modifiées' : ' modifiée'}`,
       t && `${t} texte${t > 1 ? 's modifiés' : ' modifié'}`].filter(Boolean).join(' · '),
@@ -33,6 +42,15 @@ const messages = {
     discardTitle: 'Close the timeline?', discardBody: 'Your timeline edits will be discarded.',
     keep: 'Keep editing', discard: 'Discard', unnamed: 'Unnamed', mask: 'Mask', hidden: 'Hidden',
     omitted: n => `${n} items or effects omitted`,
+    addSymbol: 'Place shape…', addSymbolHint: 'Place a shape from the library (I)',
+    addFrame: '+ Blank frame', addFrameHint: 'Append a blank frame (F7)',
+    editSymbol: 'Edit shape', editSymbolHint: 'Open the shape editor (E)',
+    removeInstance: 'Remove from frame', removeHint: 'Remove the instance from this frame (Delete)',
+    placementHint: 'Click the stage to place the shape. Press Esc to cancel.',
+    noSymbols: 'No available shapes for this frame.',
+    cancel: 'Cancel', shapeChanged: 'Shape edited', frameAdded: n => `${n} added frame${n === 1 ? '' : 's'}`,
+    noDepth: 'No display depth is available on this frame.',
+    copiedSymbol: 'copy',
     frames: (n, fps) => `${n} frames · ${fps} fps`,
     dirty: (n, t) => [n && `${n} edited instance${n === 1 ? '' : 's'}`,
       t && `${t} edited text${t === 1 ? '' : 's'}`].filter(Boolean).join(' · '),
@@ -41,21 +59,29 @@ const messages = {
 
 let labels = messages.fr;
 let frame = 1, total = 1, fps = 24, current = null, selected = null, ready = false;
+let originalTotal = 1, drawingChanged = false, placement = null;
 let playing = false, timer, saving = false, gesture = null, holdSpace = false;
 let artwork, selection, fitView, view;
 const layers = new Map(), instances = new Map(), texts = new Map();
+const frameEdits = new Map(), symbols = new Map(), symbolImages = new Map();
+const waitingSymbols = new Set();
 const undo = [], redo = [];
 const cache = new Map();
 let cacheSize = 0;
 
 const key = (depth, index = frame) => `${index}:${depth}`;
-const item = () => current?.frame === frame ? current.instances.find(i => i.depth === selected) : null;
 const editOf = i => instances.get(key(i.depth));
+const placed = () => [...instances.values()].filter(edit => edit.frame === frame && edit.character)
+  .map(edit => ({ depth: edit.depth, matrix: [1, 0, 0, 1], x: 0, y: 0, name: '', visible: true,
+    ...symbols.get(edit.character), character: edit.character }));
+const displayed = () => current?.frame === frame ? [...current.instances.filter(i => !editOf(i)?.remove), ...placed()] : [];
+const item = () => displayed().find(i => i.depth === selected);
 const position = i => [editOf(i)?.x ?? i.x, editOf(i)?.y ?? i.y];
 const matrixOf = i => editOf(i)?.matrix ?? i.matrix;
 const nameOf = i => editOf(i)?.name ?? i.name;
 const textOf = i => texts.get(i.character)?.text ?? i.text;
-const dirty = () => instances.size > 0 || texts.size > 0;
+const added = () => frameEdits.get('added') ?? 0;
+const dirty = () => instances.size > 0 || texts.size > 0 || added() > 0 || drawingChanged;
 const px = twips => twips / 20;
 const twips = pixels => Math.max(-(2 ** 30), Math.min(2 ** 30 - 1, Math.round(pixels * 20)));
 
@@ -70,11 +96,14 @@ function localize(locale) {
     element.setAttribute('aria-label', element.title);
   }
   $('search').placeholder = labels.find;
+  $('symbol-search').placeholder = labels.find;
 }
 
 function state(message = '', error = false) {
   $('status').classList.toggle('error', error);
-  $('status').textContent = message || (dirty() ? labels.dirty(instances.size, texts.size) : '');
+  $('status').textContent = message || (placement ? labels.placementHint : [
+    labels.dirty(instances.size, texts.size), added() && labels.frameAdded(added()), drawingChanged && labels.shapeChanged
+  ].filter(Boolean).join(' · '));
   $('save').disabled = saving || !dirty();
   $('undo').disabled = saving || !undo.length;
   $('redo').disabled = saving || !redo.length;
@@ -84,11 +113,14 @@ function state(message = '', error = false) {
   $('frame').disabled = saving;
   $('seek').disabled = saving;
   $('fields').inert = saving;
+  $('add-symbol').disabled = saving || current?.frame !== frame;
+  $('add-frame').disabled = saving || !ready || total >= 65535;
 }
 
 function changed() {
   post('dirty', { value: dirty() });
   state();
+  drawFrameStrip();
 }
 
 function apply(change, value) {
@@ -113,6 +145,7 @@ function history(from, to, restore) {
   const change = from.pop();
   apply(change, change[restore]);
   to.push(change);
+  updateFrameCount();
   selected = change.selected;
   if (frame !== change.frame) request(change.frame);
   else if (current) present(current, false);
@@ -127,7 +160,7 @@ function normalized(i, fields) {
   }
   if (edit.name === i.name) delete edit.name;
   if (edit.matrix?.every((value, index) => value === i.matrix[index])) delete edit.matrix;
-  return 'x' in edit || 'name' in edit || 'matrix' in edit ? edit : undefined;
+  return 'x' in edit || 'name' in edit || 'matrix' in edit || edit.character ? edit : undefined;
 }
 
 function updateSelected(fields) {
@@ -163,19 +196,65 @@ function request(number) {
   $('seek').value = frame;
   $('total').value = `/ ${total}`;
   state();
+  drawFrameStrip();
   if (current?.frame === frame) {
     if (playing) schedule();
     return;
   }
-  if (cache.has(frame)) {
-    const data = cache.get(frame);
-    remember(data);
-    present(data, !view);
+  const source = Math.min(originalTotal, frame);
+  if (cache.has(source)) {
+    const data = cache.get(source);
+    present(frame === source ? data : blankFrame(data), !view);
   } else {
     $('stage-status').textContent = labels.loading;
     showFields();
-    post('frame', { frame });
+    post('frame', { frame: source });
   }
+}
+
+function blankFrame(data) {
+  return { ...data, frame, instances: [], omitted: 0, blank: true };
+}
+
+function updateFrameCount() {
+  total = originalTotal + added();
+  $('frame').max = $('seek').max = total;
+  $('metadata').textContent = labels.frames(total, fps);
+  $('total').value = `/ ${total}`;
+  drawFrameStrip();
+}
+
+function drawFrameStrip() {
+  const strip = $('frame-strip');
+  const first = Math.floor((Math.min(frame, total) - 1) / 18) * 18 + 1;
+  const last = Math.min(total, first + 17);
+  const changes = new Set([...instances.values()].map(edit => edit.frame));
+  if (Number(strip.firstElementChild?.dataset.frame) !== first || strip.children.length !== last - first + 1) {
+    const buttons = [];
+    for (let n = first; n <= last; n++) {
+      const button = document.createElement('button');
+      button.textContent = n;
+      button.dataset.frame = n;
+      button.title = `${labels.frame} ${n}`;
+      buttons.push(button);
+    }
+    strip.replaceChildren(...buttons);
+  }
+  for (const button of strip.children) {
+    const n = Number(button.dataset.frame);
+    if (button.getAttribute('aria-current') !== String(n === frame)) button.setAttribute('aria-current', n === frame);
+    button.toggleAttribute('data-changed', changes.has(n) || n > originalTotal);
+  }
+}
+
+function appendFrame() {
+  if (!ready || saving || total >= 65535) return;
+  setPlaying(false);
+  const before = added();
+  record(frameEdits, 'added', before, before + 1);
+  updateFrameCount();
+  selected = null;
+  request(total);
 }
 
 function present(data, resetView) {
@@ -193,7 +272,8 @@ function present(data, resetView) {
   fitView = { x: x - margin, y: y - margin, width: width + margin * 2, height: height + margin * 2 };
   if (resetView) view = { ...fitView };
   artwork = document.createElementNS(ns, 'g');
-  artwork.replaceChildren(...Array.from(parsed.children, node => document.importNode(node, true)));
+  artwork.replaceChildren(...Array.from(parsed.children)
+    .filter(node => !data.blank || node.localName === 'rect').map(node => document.importNode(node, true)));
   selection = document.createElementNS(ns, 'rect');
   selection.setAttribute('fill', 'none');
   selection.setAttribute('vector-effect', 'non-scaling-stroke');
@@ -208,15 +288,51 @@ function present(data, resetView) {
     layers.set(Number(node.dataset.depth ?? node.dataset.maskDepth), node);
   }
   for (const i of data.instances) {
+    if (editOf(i)?.remove) {
+      const node = layers.get(i.depth);
+      if (i.mask && node?.parentNode.id) {
+        const clip = `url(#${node.parentNode.id})`;
+        for (const clipped of artwork.querySelectorAll('[clip-path]'))
+          if (clipped.getAttribute('clip-path') === clip) clipped.removeAttribute('clip-path');
+      }
+      node?.remove();
+      layers.delete(i.depth);
+      continue;
+    }
     refreshLayer(i);
     if (texts.has(i.character)) refreshText(i);
   }
+  for (const i of placed()) drawPlaced(i);
   $('stage-status').textContent = data.omitted ? labels.omitted(data.omitted) : '';
   drawView();
   showList();
   showFields();
   showSelection();
+  state();
   if (playing) schedule();
+}
+
+function drawPlaced(i) {
+  const wrapper = svg('g', { 'data-depth': i.depth });
+  const content = svg('g');
+  const image = symbolImages.get(i.character);
+  if (image) {
+    const [x, y, width, height] = image.box;
+    content.append(svg('image', { x, y, width, height, href: image.url }));
+  } else {
+    content.append(svg('rect', { x: -40, y: -40, width: 80, height: 80, fill: '#63cbea66' }));
+    requestSymbol(i.character);
+  }
+  wrapper.append(content);
+  artwork.append(wrapper);
+  layers.set(i.depth, wrapper);
+  refreshLayer(i);
+}
+
+function svg(tag, attributes = {}) {
+  const node = document.createElementNS(ns, tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  return node;
 }
 
 function refreshLayer(i, point = position(i)) {
@@ -262,7 +378,8 @@ function showList() {
   const list = $('instances');
   const offset = list.scrollTop;
   const query = $('search').value.trim().toLocaleLowerCase();
-  const visible = current.instances.filter(i => !query ||
+  const all = displayed();
+  const visible = all.filter(i => !query ||
     `${nameOf(i)} ${i.symbol ?? ''} ${i.type ?? ''} #${i.character} ${i.depth}`.toLocaleLowerCase().includes(query));
   const fragment = document.createDocumentFragment();
   for (const i of visible) {
@@ -286,7 +403,7 @@ function showList() {
   }
   list.replaceChildren(fragment);
   list.scrollTop = offset;
-  $('count').value = query ? `${visible.length} / ${current.instances.length}` : current.instances.length;
+  $('count').value = query ? `${visible.length} / ${all.length}` : all.length;
 }
 
 function showFields() {
@@ -294,6 +411,7 @@ function showFields() {
   $('empty').hidden = Boolean(i);
   $('fields').hidden = !i;
   if (!i) return;
+  $('edit-symbol').hidden = !i.editable;
   $('identity').value = `${i.type ?? ''} #${i.character} · ${labels.depth} ${i.depth}`;
   $('name').value = nameOf(i);
   const [x, y] = position(i);
@@ -368,6 +486,97 @@ function endGesture(commit) {
   }
 }
 
+function requestSymbol(character) {
+  if (waitingSymbols.has(character)) return;
+  waitingSymbols.add(character);
+  post('symbol', { character });
+}
+
+function renderLibrary() {
+  const query = $('symbol-search').value.trim().toLocaleLowerCase();
+  const rows = document.createDocumentFragment();
+  for (const symbol of symbols.values()) {
+    const label = `${symbol.name ? symbol.name + ' · ' : ''}${symbol.type} #${symbol.character}`;
+    if (query && !label.toLocaleLowerCase().includes(query)) continue;
+    const row = document.createElement('button');
+    row.textContent = symbol.firstFrame > frame ? `${label} · ${labels.copiedSymbol}` : label;
+    row.title = label;
+    row.dataset.character = symbol.character;
+    rows.append(row);
+  }
+  if (!rows.childElementCount) rows.append(labels.noSymbols);
+  $('symbols').replaceChildren(rows);
+}
+
+function openLibrary() {
+  if (saving || current?.frame !== frame) return;
+  setPlaying(false);
+  $('symbol-search').value = '';
+  renderLibrary();
+  $('library').showModal();
+  $('symbol-search').focus();
+}
+
+function choosePlacement(character) {
+  $('library').close();
+  placement = character;
+  canvas.setAttribute('data-placement', '');
+  if (!symbolImages.has(character)) requestSymbol(character);
+  canvas.focus();
+  state();
+}
+
+function cancelPlacement() {
+  placement = null;
+  canvas.removeAttribute('data-placement');
+  state();
+}
+
+function placeAt(point) {
+  if (current?.frame !== frame || !placement) return;
+  const depth = 1 + [...current.instances, ...placed()].reduce((highest, i) => Math.max(highest, i.depth, i.clipEnd ?? 0), 0);
+  const character = placement;
+  cancelPlacement();
+  if (depth > 65535) { state(labels.noDepth, true); return; }
+  selected = depth;
+  record(instances, key(depth), undefined, { frame, depth, character, x: twips(px(point.x)), y: twips(px(point.y)) });
+  present(current, false);
+}
+
+function removeInstance() {
+  const i = item();
+  if (!i || saving) return;
+  setPlaying(false);
+  const prior = editOf(i);
+  record(instances, key(i.depth), prior, prior?.character ? undefined : { frame, depth: i.depth, remove: true });
+  selected = null;
+  present(current, false);
+}
+
+function editSymbol() {
+  const i = item();
+  if (!i?.editable || saving) return;
+  setPlaying(false);
+  post('edit-symbol', { character: i.character });
+}
+
+function cacheSymbol(data) {
+  waitingSymbols.delete(data.character);
+  const parsed = new DOMParser().parseFromString(data.svg, 'image/svg+xml').documentElement;
+  const box = parsed.getAttribute('viewBox')?.trim().split(/\s+/).map(Number);
+  if (parsed.localName !== 'svg' || box?.length !== 4 || box.some(n => !Number.isFinite(n))) return;
+  if (symbolImages.has(data.character)) URL.revokeObjectURL(symbolImages.get(data.character).url);
+  symbolImages.set(data.character, { box, url: URL.createObjectURL(new Blob([data.svg], { type: 'image/svg+xml' })) });
+  while (symbolImages.size > 48) {
+    const inUse = new Set(placed().map(i => i.character));
+    const oldest = [...symbolImages.keys()].find(character => !inUse.has(character));
+    if (oldest === undefined) break;
+    URL.revokeObjectURL(symbolImages.get(oldest).url);
+    symbolImages.delete(oldest);
+  }
+  if (current?.frame === frame && placed().some(i => i.character === data.character)) present(current, false);
+}
+
 canvas.addEventListener('pointerdown', event => {
   if (!view || saving || (event.button !== 0 && event.button !== 1)) return;
   const p = point(event.clientX, event.clientY);
@@ -379,6 +588,11 @@ canvas.addEventListener('pointerdown', event => {
     gesture = { pointer: event.pointerId, pan: true, clientX: event.clientX, clientY: event.clientY,
       scale: stage.getScreenCTM().a, view: { ...view } };
   } else if (current?.frame === frame) {
+    if (placement) {
+      placeAt(p);
+      event.preventDefault();
+      return;
+    }
     const node = event.target.closest('[data-depth]');
     if (node) select(Number(node.dataset.depth), true);
     const i = item();
@@ -424,6 +638,20 @@ $('instances').addEventListener('click', event => {
     select(Number(row.dataset.depth));
   }
 });
+$('add-symbol').onclick = openLibrary;
+$('cancel-library').onclick = () => $('library').close();
+$('symbols').onclick = event => {
+  const row = event.target.closest('[data-character]');
+  if (row) choosePlacement(Number(row.dataset.character));
+};
+$('symbol-search').oninput = renderLibrary;
+$('remove-instance').onclick = removeInstance;
+$('edit-symbol').onclick = editSymbol;
+$('add-frame').onclick = appendFrame;
+$('frame-strip').onclick = event => {
+  const cell = event.target.closest('[data-frame]');
+  if (cell) { cancelPlacement(); setPlaying(false); request(Number(cell.dataset.frame)); }
+};
 $('fields').addEventListener('focusin', () => setPlaying(false));
 $('search').addEventListener('input', showList);
 $('name').addEventListener('change', event => updateSelected({ name: event.target.value }));
@@ -496,7 +724,7 @@ function save() {
   setPlaying(false);
   saving = true;
   state();
-  post('save', { frame, instances: [...instances.values()], texts: [...texts.values()] });
+  post('save', { frame, added: added(), instances: [...instances.values()], texts: [...texts.values()] });
 }
 
 $('close').onclick = close;
@@ -509,7 +737,13 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     save();
   }
-  if (event.target.matches('input, textarea, button') || saving || $('discard').open) return;
+  if (event.key === 'Escape' && placement) { event.preventDefault(); cancelPlacement(); }
+  if (event.target.matches('input, textarea, button') || saving || $('discard').open || $('library').open) return;
+  if (!event.ctrlKey && !event.altKey) {
+    const shortcuts = { i: openLibrary, e: editSymbol, f7: appendFrame, delete: removeInstance };
+    const shortcut = shortcuts[event.key.toLowerCase()];
+    if (shortcut) { event.preventDefault(); shortcut(); return; }
+  }
   if (event.key === ' ') {
     holdSpace = true;
     event.preventDefault();
@@ -542,19 +776,37 @@ host?.addEventListener('message', ({ data }) => {
     case 'open':
       localize(data.locale);
       $('title').textContent = data.title;
-      total = data.count;
+      originalTotal = data.count;
+      for (const entry of data.symbols ?? []) symbols.set(entry.character, entry);
       fps = data.fps;
-      $('metadata').textContent = labels.frames(total, fps);
-      $('frame').max = $('seek').max = total;
       ready = true;
+      updateFrameCount();
       request(data.frame);
       break;
     case 'frame':
       remember(data);
-      if (frame === data.frame) present(data, !view);
+      if (Math.min(originalTotal, frame) === data.frame)
+        present(frame === data.frame ? data : blankFrame(data), !view);
+      break;
+    case 'symbol':
+      cacheSymbol(data);
+      break;
+    case 'symbol-error':
+      state(data.message, true);
+      break;
+    case 'drawing-updated':
+      drawingChanged = true;
+      cache.clear();
+      cacheSize = 0;
+      current = null;
+      if (symbolImages.has(data.character)) URL.revokeObjectURL(symbolImages.get(data.character).url);
+      symbolImages.delete(data.character);
+      waitingSymbols.delete(data.character);
+      changed();
+      request(frame);
       break;
     case 'frame-error':
-      if (frame === data.frame) {
+      if (Math.min(originalTotal, frame) === data.frame) {
         setPlaying(false);
         $('stage-status').textContent = data.message;
       }

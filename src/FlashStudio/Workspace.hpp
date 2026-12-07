@@ -150,9 +150,10 @@ private:
     void watch_list_scroll(const winrt::Microsoft::UI::Xaml::Controls::ListViewBase& list, bool gallery);
     void paint_gallery_card(const winrt::Microsoft::UI::Xaml::Controls::ContainerContentChangingEventArgs& args);
     struct GalleryThumbnails;
+    void schedule_gallery_thumbnails();
     void pump_gallery_thumbnails();
     winrt::fire_and_forget load_gallery_thumbnail(std::size_t index, std::shared_ptr<const flash::Movie> movie,
-        std::function<void(const winrt::Microsoft::UI::Xaml::Media::ImageSource&)> display);
+        std::function<void(const winrt::Microsoft::UI::Xaml::Media::ImageSource&)> display, std::function<bool()> current);
     void update_script_resource();
     winrt::fire_and_forget load_resource_picture(std::size_t index,
         winrt::Microsoft::UI::Xaml::Controls::Image image, std::function<bool()> current);
@@ -246,8 +247,10 @@ private:
     struct SourceEdit;
     struct ShapeEdit;
     static std::filesystem::path editor_assets();
-    winrt::fire_and_forget edit_shape(std::optional<unsigned> timeline_frame = {}, bool main_stage = false);
+    winrt::fire_and_forget edit_shape(std::optional<unsigned> timeline_frame = {}, bool main_stage = false,
+        std::shared_ptr<ShapeEdit> parent = {}, unsigned character = 0);
     winrt::fire_and_forget load_timeline_frame(std::shared_ptr<ShapeEdit> session);
+    winrt::fire_and_forget load_timeline_symbol(std::shared_ptr<ShapeEdit> session, unsigned character);
     winrt::fire_and_forget save_shape(std::shared_ptr<ShapeEdit> session, winrt::hstring message);
     void close_shape_editor();
     bool has_shape_draft() const;
@@ -399,7 +402,7 @@ private:
     bool busy_ = false, refreshing_ = false, closed_ = false;
     double export_scale_ = 1;
     std::shared_ptr<SourceEdit> source_session_;
-    std::shared_ptr<ShapeEdit> shape_session_;
+    std::shared_ptr<ShapeEdit> shape_session_, shape_child_;
     std::uint64_t source_revision_ = 0;
     bool source_preparing_ = false, source_ready_ = false, code_initializing_ = false, code_unavailable_ = false;
     bool code_visible_ = false, code_instructions_ = false;

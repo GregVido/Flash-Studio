@@ -589,7 +589,7 @@ FramePreview Scene::render(unsigned frame, std::optional<std::size_t> sprite, Bo
         {
             const auto& p = item.transform;
             editor_instances->push_back({depth, item.id, item.name, static_cast<std::int32_t>(p.x),
-                static_cast<std::int32_t>(p.y), item.clip_end > depth, item.visible, {p.a, p.b, p.c, p.d}});
+                static_cast<std::int32_t>(p.y), item.clip_end > depth, item.visible, {p.a, p.b, p.c, p.d}, item.clip_end});
         }
         if (!bounds_.valid)
         {
@@ -956,19 +956,85 @@ Movie replace_timeline_frames(const Movie& movie, std::optional<std::size_t> spr
     if (movie.header().version < 3)
         throw std::runtime_error("L’édition des instances nécessite un SWF de version 3 ou supérieure.");
     std::map<unsigned, std::map<unsigned, const SpriteInstanceEdit*>> by_frame;
+    std::map<unsigned, std::vector<std::size_t>> restore_at_depth;
     for (const auto& edit : edits)
     {
         if (!edit.frame || edit.frame > frames || !edit.depth || edit.depth > UINT16_MAX ||
-            (!edit.position && !edit.name && !edit.matrix) || !by_frame[edit.frame].try_emplace(edit.depth, &edit).second)
+            (edit.remove && edit.character) || (!edit.position && !edit.name && !edit.matrix && !edit.character && !edit.remove) ||
+            !by_frame[edit.frame].try_emplace(edit.depth, &edit).second)
             throw std::runtime_error("Modification de timeline invalide.");
-        if (edit.name && (edit.name->size() > 4096 || edit.name->find('\0') != std::string::npos ||
-            (movie.header().version < 6 && std::ranges::any_of(*edit.name, [](unsigned char ch) { return ch >= 128; }))))
-            throw std::runtime_error("Nom d’instance invalide pour cette version du SWF.");
+        if (edit.name)
+            check_name(movie, *edit.name);
+        if (edit.remove)
+            restore_at_depth.try_emplace(edit.depth);
     }
 
     const auto& tags = movie.tags();
     if (tags.empty())
         throw std::runtime_error("Image introuvable dans la timeline.");
+    std::map<unsigned, std::size_t> late_shapes;
+    for (const auto& [number, frame_edits] : by_frame)
+    {
+        std::optional<std::size_t> before = sprite;
+        for (const auto& [depth, edit] : frame_edits)
+        {
+            if (!edit->character)
+                continue;
+            const auto definition = movie.character(*edit->character);
+            if (!definition || tags[*definition].parent || tags[*definition].category != Category::shapes)
+                throw std::runtime_error("Sélectionnez un symbole graphique de la bibliothèque.");
+            if (!before) before = frame_marker(movie, {}, number);
+            if (*definition >= *before)
+                late_shapes.try_emplace(*edit->character, *before);
+        }
+    }
+    if (!late_shapes.empty())
+    {
+        // Keep the original symbol where it is used. A new copy can be defined
+        // before any frame that needs it, without reordering authored tags.
+        auto before = std::ranges::min_element(late_shapes, {}, [](const auto& entry) { return entry.second; })->second;
+        while (tags[before].parent) before = *tags[before].parent;
+        std::optional<Movie> draft;
+        std::map<unsigned, unsigned> copies;
+        for (const auto& [character, index] : late_shapes)
+        {
+            const auto definition = *movie.character(character);
+            const auto code = tags[definition].code;
+            const auto bytes = movie.data(definition);
+            const auto drawing = is_editable_shape(code) ? read_shape_drawing(code, bytes) : read_morph_drawing(code, bytes, 0);
+            const auto available = [&](const ShapePaint& paint)
+            {
+                if (!paint.bitmap) return true;
+                const auto texture = movie.character(paint.bitmap);
+                return texture && *texture < before;
+            };
+            if (!std::ranges::all_of(drawing.fills, available) ||
+                !std::ranges::all_of(drawing.strokes, [&](const auto& stroke) { return available(stroke.paint); }))
+                throw std::runtime_error("Une texture de la forme est définie après la timeline cible.");
+            const auto& previous = draft ? *draft : movie;
+            const auto id = available_character_id(previous);
+            Bytes copy;
+            put16(copy, static_cast<std::uint16_t>(id));
+            append(copy, bytes.subspan(2));
+            draft = previous.insert_root_tag(before + copies.size(), code, copy);
+            copies.emplace(character, id);
+        }
+        std::vector<SpriteInstanceEdit> converted(edits.begin(), edits.end());
+        for (auto& edit : converted)
+            if (edit.character)
+                if (const auto copy = copies.find(*edit.character); copy != copies.end())
+                    edit.character = copy->second;
+        auto target = sprite;
+        if (target && *target >= before) *target += copies.size();
+        std::vector<std::size_t> placed;
+        auto updated = replace_timeline_frames(*draft, target, converted, placed);
+        for (auto& index : placed)
+            if (index >= before) index -= std::min(index - before, copies.size());
+        const auto boundary = std::ranges::lower_bound(placed, before);
+        placed.insert(boundary, copies.size(), before);
+        insertions = std::move(placed);
+        return updated;
+    }
     const auto base = sprite ? tags[*sprite].offset : tags.front().header_offset;
     const auto original = sprite ? movie.data(*sprite) : movie.uncompressed().subspan(base);
     Bytes result;
@@ -978,13 +1044,15 @@ Movie replace_timeline_frames(const Movie& movie, std::optional<std::size_t> spr
     Display display;
     auto wanted = by_frame.begin();
 
-    const auto write_move = [&](Bytes& out, unsigned depth, const SpriteInstanceEdit& edit,
+    const auto write_placement = [&](unsigned depth, const SpriteInstanceEdit& edit,
         const Position& p, std::string_view name, std::size_t before)
     {
         Bytes move;
-        const auto matrix_changed = edit.position || edit.matrix;
-        move.push_back(1 | (matrix_changed ? 4 : 0) | (edit.name ? 32 : 0));
+        const auto matrix_changed = edit.character || edit.position || edit.matrix;
+        move.push_back((edit.character ? 2 : 1) | (matrix_changed ? 4 : 0) | (edit.name ? 32 : 0));
         put16(move, static_cast<std::uint16_t>(depth));
+        if (edit.character)
+            put16(move, static_cast<std::uint16_t>(*edit.character));
         if (matrix_changed)
             write_matrix(move, {p.a, p.d, p.c, p.b, static_cast<std::int32_t>(p.x), static_cast<std::int32_t>(p.y)});
         if (edit.name)
@@ -992,8 +1060,14 @@ Movie replace_timeline_frames(const Movie& movie, std::optional<std::size_t> spr
             move.insert(move.end(), name.begin(), name.end());
             move.push_back(0);
         }
-        put_tag_header(out, 26, move.size());
-        append(out, move);
+        put_tag_header(result, 26, move.size());
+        append(result, move);
+        inserted.push_back(before);
+    };
+    const auto write_removal = [&](unsigned depth, std::size_t before)
+    {
+        put_tag_header(result, 28, 2);
+        put16(result, static_cast<std::uint16_t>(depth));
         inserted.push_back(before);
     };
 
@@ -1005,6 +1079,25 @@ Movie replace_timeline_frames(const Movie& movie, std::optional<std::size_t> spr
             break;
         if (tags[index].code != 1)
         {
+            if (!restore_at_depth.empty())
+            {
+                const auto code = tags[index].code;
+                if (code == 4 || code == 5 || code == 26 || code == 28 || code == 70 || code == 94)
+                {
+                    Reader data(movie.data(index));
+                    const auto flags = code == 26 || code == 70 || code == 94 ? data.u8() : 0;
+                    if (code == 4 || code == 5) data.skip(2);
+                    if (code == 70 || code == 94) data.skip(1);
+                    const auto depth = data.u16();
+                    if (const auto history = restore_at_depth.find(depth); history != restore_at_depth.end())
+                    {
+                        if (!(flags & 1))
+                            history->second.clear();
+                        if (code != 5 && code != 28)
+                            history->second.push_back(index);
+                    }
+                }
+            }
             apply_display_tag(display, movie, index, frame);
             continue;
         }
@@ -1015,9 +1108,21 @@ Movie replace_timeline_frames(const Movie& movie, std::optional<std::size_t> spr
             for (const auto& [depth, edit] : wanted->second)
             {
                 const auto found = display.layers.find(depth);
-                if (found == display.layers.end())
+                if (edit->character)
+                {
+                    const auto definition = movie.character(*edit->character);
+                    if (found != display.layers.end() || !definition || *definition >= sprite.value_or(index) ||
+                        tags[*definition].parent || tags[*definition].category != Category::shapes)
+                        throw std::runtime_error("Cette forme doit être définie avant la timeline cible.");
+                }
+                else if (found == display.layers.end())
                     throw std::runtime_error("Instance absente de cette image.");
-                auto position = found->second.transform;
+                if (edit->remove)
+                {
+                    write_removal(depth, index);
+                    continue;
+                }
+                auto position = edit->character ? Position{} : found->second.transform;
                 if (edit->position)
                 {
                     position.x = (*edit->position)[0];
@@ -1030,8 +1135,8 @@ Movie replace_timeline_frames(const Movie& movie, std::optional<std::size_t> spr
                     position.c = (*edit->matrix)[2];
                     position.d = (*edit->matrix)[3];
                 }
-                const auto name = edit->name ? std::string_view(*edit->name) : std::string_view(found->second.name);
-                write_move(result, depth, *edit, position, name, index);
+                const auto name = edit->name ? std::string_view(*edit->name) : std::string_view{};
+                write_placement(depth, *edit, position, name, index);
             }
             cursor = tags[index].offset + tags[index].size - base;
             append(result, original.subspan(offset, cursor - offset));
@@ -1040,8 +1145,24 @@ Movie replace_timeline_frames(const Movie& movie, std::optional<std::size_t> spr
             if (frame < frames)
                 for (const auto& [depth, edit] : wanted->second)
                 {
-                    const auto& instance = display.layers.at(depth);
-                    write_move(result, depth, *edit, instance.transform, instance.name, tags[index].next_sibling);
+                    const auto before = tags[index].next_sibling;
+                    if (edit->character)
+                        write_removal(depth, before);
+                    else if (edit->remove)
+                    {
+                        // The original records preserve properties such as filters and clip actions.
+                        for (const auto original_tag : restore_at_depth.at(depth))
+                        {
+                            const auto& tag = tags[original_tag];
+                            append(result, movie.uncompressed().subspan(tag.header_offset, tag.offset + tag.size - tag.header_offset));
+                            inserted.push_back(before);
+                        }
+                    }
+                    else
+                    {
+                        const auto& instance = display.layers.at(depth);
+                        write_placement(depth, *edit, instance.transform, instance.name, before);
+                    }
                 }
             ++wanted;
         }
