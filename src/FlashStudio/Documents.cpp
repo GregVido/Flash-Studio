@@ -215,7 +215,7 @@ void Workspace::update_tab_label(std::size_t index)
 
 bool Workspace::apply_document_edit(const std::shared_ptr<const flash::Movie>& previous,
     std::shared_ptr<const flash::Movie> edited, std::vector<Row> rows, std::optional<std::size_t> tag, bool scripts_changed,
-    std::span<const std::size_t> insertions)
+    std::span<const std::size_t> insertions, std::span<const std::size_t> tag_positions)
 {
     const auto found = std::ranges::find(documents_, previous, &OpenDocument::movie);
     if (found == documents_.end())
@@ -223,6 +223,7 @@ bool Workspace::apply_document_edit(const std::shared_ptr<const flash::Movie>& p
     const auto index = static_cast<std::size_t>(found - documents_.begin());
     const auto remap = [&](std::size_t old)
     {
+        if (!tag_positions.empty()) return tag_positions[old];
         return old + static_cast<std::size_t>(std::ranges::upper_bound(insertions, old) - insertions.begin());
     };
     const auto remap_script = [&](ScriptSelection& script)

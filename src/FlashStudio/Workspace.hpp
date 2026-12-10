@@ -192,7 +192,7 @@ private:
     bool apply_document_edit(const std::shared_ptr<const flash::Movie>& previous,
         std::shared_ptr<const flash::Movie> edited, std::vector<Row> rows,
         std::optional<std::size_t> tag = {}, bool scripts_changed = false,
-        std::span<const std::size_t> insertions = {});
+        std::span<const std::size_t> insertions = {}, std::span<const std::size_t> tag_positions = {});
     winrt::Windows::Foundation::IAsyncOperation<bool> confirm_document_close(std::size_t index);
     winrt::Windows::Foundation::IAsyncOperation<bool> confirm_editor_close();
     void update_document();

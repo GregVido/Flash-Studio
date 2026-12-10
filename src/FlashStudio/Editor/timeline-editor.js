@@ -17,15 +17,16 @@ const messages = {
     discardTitle: 'Fermer la timeline ?', discardBody: 'Les modifications de la timeline seront perdues.',
     keep: 'Continuer l’édition', discard: 'Abandonner', unnamed: 'Sans nom', mask: 'Masque', hidden: 'Masquée',
     omitted: n => `${n} éléments ou effets non affichés`,
-    addSymbol: 'Placer une forme…', addSymbolHint: 'Placer une forme de la bibliothèque (I)',
+    addSymbol: 'Ajouter une ressource…', addSymbolHint: 'Ajouter une ressource de la bibliothèque (I)',
     addFrame: '+ Image vide', addFrameHint: 'Ajouter une image vide à la fin (F7)',
     editSymbol: 'Éditer la forme', editSymbolHint: 'Ouvrir l’éditeur de formes (E)',
     removeInstance: 'Retirer de l’image', removeHint: 'Retirer l’instance de cette image (Suppr)',
-    placementHint: 'Cliquez dans la scène pour placer la forme. Échap pour annuler.',
-    noSymbols: 'Aucune forme disponible dans cette image.',
+    placementHint: 'Cliquez dans la scène pour placer la ressource. Échap pour annuler.',
+    noSymbols: 'Aucune ressource ne correspond à la recherche.',
+    category: 'Catégorie', all: 'Toutes les catégories', frameSounds: 'Sons de l’image',
+    hear: 'Écouter', loops: 'Lectures', soundAdded: n => `${n} son${n > 1 ? 's' : ''} ajouté${n > 1 ? 's' : ''}`,
     cancel: 'Annuler', shapeChanged: 'Forme modifiée', frameAdded: n => `${n} image${n === 1 ? '' : 's'} ajoutée${n === 1 ? '' : 's'}`,
     noDepth: 'Aucune profondeur disponible sur cette image.',
-    copiedSymbol: 'copie',
     frames: (n, fps) => `${n} images · ${fps} i/s`,
     dirty: (n, t) => [n && `${n} instance${n > 1 ? 's modifiées' : ' modifiée'}`,
       t && `${t} texte${t > 1 ? 's modifiés' : ' modifié'}`].filter(Boolean).join(' · '),
@@ -42,15 +43,16 @@ const messages = {
     discardTitle: 'Close the timeline?', discardBody: 'Your timeline edits will be discarded.',
     keep: 'Keep editing', discard: 'Discard', unnamed: 'Unnamed', mask: 'Mask', hidden: 'Hidden',
     omitted: n => `${n} items or effects omitted`,
-    addSymbol: 'Place shape…', addSymbolHint: 'Place a shape from the library (I)',
+    addSymbol: 'Add resource…', addSymbolHint: 'Add a resource from the library (I)',
     addFrame: '+ Blank frame', addFrameHint: 'Append a blank frame (F7)',
     editSymbol: 'Edit shape', editSymbolHint: 'Open the shape editor (E)',
     removeInstance: 'Remove from frame', removeHint: 'Remove the instance from this frame (Delete)',
-    placementHint: 'Click the stage to place the shape. Press Esc to cancel.',
-    noSymbols: 'No available shapes for this frame.',
+    placementHint: 'Click the stage to place the resource. Press Esc to cancel.',
+    noSymbols: 'No resources match the search.',
+    category: 'Category', all: 'All categories', frameSounds: 'Frame sounds',
+    hear: 'Preview', loops: 'Play count', soundAdded: n => `${n} added sound${n !== 1 ? 's' : ''}`,
     cancel: 'Cancel', shapeChanged: 'Shape edited', frameAdded: n => `${n} added frame${n === 1 ? '' : 's'}`,
     noDepth: 'No display depth is available on this frame.',
-    copiedSymbol: 'copy',
     frames: (n, fps) => `${n} frames · ${fps} fps`,
     dirty: (n, t) => [n && `${n} edited instance${n === 1 ? '' : 's'}`,
       t && `${t} edited text${t === 1 ? '' : 's'}`].filter(Boolean).join(' · '),
@@ -64,6 +66,8 @@ let playing = false, timer, saving = false, gesture = null, holdSpace = false;
 let artwork, selection, fitView, view;
 const layers = new Map(), instances = new Map(), texts = new Map();
 const frameEdits = new Map(), symbols = new Map(), symbolImages = new Map();
+const sounds = new Map();
+let nextCue = 0, pendingSound, activeSound;
 const waitingSymbols = new Set();
 const undo = [], redo = [];
 const cache = new Map();
@@ -72,8 +76,11 @@ let cacheSize = 0;
 const key = (depth, index = frame) => `${index}:${depth}`;
 const editOf = i => instances.get(key(i.depth));
 const placed = () => [...instances.values()].filter(edit => edit.frame === frame && edit.character)
-  .map(edit => ({ depth: edit.depth, matrix: [1, 0, 0, 1], x: 0, y: 0, name: '', visible: true,
-    ...symbols.get(edit.character), character: edit.character }));
+  .map(edit => {
+    const meta = symbols.get(edit.character);
+    return { ...meta, depth: edit.depth, matrix: [1, 0, 0, 1], x: 0, y: 0, name: '',
+      symbol: meta?.name, visible: true, character: edit.character };
+  });
 const displayed = () => current?.frame === frame ? [...current.instances.filter(i => !editOf(i)?.remove), ...placed()] : [];
 const item = () => displayed().find(i => i.depth === selected);
 const position = i => [editOf(i)?.x ?? i.x, editOf(i)?.y ?? i.y];
@@ -81,7 +88,7 @@ const matrixOf = i => editOf(i)?.matrix ?? i.matrix;
 const nameOf = i => editOf(i)?.name ?? i.name;
 const textOf = i => texts.get(i.character)?.text ?? i.text;
 const added = () => frameEdits.get('added') ?? 0;
-const dirty = () => instances.size > 0 || texts.size > 0 || added() > 0 || drawingChanged;
+const dirty = () => instances.size > 0 || texts.size > 0 || sounds.size > 0 || added() > 0 || drawingChanged;
 const px = twips => twips / 20;
 const twips = pixels => Math.max(-(2 ** 30), Math.min(2 ** 30 - 1, Math.round(pixels * 20)));
 
@@ -102,7 +109,8 @@ function localize(locale) {
 function state(message = '', error = false) {
   $('status').classList.toggle('error', error);
   $('status').textContent = message || (placement ? labels.placementHint : [
-    labels.dirty(instances.size, texts.size), added() && labels.frameAdded(added()), drawingChanged && labels.shapeChanged
+    labels.dirty(instances.size, texts.size), added() && labels.frameAdded(added()), sounds.size && labels.soundAdded(sounds.size),
+    drawingChanged && labels.shapeChanged
   ].filter(Boolean).join(' · '));
   $('save').disabled = saving || !dirty();
   $('undo').disabled = saving || !undo.length;
@@ -213,7 +221,7 @@ function request(number) {
 }
 
 function blankFrame(data) {
-  return { ...data, frame, instances: [], omitted: 0, blank: true };
+  return { ...data, frame, instances: [], sounds: [], omitted: 0, blank: true };
 }
 
 function updateFrameCount() {
@@ -229,6 +237,7 @@ function drawFrameStrip() {
   const first = Math.floor((Math.min(frame, total) - 1) / 18) * 18 + 1;
   const last = Math.min(total, first + 17);
   const changes = new Set([...instances.values()].map(edit => edit.frame));
+  for (const sound of sounds.values()) changes.add(sound.frame);
   if (Number(strip.firstElementChild?.dataset.frame) !== first || strip.children.length !== last - first + 1) {
     const buttons = [];
     for (let n = first; n <= last; n++) {
@@ -270,7 +279,6 @@ function present(data, resetView) {
   const [x, y, width, height] = parsed.getAttribute('viewBox').split(/\s+/).map(Number);
   const margin = Math.max(32, Math.max(width, height) * 0.08);
   fitView = { x: x - margin, y: y - margin, width: width + margin * 2, height: height + margin * 2 };
-  if (resetView) view = { ...fitView };
   artwork = document.createElementNS(ns, 'g');
   artwork.replaceChildren(...Array.from(parsed.children)
     .filter(node => !data.blank || node.localName === 'rect').map(node => document.importNode(node, true)));
@@ -302,11 +310,23 @@ function present(data, resetView) {
     refreshLayer(i);
     if (texts.has(i.character)) refreshText(i);
   }
-  for (const i of placed()) drawPlaced(i);
+  const extras = placed();
+  for (const i of extras) drawPlaced(i);
+  if (extras.length) {
+    const box = artwork.getBBox();
+    if (box.width > 0 && box.height > 0) {
+      const left = Math.min(x, box.x), top = Math.min(y, box.y);
+      const right = Math.max(x + width, box.x + box.width), bottom = Math.max(y + height, box.y + box.height);
+      const padding = Math.max(32, Math.max(right - left, bottom - top) * .08);
+      fitView = { x: left - padding, y: top - padding, width: right - left + 2 * padding, height: bottom - top + 2 * padding };
+    }
+  }
+  if (resetView || !view) view = { ...fitView };
   $('stage-status').textContent = data.omitted ? labels.omitted(data.omitted) : '';
   drawView();
   showList();
   showFields();
+  renderSounds();
   showSelection();
   state();
   if (playing) schedule();
@@ -321,7 +341,7 @@ function drawPlaced(i) {
     content.append(svg('image', { x, y, width, height, href: image.url }));
   } else {
     content.append(svg('rect', { x: -40, y: -40, width: 80, height: 80, fill: '#63cbea66' }));
-    requestSymbol(i.character);
+    if (!i.video) requestSymbol(i.character);
   }
   wrapper.append(content);
   artwork.append(wrapper);
@@ -494,12 +514,13 @@ function requestSymbol(character) {
 
 function renderLibrary() {
   const query = $('symbol-search').value.trim().toLocaleLowerCase();
+  const category = $('symbol-category').value;
   const rows = document.createDocumentFragment();
   for (const symbol of symbols.values()) {
-    const label = `${symbol.name ? symbol.name + ' · ' : ''}${symbol.type} #${symbol.character}`;
-    if (query && !label.toLocaleLowerCase().includes(query)) continue;
+    const label = `${symbol.name ? symbol.name + ' · ' : ''}${symbol.type} #${symbol.character} · ${symbol.category ?? ''}`;
+    if ((category && symbol.category !== category) || (query && !label.toLocaleLowerCase().includes(query))) continue;
     const row = document.createElement('button');
-    row.textContent = symbol.firstFrame > frame ? `${label} · ${labels.copiedSymbol}` : label;
+    row.textContent = label;
     row.title = label;
     row.dataset.character = symbol.character;
     rows.append(row);
@@ -519,11 +540,56 @@ function openLibrary() {
 
 function choosePlacement(character) {
   $('library').close();
+  if (symbols.get(character)?.sound) {
+    record(sounds, ++nextCue, undefined, { frame, character, loops: 1 });
+    renderSounds();
+    return;
+  }
   placement = character;
   canvas.setAttribute('data-placement', '');
-  if (!symbolImages.has(character)) requestSymbol(character);
+  if (!symbols.get(character)?.video && !symbolImages.has(character)) requestSymbol(character);
   canvas.focus();
   state();
+}
+
+function renderSounds() {
+  const native = current?.frame === frame ? (current.sounds ?? []) : [];
+  const cues = [...native.map(cue => [null, cue]), ...[...sounds].filter(([, cue]) => cue.frame === frame)];
+  $('sound-track').hidden = !cues.length;
+  $('sounds').replaceChildren(...cues.map(([id, cue]) => {
+    const row = document.createElement('div');
+    row.className = 'sound-row';
+    const caption = document.createElement('span');
+    caption.textContent = symbols.get(cue.character)?.name || `#${cue.character}`;
+    caption.title = caption.textContent;
+    const loops = document.createElement('input');
+    loops.type = 'number';
+    loops.min = 1;
+    loops.max = 65535;
+    loops.value = cue.loops;
+    loops.disabled = id === null;
+    loops.title = labels.loops;
+    loops.setAttribute('aria-label', labels.loops);
+    loops.onchange = () => {
+      const count = loops.valueAsNumber;
+      if (Number.isInteger(count) && count >= 1 && count <= 65535)
+        record(sounds, id, sounds.get(id), { ...cue, loops: count });
+      else loops.value = sounds.get(id)?.loops ?? 1;
+    };
+    const play = document.createElement('button');
+    play.textContent = labels.hear;
+    play.onclick = () => {
+      pendingSound = cue.character;
+      post('symbol', { character: cue.character });
+    };
+    const remove = document.createElement('button');
+    remove.textContent = '×';
+    remove.disabled = id === null;
+    remove.setAttribute('aria-label', labels.removeHint);
+    remove.onclick = () => { record(sounds, id, sounds.get(id), undefined); renderSounds(); };
+    row.append(caption, loops, play, remove);
+    return row;
+  }));
 }
 
 function cancelPlacement() {
@@ -540,7 +606,7 @@ function placeAt(point) {
   if (depth > 65535) { state(labels.noDepth, true); return; }
   selected = depth;
   record(instances, key(depth), undefined, { frame, depth, character, x: twips(px(point.x)), y: twips(px(point.y)) });
-  present(current, false);
+  present(current, !current.instances.length && placed().length === 1);
 }
 
 function removeInstance() {
@@ -574,7 +640,8 @@ function cacheSymbol(data) {
     URL.revokeObjectURL(symbolImages.get(oldest).url);
     symbolImages.delete(oldest);
   }
-  if (current?.frame === frame && placed().some(i => i.character === data.character)) present(current, false);
+  if (current?.frame === frame && placed().some(i => i.character === data.character))
+    present(current, !current.instances.length && placed().length === 1);
 }
 
 canvas.addEventListener('pointerdown', event => {
@@ -645,6 +712,7 @@ $('symbols').onclick = event => {
   if (row) choosePlacement(Number(row.dataset.character));
 };
 $('symbol-search').oninput = renderLibrary;
+$('symbol-category').onchange = renderLibrary;
 $('remove-instance').onclick = removeInstance;
 $('edit-symbol').onclick = editSymbol;
 $('add-frame').onclick = appendFrame;
@@ -724,7 +792,7 @@ function save() {
   setPlaying(false);
   saving = true;
   state();
-  post('save', { frame, added: added(), instances: [...instances.values()], texts: [...texts.values()] });
+  post('save', { frame, added: added(), instances: [...instances.values()], texts: [...texts.values()], sounds: [...sounds.values()] });
 }
 
 $('close').onclick = close;
@@ -738,12 +806,13 @@ document.addEventListener('keydown', event => {
     save();
   }
   if (event.key === 'Escape' && placement) { event.preventDefault(); cancelPlacement(); }
-  if (event.target.matches('input, textarea, button') || saving || $('discard').open || $('library').open) return;
+  if (event.target.matches('input, textarea, select') || saving || $('discard').open || $('library').open) return;
   if (!event.ctrlKey && !event.altKey) {
     const shortcuts = { i: openLibrary, e: editSymbol, f7: appendFrame, delete: removeInstance };
     const shortcut = shortcuts[event.key.toLowerCase()];
     if (shortcut) { event.preventDefault(); shortcut(); return; }
   }
+  if (event.target.matches('button')) return;
   if (event.key === ' ') {
     holdSpace = true;
     event.preventDefault();
@@ -778,6 +847,9 @@ host?.addEventListener('message', ({ data }) => {
       $('title').textContent = data.title;
       originalTotal = data.count;
       for (const entry of data.symbols ?? []) symbols.set(entry.character, entry);
+      $('symbol-category').replaceChildren(new Option(labels.all, ''), ...[...new Set(
+        [...symbols.values()].map(entry => entry.category).filter(Boolean)
+      )].sort((a, b) => a.localeCompare(b)).map(category => new Option(category, category)));
       fps = data.fps;
       ready = true;
       updateFrameCount();
@@ -793,6 +865,14 @@ host?.addEventListener('message', ({ data }) => {
       break;
     case 'symbol-error':
       state(data.message, true);
+      break;
+    case 'sound':
+      if (pendingSound === data.character) {
+        pendingSound = undefined;
+        activeSound?.pause();
+        activeSound = new Audio(`data:${data.mime};base64,${data.data}`);
+        activeSound.play().catch(error => state(error.message, true));
+      }
       break;
     case 'drawing-updated':
       drawingChanged = true;

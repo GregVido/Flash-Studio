@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data: blob:; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data: blob:; media-src data:; base-uri 'none'; form-action 'none'">
   <link rel="stylesheet" href="timeline-editor.css">
   <title>Éditeur de timeline</title>
 </head>
@@ -49,6 +49,10 @@
       </div>
       <input id="search" type="search" data-placeholder="find" data-title="find">
       <div id="instances" data-title="instances"></div>
+      <section id="sound-track" hidden>
+        <strong data-label="frameSounds"></strong>
+        <div id="sounds"></div>
+      </section>
       <section id="inspector">
         <strong data-label="properties"></strong>
         <p id="empty" data-label="select"></p>
@@ -90,6 +94,7 @@
   <dialog id="library">
     <strong data-label="addSymbol"></strong>
     <input id="symbol-search" type="search" data-placeholder="find" data-title="find">
+    <select id="symbol-category" data-title="category"></select>
     <div id="symbols"></div>
     <div class="commands"><button id="cancel-library" data-label="cancel"></button></div>
   </dialog>

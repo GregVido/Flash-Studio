@@ -128,10 +128,17 @@ struct SpriteInstance
     unsigned clip_end{};
 };
 
+struct TimelineSound
+{
+    unsigned frame, character;
+    unsigned loops = 1;
+};
+
 struct EditableSpriteFrame
 {
     FramePreview preview;
     std::vector<SpriteInstance> instances;
+    std::vector<TimelineSound> sounds;
 };
 
 struct SpriteInstanceEdit
@@ -178,7 +185,8 @@ std::wstring_view animation_extension(AnimationFormat format) noexcept;
 FramePreview render_frame(const Movie& movie, unsigned frame, std::optional<std::size_t> sprite = {});
 EditableSpriteFrame edit_frame_preview(const Movie& movie, std::optional<std::size_t> sprite, unsigned frame);
 Movie replace_timeline_frames(const Movie& movie, std::optional<std::size_t> sprite, std::span<const SpriteInstanceEdit> edits,
-    std::vector<std::size_t>& insertions);
+    std::vector<std::size_t>& tag_positions, std::span<const TimelineSound> sounds = {});
+Asset timeline_symbol_preview(const Movie& movie, std::size_t tag);
 void render_sprite_frames(const Movie& movie, std::size_t sprite, const std::function<void(unsigned, FramePreview)>& accept);
 SpriteAnimation export_sprite_animation(const Movie& movie, std::size_t sprite, AnimationFormat format, double scale = 1);
 ExportReport export_all(const Movie& movie, const std::filesystem::path& destination);

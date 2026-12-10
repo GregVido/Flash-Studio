@@ -1355,9 +1355,9 @@ void Workspace::pump_gallery_thumbnails()
         return;
     }
     std::erase_if(thumbnails.pending, [](const auto& job) { return !job.current(); });
-    const auto panel = tiles_.ItemsPanelRoot().try_as<ItemsWrapGrid>();
-    const auto first = panel ? panel.FirstVisibleIndex() : -1;
-    const auto last = panel ? panel.LastVisibleIndex() : -1;
+    const auto layout = tiles_.ItemsPanelRoot().try_as<ItemsWrapGrid>();
+    const auto first = layout ? layout.FirstVisibleIndex() : -1;
+    const auto last = layout ? layout.LastVisibleIndex() : -1;
     while (!closed_ && thumbnails.active < 2 && !thumbnails.pending.empty())
     {
         const auto distance = [first, last](const auto& job) { return std::max({first - job.slot, job.slot - last, 0}); };
