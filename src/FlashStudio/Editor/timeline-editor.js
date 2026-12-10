@@ -487,7 +487,11 @@ function schedule() {
 
 function setPlaying(value) {
   playing = value;
-  $('play').textContent = playing ? labels.pause : labels.play;
+  const caption = playing ? labels.pause : labels.play;
+  $('play').title = caption;
+  $('play').setAttribute('aria-label', caption);
+  $('play-icon').toggleAttribute('hidden', playing);
+  $('pause-icon').toggleAttribute('hidden', !playing);
   clearTimeout(timer);
   if (playing && current?.frame === frame) schedule();
 }

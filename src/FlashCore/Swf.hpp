@@ -21,7 +21,7 @@ using ByteView = std::span<const std::uint8_t>;
 // A SymbolClass name or the index of a directly associated AVM1 script tag.
 using ResourceScript = std::variant<std::string, std::size_t>;
 
-enum class Category { timeline, scripts, images, shapes, sounds, text, fonts, sprites, binary, other };
+enum class Category { timeline, scripts, images, shapes, sounds, text, fonts, sprites, binary, other, buttons };
 std::wstring_view category_name(Category category);
 std::string_view tag_name(unsigned code);
 

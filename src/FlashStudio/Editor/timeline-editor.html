@@ -34,7 +34,12 @@
       <div id="frame-strip" class="frame-strip" role="group" data-title="frame"></div>
       <div class="transport">
         <button id="previous" data-title="previous" aria-label="Image précédente">◀</button>
-        <button id="play" data-label="play"></button>
+        <button id="play" aria-label="Lire" title="Lire">
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+            <path id="play-icon" fill="currentColor" d="M4 1.5 14 8 4 14.5Z"/>
+            <path id="pause-icon" fill="currentColor" d="M3 2h3.5v12H3zm6.5 0H13v12H9.5z" hidden/>
+          </svg>
+        </button>
         <button id="next" data-title="next" aria-label="Image suivante">▶</button>
         <input id="seek" type="range" min="1" value="1" data-title="frame">
         <input id="frame" type="number" step="1" min="1" value="1" data-title="frame">

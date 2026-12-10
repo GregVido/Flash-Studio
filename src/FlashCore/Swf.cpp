@@ -19,14 +19,14 @@ struct TagType { unsigned code; std::string_view name; Category category; bool c
 constexpr TagType types[]{
     {0,"End",timeline}, {1,"ShowFrame",timeline}, {2,"DefineShape",shapes,true},
     {4,"PlaceObject",timeline}, {5,"RemoveObject",timeline}, {6,"DefineBits",images,true},
-    {7,"DefineButton",sprites,true}, {8,"JPEGTables",images}, {9,"SetBackgroundColor",timeline},
+    {7,"DefineButton",buttons,true}, {8,"JPEGTables",images}, {9,"SetBackgroundColor",timeline},
     {10,"DefineFont",fonts,true}, {11,"DefineText",text,true}, {12,"DoAction",scripts},
     {13,"DefineFontInfo",fonts}, {14,"DefineSound",sounds,true}, {15,"StartSound",sounds},
     {17,"DefineButtonSound",sounds}, {18,"SoundStreamHead",sounds}, {19,"SoundStreamBlock",sounds},
     {20,"DefineBitsLossless",images,true}, {21,"DefineBitsJPEG2",images,true},
-    {22,"DefineShape2",shapes,true}, {23,"DefineButtonCxform",sprites}, {24,"Protect",other},
+    {22,"DefineShape2",shapes,true}, {23,"DefineButtonCxform",buttons}, {24,"Protect",other},
     {26,"PlaceObject2",timeline}, {28,"RemoveObject2",timeline}, {32,"DefineShape3",shapes,true},
-    {33,"DefineText2",text,true}, {34,"DefineButton2",sprites,true}, {35,"DefineBitsJPEG3",images,true},
+    {33,"DefineText2",text,true}, {34,"DefineButton2",buttons,true}, {35,"DefineBitsJPEG3",images,true},
     {36,"DefineBitsLossless2",images,true}, {37,"DefineEditText",text,true},
     {39,"DefineSprite",sprites,true}, {40,"NameCharacter",other}, {41,"ProductInfo",other},
     {43,"FrameLabel",timeline}, {45,"SoundStreamHead2",sounds},
@@ -64,7 +64,7 @@ const TagType& type_for(unsigned code)
 std::wstring_view category_name(Category category)
 {
     constexpr std::wstring_view names[]{L"Chronologie", L"Scripts", L"Images", L"Formes", L"Sons",
-        L"Textes", L"Polices", L"Sprites", L"Données binaires", L"Autres"};
+        L"Textes", L"Polices", L"Sprites", L"Données binaires", L"Autres", L"Boutons"};
     return names[static_cast<std::size_t>(category)];
 }
 

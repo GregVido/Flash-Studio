@@ -392,6 +392,28 @@ Bytes compile(const Movie& movie, const std::optional<ClassLocation>& editing, s
 }
 }
 
+std::vector<AbcClass> read_as3_library(const std::filesystem::path& path)
+{
+    const auto bytes = read_file(path);
+    if (path.extension() == L".abc")
+    {
+        const AbcModule module(bytes);
+        return module.classes();
+    }
+    const auto library = Movie::parse(library_swf(bytes));
+    std::vector<AbcClass> classes;
+    for (std::size_t tag = 0; tag < library.tags().size(); ++tag)
+        if (abc_tag(library.tags()[tag].code))
+            try
+            {
+                const AbcModule module(abc_bytecode(library, tag));
+                const auto& declared = module.classes();
+                classes.insert(classes.end(), declared.begin(), declared.end());
+            }
+            catch (const std::runtime_error&) {}
+    return classes;
+}
+
 bool valid_as3_class_name(std::string_view qualified_name)
 {
     if (qualified_name.empty() || qualified_name.size() > 240 || qualified_name.ends_with('.'))

@@ -39,11 +39,12 @@ namespace
 {
 constexpr std::size_t tags_per_batch = 64;
 
-const std::array<std::pair<flash::Category, wchar_t>, 10> filters{{
+const std::array<std::pair<flash::Category, wchar_t>, 11> filters{{
     {flash::Category::timeline, L'\uE81E'}, {flash::Category::scripts, L'\uE943'},
     {flash::Category::images, L'\uEB9F'}, {flash::Category::shapes, L'\uE81E'},
     {flash::Category::sounds, L'\uE8D6'}, {flash::Category::text, L'\uE8D2'},
     {flash::Category::fonts, L'\uE8D2'}, {flash::Category::sprites, L'\uE819'},
+    {flash::Category::buttons, L'\uE8B0'},
     {flash::Category::binary, L'\uE7C3'}, {flash::Category::other, L'\uE712'}
 }};
 
@@ -1690,7 +1691,7 @@ void Workspace::populate_categories()
     for (const auto& [category, icon] : filters)
     {
         const auto count = counts[static_cast<std::size_t>(category)];
-        if (gallery && count == 0)
+        if (gallery && count == 0 && category != flash::Category::buttons)
             continue;
         category_filters_.push_back(category);
         categories_.Items().Append(icon_label(icon, std::format(L"{}  {}", tr(flash::category_name(category).data()), count)));

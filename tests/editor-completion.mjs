@@ -23,17 +23,31 @@ assert.equal(sourceMemberAtLine(methodRanges, 29), 6);
 assert.equal(sourceMemberAtLine(methodRanges, 30), undefined);
 assert.equal(sourceMemberAtLine(undefined, 8), undefined);
 
+const member = (label, detail, type = "method", isStatic = false, isPublic = true) => ({ label, detail, type, isStatic, isPublic });
 const catalog = makeCatalog({
-    "demo.Probe": [{ label: "sample", detail: "public function sample():void", type: "method", isPublic: true }],
-    "demo.Packet": [],
+    "demo.Probe": { base: "demo.Packet", members: [
+        member("sample", "public function sample():void"),
+        member("packet", "private var packet:demo.Packet = new demo.Packet()", "property", false, false)
+    ] },
+    "demo.Packet": { base: "demo.BasePacket", interfaces: ["demo.IWritable"], members: [
+        member("buffer", "public function get buffer():flash.utils.ByteArray", "property"),
+        member("buffer", "public function set buffer(value:flash.utils.ByteArray):void", "property"),
+        member("clone", "public function clone():demo.Packet"),
+        member("create", "public static function create():demo.Packet", "method", true),
+        member("secret", "private function secret():void", "method", false, false)
+    ] },
+    "demo.BasePacket": { members: [member("send", "public function send():void")] },
+    "demo.IWritable": { members: [member("write", "function write():void")] },
     "net.ByteArray": []
-}, platformSymbols);
+}, platformSymbols, {
+    "flash.utils.ByteArray": { base: "Object", members: [member("compress", "public function compress():void")] }
+});
 
-function setup(text) {
+function setup(text, explicit = true) {
     const pos = text.indexOf("|");
     const doc = text.slice(0, pos) + text.slice(pos + 1);
     const state = EditorState.create({ doc, extensions: [language(catalog)] });
-    return { state, result: suggest(catalog, "demo.Probe")({ state, pos, explicit: true }) };
+    return { state, result: suggest(catalog, "demo.Probe")({ state, pos, explicit }) };
 }
 
 function complete(text, label, detail) {
@@ -67,6 +81,45 @@ assert.ok(scopes.result.options.some(option => option.label === "own"));
 assert.ok(!scopes.result.options.some(option => ["other", "inner", "innerLocal"].includes(option.label)));
 assert.equal(setup("package demo {\n// ByteAr |\n}").result, null);
 assert.equal(setup('package demo {\nvar value:String = "ByteAr|').result, null);
+
+function membersAt(code) {
+    return setup(`package demo { class Probe { function f(input:Packet, count:uint, text:String):void { ${code} } } }`, false)
+        .result?.options.map(option => option.label) ?? [];
+}
+const packetMembers = membersAt("input.|");
+for (const label of ["buffer", "clone", "send", "write"]) assert.ok(packetMembers.includes(label), label);
+for (const label of ["create", "secret"]) assert.ok(!packetMembers.includes(label), label);
+assert.ok(membersAt("this.packet.|").includes("send"));
+assert.ok(membersAt("packet.|").includes("send"));
+assert.ok(membersAt("input.clone().buffer.|").includes("readUTF"));
+assert.ok(membersAt("input.buffer.|").includes("compress"));
+assert.ok(membersAt("demo.Packet.|").includes("create"));
+assert.ok(membersAt("Packet.create().|").includes("clone"));
+assert.ok(!membersAt("Packet.|").includes("clone"));
+assert.ok(membersAt("count.|").includes("toFixed"));
+assert.ok(membersAt("uint.|").includes("MAX_VALUE"));
+assert.ok(!membersAt("count.|").includes("MAX_VALUE"));
+assert.ok(membersAt("text.|").includes("substring"));
+assert.ok(membersAt("String.|").includes("fromCharCode"));
+assert.ok(membersAt("Math.|").includes("pow"));
+assert.ok(membersAt("var obj:Object = {}; obj.|").includes("hasOwnProperty"));
+assert.ok(membersAt("var msg:* = new Packet(); msg.|").includes("send"));
+assert.ok(membersAt("var msg:*; msg = new Packet(); msg.|").includes("send"));
+assert.ok(!membersAt("var msg = new Packet(); if (true) { msg = 2; } msg.|").includes("send"));
+assert.ok(membersAt('var msg = "hi"; msg.|').includes("charAt"));
+assert.ok(membersAt("var items:Vector.<Packet>; items[0].|").includes("clone"));
+assert.ok(membersAt("var items:Vector.<Packet>; items.pop().|").includes("clone"));
+assert.ok(membersAt("var value:flash.display.MovieClip; value.|").includes("addEventListener"));
+assert.ok(membersAt("function inner(input:String):void { input.| }").includes("charAt"));
+assert.ok(!membersAt("function inner(input:String):void { input.| }").includes("send"));
+assert.deepEqual(membersAt("// text.|"), []);
+assert.deepEqual(membersAt('var text:String = "a.|'), []);
+assert.deepEqual(membersAt("unknown.|"), []);
+assert.ok(setup("package demo { class Probe { private var draft:String; " +
+    "public function get pending():Packet { return null; } public function f():void { this.draft.| } } }", false)
+    .result.options.some(option => option.label === "toUpperCase"));
+assert.ok(setup("package demo { class Probe { public function get pending():Packet { return null; } " +
+    "public function f():void { this.pending.| } } }", false).result.options.some(option => option.label === "send"));
 console.log("OK — suggestions AS3, membres et imports automatiques");
 
 const pcode = suggestPcode([

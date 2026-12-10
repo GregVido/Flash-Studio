@@ -1,4 +1,5 @@
 import { StreamLanguage, HighlightStyle, tags, pickedCompletion, Transaction } from "./vendor/codemirror.js";
+import platformMembers from "./platform-members.js";
 
 const words = new Set(("as break case catch class const continue default delete do dynamic else extends final finally " +
     "for each function get if implements import in include instanceof interface internal is namespace native new override " +
@@ -8,16 +9,37 @@ const builtins = ("Array Boolean Class Date DefinitionError Error EvalError Func
 const literals = new Set(["true", "false", "null", "undefined", "NaN", "Infinity"]);
 const name = "[A-Za-z_$][\\w$]*";
 const path = `${name}(?:\\s*\\.\\s*${name})*`;
+const typeName = `(?:${path}(?:\\s*\\.\\s*<[\\w$.\\s*<>]+>)?|\\*)`;
 const documentInfo = new WeakMap();
 
 const shortName = qualified => qualified.slice(qualified.lastIndexOf(".") + 1);
 const packageName = qualified => qualified.slice(0, Math.max(0, qualified.lastIndexOf(".")));
 const stripSpace = value => value.replace(/\s/g, "");
 
-export function makeCatalog(movie, platform) {
+const asDefinition = entry => Array.isArray(entry) ? { members: entry } : entry;
+const memberKey = item => `${Boolean(item.isStatic)}:${item.label}`;
+
+export function makeCatalog(movie = {}, platform = [], sdk = {}) {
     const symbols = new Map();
     const platformNames = new Set(platform);
-    for (const qualified of [...builtins, ...platform, ...Object.keys(movie)]) {
+    const classes = new Map();
+    for (const source of [platformMembers, sdk, movie]) {
+        for (const [qualified, entry] of Object.entries(source)) {
+            if (!entry) continue;
+            const previous = classes.get(qualified);
+            const definition = asDefinition(entry);
+            const members = new Map((previous?.members ?? []).map(item => [memberKey(item), item]));
+            for (const member of definition.members ?? []) {
+                const key = memberKey(member);
+                // Prefer a getter's return type over the paired setter's void return.
+                if (/\bfunction set\s/.test(member.detail) && /\bfunction get\s/.test(members.get(key)?.detail ?? ""))
+                    continue;
+                members.set(key, member);
+            }
+            classes.set(qualified, { ...previous, ...definition, members: [...members.values()] });
+        }
+    }
+    for (const qualified of [...builtins, ...platform, ...classes.keys(), ...Object.keys(movie)]) {
         const label = shortName(qualified);
         const kind = platformNames.has(qualified) && /^[a-z]/.test(label) ? "function" : "class";
         symbols.set(qualified, { qualified, label, kind });
@@ -28,7 +50,7 @@ export function makeCatalog(movie, platform) {
         list.push(symbol);
         byShort.set(symbol.label, list);
     }
-    return { symbols: [...symbols.values()], byShort, movie };
+    return { symbols: [...symbols.values()], byShort, classes };
 }
 
 export function language(catalog) {
@@ -116,16 +138,18 @@ function inspect(doc) {
     const packageEnd = pack ? pack.index + pack[0].length : 0;
     const imports = [...masked.matchAll(new RegExp(`\\bimport\\s+(${path}(?:\\s*\\.\\s*\\*)?)\\s*;`, "g"))]
         .map(match => ({ name: stripSpace(match[1]), start: match.index, end: match.index + match[0].length }));
-    const info = { masked, protectedRanges, package: stripSpace(pack?.[1] ?? ""), packageEnd, imports };
+    const info = { source, masked, protectedRanges, package: stripSpace(pack?.[1] ?? ""), packageEnd, imports };
     documentInfo.set(doc, info);
     return info;
 }
 
-function localBindings(text) {
+function localBindings(info, position) {
+    const text = info.masked.slice(0, position);
     const tokens = new RegExp(
         `\\bfunction\\s*(?:(?:get|set)\\s+)?(?:${name}\\s*)?\\(|` +
-        `\\b(?:var|const)\\s+(${name})(?:\\s*:\\s*(${path}))?|[(){};]`, "g");
-    const parameters = new RegExp(`(?:^|,)\\s*(?:\\.\\.\\.)?(${name})\\s*:\\s*(${path})?`, "g");
+        `\\b(?:var|const)\\s+(${name})(?:\\s*:\\s*(${typeName}))?|` +
+        `(?<=[;{}\\r\\n])\\s*(${name})\\s*=(?!=)|[(){};]`, "g");
+    const parameters = new RegExp(`^\\s*(\\.\\.\\.)?(${name})(?:\\s*:\\s*(${typeName}))?(?=\\s*(?:=|$))`);
     const scopes = [];
     let depth = 0;
     let signature;
@@ -142,9 +166,11 @@ function localBindings(text) {
             depth++;
             if (signature) {
                 const bindings = new Map();
-                for (const match of text.slice(signature.start, signature.end).matchAll(parameters))
-                    bindings.set(match[1], stripSpace(match[2] ?? ""));
-                scopes.push({ depth, bindings });
+                for (const parameter of splitArguments(text.slice(signature.start, signature.end))) {
+                    const match = parameters.exec(parameter);
+                    if (match) bindings.set(match[2], match[1] ? "Array" : stripSpace(match[3] ?? "*"));
+                }
+                scopes.push({ depth, bindings, inferred: new Set() });
                 signature = undefined;
             }
         } else if (value === "}") {
@@ -154,10 +180,57 @@ function localBindings(text) {
         } else if (value === ";") {
             signature = undefined;
         } else if (token[1] && scopes.length) {
-            scopes.at(-1).bindings.set(token[1], stripSpace(token[2] ?? ""));
+            const end = token.index + value.length;
+            const assignment = /^\s*=/.exec(text.slice(end, end + 128));
+            const declared = stripSpace(token[2] ?? "*");
+            const inferred = declared === "*" && assignment ? initializerType(info, end + assignment[0].length, position) : "";
+            const scope = scopes.at(-1);
+            if (declared === "*") scope.inferred.add(token[1]);
+            else scope.inferred.delete(token[1]);
+            scope.bindings.set(token[1], inferred || declared);
+        } else if (token[3] && scopes.length) {
+            const scope = scopes.findLast(item => item.bindings.has(token[3]));
+            if (scope?.inferred.has(token[3])) {
+                const end = token.index + value.length;
+                scope.bindings.set(token[3], scope.depth === depth ? initializerType(info, end, position) || "*" : "*");
+            }
         }
     }
     return new Map(scopes.flatMap(scope => [...scope.bindings]));
+}
+
+function splitArguments(text) {
+    const parts = [];
+    let start = 0, depth = 0;
+    for (let index = 0; index < text.length; index++) {
+        const char = text[index];
+        if ("([{".includes(char) || (char === "<" && /[.>]$/.test(text.slice(start, index).trimEnd()))) depth++;
+        if (")]}".includes(char) || (char === ">" && depth)) depth--;
+        if (char === "," && depth === 0) {
+            parts.push(text.slice(start, index));
+            start = index + 1;
+        }
+    }
+    parts.push(text.slice(start));
+    return parts;
+}
+
+function initializerType(info, start, end) {
+    const first = /\S/.exec(info.source.slice(start, end));
+    if (!first) return "";
+    start += first.index;
+    const value = info.masked.slice(start, Math.min(end, start + 512));
+    const next = new RegExp(`^new\\s+(${typeName})(?=\\s*[(;,)}]|\\s*$)`).exec(value);
+    if (next) return stripSpace(next[1]);
+    const cast = new RegExp(`^(${typeName})\\s*\\(`).exec(value);
+    if (cast && builtins.includes(cast[1])) return cast[1];
+    if (first[0] === '"' || first[0] === "'") return "String";
+    if (first[0] === "[") return "Array";
+    if (first[0] === "{") return "Object";
+    if (/^(?:true|false)\b/.test(value)) return "Boolean";
+    if (/^[-+]?(?:\d|\.\d)/.test(value)) return "Number";
+    if (/^function\b/.test(value)) return "Function";
+    return "";
 }
 
 function visibleClass(label, info, catalog) {
@@ -169,6 +242,178 @@ function visibleClass(label, info, catalog) {
     if (explicit) return explicit.name;
     const wildcard = choices.filter(candidate => info.imports.some(item => item.name === `${packageName(candidate.qualified)}.*`));
     return wildcard.length === 1 ? wildcard[0].qualified : choices.length === 1 ? choices[0].qualified : undefined;
+}
+
+const typeOfMember = item => {
+    const signature = item.type === "method" || /\bfunction [gs]et\b/.test(item.detail);
+    const delimiter = signature ? item.detail.lastIndexOf(")") + 1 : item.detail.indexOf(":");
+    const type = new RegExp(`^\\s*:\\s*(${typeName})`).exec(item.detail.slice(delimiter));
+    return stripSpace(type?.[1] ?? "*");
+};
+
+function resolveType(type, info, catalog) {
+    const generic = /^Vector\.<(.+)>$/.exec(type);
+    if (generic) return { name: "Vector", element: generic[1] };
+    const qualified = visibleClass(type, info, catalog);
+    const name = qualified && catalog.classes.has(qualified) ? qualified : undefined;
+    return name ? { name } : type === "*" ? { name: "Object" } : undefined;
+}
+
+function classContext(qualified, fallback) {
+    return { package: packageName(qualified), imports: fallback.imports, classDefinition: fallback.classDefinition };
+}
+
+function editedClass(info, qualified, original) {
+    if (info.classDefinition?.qualified === qualified) return info.classDefinition;
+    const header = new RegExp(`\\b(?:class|interface)\\s+(${name})(?:\\s+extends\\s+(${path}))?[^{};]*\\{`, "g");
+    const definition = [...info.masked.matchAll(header)].find(match => match[1] === shortName(qualified ?? ""));
+    if (!definition) return original;
+    const members = new Map((original?.members ?? []).map(item => [memberKey(item), item]));
+    const declaration = new RegExp(
+        `[{}]|\\b((?:(?:public|private|protected|internal|override|final|static|native)\\s+)*)(function|var|const)\\s+` +
+        `(?:(get|set)\\s+)?(${name})\\s*`, "g");
+    declaration.lastIndex = definition.index + definition[0].length;
+    let depth = 1, match;
+    while (depth && (match = declaration.exec(info.masked))) {
+        if (match[0] === "{") depth++;
+        if (match[0] === "}") depth--;
+        if (depth !== 1 || !match[4] || match[4] === definition[1]) continue;
+        const [, modifiers, kind, accessor, label] = match;
+        let end = declaration.lastIndex;
+        if (kind === "function" && info.masked[end] === "(") {
+            let parens = 1;
+            while (++end < info.masked.length && parens) {
+                if (info.masked[end] === "(") parens++;
+                if (info.masked[end] === ")") parens--;
+                if (info.masked[end] === "{" || info.masked[end] === ";") break;
+            }
+            if (parens) continue;
+        }
+        const annotation = new RegExp(`^\\s*:\\s*${typeName}`).exec(info.masked.slice(end, end + 512))?.[0] ?? "";
+        const detail = info.source.slice(match.index, end + annotation.length).trim();
+        const item = { label, detail, isStatic: /\bstatic\b/.test(modifiers),
+            isPublic: /\bpublic\b/.test(modifiers) || definition[0].startsWith("interface "),
+            type: kind === "function" && !accessor ? "method" : "property" };
+        const key = memberKey(item);
+        if (accessor !== "set" || !/\bfunction get\b/.test(members.get(key)?.detail ?? ""))
+            members.set(key, item);
+    }
+    return info.classDefinition = { ...original, qualified, base: stripSpace(definition[2] ?? original?.base ?? "Object"),
+        members: [...members.values()] };
+}
+
+function accessibleMembers(reference, info, catalog, currentClass) {
+    const options = new Map(), pending = [reference.name], visited = new Set();
+    for (let index = 0; index < pending.length; index++) {
+        const qualified = pending[index];
+        if (visited.has(qualified)) continue;
+        visited.add(qualified);
+        const source = qualified === currentClass ? info.classDefinition ?? catalog.classes.get(qualified) : catalog.classes.get(qualified);
+        if (!source) continue;
+        for (const member of source.members) {
+            if ((!member.isPublic && !(reference.internal && qualified === currentClass)) ||
+                Boolean(member.isStatic) !== Boolean(reference.isStatic) || options.has(member.label))
+                continue;
+            const detail = reference.element ? member.detail.replace(/\bT\b/g, reference.element) : member.detail;
+            options.set(member.label, { ...member, detail, owner: qualified });
+        }
+        if (reference.isStatic) continue;
+        const owner = classContext(qualified, info);
+        for (const parent of [source.base, ...(source.interfaces ?? [])]) {
+            const resolved = parent && resolveType(parent, owner, catalog);
+            if (resolved) pending.push(resolved.name);
+        }
+    }
+    return [...options.values()];
+}
+
+function receiverParts(text, end) {
+    const parts = [];
+    const start = Math.max(0, end - 4096);
+    const skipSpace = () => { while (end > start && /\s/.test(text[end - 1])) end--; };
+    skipSpace();
+    if (text[--end] !== ".") return null;
+    while (end > start && parts.length < 24) {
+        skipSpace();
+        const operations = [];
+        while (end > start && ")]".includes(text[end - 1])) {
+            const close = text[--end], open = close === ")" ? "(" : "[";
+            let depth = 1;
+            while (end > start && depth) {
+                const char = text[--end];
+                if (char === open) depth--;
+                if (char === close) depth++;
+            }
+            if (depth) return null;
+            operations.unshift(close === ")" ? "call" : "index");
+            skipSpace();
+        }
+        const token = /[A-Za-z_$][\w$]*$/.exec(text.slice(start, end));
+        if (!token || /[\w$]/.test(text[start + token.index - 1] ?? "")) return null;
+        parts.unshift({ name: token[0], operations });
+        end = start + token.index;
+        skipSpace();
+        if (text[end - 1] !== ".") break;
+        end--;
+    }
+    return parts.length ? parts : null;
+}
+
+function receiverType(parts, bindings, info, catalog, className) {
+    const currentClass = info.classDefinition ?? catalog.classes.get(className);
+    const first = parts[0];
+    let reference, remaining = parts.slice(1);
+    if (first.name === "this" || first.name === "super") {
+        reference = first.name === "this" && currentClass ? { name: className, internal: true } :
+            currentClass?.base && resolveType(currentClass.base, info, catalog);
+    } else if (bindings.has(first.name)) {
+        reference = resolveType(bindings.get(first.name), info, catalog);
+    } else {
+        const own = currentClass && accessibleMembers({ name: className, internal: true }, info, catalog, className)
+            .find(member => member.label === first.name);
+        if (own) {
+            reference = resolveType(typeOfMember(own), classContext(own.owner, info), catalog);
+            if (first.operations[0] === "call" && own.type === "method") first.operations.shift();
+        } else {
+            let end = parts.findIndex(part => part.operations.length);
+            if (end < 0) end = parts.length - 1;
+            for (let index = end; index >= 0; index--) {
+                const qualified = parts.slice(0, index + 1).map(part => part.name).join(".");
+                reference = resolveType(qualified, info, catalog);
+                if (reference) {
+                    reference.isStatic = true;
+                    if (parts[index].operations[0] === "call") {
+                        reference.isStatic = false;
+                        parts[index].operations.shift();
+                    }
+                    first.operations = parts[index].operations;
+                    remaining = parts.slice(index + 1);
+                    break;
+                }
+            }
+        }
+    }
+    const apply = operations => {
+        for (const op of operations) {
+            if (!reference) break;
+            if (op === "index")
+                reference = resolveType(reference.element ?? (reference.name === "XMLList" ? "XML" :
+                    reference.name === "String" ? "String" : "*"), info, catalog);
+            else
+                reference = { name: "Object" };
+        }
+    };
+    apply(first.operations);
+    for (const segment of remaining) {
+        if (!reference) return undefined;
+        const member = accessibleMembers(reference, info, catalog, className).find(item => item.label === segment.name);
+        if (!member) return undefined;
+        const called = segment.operations[0] === "call" && member.type === "method";
+        reference = member.type === "method" && !called ? { name: "Function" } :
+            resolveType(typeOfMember(member), classContext(member.owner, info), catalog);
+        apply(segment.operations.slice(called ? 1 : 0));
+    }
+    return reference;
 }
 
 function importCompletion(view, item, from, to, symbol, catalog) {
@@ -223,32 +468,22 @@ export function suggest(catalog, className) {
         const from = pos - current.length;
         const after = state.doc.sliceString(pos, line.to).match(/^[\w$]*/)[0];
         const to = pos + after.length;
-        const bindings = localBindings(info.masked.slice(0, from));
-        const receiver = /\b((?:this\.)?[A-Za-z_$][\w$]*)\s*\.\s*$/.exec(info.masked.slice(line.from, from))?.[1];
+        const receiver = receiverParts(info.masked, from);
+        if (!receiver && !explicit && current.length < 2) return null;
+        const activeClass = editedClass(info, className, catalog.classes.get(className));
+        const bindings = localBindings(info, from);
         if (receiver) {
-            let owner;
-            const currentMembers = catalog.movie[className] ?? [];
-            if (receiver === "this") owner = className;
-            else if (receiver.startsWith("this.")) {
-                const field = currentMembers.find(item => item.label === receiver.slice(5));
-                owner = field && visibleClass(field.detail.match(/:\s*([\w$.]+)/)?.[1] ?? "", info, catalog);
-            } else {
-                const type = bindings.get(receiver);
-                owner = visibleClass(type ?? receiver, info, catalog);
-            }
-            const members = catalog.movie[owner] ?? [];
-            const staticAccess = receiver !== "this" && !receiver.startsWith("this.") && !bindings.has(receiver);
-            const available = members.filter(item => (receiver === "this" || item.isPublic) &&
-                (receiver === "this" || item.isStatic === staticAccess));
-            return { from, to, options: available, validFor: /^[\w$]*$/ };
+            const reference = receiverType(receiver, bindings, info, catalog, className);
+            if (!reference) return null;
+            const options = accessibleMembers(reference, info, catalog, className);
+            return options.length ? { from, to, options, validFor: /^[\w$]*$/ } : null;
         }
-        if (!explicit && current.length < 2) return null;
         const prefix = current.toLowerCase();
         const onPrefix = label => label.toLowerCase().startsWith(prefix);
         const options = [];
         for (const [label, detail] of bindings)
             if (onPrefix(label)) options.push({ label, detail, type: "variable", boost: 15 });
-        for (const member of catalog.movie[className] ?? [])
+        for (const member of activeClass?.members ?? [])
             if (onPrefix(member.label) && !bindings.has(member.label)) options.push({ ...member, boost: 8 });
         for (const word of words)
             if (onPrefix(word)) options.push({ label: word, type: "keyword" });

@@ -204,6 +204,7 @@ private:
     void open_frame_player();
     void close_frame_player();
     void set_playing(bool playing);
+    void update_play_icon(bool playing);
     void tick_frames();
     void seek_frame(unsigned frame);
     void request_frame();

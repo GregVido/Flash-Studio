@@ -177,7 +177,9 @@ function replaceSession(message) {
     session?.view.destroy();
     const french = message.locale === "fr";
     const instructions = Boolean(message.instructions);
-    const catalog = instructions ? null : makeCatalog(message.classes, platformSymbols);
+    const classes = message.newClass ? { ...message.classes, [message.qualified]: [] } : message.classes;
+    const catalog = instructions ? null : makeCatalog(classes, platformSymbols,
+        message.platform ? JSON.parse(message.platform) : undefined);
     const completion = instructions ? suggestPcode(message.opcodes, french) : suggest(catalog, message.qualified);
     document.documentElement.lang = french ? "fr" : "en";
     document.title = instructions ? (french ? "Éditeur de P-code" : "P-code editor") :

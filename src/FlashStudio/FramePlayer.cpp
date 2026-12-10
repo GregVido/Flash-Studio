@@ -104,8 +104,8 @@ void Workspace::build_frame_player()
     ToolTipService::SetToolTip(frame_previous_, box_value(tr(L"Image précédente")));
     frame_previous_.Click([this](auto&&, auto&&) { if (playback_ && playback_->requested.frame > 1) seek_frame(playback_->requested.frame - 1); });
     frame_play_ = Button();
-    frame_play_.Content(box_value(tr(L"Lire")));
-    frame_play_.MinWidth(68);
+    update_play_icon(false);
+    frame_play_.MinWidth(36);
     frame_play_.Click([this](auto&&, auto&&) { if (playback_) set_playing(!playback_->playing); });
     frame_next_ = Button();
     frame_next_.Content(glyph(L'\uE893', 13));
@@ -235,7 +235,7 @@ void Workspace::open_frame_player()
         frame_seek_.IsEnabled(playback_->count > 1);
         frame_add_.Visibility(playback_->button ? Visibility::Collapsed : Visibility::Visible);
         frame_play_.IsEnabled(playback_->count > 1);
-        frame_play_.Content(box_value(playback_->count > 1 ? L"Pause" : tr(L"Lire")));
+        update_play_icon(playback_->count > 1);
         frame_loop_.IsEnabled(playback_->count > 1);
         frame_previous_.IsEnabled(false);
         frame_next_.IsEnabled(playback_->count > 1);
@@ -258,13 +258,21 @@ void Workspace::close_frame_player()
     }
 }
 
+void Workspace::update_play_icon(bool playing)
+{
+    const auto caption = playing ? L"Pause" : tr(L"Lire");
+    frame_play_.Content(glyph(playing ? L'\uE769' : L'\uE768', 14));
+    Automation::AutomationProperties::SetName(frame_play_, caption);
+    ToolTipService::SetToolTip(frame_play_, box_value(caption));
+}
+
 void Workspace::set_playing(bool playing)
 {
     auto& playback = *playback_;
     if (playing && !playback.animated())
         return;
     playback.playing = playing;
-    frame_play_.Content(box_value(playing ? L"Pause" : tr(L"Lire")));
+    update_play_icon(playing);
     if (playing)
     {
         playback.failed.reset();
@@ -305,7 +313,7 @@ void Workspace::tick_frames()
         playback.playing = false;
         tick = playback.origin - playback.origin % playback.count + playback.count - 1;
         frame_timer_.Stop();
-        frame_play_.Content(box_value(tr(L"Lire")));
+        update_play_icon(false);
     }
     playback.requested.frame = 1 + static_cast<unsigned>(tick % playback.count);
     playback.requested.tick = tick;
@@ -319,7 +327,7 @@ void Workspace::seek_frame(unsigned frame)
     auto& playback = *playback_;
     playback.playing = false;
     frame_timer_.Stop();
-    frame_play_.Content(box_value(tr(L"Lire")));
+    update_play_icon(false);
     ++playback.revision;
     playback.failed.reset();
     playback.requested.frame = std::clamp(frame, 1u, playback.count);
@@ -401,7 +409,7 @@ void Workspace::show_frame(FramePlayback& playback, const Pose& pose)
     if (first || was_animated != playback.animated())
     {
         frame_play_.IsEnabled(playback.animated());
-        frame_play_.Content(box_value(playback.animated() && playback.playing ? L"Pause" : tr(L"Lire")));
+        update_play_icon(playback.animated() && playback.playing);
     }
     if (playback.animated() && playback.playing && !frame_timer_.IsEnabled())
     {
@@ -510,7 +518,7 @@ fire_and_forget Workspace::load_frame(std::shared_ptr<FramePlayback> playback, P
     {
         playback->playing = false;
         frame_timer_.Stop();
-        frame_play_.Content(box_value(tr(L"Lire")));
+        update_play_icon(false);
         playback->failed = pose;
         preview_problem(preview_version_, failure);
     }

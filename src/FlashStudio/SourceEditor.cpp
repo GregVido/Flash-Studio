@@ -5,6 +5,7 @@
 
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.Web.WebView2.Core.h>
+#include <mutex>
 #include <winrt/Windows.Data.Json.h>
 
 #include <algorithm>
@@ -33,7 +34,7 @@ std::filesystem::path Workspace::editor_assets()
         throw std::runtime_error("Le dossier de Flash Studio est introuvable.");
     const auto assets = std::filesystem::path(path.data()).parent_path() / L"Editor";
     for (const auto file : {L"index.html", L"editor.js", L"as3-language.js", L"pcode-language.js",
-        L"code-navigation.js", L"platform-symbols.js", L"vendor/codemirror.js"})
+        L"code-navigation.js", L"platform-symbols.js", L"platform-members.js", L"vendor/codemirror.js"})
         if (!std::filesystem::is_regular_file(assets / file))
             throw std::runtime_error("Les ressources de l’éditeur AS3 sont introuvables.");
     return assets;
@@ -54,6 +55,64 @@ bool identifier(std::string_view name)
     {
         return letter(value) || (value >= '0' && value <= '9');
     });
+}
+
+JsonObject completion_class(const flash::AbcClass& type, bool public_only = false)
+{
+    JsonObject result;
+    put(result, L"base", widen(type.base));
+    JsonArray interfaces;
+    for (const auto& interface_name : type.interfaces)
+        interfaces.Append(JsonValue::CreateStringValue(widen(interface_name)));
+    result.SetNamedValue(L"interfaces", interfaces);
+    JsonArray members;
+    for (const auto& member : type.members)
+    {
+        auto name = std::string_view(member.name);
+        const bool getter = name.starts_with("get "), setter = name.starts_with("set ");
+        if (getter || setter)
+            name.remove_prefix(4);
+        const bool public_member = type.interface_type || member.declaration.starts_with("public ");
+        if (!identifier(name) || name == type.name || (public_only && !public_member))
+            continue;
+        JsonObject item;
+        put(item, L"label", widen(name));
+        put(item, L"detail", widen(member.declaration));
+        const auto start = member.declaration.find("function ");
+        put(item, L"type", start != std::string::npos && !getter && !setter ? L"method" : L"property");
+        item.SetNamedValue(L"isPublic", JsonValue::CreateBooleanValue(public_member));
+        const auto modifiers = std::string_view(member.declaration).substr(0, member.declaration.find_first_of(":("));
+        item.SetNamedValue(L"isStatic", JsonValue::CreateBooleanValue(modifiers.find("static ") != std::string_view::npos));
+        members.Append(item);
+    }
+    result.SetNamedValue(L"members", members);
+    return result;
+}
+
+std::shared_ptr<const std::wstring> platform_completion(const std::filesystem::path& compiler)
+{
+    if (compiler.empty())
+        return {};
+    const auto folder = compiler.parent_path();
+    const auto sdk = folder / L"playerglobal.swc";
+    const auto library = std::filesystem::is_regular_file(sdk) ? sdk : folder / L"builtin.abc";
+    const auto modified = std::filesystem::last_write_time(library);
+    static std::mutex guard;
+    static std::filesystem::path cached_file;
+    static std::filesystem::file_time_type cached_time{};
+    static std::shared_ptr<const std::wstring> cached;
+    std::lock_guard lock(guard);
+    if (!cached || cached_file != library || cached_time != modified)
+    {
+        JsonObject api;
+        for (const auto& type : flash::read_as3_library(library))
+            if (type.declaration.starts_with("public "))
+                api.SetNamedValue(widen(type.qualified), completion_class(type, true));
+        cached = std::make_shared<const std::wstring>(api.Stringify());
+        cached_file = library;
+        cached_time = modified;
+    }
+    return cached;
 }
 }
 
@@ -76,6 +135,7 @@ struct Workspace::SourceEdit
     bool dirty = false;
     bool saving = false;
     std::optional<unsigned> character;
+    std::shared_ptr<const std::wstring> platform;
 
     bool new_class() const
     {
@@ -219,28 +279,14 @@ void Workspace::open_editor_source()
     else
     {
         put(message, L"qualified", script->qualified);
+        if (source_session_->platform)
+            put(message, L"platform", *source_session_->platform);
         JsonObject classes;
         for (const auto& entry : script_entries_)
         {
             if (!entry.type || classes.HasKey(hstring(entry.qualified)))
                 continue;
-            const auto& type = entry.module->classes()[*entry.type];
-            JsonArray members;
-            for (const auto& member : type.members)
-            {
-                if (!identifier(member.name) || member.name == type.name)
-                    continue;
-                JsonObject item;
-                put(item, L"label", widen(member.name));
-                put(item, L"detail", widen(member.declaration));
-                put(item, L"type", member.declaration.find("function ") != std::string::npos &&
-                    member.declaration.find("function get ") == std::string::npos &&
-                    member.declaration.find("function set ") == std::string::npos ? L"method" : L"property");
-                item.SetNamedValue(L"isPublic", JsonValue::CreateBooleanValue(member.declaration.starts_with("public ")));
-                item.SetNamedValue(L"isStatic", JsonValue::CreateBooleanValue(member.declaration.find("static ") != std::string::npos));
-                members.Append(item);
-            }
-            classes.SetNamedValue(hstring(entry.qualified), members);
+            classes.SetNamedValue(hstring(entry.qualified), completion_class(entry.module->classes()[*entry.type]));
         }
         message.SetNamedValue(L"classes", classes);
     }
@@ -614,6 +660,10 @@ fire_and_forget Workspace::begin_class_source(ScriptEntry script, std::string pa
             }
         }
         catch (const std::exception& problem) { error = problem.what(); }
+        std::shared_ptr<const std::wstring> platform;
+        if (error.empty())
+            try { platform = platform_completion(find_class_compiler(false)); }
+            catch (const std::exception&) {} // The editor still has its built-in API when the SDK is unavailable.
         co_await ui_thread;
         if (closed_ || busy_ || movie_ != movie || (script.type && (!selected_script_ ||
             script_entries_[*selected_script_].qualified != script.qualified ||
@@ -627,7 +677,7 @@ fire_and_forget Workspace::begin_class_source(ScriptEntry script, std::string pa
         if (script.type && view_ != View::source)
             set_view(View::source);
         start_source_edit({movie, script, std::move(source), line, script.type ? View::source : previous_view,
-            {}, {}, !script.type, false, character}, script.qualified);
+            {}, {}, !script.type, false, character, std::move(platform)}, script.qualified);
         if (!script.type)
         {
             detail_title_.Text(script.qualified);

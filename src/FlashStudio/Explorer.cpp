@@ -32,7 +32,7 @@ constexpr unsigned art_surface = 0x232C3B;
 bool has_thumbnail(const flash::Tag& tag)
 {
     return tag.category == flash::Category::shapes || tag.category == flash::Category::images ||
-        tag.category == flash::Category::sprites || tag.code == 11 || tag.code == 33;
+        tag.category == flash::Category::sprites || tag.category == flash::Category::buttons || tag.code == 11 || tag.code == 33;
 }
 
 wchar_t resource_icon(flash::Category category)
@@ -42,6 +42,7 @@ wchar_t resource_icon(flash::Category category)
     case flash::Category::images: return L'\uEB9F';
     case flash::Category::sounds: return L'\uE8D6';
     case flash::Category::sprites: return L'\uE819';
+    case flash::Category::buttons: return L'\uE8B0';
     case flash::Category::text: case flash::Category::fonts: return L'\uE8D2';
     case flash::Category::shapes: return L'\uE81E';
     default: return L'\uE7C3';
@@ -337,7 +338,8 @@ void Workspace::build_gallery()
             return;
         gallery_offset_ = gallery_scroll_ ? gallery_scroll_.VerticalOffset() : 0;
         const auto index = static_cast<std::size_t>(unbox_value<std::uint64_t>(tile));
-        select_tag(index, movie_->tags()[index].category == flash::Category::sprites ? View::frame : View::details);
+        const auto code = movie_->tags()[index].code;
+        select_tag(index, code == 39 || flash::is_button_tag(code) ? View::frame : View::details);
     });
     Automation::AutomationProperties::SetName(tiles_, tr(L"Galerie des ressources"));
     watch_list_scroll(tiles_, true);
@@ -431,7 +433,8 @@ void Workspace::switch_mode(Mode mode)
         if (previous_asset_)
         {
             const auto tag = *previous_asset_;
-            select_tag(tag, movie_->tags()[tag].category == flash::Category::sprites ? View::frame : View::details);
+            const auto code = movie_->tags()[tag].code;
+            select_tag(tag, code == 39 || flash::is_button_tag(code) ? View::frame : View::details);
         }
         refresh_gallery();
     }
@@ -985,7 +988,8 @@ void Workspace::update_script_resource()
                 owner->gallery_search_.Text(L"");
             }
             owner->refresh_gallery();
-            owner->select_tag(tag, owner->movie_->tags()[tag].category == flash::Category::sprites ? View::frame : View::details);
+            const auto code = owner->movie_->tags()[tag].code;
+            owner->select_tag(tag, code == 39 || flash::is_button_tag(code) ? View::frame : View::details);
         }
     };
     const auto caption_for = [&](std::size_t index)
@@ -1191,7 +1195,7 @@ void show_thumbnail(const Image& image, const ImageSource& source)
 std::optional<flash::Asset> read_resource_picture(const flash::Movie& movie, std::size_t index)
 {
     const auto& tag = movie.tags()[index];
-    if (tag.code == 39) return flash::render_frame(movie, 1, index).image;
+    if (tag.code == 39 || flash::is_button_tag(tag.code)) return flash::render_frame(movie, 1, index).image;
     if (tag.code == 11 || tag.code == 33) return flash::text_svg(movie, index);
     if (tag.category == flash::Category::fonts) return flash::font_svg(movie, index);
     return flash::extract(movie, index);
