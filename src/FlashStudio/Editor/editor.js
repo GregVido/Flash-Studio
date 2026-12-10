@@ -1,6 +1,6 @@
 import {
     basicSetup, EditorView, EditorState, Compartment, Prec, keymap,
-    syntaxHighlighting, autocompletion, completionStatus, lintGutter, setDiagnostics
+    syntaxHighlighting, autocompletion, acceptCompletion, completionStatus, indentWithTab, lintGutter, setDiagnostics
 } from "./vendor/codemirror.js";
 import { language, colors, lightColors, makeCatalog, suggest } from "./as3-language.js";
 import { pcodeLanguage, suggestPcode } from "./pcode-language.js";
@@ -189,11 +189,16 @@ function replaceSession(message) {
         doc: message.source,
         extensions: [
             appearance.of(editorAppearance()), basicSetup, locking.of([]), instructions ? pcodeLanguage : language(catalog),
-            autocompletion({ override: [completion], maxRenderedOptions: 10 }),
+            autocompletion({ override: [completion], maxRenderedOptions: 10, interactionDelay: 0 }),
             lintGutter(),
             EditorState.phrases.of(french ? frenchPhrases : {}),
             EditorView.contentAttributes.of({ "aria-label": document.title, spellcheck: "false" }),
             Prec.highest(keymap.of([
+                { ...indentWithTab, run(view) {
+                    if (completionStatus(view.state) !== "active") return indentWithTab.run(view);
+                    acceptCompletion(view);
+                    return true;
+                } },
                 { key: "Mod-s", run: save },
                 { key: "Escape", run: view => {
                     if (completionStatus(view.state)) return false;
