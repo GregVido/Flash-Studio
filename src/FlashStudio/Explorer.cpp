@@ -985,7 +985,7 @@ void Workspace::update_script_resource()
                 owner->gallery_search_.Text(L"");
             }
             owner->refresh_gallery();
-            owner->select_tag(tag, owner->movie_->tags()[tag].code == 39 ? View::frame : View::details);
+            owner->select_tag(tag, owner->movie_->tags()[tag].category == flash::Category::sprites ? View::frame : View::details);
         }
     };
     const auto caption_for = [&](std::size_t index)

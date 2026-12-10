@@ -253,7 +253,7 @@ void Workspace::open_search_hit(const flash::SearchHit& hit)
     }
     const auto view = hit.area == flash::SearchArea::source ? View::source :
         hit.area == flash::SearchArea::instructions ? View::instructions :
-        hit.area == flash::SearchArea::tags && movie_->tags()[hit.tag].code == 39 ? View::frame : View::details;
+        hit.area == flash::SearchArea::tags && movie_->tags()[hit.tag].category == flash::Category::sprites ? View::frame : View::details;
     if (hit.type)
     {
         open_script_target({hit.tag, hit.type, {}, hit.method, hit.line, view});

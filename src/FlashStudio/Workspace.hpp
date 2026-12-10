@@ -207,9 +207,10 @@ private:
     void tick_frames();
     void seek_frame(unsigned frame);
     void request_frame();
-    void show_frame(FramePlayback& playback, unsigned frame);
+    void show_frame(FramePlayback& playback, const flash::TimelinePreview::Pose& pose);
+    void update_preview_button(bool press = false);
     unsigned displayed_frame() const;
-    winrt::fire_and_forget load_frame(std::shared_ptr<FramePlayback> playback, unsigned frame, std::uint64_t revision);
+    winrt::fire_and_forget load_frame(std::shared_ptr<FramePlayback> playback, flash::TimelinePreview::Pose pose, std::uint64_t revision);
     void configure_abc(std::shared_ptr<const flash::AbcModule> module, unsigned method);
     void show_abc_methods(std::size_t group, std::optional<unsigned> selected);
     void show_code(std::string_view code, bool instructions);
@@ -319,6 +320,7 @@ private:
     winrt::Microsoft::UI::Xaml::Controls::Slider frame_seek_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::TextBlock frame_counter_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::Button frame_play_{nullptr}, frame_previous_{nullptr}, frame_next_{nullptr};
+    winrt::Microsoft::UI::Xaml::Controls::DropDownButton frame_add_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::CheckBox frame_loop_{nullptr};
     winrt::Microsoft::UI::Xaml::DispatcherTimer frame_timer_{nullptr};
     std::shared_ptr<FramePlayback> playback_;

@@ -2,6 +2,8 @@
 #include "UiStyle.hpp"
 
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
+#include <winrt/Microsoft.UI.Input.h>
+#include <winrt/Microsoft.UI.Dispatching.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -20,6 +22,7 @@ namespace
 using Clock = std::chrono::steady_clock;
 constexpr std::size_t max_cached_frames = 48;
 constexpr std::size_t max_cached_bytes = 16 * 1024 * 1024;
+using Pose = flash::TimelinePreview::Pose;
 }
 
 struct Workspace::FramePlayback
@@ -28,24 +31,44 @@ struct Workspace::FramePlayback
     {
         SvgImageSource image;
         unsigned omitted;
+        flash::TimelinePreview::Interaction interaction;
+        std::size_t bytes;
+        std::uint64_t used = 0;
     };
 
-    FramePlayback(std::shared_ptr<const flash::Movie> document, std::optional<std::size_t> tag)
-        : movie(std::move(document)), sprite(tag), renderer(movie, sprite), count(std::max(1u, flash::frame_count(*movie, sprite))),
-          fps(flash::playback_fps(*movie)) {}
+    FramePlayback(std::shared_ptr<const flash::Movie> document, std::optional<std::size_t> tag) :
+        movie(std::move(document)), target(tag), renderer(movie, target),
+        button(tag && flash::is_button_tag(movie->tags()[*tag].code)),
+        count(button ? 1u : std::max(1u, flash::frame_count(*movie, target))), fps(flash::playback_fps(*movie)) {}
+
+    Pose key() const
+    {
+        auto pose = requested;
+        if (!nested_animation)
+        {
+            pose.tick = pose.frame - 1;
+            pose.button_since = 0;
+        }
+        return pose;
+    }
+
+    bool animated() const { return count > 1 || nested_animation; }
 
     std::shared_ptr<const flash::Movie> movie;
-    std::optional<std::size_t> sprite;
+    std::optional<std::size_t> target;
     flash::TimelinePreview renderer;
-    std::map<unsigned, Frame> cache;
+    std::map<Pose, Frame> cache;
+    const bool button;
     const unsigned count;
     const double fps;
     std::size_t cached_bytes = 0;
     Clock::time_point started;
-    std::uint64_t revision = 0;
-    unsigned origin = 1, requested = 1, displayed = 0;
-    std::optional<unsigned> failed;
-    bool playing = false;
+    std::uint64_t revision = 0, origin = 0, displayed_tick = 0, cache_clock = 0, pressed_button = 0;
+    Pose requested;
+    std::optional<Pose> displayed, failed;
+    std::optional<Windows::Foundation::Point> pointer;
+    flash::TimelinePreview::Interaction interaction;
+    bool playing = true, nested_animation = false;
 };
 
 void Workspace::build_frame_player()
@@ -79,7 +102,7 @@ void Workspace::build_frame_player()
     frame_previous_.Content(glyph(L'\uE892', 13));
     Automation::AutomationProperties::SetName(frame_previous_, tr(L"Image précédente"));
     ToolTipService::SetToolTip(frame_previous_, box_value(tr(L"Image précédente")));
-    frame_previous_.Click([this](auto&&, auto&&) { if (playback_ && playback_->requested > 1) seek_frame(playback_->requested - 1); });
+    frame_previous_.Click([this](auto&&, auto&&) { if (playback_ && playback_->requested.frame > 1) seek_frame(playback_->requested.frame - 1); });
     frame_play_ = Button();
     frame_play_.Content(box_value(tr(L"Lire")));
     frame_play_.MinWidth(68);
@@ -88,14 +111,14 @@ void Workspace::build_frame_player()
     frame_next_.Content(glyph(L'\uE893', 13));
     Automation::AutomationProperties::SetName(frame_next_, tr(L"Image suivante"));
     ToolTipService::SetToolTip(frame_next_, box_value(tr(L"Image suivante")));
-    frame_next_.Click([this](auto&&, auto&&) { if (playback_) seek_frame(playback_->requested + 1); });
+    frame_next_.Click([this](auto&&, auto&&) { if (playback_) seek_frame(playback_->requested.frame + 1); });
     buttons.Children().Append(frame_previous_);
     buttons.Children().Append(frame_play_);
     buttons.Children().Append(frame_next_);
-    DropDownButton add;
-    add.Content(icon_label(L'\uE710', tr(L"Ajouter"), primary, 12));
-    add.Flyout(timeline_creation_menu());
-    buttons.Children().Append(add);
+    frame_add_ = DropDownButton();
+    frame_add_.Content(icon_label(L'\uE710', tr(L"Ajouter"), primary, 12));
+    frame_add_.Flyout(timeline_creation_menu());
+    buttons.Children().Append(frame_add_);
     place(transport, buttons, 0);
     frame_counter_ = label(L"", 12, secondary);
     frame_counter_.VerticalAlignment(VerticalAlignment::Center);
@@ -112,11 +135,80 @@ void Workspace::build_frame_player()
 
     frame_timer_ = DispatcherTimer();
     frame_timer_.Tick([this](auto&&, auto&&) { tick_frames(); });
+
+    const auto mouse = [](const Input::PointerRoutedEventArgs& event)
+    {
+        return event.Pointer().PointerDeviceType() == Microsoft::UI::Input::PointerDeviceType::Mouse;
+    };
+    const auto moved = [this, mouse](auto&&, const Input::PointerRoutedEventArgs& event)
+    {
+        if (!playback_ || !mouse(event))
+            return;
+        playback_->pointer = event.GetCurrentPoint(picture_view_).Position();
+        update_preview_button();
+        request_frame();
+    };
+    picture_view_.PointerMoved(moved);
+    picture_view_.PointerEntered(moved);
+    picture_view_.PointerExited([this, mouse](auto&&, const Input::PointerRoutedEventArgs& event)
+    {
+        if (!playback_ || !mouse(event))
+            return;
+        playback_->pointer.reset();
+        update_preview_button();
+        request_frame();
+    });
+    picture_view_.PointerPressed([this, mouse](auto&&, const Input::PointerRoutedEventArgs& event)
+    {
+        if (!playback_ || !mouse(event))
+            return;
+        const auto point = event.GetCurrentPoint(picture_view_);
+        if (point.Properties().PointerUpdateKind() != Microsoft::UI::Input::PointerUpdateKind::LeftButtonPressed)
+            return;
+        playback_->pointer = point.Position();
+        update_preview_button(true);
+        if (playback_->pressed_button)
+        {
+            picture_view_.CapturePointer(event.Pointer());
+            event.Handled(true);
+        }
+        request_frame();
+    });
+    picture_view_.PointerReleased([this, mouse](auto&&, const Input::PointerRoutedEventArgs& event)
+    {
+        if (!playback_ || !mouse(event) || !playback_->pressed_button)
+            return;
+        const auto point = event.GetCurrentPoint(picture_view_);
+        if (point.Properties().PointerUpdateKind() != Microsoft::UI::Input::PointerUpdateKind::LeftButtonReleased)
+            return;
+        playback_->pressed_button = 0;
+        playback_->pointer = point.Position();
+        picture_view_.ReleasePointerCapture(event.Pointer());
+        update_preview_button();
+        request_frame();
+        event.Handled(true);
+    });
+    picture_view_.PointerCaptureLost([this](auto&&, auto&&)
+    {
+        if (!playback_ || !playback_->pressed_button)
+            return;
+        playback_->pressed_button = 0;
+        update_preview_button();
+        request_frame();
+    });
+    picture_view_.ViewChanged([this](auto&&, auto&&)
+    {
+        if (playback_ && playback_->pointer)
+        {
+            update_preview_button();
+            request_frame();
+        }
+    });
 }
 
 void Workspace::open_frame_player()
 {
-    if (playback_ && playback_->movie == movie_ && playback_->sprite == selected_)
+    if (playback_ && playback_->movie == movie_ && playback_->target == selected_)
         return;
     close_frame_player();
     const auto version = ++preview_version_;
@@ -141,13 +233,14 @@ void Workspace::open_frame_player()
             frame_seek_.Value(1);
         }
         frame_seek_.IsEnabled(playback_->count > 1);
+        frame_add_.Visibility(playback_->button ? Visibility::Collapsed : Visibility::Visible);
         frame_play_.IsEnabled(playback_->count > 1);
-        frame_play_.Content(box_value(tr(L"Lire")));
+        frame_play_.Content(box_value(playback_->count > 1 ? L"Pause" : tr(L"Lire")));
         frame_loop_.IsEnabled(playback_->count > 1);
         frame_previous_.IsEnabled(false);
         frame_next_.IsEnabled(playback_->count > 1);
         frame_counter_.Text(std::format(L"1 / {}", playback_->count));
-        const auto milliseconds = std::clamp(500.0 / playback_->fps, 4.0, 25.0);
+        const auto milliseconds = std::clamp(1000.0 / playback_->fps * 0.8, 8.0, 30.0);
         frame_timer_.Interval(std::chrono::duration_cast<Windows::Foundation::TimeSpan>(std::chrono::duration<double, std::milli>(milliseconds)));
         request_frame();
     }
@@ -161,21 +254,27 @@ void Workspace::close_frame_player()
     {
         frame_timer_.Stop();
         playback_.reset();
+        picture_view_.ReleasePointerCaptures();
     }
 }
 
 void Workspace::set_playing(bool playing)
 {
     auto& playback = *playback_;
-    if (playing && playback.count <= 1)
+    if (playing && !playback.animated())
         return;
     playback.playing = playing;
     frame_play_.Content(box_value(playing ? L"Pause" : tr(L"Lire")));
     if (playing)
     {
         playback.failed.reset();
-        playback.origin = playback.requested < playback.count ? playback.requested : 1;
-        playback.requested = playback.origin;
+        if (playback.count > 1 && !frame_loop_.IsChecked().Value() && playback.requested.frame == playback.count)
+        {
+            playback.requested.frame = 1;
+            playback.requested.tick = 0;
+            playback.requested.button_since = 0;
+        }
+        playback.origin = playback.requested.tick;
         playback.started = Clock::now();
         frame_timer_.Start();
         request_frame();
@@ -183,9 +282,14 @@ void Workspace::set_playing(bool playing)
     else
     {
         frame_timer_.Stop();
-        if (playback.displayed)
-            playback.requested = playback.displayed;
+        if (const auto& visible = playback.displayed)
+        {
+            playback.requested.frame = visible->frame;
+            playback.requested.tick = playback.displayed_tick;
+            playback.requested.button_since = std::min(playback.requested.button_since, playback.displayed_tick);
+        }
         ++playback.revision;
+        request_frame();
     }
 }
 
@@ -195,16 +299,16 @@ void Workspace::tick_frames()
         return;
     auto& playback = *playback_;
     const auto elapsed = std::chrono::duration<double>(Clock::now() - playback.started).count();
-    const auto index = playback.origin - 1 + static_cast<std::uint64_t>(elapsed * playback.fps);
-    if (index >= playback.count && !frame_loop_.IsChecked().Value())
+    auto tick = playback.origin + static_cast<std::uint64_t>(elapsed * playback.fps);
+    if (playback.count > 1 && tick / playback.count != playback.origin / playback.count && !frame_loop_.IsChecked().Value())
     {
         playback.playing = false;
-        playback.requested = playback.count;
+        tick = playback.origin - playback.origin % playback.count + playback.count - 1;
         frame_timer_.Stop();
         frame_play_.Content(box_value(tr(L"Lire")));
     }
-    else
-        playback.requested = 1 + static_cast<unsigned>(index % playback.count);
+    playback.requested.frame = 1 + static_cast<unsigned>(tick % playback.count);
+    playback.requested.tick = tick;
     request_frame();
 }
 
@@ -213,24 +317,52 @@ void Workspace::seek_frame(unsigned frame)
     if (!playback_)
         return;
     auto& playback = *playback_;
-    if (playback.playing)
-        set_playing(false);
-    else
-        ++playback.revision;
+    playback.playing = false;
+    frame_timer_.Stop();
+    frame_play_.Content(box_value(tr(L"Lire")));
+    ++playback.revision;
     playback.failed.reset();
-    playback.requested = std::clamp(frame, 1u, playback.count);
+    playback.requested.frame = std::clamp(frame, 1u, playback.count);
+    playback.requested.tick = playback.requested.frame - 1;
+    playback.requested.button_since = 0;
     {
         const UpdatingSelection editing(refreshing_);
-        frame_seek_.Value(playback.requested);
+        frame_seek_.Value(playback.requested.frame);
     }
-    frame_previous_.IsEnabled(playback.requested > 1);
-    frame_next_.IsEnabled(playback.requested < playback.count);
+    frame_previous_.IsEnabled(playback.requested.frame > 1);
+    frame_next_.IsEnabled(playback.requested.frame < playback.count);
     request_frame();
 }
 
 unsigned Workspace::displayed_frame() const
 {
-    return playback_ ? std::max(playback_->displayed, 1u) : 1u;
+    return playback_ && playback_->displayed ? playback_->displayed->frame : 1u;
+}
+
+void Workspace::update_preview_button(bool press)
+{
+    auto& playback = *playback_;
+    std::uint64_t button = 0;
+    if (playback.pointer && playback.interaction.hits)
+    {
+        const auto p = picture_view_.TransformToVisual(image_).TransformPoint(*playback.pointer);
+        const auto width = image_.ActualWidth(), height = image_.ActualHeight();
+        const auto aspect = playback.interaction.aspect_ratio;
+        const auto content_width = std::min(width, height * aspect), content_height = std::min(height, width / aspect);
+        if (content_width > 0 && content_height > 0)
+            button = playback.interaction.button_at((p.X - (width - content_width) / 2) / content_width,
+                (p.Y - (height - content_height) / 2) / content_height);
+    }
+    if (press)
+        playback.pressed_button = button;
+    const bool pressed = button && playback.pressed_button == button;
+    auto& pose = playback.requested;
+    if (pose.button != button || pose.pressed != pressed)
+    {
+        pose.button = button;
+        pose.pressed = pressed;
+        pose.button_since = button ? pose.tick : 0;
+    }
 }
 
 void Workspace::request_frame()
@@ -238,43 +370,74 @@ void Workspace::request_frame()
     if (closed_ || !playback_)
         return;
     auto& playback = *playback_;
-    const auto frame = playback.requested;
-    if (frame == playback.displayed || playback.failed == frame)
+    const auto pose = playback.key();
+    if (pose == playback.displayed || playback.failed == pose)
         return;
-    if (playback.cache.contains(frame))
-        show_frame(playback, frame);
+    if (playback.cache.contains(pose))
+        show_frame(playback, pose);
     else if (!frame_work_running_)
     {
         frame_work_running_ = true;
-        load_frame(playback_, frame, playback.revision);
+        load_frame(playback_, pose, playback.revision);
     }
 }
 
-void Workspace::show_frame(FramePlayback& playback, unsigned frame)
+void Workspace::show_frame(FramePlayback& playback, const Pose& pose)
 {
-    const auto& data = playback.cache.at(frame);
+    auto& data = playback.cache.at(pose);
     const auto first = !playback.displayed;
+    const auto frame_changed = first || playback.displayed->frame != pose.frame;
+    const auto frame = pose.frame;
+    data.used = ++playback.cache_clock;
     image_.Source(data.image);
+    playback.interaction = data.interaction;
+    const auto was_animated = playback.animated();
+    playback.nested_animation = data.interaction.nested_animation || (playback.count > 1 && playback.nested_animation);
+    playback.displayed_tick = playback.nested_animation ? pose.tick : playback.requested.tick;
+    playback.displayed = pose;
     picture_view_.Visibility(Visibility::Visible);
     if (first)
         picture_view_.ChangeView(0.0, 0.0, 1.0f, true);
-    playback.displayed = frame;
+    if (first || was_animated != playback.animated())
+    {
+        frame_play_.IsEnabled(playback.animated());
+        frame_play_.Content(box_value(playback.animated() && playback.playing ? L"Pause" : tr(L"Lire")));
+    }
+    if (playback.animated() && playback.playing && !frame_timer_.IsEnabled())
+    {
+        playback.origin = playback.requested.tick;
+        playback.started = Clock::now();
+        frame_timer_.Start();
+    }
+    else if (!playback.animated() && frame_timer_.IsEnabled())
+        frame_timer_.Stop();
     preview_error_.Visibility(Visibility::Collapsed);
     progress_.IsActive(false);
     progress_.Visibility(Visibility::Collapsed);
-    frame_counter_.Text(std::format(L"{} / {}", frame, playback.count));
+    if (frame_changed)
+        frame_counter_.Text(std::format(L"{} / {}", frame, playback.count));
     detail_meta_.Text(format_message(L"{:g} i/s{}", playback.fps,
         data.omitted ? format_message(L"  ·  {} éléments ou effets omis", data.omitted) : L""));
-    if (playback.playing || playback.requested == frame)
+    if (frame_changed && (playback.playing || playback.requested.frame == frame))
     {
         const UpdatingSelection editing(refreshing_);
         frame_seek_.Value(frame);
         frame_previous_.IsEnabled(frame > 1);
         frame_next_.IsEnabled(frame < playback.count);
     }
+    const auto before = playback.requested;
+    update_preview_button();
+    if (before.button != playback.requested.button || before.pressed != playback.requested.pressed)
+    {
+        const auto weak = weak_from_this();
+        frame_bar_.DispatcherQueue().TryEnqueue([weak]
+        {
+            if (const auto owner = weak.lock()) owner->request_frame();
+        });
+    }
 }
 
-fire_and_forget Workspace::load_frame(std::shared_ptr<FramePlayback> playback, unsigned frame, std::uint64_t revision)
+fire_and_forget Workspace::load_frame(std::shared_ptr<FramePlayback> playback, Pose pose, std::uint64_t revision)
 {
     const auto lifetime = shared_from_this();
     const apartment_context ui;
@@ -287,11 +450,11 @@ fire_and_forget Workspace::load_frame(std::shared_ptr<FramePlayback> playback, u
     try
     {
         co_await resume_background();
-        std::optional<flash::FramePreview> result;
+        std::optional<flash::TimelinePreview::Frame> result;
         try
         {
-            result = playback->renderer.render(frame);
-            viewport_changed = result->viewport_changed;
+            result = playback->renderer.render(pose);
+            viewport_changed = result->picture.viewport_changed;
         }
         catch (const std::exception& error) { failure = widen(error.what()); }
         co_await ui;
@@ -299,7 +462,7 @@ fire_and_forget Workspace::load_frame(std::shared_ptr<FramePlayback> playback, u
         {
             InMemoryRandomAccessStream stream;
             DataWriter writer(stream);
-            writer.WriteBytes(result->image.bytes);
+            writer.WriteBytes(result->picture.image.bytes);
             co_await writer.StoreAsync();
             writer.DetachStream();
             stream.Seek(0);
@@ -308,19 +471,28 @@ fire_and_forget Workspace::load_frame(std::shared_ptr<FramePlayback> playback, u
                 throw hresult_error(E_FAIL, tr(L"Impossible d’afficher cette image du sprite."));
             if (still_wanted())
             {
-                const auto bytes = result->image.bytes.size();
-                if (viewport_changed || playback->cache.size() >= max_cached_frames ||
-                    bytes > max_cached_bytes - std::min(playback->cached_bytes, max_cached_bytes))
+                const auto bytes = result->picture.image.bytes.size();
+                if (viewport_changed)
                 {
                     playback->cache.clear();
                     playback->cached_bytes = 0;
                 }
                 viewport_changed = false;
-                const auto inserted = playback->cache.try_emplace(frame, FramePlayback::Frame{picture, result->omitted}).second;
+                while (!playback->cache.empty() && (playback->cache.size() >= max_cached_frames ||
+                    bytes + playback->cached_bytes > max_cached_bytes))
+                {
+                    const auto oldest = std::ranges::min_element(playback->cache, {}, [](const auto& entry) { return entry.second.used; });
+                    playback->cached_bytes -= oldest->second.bytes;
+                    playback->cache.erase(oldest);
+                }
+                const auto inserted = playback->cache.try_emplace(pose, FramePlayback::Frame{picture, result->picture.omitted,
+                    std::move(result->interaction), bytes, ++playback->cache_clock}).second;
                 if (inserted)
                     playback->cached_bytes += bytes;
-                if (playback->requested == frame || (playback->playing && playback->requested != playback->displayed))
-                    show_frame(*playback, frame);
+                const auto wanted = playback->key();
+                if (wanted == pose || (playback->playing && pose.button == wanted.button && pose.pressed == wanted.pressed &&
+                    pose.button_since == wanted.button_since && wanted != playback->displayed))
+                    show_frame(*playback, pose);
             }
         }
     }
@@ -334,11 +506,12 @@ fire_and_forget Workspace::load_frame(std::shared_ptr<FramePlayback> playback, u
         playback->cache.clear();
         playback->cached_bytes = 0;
     }
-    if (!failure.empty() && still_wanted())
+    if (!failure.empty() && still_wanted() && playback->key() == pose)
     {
-        set_playing(false);
-        playback->requested = frame;
-        playback->failed = frame;
+        playback->playing = false;
+        frame_timer_.Stop();
+        frame_play_.Content(box_value(tr(L"Lire")));
+        playback->failed = pose;
         preview_problem(preview_version_, failure);
     }
     request_frame();

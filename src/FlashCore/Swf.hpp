@@ -162,9 +162,33 @@ struct SpriteAnimation
 class TimelinePreview
 {
 public:
-    TimelinePreview(std::shared_ptr<const Movie> movie, std::optional<std::size_t> sprite = {});
+    struct Pose
+    {
+        unsigned frame = 1;
+        std::uint64_t tick = 0, button = 0, button_since = 0;
+        bool pressed = false;
+        auto operator<=>(const Pose&) const = default;
+    };
+
+    struct HitMap;
+    struct Interaction
+    {
+        std::shared_ptr<const HitMap> hits;
+        bool nested_animation = false;
+        double aspect_ratio = 1;
+        std::uint64_t button_at(double x, double y) const noexcept;
+    };
+
+    struct Frame
+    {
+        FramePreview picture;
+        Interaction interaction;
+    };
+
+    // The target may be a sprite or a button. An empty target selects the stage.
+    TimelinePreview(std::shared_ptr<const Movie> movie, std::optional<std::size_t> target = {});
     ~TimelinePreview();
-    FramePreview render(unsigned frame);
+    Frame render(Pose pose);
 
 private:
     struct State;
@@ -180,6 +204,7 @@ struct ExportReport
 };
 
 unsigned frame_count(const Movie& movie, std::optional<std::size_t> sprite = {});
+bool is_button_tag(unsigned code) noexcept;
 double playback_fps(const Movie& movie) noexcept;
 std::wstring_view animation_extension(AnimationFormat format) noexcept;
 FramePreview render_frame(const Movie& movie, unsigned frame, std::optional<std::size_t> sprite = {});
