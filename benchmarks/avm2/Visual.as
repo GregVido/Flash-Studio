@@ -1,3 +1,5 @@
+        private var orbitGuides:Shape;
+
         private function animate(event:Event):void
         {
             now = getTimer();
@@ -19,15 +21,19 @@
                 drawOrbit(art.graphics, now / 1000);
         }
 
-        private function drawOrbit(g:*, time:Number):void
+        private function drawOrbitGuides(g:*):void
         {
-            g.clear();
-            var i:int;
-            for (i = 0; i < 8; i++)
+            for (var i:int = 0; i < 8; i++)
             {
                 g.lineStyle(1, BORDER, 0.6 - i * 0.055);
                 g.drawEllipse(-184 + i * 15, -72 + i * 5, 368 - i * 30, 144 - i * 10);
             }
+        }
+
+        private function drawOrbit(g:*, time:Number):void
+        {
+            g.clear();
+            var i:int;
             var turn:Number = 0.454 + time * 0.646;
             var tilt:Number = 0.419 + time * 0.227;
             var cosTurn:Number = Math.cos(turn), sinTurn:Number = Math.sin(turn);

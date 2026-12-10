@@ -26,8 +26,8 @@ bool browser_type(std::string_view name)
         "TextField", "TextFormat", "StyleSheet", "Font", "ByteArray", "LocalConnection", "URLRequest", "URLRequestHeader",
         "URLVariables", "URLLoader", "URLStream", "NetConnection", "Socket", "XMLSocket", "Sound", "SoundTransform", "SoundLoaderContext",
         "Loader", "LoaderContext", "ApplicationDomain", "XML", "XMLList", "Dictionary", "FileReference", "Camera", "Video",
-        "FileFilter", "JPEGEncoderOptions", "PNGEncoderOptions", "QName", "Matrix3D", "Vector3D", "PerspectiveProjection",
-        "Stage3D", "Context3D", "VertexBuffer3D", "IndexBuffer3D", "Program3D"});
+        "FileFilter", "JPEGEncoderOptions", "PNGEncoderOptions", "QName", "Namespace", "Matrix3D", "Vector3D", "PerspectiveProjection",
+        "Stage3D", "Context3D", "VertexBuffer3D", "IndexBuffer3D", "Program3D", "IOError", "EOFError"});
 }
 
 bool flash_event(std::string_view name)
@@ -191,10 +191,10 @@ class Compiler
         throw std::runtime_error(std::format("{} près de « {:.60} ».", detail, peek()));
     }
     void expect(std::string_view value) { if (!eat(value)) fail(std::format("Élément attendu : {}", value)); }
-    std::string_view name()
+    std::string_view name(bool lexical = false)
     {
         const auto value = take();
-        if (value.empty() || !word_start(value.front()) || in(value, {"constructor", "prototype", "__proto__"}))
+        if (value.empty() || !word_start(value.front()) || (!lexical && in(value, {"constructor", "prototype", "__proto__"})))
             fail("Identifiant à porter");
         return value;
     }
@@ -331,7 +331,7 @@ class Compiler
                 auto args = arguments(")");
                 return {"clip.construct(" + value + (args.empty() ? "" : ", " + args) + ')'};
             }
-            const auto first = name();
+            const auto first = name(locals_.contains(peek()));
             if (first == "Vector" && eat("."))
             {
                 expect("<");
@@ -405,7 +405,16 @@ class Compiler
             }
             return {std::string(take())};
         }
-        auto id = name();
+        auto id = name(locals_.contains(peek()));
+        if (id == "avm2" && peek() == "." && peek(1) == "intrinsics" && peek(2) == "." && peek(3) == "memory")
+        {
+            take(); take(); take(); take();
+            expect(".");
+            const auto operation = name();
+            if (!in(operation, {"li8", "li16", "li32", "lf32", "lf64", "si8", "si16", "si32", "sf32", "sf64"}))
+                fail("Instruction de mémoire du domaine non reconnue");
+            return {"clip.memory[" + json_string(operation) + ']'};
+        }
         if (id == "Vector" && eat("."))
         {
             expect("<");
@@ -421,6 +430,13 @@ class Compiler
             if (id == "__flashstudioWithGet") return {"clip.withGet"};
             if (id == "__flashstudioCheckFilter") return {"clip.checkFilter"};
             if (id == "__flashstudioApplyType") return {"clip.applyType"};
+        }
+        if (id.starts_with("__flashstudio") && peek() == "(")
+        {
+            if (id == "__flashstudioMultiplyInt") return {"clip.multiplyInt"};
+            if (id == "__flashstudioCoerceString") return {"clip.string"};
+            if (id == "__flashstudioCoerceObject") return {"clip.coerceObject"};
+            if (id == "__flashstudioNonNull") return {"clip.nonNull"};
         }
         if (in(id, {"true", "false", "null", "undefined", "NaN", "Infinity"})) return {std::string(id)};
         if (id == "this") return {closures_ ? "this" : "clip.self"};
@@ -467,7 +483,7 @@ class Compiler
         {
             expect(".");
             const auto package = name();
-            if (!in(package, {"events", "external", "net", "utils", "display", "display3D", "filters", "system", "media", "text", "geom", "ui"}))
+            if (!in(package, {"events", "errors", "external", "net", "utils", "display", "display3D", "filters", "system", "media", "text", "geom", "ui"}))
                 fail("Paquet Flash à porter");
             expect(".");
             id = name();
@@ -479,7 +495,7 @@ class Compiler
             "BitmapFilterType", "DisplacementMapFilterMode", "CapsStyle", "JointStyle", "LineScaleMode", "TextFormatAlign",
             "ApplicationDomain", "getDefinitionByName", "getQualifiedClassName", "describeType", "Capabilities", "ExternalInterface", "BitmapDataChannel",
             "Utils3D", "Microphone", "SharedObject", "Context3DRenderMode", "Context3DProfile",
-            "Context3DTriangleFace", "Context3DVertexBufferFormat"}))
+            "Context3DTriangleFace", "Context3DVertexBufferFormat", "EventPhase"}))
             return {"clip.nativeSymbol(" + json_string(id) + ')'};
         if (id == "Function" && peek() != "(")
             return {"Function"};
@@ -503,7 +519,7 @@ class Compiler
             return {"clip.staticView[" + json_string(id) + ']', {}, true};
         if (!scope_.static_method && (scope_.fields.contains(id) || scope_.methods.contains(id) ||
             in(id, {"stage", "parent", "root", "currentFrame", "totalFrames", "currentFrameLabel", "currentLabel", "currentLabels",
-                "addEventListener", "removeEventListener", "dispatchEvent",
+                "addEventListener", "removeEventListener", "dispatchEvent", "hasEventListener", "willTrigger",
                 "play", "stop", "gotoAndPlay", "gotoAndStop", "nextFrame", "prevFrame", "addFrameScript", "loaderInfo", "tabChildren",
                 "numChildren", "addChild", "addChildAt", "removeChild", "removeChildAt", "getChildAt", "getChildByName", "getChildIndex",
                 "setChildIndex", "swapChildren", "swapChildrenAt", "contains", "graphics", "mouseX", "mouseY",
@@ -597,7 +613,7 @@ class Compiler
                         (op == "as" ? "true" : "false") + ')'};
                     continue;
                 }
-                const auto first = name();
+                const auto first = name(locals_.contains(peek()));
                 if (first == "Vector" || (first == "__AS3__" && peek() == "." && peek(1) == "vec" &&
                     peek(2) == "." && peek(3) == "Vector"))
                 {
@@ -662,7 +678,7 @@ class Compiler
 
     std::string local()
     {
-        const auto key = name();
+        const auto key = name(true);
         const auto annotation = eat(":") ? type() : "*";
         locals_.insert_or_assign(key, annotation);
         return "$" + std::string(key) + " = " +
@@ -734,7 +750,7 @@ class Compiler
             const auto declared = eat("var");
             if (declared || (!peek().empty() && word_start(peek().front()) && peek(1) == "in"))
             {
-                const auto key = name();
+                const auto key = name(true);
                 const auto annotation = declared ? (eat(":") ? type() : "*") :
                     (locals_.contains(key) ? locals_.at(key) : std::string_view{});
                 if (eat("in"))
@@ -826,7 +842,7 @@ class Compiler
                 {
                     if (catches_all) fail("Gestionnaire ActionScript inaccessible");
                     expect("(");
-                    const auto key = name();
+                    const auto key = name(true);
                     std::string annotation = "*";
                     if (eat(":") && !eat("*"))
                     {
@@ -897,13 +913,13 @@ class Compiler
                 if (peek() == "." && peek(1) == "." && peek(2) == ".")
                 {
                     take(); take(); take();
-                    const auto key = name();
+                    const auto key = name(true);
                     if (method || !parameters.empty()) parameters += ", ";
                     parameters += "...$" + std::string(key);
                     locals_.insert_or_assign(key, "Array");
                     break;
                 }
-                const auto key = name();
+                const auto key = name(true);
                 const auto annotation = eat(":") ? type() : "*";
                 if (method || !parameters.empty()) parameters += ", ";
                 parameters += '$' + std::string(key);
@@ -928,7 +944,7 @@ class Compiler
     std::string closure()
     {
         const Nest nest(depth_);
-        const auto identifier = peek() == "(" ? std::string{} : "$" + std::string(name());
+        const auto identifier = peek() == "(" ? std::string{} : "$" + std::string(name(true));
         const auto surrounding_locals = locals_;
         auto surrounding_body = std::exchange(body_, {});
         const auto surrounding_return = return_type_;

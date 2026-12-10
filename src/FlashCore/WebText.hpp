@@ -101,7 +101,7 @@ export class StyleSheet {
         else this.#styles.set(name.toLowerCase(), { ...value });
         this.#changed();
     }
-    getStyle(name) { const style = this.#styles.get(name.toLowerCase()); return style && { ...style } || null; }
+    getStyle(name) { return { ...this.#styles.get(name.toLowerCase()) }; }
     clear() { this.#styles.clear(); this.#changed(); }
     get styleNames() { return [...this.#styles.keys()]; }
     parseCSS(text) {
@@ -114,8 +114,36 @@ export class StyleSheet {
                 style[key] = entry.slice(colon + 1).trim();
             }
             for (const selector of selectors.trim().split(/\s*,\s*/))
-                if (/^[.]?[\w-]+$/.test(selector)) this.setStyle(selector, style);
+                if (/^[.]?[\w-]+$/.test(selector))
+                    this.setStyle(selector, style);
         }
+    }
+    transform(style) {
+        const format = new TextFormat();
+        if (style == null) return format;
+        if (style.fontFamily != null) format.font = String(style.fontFamily).split(",")[0].trim();
+        for (const [css, field] of [["fontSize", "size"], ["marginLeft", "leftMargin"], ["marginRight", "rightMargin"],
+            ["textIndent", "indent"], ["leading", "leading"], ["letterSpacing", "letterSpacing"]]) {
+            const value = parseFloat(style[css]);
+            if (Number.isFinite(value)) format[field] = value;
+        }
+        if (style.fontWeight != null) format.bold = String(style.fontWeight).toLowerCase() === "bold";
+        if (style.fontStyle != null) format.italic = String(style.fontStyle).toLowerCase() === "italic";
+        if (style.textDecoration != null) format.underline = String(style.textDecoration).toLowerCase() === "underline";
+        if (style.textAlign != null) format.align = String(style.textAlign).toLowerCase();
+        const fill = color(style.color);
+        if (fill && CSS.supports("color", fill)) {
+            measureContext.save();
+            measureContext.fillStyle = fill;
+            const rendered = measureContext.fillStyle;
+            measureContext.restore();
+            if (rendered.startsWith("#")) format.color = parseInt(rendered.slice(1), 16);
+            else {
+                const rgb = rendered.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+                if (rgb) format.color = (+rgb[1] << 16) | (+rgb[2] << 8) | +rgb[3];
+            }
+        }
+        return format;
     }
 }
 
@@ -575,6 +603,22 @@ export function scriptXml(value, kind = "XML") {
     return xmlView(wrapped ? [...document.documentElement.childNodes] : [document.documentElement], kind);
 }
 
+export class Namespace {
+    constructor(prefix, uri) {
+        if (arguments.length < 2) {
+            this.uri = prefix instanceof Namespace || prefix instanceof QName ? String(prefix.uri ?? "") :
+                arguments.length ? String(prefix) : "";
+            this.prefix = prefix instanceof Namespace ? prefix.prefix : this.uri ? undefined : "";
+        } else {
+            this.uri = String(uri);
+            this.prefix = prefix === undefined ? undefined : String(prefix);
+            if (!this.uri && this.prefix) throw new TypeError("Préfixe XML sans URI.");
+        }
+        Object.freeze(this);
+    }
+    toString() { return this.uri; }
+}
+
 export class QName {
     constructor(uri, localName) {
         if (uri instanceof QName && arguments.length === 1) {
@@ -592,12 +636,14 @@ export class QName {
 }
 
 function xmlView(nodes, kind = "XMLList") {
+    const xmlns = "http://www.w3.org/2000/xmlns/";
     const matches = (node, name) => name instanceof QName ?
         (name.localName === "*" || node.localName === name.localName) && (name.uri === null || (node.namespaceURI ?? "") === name.uri) :
         name === "*" || node.localName === String(name);
     const children = (parent, name) => [...(parent.children ?? [])].filter(child => matches(child, name));
     const matching = name => nodes.flatMap(node => children(node, name));
-    const attrs = name => nodes.flatMap(node => [...(node.attributes ?? [])].filter(attribute => matches(attribute, name)));
+    const attrs = name => nodes.flatMap(node => [...(node.attributes ?? [])].filter(attribute =>
+        attribute.namespaceURI !== xmlns && matches(attribute, name)));
     const indexName = /^(0|[1-9]\d*)$/;
     const property = key => indexName.test(key) ? (nodes[key] ? xmlView([nodes[key]], "XML") : undefined) :
         key.startsWith("@") ? xmlView(attrs(key.slice(1))) : xmlView(matching(key));
@@ -605,6 +651,25 @@ function xmlView(nodes, kind = "XMLList") {
         new XMLSerializer().serializeToString(node)).join("\n");
     const text = () => nodes.length === 1 && nodes[0].children?.length ? serialized() :
         nodes.filter(node => node.nodeType !== Node.COMMENT_NODE).map(node => node.textContent ?? "").join("");
+    const edit = (value, operation) => {
+        const parent = nodes[0];
+        if (!parent || parent.nodeType !== Node.ELEMENT_NODE) return view;
+        const children = xmlObjects.get(value)?.nodes;
+        const textOrNodes = children ?
+            children.map(child => child.nodeType === Node.ATTRIBUTE_NODE ? child.value : child.cloneNode(true)) : [String(value)];
+        parent[operation](...textOrNodes);
+        return view;
+    };
+    const namespaces = includeParents => {
+        const bindings = new Map();
+        for (let node = nodes[0]; node; node = includeParents ? node.parentElement : null)
+            for (const attr of node.attributes ?? [])
+                if (attr.namespaceURI === xmlns) {
+                    const prefix = attr.name === "xmlns" ? "" : attr.localName;
+                    if (!bindings.has(prefix)) bindings.set(prefix, new Namespace(prefix, attr.value));
+                }
+        return [...bindings.values()];
+    };
     const api = {
         length: () => nodes.length,
         toString: text, toXMLString: serialized, valueOf: text,
@@ -615,16 +680,21 @@ function xmlView(nodes, kind = "XMLList") {
         attributes: () => xmlView(attrs("*")),
         descendants: (name = "*") => xmlView(nodes.flatMap(node => [...(node.getElementsByTagName?.("*") ?? [])]
             .filter(child => matches(child, name)))),
-        setChildren(value) {
-            const parent = nodes[0];
-            if (!parent || parent.nodeType !== Node.ELEMENT_NODE) return view;
-            const replacement = xmlObjects.get(value)?.nodes;
-            if (replacement) parent.replaceChildren(...replacement.map(child => child.cloneNode(true)));
-            else parent.textContent = String(value);
-            return view;
-        },
-        name: () => nodes[0]?.nodeName ?? null,
+        setChildren: value => edit(value, "replaceChildren"),
+        appendChild: value => edit(value, "append"),
+        prependChild: value => edit(value, "prepend"),
+        copy: () => xmlView(nodes.map(node => node.cloneNode(true)), kind),
+        comments: () => xmlView(nodes.flatMap(node => [...(node.childNodes ?? [])].filter(child => child.nodeType === Node.COMMENT_NODE))),
+        name: () => nodes[0]?.localName != null ? new QName(nodes[0].namespaceURI ?? "", nodes[0].localName) : null,
         localName: () => nodes[0]?.localName ?? null,
+        namespace(prefix) {
+            const node = nodes[0];
+            if (!node) return undefined;
+            if (prefix === undefined) return node.localName != null ? new Namespace(node.prefix ?? "", node.namespaceURI ?? "") : null;
+            return namespaces(true).find(binding => binding.prefix === String(prefix));
+        },
+        namespaceDeclarations: () => namespaces(false),
+        inScopeNamespaces: () => namespaces(true),
         text: () => xmlView(nodes.flatMap(node => [...(node.childNodes ?? [])].filter(child => child.nodeType === Node.TEXT_NODE))),
     };
     const view = new Proxy(Object.create(null), {

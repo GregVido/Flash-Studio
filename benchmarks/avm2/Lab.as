@@ -3,6 +3,9 @@ package studio.lab
     import flash.display.*;
     import flash.display3D.*;
     import flash.events.*;
+    import flash.errors.EOFError;
+    import flash.errors.IOError;
+    import flash.external.ExternalInterface;
     import flash.filters.*;
     import flash.geom.*;
     import flash.media.*;
@@ -56,6 +59,7 @@ package studio.lab
         private var jobs:Array = [];
         private var queue:Array = [];
         private var running:Boolean = false;
+        private var inspectAfterTests:Boolean = false;
         private var activeJob:Object;
         private var started:int;
         private var timeout:Timer;
@@ -229,6 +233,14 @@ package studio.lab
             box(content, 796, 113, 300, 302, SIDE, 20, BORDER);
             label(content, "Scène temps réel", 260, 132, 320, 22, PAPER, true);
             label(content, "Rotation 3D projetée et cadence par image", 262, 164, 440, 13, MUTED);
+            if (!orbitGuides)
+            {
+                orbitGuides = new Shape();
+                orbitGuides.x = 506;
+                orbitGuides.y = 295;
+                drawOrbitGuides(orbitGuides.graphics);
+            }
+            content.addChild(orbitGuides);
             art = new Shape();
             art.x = 506;
             art.y = 295;
@@ -237,12 +249,13 @@ package studio.lab
             var totals:Object = countResults();
             label(content, totals.pass + " réussis   ·   " + totals.fail + " en échec", 820, 180, 251, 17, AQUA, true);
             label(content, (totals.skip + " contextuels   ·   " + totals.pending + " à lancer"), 820, 208, 252, 13, MUTED);
-            label(content, "Les tests réseau se lancent depuis leur rubrique.", 819, 252, 235, 13, MUTED, false, true);
+            label(content, "La suite complète inclut le réseau local et vérifie le catalogue d’API.", 819, 252, 246, 13, MUTED, false, true);
             button(content, running ? "Campagne en cours" : "Lancer les tests locaux", 819, 329, 254, runLocal, true);
+            button(content, "Lancer la suite complète", 819, 371, 254, runFull);
 
             metric(239, "Cas fonctionnels", String(jobs.length), "Assertions et durée par test");
             metric(528, "API de référence", String(apiMembers), apiTypes.length + " types du SDK Flash Player 32");
-            metric(817, "Instructions émises", opEmitted + " / " + opRows.length, "Inventaire statique du SWF");
+            metric(817, "Instructions émises", opEmitted + " / " + opRows.length, opTargeted + " ciblées par des cas en P-code");
             label(content, "Les écarts apparaissent dans Couverture. Le rapport permet de comparer deux exécutions.",
                 241, 594, 840, 14, MUTED);
         }
@@ -331,14 +344,16 @@ package studio.lab
         }
 
         private function runLocal():void { startJobs(jobs.filter(isLocal)); }
+        private function runFull():void { startJobs(jobs, true); }
         private function runPage():void { startJobs(jobsFor(page)); }
         private function isLocal(job:Object, index:int, all:Array):Boolean { return job.group != 5; }
 
-        private function startJobs(selected:Array):void
+        private function startJobs(selected:Array, includeInventory:Boolean = false):void
         {
             if (running || inventoryRunning || !selected.length)
                 return;
             sessionStart = getTimer();
+            inspectAfterTests = includeInventory;
             queue = selected.concat();
             for each (var job:Object in queue)
             {
@@ -358,7 +373,12 @@ package studio.lab
             {
                 running = false;
                 activeJob = null;
-                drawPage();
+                if (inspectAfterTests && apiTypes.length)
+                {
+                    inspectAfterTests = false;
+                    runInventory();
+                }
+                else drawPage();
                 return;
             }
             activeJob = queue.shift();
@@ -451,18 +471,20 @@ package studio.lab
 
         private function reportPage():void
         {
-            var document:Object = {format:1, title:"Flash Studio AVM2 Lab", player:Capabilities.version, targetFps:60,
+            var document:Object = {format:2, title:"Flash Studio AVM2 Lab", player:Capabilities.version, targetFps:60,
                 measuredFps:measuredFps < 0 ? null : measuredFps, fpsSamples:samples, bytes:memoryUsage(),
-                startedMs:sessionStart, opcodeKinds:opEmitted,
+                startedMs:sessionStart, opcodeKinds:opEmitted, opcodes:opcodeReport(),
                 api:{types:apiTypes.length, members:apiMembers, visible:presentMembers, missing:missingMembers,
                     unavailable:unavailableMembers, notChecked:apiMembers - presentMembers - missingMembers - unavailableMembers,
                     issues:APIIssues()},
                 tests:[]};
             for each (var job:Object in jobs)
                 document.tests.push({id:job.id, name:job.title, status:job.status, milliseconds:job.ms,
-                    detail:job.detail, metrics:job.metrics});
+                    detail:job.detail, metrics:job.metrics, contextual:job.context});
             box(content, 238, 116, 856, 535, PANEL, 16, BORDER);
-            var text:TextField = label(content, JSON.stringify(document, null, 2), 253, 130, 824, 13, PAPER, false, true, true);
+            var report:String = JSON.stringify(document, null, 2);
+            if (ExternalInterface.available) ExternalInterface.call("flashStudioLabReport", report);
+            var text:TextField = label(content, report, 253, 130, 824, 13, PAPER, false, true, true);
             text.height = 504;
             text.addEventListener(MouseEvent.MOUSE_WHEEL, scrollReport);
         }
@@ -475,6 +497,8 @@ package studio.lab
 
         include "Visual.as";
         include "Probes.as";
+        include "Bytecode.as";
+        include "Compatibility.as";
         include "Network.as";
         include "Catalogue.as";
     }

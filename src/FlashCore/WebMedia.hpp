@@ -7,6 +7,18 @@ namespace flash::web
 inline constexpr std::string_view media_runtime = R"JS(import { compressBytes, uncompressBytes, compressLzma, uncompressLzma } from "./compression.js";
 
 const byteIndex = /^(0|[1-9]\d*)$/;
+const domainSubscription = Symbol("ActionScript domain memory subscription");
+const domainBytes = Symbol("ActionScript domain memory access");
+export const minDomainMemoryLength = 1024;
+export class IOError extends Error {
+    constructor(message = "", id = 0) { super(message); this.name = "IOError"; this.errorID = id | 0; }
+    getStackTrace() { return this.stack ?? null; }
+}
+export class EOFError extends IOError {
+    constructor(message = "", id = 0) { super(message, id); this.name = "EOFError"; }
+}
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder();
 
 export class ByteArray {
     #bytes = new Uint8Array(32);
@@ -14,6 +26,7 @@ export class ByteArray {
     #length = 0;
     #position = 0;
     #shared = false;
+    #domains;
     endian = "bigEndian";
     objectEncoding = 3;
 
@@ -65,6 +78,7 @@ export class ByteArray {
     get length() { return this.#length; }
     set length(size) {
         size = Number(size);
+        this.#validateDomainLength(size);
         this.#reserve(size);
         if (size > this.#length) this.#bytes.fill(0, this.#length, size);
         this.#length = size;
@@ -73,7 +87,28 @@ export class ByteArray {
     get position() { return this.#position; }
     set position(value) { this.#position = Number(value) >>> 0; }
     get bytesAvailable() { return Math.max(0, this.#length - this.#position); }
-    clear() { this.#length = this.#position = 0; }
+    clear() {
+        this.#validateDomainLength(0);
+        this.#length = this.#position = 0;
+    }
+    #validateDomainLength(length) {
+        if (length >= minDomainMemoryLength || !this.#domains) return;
+        for (const reference of this.#domains) {
+            if (reference.deref()) throw new RangeError("Mémoire de domaine inférieure à 1 024 octets.");
+            this.#domains.delete(reference);
+        }
+    }
+    [domainSubscription](reference, subscribe) {
+        if (subscribe) (this.#domains ??= new Set()).add(reference);
+        else this.#domains?.delete(reference);
+    }
+    [domainBytes](method, width, address, write, value) {
+        if (address < 0 || address + width > this.#length)
+            throw new RangeError("Adresse hors de la mémoire du domaine.");
+        if (!write) return this.#view[method](address, true);
+        if (this.#shared) this.#reserve(this.#length);
+        this.#view[method](address, value, true);
+    }
     append(input) {
         this.#reserve(this.#length + input.length);
         this.#bytes.set(input, this.#length);
@@ -89,7 +124,7 @@ export class ByteArray {
         this.#position = end;
     }
     #in(size) {
-        if (size > this.bytesAvailable) throw new RangeError("Fin du ByteArray.");
+        if (size > this.bytesAvailable) throw new EOFError("Fin du ByteArray.", 2030);
         const start = this.#position;
         this.#position += size;
         return this.#bytes.subarray(start, start + size);
@@ -103,7 +138,7 @@ export class ByteArray {
         this.#position = end;
     }
     #read(method, width) {
-        if (width > this.bytesAvailable) throw new RangeError("Fin du ByteArray.");
+        if (width > this.bytesAvailable) throw new EOFError("Fin du ByteArray.", 2030);
         const value = this.#view[method](this.#position, this.endian === "littleEndian");
         this.#position += width;
         return value;
@@ -116,12 +151,27 @@ export class ByteArray {
     writeFloat(value) { this.#write("setFloat32", 4, value); }
     writeDouble(value) { this.#write("setFloat64", 8, value); }
     writeUTF(value) {
-        const data = new TextEncoder().encode(String(value));
+        const data = utf8Encoder.encode(String(value));
         if (data.length > 65535) throw new RangeError("Chaîne UTF trop longue.");
         this.writeShort(data.length);
         this.#out(data);
     }
-    writeUTFBytes(value) { this.#out(new TextEncoder().encode(String(value))); }
+    writeUTFBytes(value) { this.#out(utf8Encoder.encode(String(value))); }
+    writeMultiByte(value, encoding) {
+        const text = String(value), name = new TextDecoder(encoding).encoding;
+        if (name === "utf-8") this.writeUTFBytes(text);
+        else if (name === "utf-16le" || name === "utf-16be") {
+            const bytes = new Uint8Array(text.length * 2), view = new DataView(bytes.buffer);
+            for (let i = 0; i < text.length; ++i) view.setUint16(i * 2, text.charCodeAt(i), name === "utf-16le");
+            this.#out(bytes);
+        } else if (name === "windows-1252") {
+            this.#out(Uint8Array.from(text, character => {
+                const code = character.codePointAt(0);
+                return code < 128 || (code >= 160 && code <= 255) ? code :
+                    windows1252.get(character) ?? 63;
+            }));
+        } else throw new RangeError("Encodage d’écriture ByteArray non pris en charge : " + name);
+    }
     writeBytes(value, offset = 0, length = 0) {
         if (typeof value?.bytes !== "function") throw new TypeError("ByteArray attendu.");
         offset = Number(offset) >>> 0;
@@ -139,7 +189,7 @@ export class ByteArray {
     readFloat() { return this.#read("getFloat32", 4); }
     readDouble() { return this.#read("getFloat64", 8); }
     readUTF() { return this.readUTFBytes(this.readUnsignedShort()); }
-    readUTFBytes(length) { return new TextDecoder().decode(this.#in(Number(length) >>> 0)); }
+    readUTFBytes(length) { return utf8Decoder.decode(this.#in(Number(length) >>> 0)); }
     readMultiByte(length, encoding) { return new TextDecoder(encoding).decode(this.#in(Number(length) >>> 0)); }
     readBytes(destination, offset = 0, length = 0) {
         if (typeof destination?.writeBytes !== "function") throw new TypeError("ByteArray attendu.");
@@ -150,19 +200,24 @@ export class ByteArray {
         finally { destination.position = previous; }
     }
     writeObject(value) {
-        if (this.objectEncoding !== 3) throw new RangeError("Encodage AMF0 non pris en charge.");
         const output = new ByteArray();
-        writeAmf3(output, value);
+        if (this.objectEncoding === 0) writeAmf0(output, value);
+        else if (this.objectEncoding === 3) writeAmf3(output, value);
+        else throw new RangeError("Encodage AMF inconnu.");
         this.writeBytes(output);
     }
     readObject() {
-        if (this.objectEncoding !== 3) throw new RangeError("Encodage AMF0 non pris en charge.");
         const endian = this.endian;
         this.endian = "bigEndian";
-        try { return readAmf3(this); }
+        try {
+            if (this.objectEncoding === 0) return readAmf0(this);
+            if (this.objectEncoding === 3) return readAmf3(this);
+            throw new RangeError("Encodage AMF inconnu.");
+        }
         finally { this.endian = endian; }
     }
     #replace(bytes, atEnd) {
+        this.#validateDomainLength(bytes.length);
         this.#bytes = bytes;
         this.#view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         this.#length = bytes.length;
@@ -183,7 +238,46 @@ export class ByteArray {
     }
     deflate() { this.compress("deflate"); }
     inflate() { this.uncompress("deflate"); }
-    toString() { return new TextDecoder().decode(this.bytes()); }
+    toString() { return utf8Decoder.decode(this.#bytes.subarray(0, this.#length)); }
+}
+
+)JS" R"JS(const windows1252 = new Map(Array.from({length: 32}, (_, offset) => {
+    const byte = 128 + offset;
+    return [new TextDecoder("windows-1252").decode(Uint8Array.of(byte)), byte];
+}));
+
+)JS" R"JS(export function createDomainMemory() {
+    let active = null, scratch;
+    const bytes = () => active ?? (scratch ??= new ByteArray(new Uint8Array(minDomainMemoryLength), true));
+    const access = (method, width) => address => {
+        const index = address | 0;
+        return bytes()[domainBytes](method, width, index, false);
+    };
+    const store = (method, width, integer = true) => (value, address) => {
+        const number = integer ? value | 0 : Number(value), index = address | 0;
+        bytes()[domainBytes](method, width, index, true, number);
+    };
+    const result = {
+        get active() { return active; },
+        set active(value) {
+            if (value != null && typeof value[domainSubscription] !== "function")
+                throw new TypeError("La mémoire du domaine exige un ByteArray.");
+            if (value != null && value.length < minDomainMemoryLength)
+                throw new RangeError("Mémoire de domaine inférieure à 1 024 octets.");
+            if (value === active) return;
+            active?.[domainSubscription](reference, false);
+            active = value ?? null;
+            active?.[domainSubscription](reference, true);
+        },
+        operations: {
+            li8: access("getUint8", 1), li16: access("getUint16", 2), li32: access("getInt32", 4),
+            lf32: access("getFloat32", 4), lf64: access("getFloat64", 8),
+            si8: store("setInt8", 1), si16: store("setInt16", 2), si32: store("setInt32", 4),
+            sf32: store("setFloat32", 4, false), sf64: store("setFloat64", 8, false),
+        },
+    };
+    const reference = new WeakRef(result);
+    return result;
 }
 
 )JS" R"JS(function writeU29(output, value) {
@@ -319,6 +413,92 @@ function readAmf3(input) {
         }
         for (let name; (name = text());) field(object, name, entry(depth + 1));
         if (tag === 9) for (let i = 0; i < length; ++i) object[i] = entry(depth + 1);
+        return object;
+    };
+    return entry(0);
+}
+
+)JS" R"JS(function writeAmf0(output, input) {
+    const references = new Map();
+    const entry = (value, depth) => {
+        if (depth > 256) throw new RangeError("Objet AMF0 trop imbriqué.");
+        if (value === undefined || value === null) { output.writeByte(value === null ? 5 : 6); return; }
+        if (typeof value === "number") { output.writeByte(0); output.writeDouble(value); return; }
+        if (typeof value === "boolean") { output.writeByte(1); output.writeBoolean(value); return; }
+        if (typeof value === "string") {
+            const bytes = utf8Encoder.encode(value);
+            const short = bytes.length <= 65535;
+            output.writeByte(short ? 2 : 12);
+            if (short) output.writeShort(bytes.length);
+            else output.writeUnsignedInt(bytes.length);
+            output.writeBytes(new ByteArray(bytes, true));
+            return;
+        }
+        if (typeof value !== "object") throw new TypeError("Type AMF0 non pris en charge.");
+        if (references.has(value)) { output.writeByte(7); output.writeShort(references.get(value)); return; }
+        if (references.size >= 65536) throw new RangeError("Trop de références AMF0.");
+        if (value instanceof ByteArray) {
+            output.writeByte(17);
+            writeAmf3(output, value);
+            return;
+        }
+        const array = Array.isArray(value);
+        references.set(value, references.size);
+        if (value instanceof Date) { output.writeByte(11); output.writeDouble(Number(value)); output.writeShort(0); return; }
+        if (array && Object.keys(value).length === value.length && value.every((_, index) => Object.hasOwn(value, index))) {
+            output.writeByte(10);
+            output.writeUnsignedInt(value.length);
+            for (const item of value) entry(item, depth + 1);
+            return;
+        }
+        output.writeByte(array ? 8 : 3);
+        if (array) output.writeUnsignedInt(value.length);
+        for (const key of Object.keys(value)) { output.writeUTF(key); entry(value[key], depth + 1); }
+        output.writeShort(0);
+        output.writeByte(9);
+    };
+    entry(input, 0);
+}
+
+function readAmf0(input) {
+    const references = [];
+    const entry = (depth, tag = input.readUnsignedByte()) => {
+        if (depth > 256) throw new RangeError("Objet AMF0 trop imbriqué.");
+        if (tag === 0) return input.readDouble();
+        if (tag === 1) return input.readBoolean();
+        if (tag === 2) return input.readUTF();
+        if (tag === 5) return null;
+        if (tag === 6 || tag === 13) return undefined;
+        if (tag === 7) {
+            const index = input.readUnsignedShort();
+            if (index >= references.length) throw new RangeError("Référence AMF0 invalide.");
+            return references[index];
+        }
+        if (tag === 11) {
+            const date = new Date(input.readDouble());
+            input.readShort(); // UTC offset is legacy metadata.
+            references.push(date);
+            return date;
+        }
+        if (tag === 12) return input.readUTFBytes(input.readUnsignedInt());
+        if (tag === 17) return readAmf3(input);
+        if (![3, 8, 10, 16].includes(tag)) throw new RangeError("Marqueur AMF0 non pris en charge : " + tag);
+        const object = tag === 8 || tag === 10 ? [] : {};
+        references.push(object);
+        if (tag === 10) {
+            const count = input.readUnsignedInt();
+            if (count > input.bytesAvailable) throw new EOFError("Tableau AMF0 tronqué.", 2030);
+            for (let i = 0; i < count; ++i) object.push(entry(depth + 1));
+            return object;
+        }
+        if (tag === 8) input.readUnsignedInt(); // Advisory count; the terminator delimits the fields.
+        if (tag === 16) input.readUTF(); // Decode unknown class aliases as dynamic objects.
+        for (;;) {
+            const name = input.readUTF(), kind = input.readUnsignedByte();
+            if (name === "" && kind === 9) break;
+            if (Array.isArray(object) && name === "length") throw new RangeError("Champ de tableau AMF0 invalide.");
+            Object.defineProperty(object, name, {value: entry(depth + 1, kind), writable: true, enumerable: true, configurable: true});
+        }
         return object;
     };
     return entry(0);

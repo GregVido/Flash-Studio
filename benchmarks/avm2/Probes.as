@@ -39,6 +39,8 @@
             addProbe(4, "spectrum", "Analyse audio", "SoundMixer.computeSpectrum et vérification des 512 fréquences", spectrumProbe);
             addProbe(4, "media", "Formats et disponibilité des médias", "SoundTransform, Video, Camera.names et Microphone.names", mediaProbe);
 
+            addBytecodeJobs();
+            addCompatibilityJobs();
             addNetworkJobs();
         }
 
@@ -554,6 +556,7 @@
         {
             var video:Video = new Video(160, 90);
             var mix:SoundTransform = new SoundTransform(0.5, -0.5);
-            check(video.width == 160 && mix.volume == 0.5 && mix.pan == -0.5, "Paramètres média incohérents");
+            check(video.width == 160 && video.height == 90 && mix.volume == 0.5 && Math.abs(mix.pan + 0.5) < 0.0001,
+                "Paramètres média reçus · " + video.width + "×" + video.height + " · volume " + mix.volume + " · pan " + mix.pan);
             return "Vidéo 160×90 · " + Camera.names.length + " caméras · " + Microphone.names.length + " micros annoncés";
         }

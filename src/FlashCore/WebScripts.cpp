@@ -78,7 +78,7 @@ WebScope class_scope(const AbcClass& type, const Classes& classes, const std::se
             scope.methods.insert({"clear", "readBoolean", "readByte", "readUnsignedByte", "readShort", "readUnsignedShort",
                 "readInt", "readUnsignedInt", "readFloat", "readDouble", "readUTF", "readUTFBytes", "readMultiByte",
                 "readBytes", "writeBoolean", "writeByte", "writeShort", "writeInt", "writeUnsignedInt", "writeFloat",
-                "writeDouble", "writeUTF", "writeUTFBytes", "writeBytes", "readObject", "writeObject",
+                "writeDouble", "writeUTF", "writeUTFBytes", "writeMultiByte", "writeBytes", "readObject", "writeObject",
                 "compress", "uncompress", "deflate", "inflate"});
         }
         if (owner->base == "flash.events.Event")

@@ -149,7 +149,7 @@ const toInt = value => value | 0;
 const toUint = value => value >>> 0;
 const vectorIndex = /^(0|[1-9]\d*)$/;
 
-function typedVector(type, initial, fixed) {
+export function typedVector(type, initial, fixed) {
     const items = [];
     const keyType = type.slice(type.lastIndexOf(".") + 1);
     const append = value => items.push(coerce(keyType, value));
@@ -475,8 +475,15 @@ export class ConvertedClasses {
             },
             native: (name, ...args) => this.#hooks.native(name, ...args),
             nativeClass: name => this.#hooks.nativeClass(name),
+            get memory() { return registry.#hooks.memory?.(); },
             int: toInt,
             uint: toUint,
+            multiplyInt: Math.imul,
+            coerceObject: value => value == null ? null : value,
+            nonNull: value => {
+                if (value == null) throw new TypeError("Référence ActionScript nulle.");
+                return value;
+            },
             nativeSymbol: name => this.#hooks.nativeSymbol(name),
             sortOn, sortMethod,
             vector: (type, length = 0, fixed = false) => typedVector(type, Number(length), Boolean(fixed)),

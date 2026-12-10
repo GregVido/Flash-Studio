@@ -2387,6 +2387,9 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 ++with_depth;
                 break;
             }
+            case 0x31:
+                stack.push("new Namespace(" + quote(at(strings_, at(namespaces_, arg(0)))) + ')');
+                break;
             case 0x32:
             {
                 if (!flow)
@@ -2396,6 +2399,15 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 emit(index + " = __flashstudioEnumerationNext(" + cursor + ", " + object + ", " + index + ')');
                 emit(object + " = " + index + " == 0 ? null : " + object);
                 stack.push("Boolean(" + index + ')');
+                break;
+            }
+            case 0x35: case 0x36: case 0x37: case 0x38: case 0x39:
+                stack.push("avm2.intrinsics.memory." + std::string(opcodes[op].name) + '(' + stack.pop_as3_value() + ')');
+                break;
+            case 0x3A: case 0x3B: case 0x3C: case 0x3D: case 0x3E:
+            {
+                const auto address = stack.pop_as3_value(), value = stack.pop_as3_value();
+                emit("avm2.intrinsics.memory." + std::string(opcodes[op].name) + '(' + value + ", " + address + ')');
                 break;
             }
             case 0x40:
@@ -2472,6 +2484,12 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 const auto arguments = stack.arguments(arg(0), true, true);
                 stack.pop();
                 emit("super(" + arguments + ')');
+                break;
+            }
+            case 0x50: case 0x51: case 0x52:
+            {
+                const auto shift = op == 0x50 ? 31 : op == 0x51 ? 24 : 16;
+                stack.push(std::format("((int({}) << {}) >> {})", stack.pop_as3_value(), shift, shift));
                 break;
             }
             case 0x53:
@@ -2606,6 +2624,11 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0x70: case 0x85:
             {
                 const auto value = stack.pop();
+                if (op == 0x85 && nested_methods)
+                {
+                    stack.push("__flashstudioCoerceString(" + value + ')');
+                    break;
+                }
                 if (op == 0x85 && (value == "null" || value == "undefined"))
                     stack.push("null");
                 else
@@ -2616,6 +2639,14 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0x74: case 0x88: stack.push("uint(" + stack.pop_as3_value() + ')'); break;
             case 0x75: case 0x84: stack.push("Number(" + stack.pop_as3_value() + ')'); break;
             case 0x76: case 0x81: stack.push("Boolean(" + stack.pop_as3_value() + ')'); break;
+            case 0x77: case 0x89:
+            {
+                const auto value = stack.pop_as3_value();
+                if (nested_methods)
+                    stack.push(std::string(op == 0x77 ? "__flashstudioNonNull(" : "__flashstudioCoerceObject(") + value + ')');
+                else stack.push(op == 0x77 ? "Object(" + value + ')' : '(' + value + " as Object)");
+                break;
+            }
             case 0x78:
                 if (flow) stack.push("__flashstudioCheckFilter(" + stack.pop() + ')');
                 else if (i == first || instructions[i - 1].op != 0x59)
@@ -2641,7 +2672,8 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0x82: break;
             case 0x86: stack.push(qualified_name(arg(0))); stack.as3_binary("as"); break;
             case 0x87: stack.as3_binary("as"); break;
-            case 0x90: case 0xC4: stack.push("-(" + stack.pop() + ')'); break;
+            case 0x90: stack.push("-(" + stack.pop() + ')'); break;
+            case 0xC4: stack.push("int(-int(" + stack.pop_as3_value() + "))"); break;
             case 0x91: case 0x93: case 0xC0: case 0xC1:
             {
                 const auto addition = op == 0x91 || op == 0xC0;
@@ -2663,9 +2695,17 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0x95: stack.push("typeof (" + stack.pop() + ')'); break;
             case 0x96: stack.push("!(" + stack.pop() + ')'); break;
             case 0x97: stack.push("~(" + stack.pop() + ')'); break;
-            case 0xA0: case 0xC5: stack.as3_binary("+"); break;
-            case 0xA1: case 0xC6: stack.as3_binary("-"); break;
-            case 0xA2: case 0xC7: stack.as3_binary("*"); break;
+            case 0xA0: stack.as3_binary("+"); break;
+            case 0xA1: stack.as3_binary("-"); break;
+            case 0xA2: stack.as3_binary("*"); break;
+            case 0xC5: case 0xC6: case 0xC7:
+            {
+                const auto right = stack.pop_as3_value(), left = stack.pop_as3_value();
+                if (op == 0xC7 && nested_methods)
+                    stack.push("__flashstudioMultiplyInt(" + left + ", " + right + ')');
+                else stack.push("int(int(" + left + ')' + (op == 0xC5 ? " + " : op == 0xC6 ? " - " : " * ") + "int(" + right + "))");
+                break;
+            }
             case 0xA3: stack.as3_binary("/"); break;
             case 0xA4: stack.as3_binary("%"); break;
             case 0xA5: stack.as3_binary("<<"); break;

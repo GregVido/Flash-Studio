@@ -6,19 +6,19 @@ Un SWF AS3 de **1 120 × 700 px**, réglé à **60 i/s**, pour comparer un lecte
 
 Ouvrir [FlashStudio-Lab.swf](FlashStudio-Lab.swf) dans un lecteur autonome compatible avec Flash Player 32 pour obtenir une mesure de référence. L’aperçu de Flash Studio affiche une animation de 120 images inscrite dans la timeline. Le tableau de bord et les scénarios fonctionnels s’affichent quand le moteur exécute la classe de document AS3.
 
-1. **Vue d’ensemble** lance les tests locaux. Chaque rubrique permet aussi de rejouer ses propres tests.
-2. **Couverture** compare les résultats de `describeType` à l’inventaire embarqué du SDK. La recherche fonctionne sur les noms qualifiés et les mnémoniques. **Écarts** affiche les signatures absentes et les définitions ou métadonnées inaccessibles. **Bytecode** affiche les instructions rencontrées et leur nombre d’occurrences.
-3. **Rapport** affiche un JSON sélectionnable. Il contient les résultats par identifiant de test, la durée de chaque scénario et les mesures brutes disponibles pour la comparaison.
+1. **Vue d’ensemble** propose les tests locaux ou la suite complète, qui lance aussi les tests réseau et l’inspection du SDK. Chaque rubrique peut être rejouée séparément.
+2. **Couverture** compare les résultats de `describeType` à l’inventaire embarqué du SDK. La recherche fonctionne sur les noms qualifiés et les mnémoniques. **Écarts** affiche les signatures absentes et les définitions ou métadonnées inaccessibles. **Bytecode** affiche les occurrences dans l’ABC et signale les instructions ciblées par un scénario P-code.
+3. **Rapport** affiche un JSON sélectionnable. Il contient les résultats par identifiant de test, les instructions validées, les écarts du SDK, la durée de chaque scénario et les mesures brutes. Pour automatiser la capture dans une page qui héberge le SWF, définir `window.flashStudioLabReport = json => { /* recueillir le rapport */ }` avant d’ouvrir l’onglet **Rapport**.
 
 | Rubrique | Scénarios |
 | --- | --- |
-| Langage et données | Numérique signé et non signé, contrôle de flux, classes, interfaces, fermetures, Vector, Dictionary, RegExp, Date, E4X, JSON, ByteArray, compression, AMF3, Timer et SharedObject |
-| Rendu 2D et texte | Courbes, dégradés, lecture de pixels, BitmapData, filtres, masques, événements, texte riche, sélection, lecture de timeline |
-| 3D et GPU | Transformations 2D et 3D, perspective et triangle Stage3D avec construction des shaders AGAL et vérification d’un pixel |
+| Langage et données | Numérique signé et non signé, branches, tables de sauts, registres locaux, mémoire du domaine, classes, interfaces, fermetures, Vector, Dictionary, RegExp, Date, E4X et espaces de noms, JSON, ByteArray, compression, AMF0 et AMF3, Timer et SharedObject |
+| Rendu 2D et texte | Courbes, dégradés, coins indépendants, lecture et écriture de pixels, filtres, masques, phases des événements, texte riche, CSS, sélection, image chargée depuis un ByteArray et lecture de timeline |
+| 3D et GPU | Composition des matrices, transformations par lot, perspective et triangle Stage3D avec construction des shaders AGAL et vérification d’un pixel |
 | Audio et médias | Synthèse PCM stéréo muette, spectre, réglage audio et énumération des périphériques proposés par le lecteur |
 | Réseau | URLLoader en GET et POST, URLStream, image externe, Socket TCP, XMLSocket, NetConnection local et LocalConnection |
 
-Un scénario réussi vérifie ses assertions. Un scénario contextuel identifie une condition d’exécution indisponible, par exemple un contexte GPU, un accès réseau local ou un canal audio. Le catalogue SDK recense les signatures et le bytecode indique les instructions présentes. Ces deux mesures sont indépendantes de la réussite des scénarios. Flash Player 32 sert de périmètre au catalogue. [Référence Stage3D du SDK AIR](https://airsdk.dev/reference/actionscript/3.0/flash/display/Stage3D.html)
+Un scénario réussi vérifie ses assertions. Un scénario contextuel identifie une condition d’exécution indisponible, par exemple un contexte GPU, un accès réseau local ou un canal audio. Le SWF contient **67 scénarios**, **126 instructions émises** et **61 instructions ciblées par des cas en P-code**. Le rapport valide une instruction ciblée quand tous ses scénarios réussissent. L’inspection des **4 827 membres publics du SDK Flash Player 32** vérifie leur présence dans les métadonnées. Les assertions fonctionnelles s’appliquent aux API exercées par les scénarios. [Référence Stage3D du SDK AIR](https://airsdk.dev/reference/actionscript/3.0/flash/display/Stage3D.html)
 
 Les microbenchmarks numériques font un échauffement puis répètent leur bloc de calcul dans chacune des cinq mesures. Le rapport conserve la durée et le nombre de répétitions par mesure, ainsi que la médiane ramenée à un bloc. L’interface récupère la main entre les mesures. Le test d’affichage mesure 90 intervalles d’image en animant 120 clips et reporte la médiane et le P95. Comparer les résultats sur le même appareil, avec la même taille de fenêtre et un onglet au premier plan.
 
@@ -54,6 +54,14 @@ Compiler le projet FlashTool de la solution puis utiliser `asc.jar` et `playergl
 python benchmarks/avm2/build.py
 ```
 
-Le script accepte `--flash-tool`, `--tools` et `--output`. Il assemble la timeline native, la classe de document et un catalogue binaire avec SymbolClass. Le catalogue provient de la commande `FlashTool as3-api`. `FlashTool abc-opcodes` compte les occurrences du bytecode produit et conserve dans le rapport les instructions de référence non émises.
+Le script accepte `--flash-tool`, `--tools` et `--output`. Il assemble la timeline native, la classe de document et un catalogue binaire avec SymbolClass. `FlashTool abc-edit` assemble les corps de méthodes de [Opcodes.pcode](Opcodes.pcode) qui forcent des instructions rarement émises par le compilateur AS3. `FlashTool as3-api` produit le catalogue SDK et `FlashTool abc-opcodes` compte les occurrences dans le bytecode final.
 
-Pour comparer les backends, exporter le même fichier dans deux dossiers avec `--js` et `--wasm`, puis consulter **Rapport** et chacun des journaux `export-html5.log`. Les fonctionnalités sensibles au contexte et les lacunes du convertisseur peuvent ainsi être reproduites avec un seul SWF.
+## Comparer JavaScript, WebAssembly et Flash Player
+
+Exporter le même SWF avec `--js` et `--wasm`. Lancer la suite complète dans les trois lecteurs avec les serveurs de test actifs. Après la fin de l’inspection SDK dans **Couverture**, enregistrer les rapports JSON.
+
+```powershell
+python benchmarks/avm2/verify_reports.py javascript.json webassembly.json --native flash-player.json
+```
+
+Le script vérifie les résultats des deux exports, la cohérence des témoins numériques et la réussite des cas P-code. Il accepte les scénarios contextuels signalés par Flash Player, comme une machine qui ne peut pas ouvrir de contexte Stage3D. Le paramètre `--native` est facultatif. Comparer les temps d’exécution séparément avec les mesures brutes des rapports.

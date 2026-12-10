@@ -6,6 +6,7 @@
         private var missingMembers:int = 0;
         private var unavailableMembers:int = 0;
         private var opEmitted:int = 0;
+        private var opTargeted:int = 0;
         private var inventoryRunning:Boolean = false;
         private var inventoryCursor:int = 0;
         private var catalogList:Sprite;
@@ -30,11 +31,14 @@
                 if (bytecode)
                 {
                     var count:int = int(fields[2]);
+                    var targeted:Boolean = fields.length > 4 && Boolean(fields[4]);
                     if (count > 0) opEmitted++;
-                    opRows.push({title:"0x" + fields[0] + "  " + fields[1],
+                    if (targeted) opTargeted++;
+                    opRows.push({title:"0x" + fields[0] + "  " + fields[1], instruction:fields[1],
+                        cases:targeted ? fields[4].split(",") : [],
                         status:count > 0 ? "pass" : fields[3] == "internal" ? "skip" : "pending",
-                        caption:count > 0 ? "Présent" : fields[3] == "internal" ? "Interne" : "Absent",
-                        detail:count > 0 ? count + " occurrences dans le bytecode" :
+                        caption:targeted ? "Ciblé" : count > 0 ? "Présent" : fields[3] == "internal" ? "Interne" : "Absent",
+                        detail:targeted ? count + " occurrences · " + fields[4] : count > 0 ? count + " occurrences dans le bytecode" :
                             fields[3] == "internal" ? "Interne ou opérandes indéterminés" : "Instruction absente du SWF"});
                 }
                 else if (fields[0] == "T")
@@ -72,7 +76,8 @@
             catalogList = new Sprite();
             content.addChild(catalogList);
             renderCatalog();
-            var status:String = catalogError || (inventoryCursor + " / " + apiTypes.length + " types inspectés · " +
+            var status:String = catalogError || (catalogMode == 2 ? opTargeted + " instructions ciblées · " + opEmitted +
+                " présentes dans le SWF · " + opRows.length + " référencées" : inventoryCursor + " / " + apiTypes.length + " types inspectés · " +
                 presentMembers + " annoncés · " + missingMembers + " écarts · " + unavailableMembers + " inaccessibles");
             label(content, status, 240, 650, 858, 13, catalogError ? AMBER : MUTED);
         }
@@ -119,7 +124,7 @@
             if (inventoryCursor >= apiTypes.length)
             {
                 inventoryRunning = false;
-                if (page == 6) drawPage();
+                if (page == 6 || page == 7) drawPage();
             }
             else
             {
@@ -190,4 +195,27 @@
                 if (row.status == "fail" || row.status == "skip")
                     issues.push({member:row.title, status:row.status});
             return issues;
+        }
+
+        private function opcodeReport():Object
+        {
+            var byCase:Object = {};
+            for each (var job:Object in jobs)
+                byCase[job.id] = job.status;
+            var focused:Array = [];
+            var passed:int = 0;
+            for each (var row:Object in opRows)
+            {
+                if (!row.cases.length) continue;
+                var statuses:Object = {};
+                var success:Boolean = true;
+                for each (var id:String in row.cases)
+                {
+                    statuses[id] = byCase[id];
+                    if (byCase[id] != "pass") success = false;
+                }
+                if (success) passed++;
+                focused.push({instruction:row.instruction, cases:statuses});
+            }
+            return {known:opRows.length, present:opEmitted, targeted:opTargeted, verified:passed, instructions:focused};
         }

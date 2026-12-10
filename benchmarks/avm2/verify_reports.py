@@ -1,0 +1,76 @@
+"""Verify AVM2 Lab reports from JavaScript, WebAssembly and Flash Player."""
+
+import argparse
+import json
+from pathlib import Path
+
+
+def verify_report(path, allow_contextual):
+    report = json.loads(path.read_text(encoding="utf-8-sig"))
+    if report["format"] != 2:
+        raise ValueError(f"{path}: expected an AVM2 Lab report in format 2")
+    tests = {test["id"]: test for test in report["tests"]}
+    if not tests or len(tests) != len(report["tests"]):
+        raise ValueError(f"{path}: empty or duplicate test IDs")
+
+    errors = []
+    for test in tests.values():
+        if test["status"] == "pass":
+            continue
+        if allow_contextual and test["status"] == "skip" and test["contextual"]:
+            continue
+        errors.append(f"{path}: {test['id']} ({test['status']}) — {test['detail']}")
+
+    opcodes = report["opcodes"]
+    fixtures = {}
+    for row in opcodes["instructions"]:
+        name, cases = row["instruction"], row["cases"]
+        if name in fixtures or not cases:
+            errors.append(f"{path}: missing or duplicate P-code fixtures for {name}")
+        fixtures[name] = frozenset(cases)
+        for case, status in cases.items():
+            if status != "pass" or tests.get(case, {}).get("status") != "pass":
+                errors.append(f"{path}: {name} has no passing result for {case}")
+    if not 0 < len(fixtures) == opcodes["targeted"] == opcodes["verified"] <= opcodes["present"] <= opcodes["known"]:
+        errors.append(f"{path}: targeted or verified instruction count disagrees with the fixtures")
+    api = report["api"]
+    if api["notChecked"] != 0 or api["visible"] + api["missing"] + api["unavailable"] != api["members"]:
+        errors.append(f"{path}: SDK inspection has not finished")
+
+    checksums = {}
+    for case, test in tests.items():
+        metrics = test["metrics"]
+        if metrics and "checksum" in metrics:
+            checksums[case] = metrics["checksum"]
+    signature = (
+        tests.keys(), checksums, fixtures, opcodes["present"], opcodes["known"], api["types"], api["members"]
+    )
+    print(f"{path}: {sum(test['status'] == 'pass' for test in tests.values())}/{len(tests)} tests passed, "
+          f"{opcodes['verified']} instructions verified, {api['visible']}/{api['members']} SDK members reported")
+    return signature, errors
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("javascript", type=Path)
+    parser.add_argument("webassembly", type=Path)
+    parser.add_argument("--native", type=Path, help="Flash Player report; permits explicitly contextual skips")
+    args = parser.parse_args()
+    paths = [args.javascript, args.webassembly]
+    if args.native:
+        paths.append(args.native)
+    reference = None
+    errors = []
+    for index, path in enumerate(paths):
+        signature, issues = verify_report(path, allow_contextual=index == 2)
+        errors.extend(issues)
+        if reference is None:
+            reference = signature
+        elif signature != reference:
+            errors.append(f"{path}: test IDs, calculation checksums or SWF coverage differ from {paths[0]}")
+    if errors:
+        parser.exit(1, "\n".join(errors) + "\n")
+
+
+if __name__ == "__main__":
+    main()

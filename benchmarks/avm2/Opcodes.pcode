@@ -1,0 +1,296 @@
+[opcode-arithmetic codeAdd]
+.stack 2
+getlocal1
+getlocal2
+add_i
+returnvalue
+
+[opcode-arithmetic codeSubtract]
+.stack 2
+getlocal1
+getlocal2
+subtract_i
+returnvalue
+
+[opcode-arithmetic codeMultiply]
+.stack 2
+getlocal1
+getlocal2
+multiply_i
+returnvalue
+
+[opcode-arithmetic codeNegate]
+.stack 1
+getlocal1
+negate_i
+returnvalue
+
+[opcode-arithmetic codeStack]
+.stack 3
+getlocal1
+dup
+getlocal2
+swap
+subtract_i
+add_i
+returnvalue
+
+[opcode-sign codeSign1]
+.stack 1
+getlocal1
+sxi1
+returnvalue
+
+[opcode-sign codeSign8]
+.stack 1
+getlocal1
+sxi8
+returnvalue
+
+[opcode-sign codeSign16]
+.stack 1
+getlocal1
+sxi16
+returnvalue
+
+[opcode-coercion codeCoerceString]
+.stack 1
+getlocal1
+coerce_s
+returnvalue
+
+[opcode-coercion codeCoerceObject]
+.stack 1
+getlocal1
+coerce_o
+returnvalue
+
+[opcode-coercion codeConvertObject]
+.stack 1
+getlocal1
+convert_o
+returnvalue
+
+[opcode-memory-int codeMemoryInteger]
+.stack 3
+pushbyte -128
+getlocal1
+si8
+pushshort 4660
+getlocal1
+pushbyte 1
+add_i
+si16
+getlocal2
+getlocal1
+pushbyte 3
+add_i
+si32
+getlocal1
+li8
+getlocal1
+pushbyte 1
+add_i
+li16
+add_i
+getlocal1
+pushbyte 3
+add_i
+li32
+add_i
+returnvalue
+
+[opcode-memory-float codeMemoryFloat]
+.stack 3
+getlocal2
+getlocal1
+sf32
+getlocal3
+getlocal1
+pushbyte 4
+add_i
+sf64
+getlocal1
+lf32
+getlocal1
+pushbyte 4
+add_i
+lf64
+add
+returnvalue
+
+[opcode-memory-range codeReadMemory]
+.stack 1
+getlocal1
+li32
+returnvalue
+
+[opcode-coercion codeConvertString]
+.stack 1
+getlocal1
+convert_s
+returnvalue
+
+[opcode-branches codeComparisons]
+.stack 3
+pushbyte 0
+getlocal1
+getlocal2
+ifnlt bit0
+jump next0
+bit0: pushshort 1
+bitor
+next0:
+getlocal1
+getlocal2
+ifnle bit1
+jump next1
+bit1: pushshort 2
+bitor
+next1:
+getlocal1
+getlocal2
+ifngt bit2
+jump next2
+bit2: pushshort 4
+bitor
+next2:
+getlocal1
+getlocal2
+ifnge bit3
+jump next3
+bit3: pushshort 8
+bitor
+next3:
+getlocal1
+getlocal2
+ifeq bit4
+jump next4
+bit4: pushshort 16
+bitor
+next4:
+getlocal1
+getlocal2
+ifne bit5
+jump next5
+bit5: pushshort 32
+bitor
+next5:
+getlocal1
+getlocal2
+iflt bit6
+jump next6
+bit6: pushshort 64
+bitor
+next6:
+getlocal1
+getlocal2
+ifle bit7
+jump next7
+bit7: pushshort 128
+bitor
+next7:
+getlocal1
+getlocal2
+ifgt bit8
+jump next8
+bit8: pushshort 256
+bitor
+next8:
+getlocal1
+getlocal2
+ifge bit9
+jump next9
+bit9: pushshort 512
+bitor
+next9:
+getlocal1
+getlocal2
+ifstricteq bit10
+jump next10
+bit10: pushshort 1024
+bitor
+next10:
+getlocal1
+getlocal2
+ifstrictne bit11
+jump next11
+bit11: pushshort 2048
+bitor
+next11:
+returnvalue
+
+[opcode-dispatch codeSwitch]
+.stack 1
+getlocal1
+lookupswitch other zero one two
+zero: pushbyte 10
+returnvalue
+one: pushbyte 20
+returnvalue
+two: pushbyte 30
+returnvalue
+other: pushbyte -1
+returnvalue
+
+[opcode-dispatch codeBooleanJump]
+.stack 1
+getlocal1
+iftrue firstTrue
+getlocal2
+iffalse bothFalse
+pushbyte 3
+returnvalue
+bothFalse: pushbyte 4
+returnvalue
+firstTrue: getlocal2
+iffalse onlyFirst
+pushbyte 1
+returnvalue
+onlyFirst: pushbyte 2
+returnvalue
+
+[opcode-registers codeRegisters]
+.stack 5
+inclocal_i 1
+declocal_i 2
+inclocal 3
+declocal 3
+getlocal1
+getlocal2
+getlocal3
+getlocal 4
+kill 4
+getlocal 4
+newarray 5
+returnvalue
+
+[opcode-bits codeBits]
+.stack 7
+getlocal1
+getlocal2
+lshift
+getlocal1
+getlocal2
+rshift
+getlocal1
+getlocal2
+urshift
+getlocal1
+getlocal2
+bitand
+getlocal1
+getlocal2
+bitor
+getlocal1
+getlocal2
+bitxor
+getlocal1
+bitnot
+newarray 7
+returnvalue
+
+[opcode-throw codeRaise]
+.stack 1
+getlocal1
+throw

@@ -544,8 +544,8 @@ def check(exe, folder, asc=None):
         subprocess.run([node, wasm_test, web_legacy_wasm], check=True, timeout=15)
         script_result = subprocess.run([node, "--input-type=module", "-e", """
             import assert from "node:assert/strict";
-            import {readFileSync} from "node:fs";
-            const load = name => import("data:text/javascript;base64," + readFileSync(name).toString("base64"));
+            import {pathToFileURL} from "node:url";
+            const load = name => import(pathToFileURL(name).href);
             const {createLegacyRuntime} = await load("__flashstudio/avm1.js");
             const {actions} = await load("__flashstudio/movies/00001/actions.js");
             const runtime = createLegacyRuntime({ writeVariable() {}, owner() {} });
@@ -1502,7 +1502,7 @@ returnvalue
     duplicate = folder / "Duplication et inférence.swf"
     run("abc-edit", class_movie, "0", "2", loop_pcode, duplicate)
     duplicate_source = run("abc-class", duplicate, "0", "0")
-    assert "var local1:int = 19;" in duplicate_source and "return local1 + 23;" in duplicate_source
+    assert "var local1:int = 19;" in duplicate_source and "return int(int(local1) + int(23));" in duplicate_source
     recompile(duplicate_source, "asc-duplication")
 
     loop_pcode.write_text(""".stack 3
@@ -1528,8 +1528,8 @@ returnvalue
     precedence_movie = folder / "Priorité des opérateurs.swf"
     run("abc-edit", class_movie, "0", "2", loop_pcode, precedence_movie)
     precedence_source = run("abc-class", precedence_movie, "0", "0")
-    assert "var local1:int = int(Number(1 + 2 * 3));" in precedence_source, precedence_source
-    assert "return 12 - (7 - local1) - 2;" in precedence_source, precedence_source
+    assert "var local1:int = int(Number(int(int(1) + int(int(int(2) * int(3))))));" in precedence_source, precedence_source
+    assert "return int(int(int(int(12) - int(int(int(7) - int(local1))))) - int(2));" in precedence_source, precedence_source
     recompile(precedence_source, "asc-priorite-operateurs")
 
     loop_pcode.write_text(""".stack 2

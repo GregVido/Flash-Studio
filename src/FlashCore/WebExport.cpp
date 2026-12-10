@@ -83,9 +83,10 @@ constexpr std::string_view page = R"HTML(<!doctype html>
 )HTML";
 
 constexpr std::string_view stage_script = R"JS(
-import { ConvertedClasses, convertedClassName, convertedDescription, convertedMethodReceiver, scriptDictionary } from "./as3.js";
-import { createTextField, loadFonts, StyleSheet, TextFormat, QName, scriptXml, isXml, xmlProperty } from "./text.js";
-import { mediaAdapters, syncTimelineAudio, ByteArray, URLRequest, URLRequestHeader, URLVariables, SoundTransform } from "./media.js";
+import { ConvertedClasses, convertedClassName, convertedDescription, convertedMethodReceiver, scriptDictionary, typedVector } from "./as3.js";
+import { createTextField, loadFonts, StyleSheet, TextFormat, QName, Namespace, scriptXml, isXml, xmlProperty } from "./text.js";
+import { mediaAdapters, syncTimelineAudio, ByteArray, createDomainMemory, minDomainMemoryLength,
+    URLRequest, URLRequestHeader, URLVariables, SoundTransform, IOError, EOFError } from "./media.js";
 import { createLegacyRuntime } from "./avm1.js";
 
 const style = document.createElement("style");
@@ -127,7 +128,7 @@ const element = (name, attributes = {}) => {
     return created;
 };
 
-let data, root, mainBundle, catalog, running = false, previous = 0, accumulated = 0, masks = 0;
+let data, root, mainBundle, catalog, running = false, previous, accumulated = 0, masks = 0;
 const wasmRoutes = new Map();
 let sockets = Object.create(null), httpRoutes = Object.create(null);
 let movieRoutes = Object.create(null);
@@ -1053,12 +1054,17 @@ function property(layer, name) {
 }
 
 let nextFocus;
+const eventListenersByNode = new WeakMap();
+const listenerKey = (type, capture) => JSON.stringify([type, Boolean(capture)]);
+const isObserved = (listeners, type) => Boolean(listeners?.get(listenerKey(type, false))?.size ||
+    listeners?.get(listenerKey(type, true))?.size);
 function eventView(node) {
     const listeners = new Map();
+    eventListenersByNode.set(node, listeners);
     return {
-        addEventListener(type, callback, capture = false) {
+        addEventListener(type, callback, capture = false, priority = 0) {
             const eventType = domEvent(type);
-            const key = JSON.stringify([eventType, Boolean(capture)]);
+            const key = listenerKey(eventType, capture);
             if (typeof callback !== "function") throw new TypeError("ActionScript: écouteur manquant");
             let byCallback = listeners.get(key);
             if (!byCallback) { byCallback = new Map(); listeners.set(key, byCallback); }
@@ -1076,7 +1082,7 @@ function eventView(node) {
                 try {
                     if (event === frameEvent) {
                         const target = displayViews.get(node);
-                        const view = { ...frameEventMethods, type, bubbles: false, cancelable: false, currentTarget: target, target };
+                        const view = { ...frameEventMethods, type, bubbles: false, cancelable: false, eventPhase: 2, currentTarget: target, target };
                         eventKinds.set(view, "Event");
                         callback(view);
                         return;
@@ -1091,7 +1097,7 @@ function eventView(node) {
                     }
                     const kind = eventKind(event);
                     const view = {
-                        type, bubbles: event.bubbles, cancelable: event.cancelable,
+                        type, bubbles: event.bubbles, cancelable: event.cancelable, eventPhase: event.eventPhase,
                         currentTarget: displayViews.get(node), target: displayObjectFor(event.target) ?? displayViews.get(node),
                         text: event.text ?? (typeof event.detail === "string" ? event.detail : event.detail?.text ?? ""),
                         data: event.data ?? event.detail?.data,
@@ -1124,6 +1130,10 @@ function eventView(node) {
                             stageY: { get: () => (global ??= positionIn(stage, event.clientX, event.clientY)).y },
                         });
                     }
+                    view.clone = () => Object.assign(scriptEvent(type, event.bubbles, event.cancelable, event.detail, kind), {
+                        text: view.text, data: view.data, code: view.code, info: view.info,
+                        bytesLoaded: view.bytesLoaded, bytesTotal: view.bytesTotal, status: view.status,
+                    });
                     eventKinds.set(view, kind);
                     if (eventType !== "focusout") callback(view);
                     else {
@@ -1136,8 +1146,18 @@ function eventView(node) {
                     }
                 } catch (error) { scriptProblem(error); }
             };
+            const precedesListener = byCallback.size && (priority | 0) > (byCallback.lowestPriority ?? 0);
+            handle.priority = priority | 0;
             byCallback.set(callback, handle);
-            node.addEventListener(eventType, handle, Boolean(capture));
+            if (precedesListener) {
+                for (const listener of byCallback.values()) node.removeEventListener(eventType, listener, Boolean(capture));
+                const ordered = [...byCallback.values()].sort((a, b) => b.priority - a.priority);
+                for (const listener of ordered) node.addEventListener(eventType, listener, Boolean(capture));
+                byCallback.lowestPriority = ordered.at(-1).priority;
+            } else {
+                node.addEventListener(eventType, handle, Boolean(capture));
+                byCallback.lowestPriority = handle.priority;
+            }
             if (eventType === "click" && node instanceof SVGElement) clickTargets.add(node);
             if (pointerEvents.has(eventType) && node instanceof SVGElement && !node.hasAttribute("role"))
                 node.setAttribute("data-flash-pointer-listener", "");
@@ -1149,7 +1169,7 @@ function eventView(node) {
         },
         removeEventListener(type, callback, capture = false) {
             const eventType = domEvent(type);
-            const byCallback = listeners.get(JSON.stringify([eventType, Boolean(capture)]));
+            const byCallback = listeners.get(listenerKey(eventType, capture));
             const handle = byCallback?.get(callback);
             if (handle) {
                 node.removeEventListener(eventType, handle, Boolean(capture));
@@ -1180,8 +1200,13 @@ function eventView(node) {
             return node.dispatchEvent(event);
         },
         hasEventListener(type) {
+            return isObserved(listeners, domEvent(type));
+        },
+        willTrigger(type) {
             const name = domEvent(type);
-            return Boolean(listeners.get(JSON.stringify([name, false]))?.size || listeners.get(JSON.stringify([name, true]))?.size);
+            for (let target = node; target; target = target.parentNode)
+                if (isObserved(eventListenersByNode.get(target), name)) return true;
+            return false;
         },
     };
 }
@@ -1438,6 +1463,17 @@ function graphics(container) {
             add("rect", { x: (x + Math.min(0, w)) * 20, y: (y + Math.min(0, h)) * 20,
                 width: Math.abs(w) * 20, height: Math.abs(h) * 20,
                 rx: Math.min(Math.abs(w), Math.abs(ellipseWidth)) * 10, ry: Math.min(Math.abs(h), Math.abs(ellipseHeight)) * 10 });
+        },
+        drawRoundRectComplex(left, top, width, height, topLeft, topRight, bottomLeft, bottomRight) {
+            const limit = Math.min(width, height) / 2;
+            if (!(limit > 0) || ![left, top, width, height, topLeft, topRight, bottomLeft, bottomRight].every(Number.isFinite)) return;
+            const [a, b, c, d] = [topLeft, topRight, bottomLeft, bottomRight].map(value => Math.min(limit, Math.max(0, value)));
+            const right = left + width, bottom = top + height;
+            add("path", { d: "M " + point(left + a, top) + " H " + (right - b) * 20 +
+                " Q " + point(right, top) + " " + point(right, top + b) + " V " + (bottom - d) * 20 +
+                " Q " + point(right, bottom) + " " + point(right - d, bottom) + " H " + (left + c) * 20 +
+                " Q " + point(left, bottom) + " " + point(left, bottom - c) + " V " + (top + a) * 20 +
+                " Q " + point(left, top) + " " + point(left + a, top) + " Z" });
         },
         drawCircle(cx, cy, radius) { add("circle", { cx: cx * 20, cy: cy * 20, r: radius * 20 }); },
         drawEllipse(left, top, width, height) {
@@ -2008,13 +2044,13 @@ function scriptTimer(initialDelay, initialRepeats = 0) {
 
 const littleEndianPixels = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 class BitmapData {
-    constructor(width, height, transparent = true, color = 0xffffffff) {
+    constructor(width, height, transparent = true, color = 0xffffffff, image) {
         bitmapDataViews.set(this, this);
         this.canvas = document.createElement("canvas");
         this.listeners = new Set();
         this.locked = false;
         this.revision = 0;
-        this.initialize(width, height, transparent, color);
+        this.initialize(width, height, transparent, color, image);
     }
     initialize(width, height, transparent = true, color = 0xffffffff, image) {
         width = Math.trunc(Number(width));
@@ -2094,12 +2130,16 @@ class BitmapData {
     }
     getPixel(x, y) { return this.readPixel(x, y, false); }
     getPixel32(x, y) { return this.readPixel(x, y, true); }
-    getPixels(rect) {
+    pixelRegion(rect) {
         const left = Math.max(0, Math.trunc(rect.x)), top = Math.max(0, Math.trunc(rect.y));
         const width = Math.min(this.width, Math.trunc(rect.x + rect.width)) - left;
         const height = Math.min(this.height, Math.trunc(rect.y + rect.height)) - top;
-        if (width <= 0 || height <= 0) return new ByteArray();
-        const { data } = this.context.getImageData(left, top, width, height);
+        return {left, top, width: Math.max(0, width), height: Math.max(0, height)};
+    }
+    getPixels(rect) {
+        const {left, top, width, height} = this.pixelRegion(rect);
+        if (!(width && height)) return new ByteArray();
+        const {data} = this.context.getImageData(left, top, width, height);
         const argb = new Uint8Array(data.length);
         for (let offset = 0; offset < data.length; offset += 4) {
             argb[offset] = data[offset + 3];
@@ -2108,6 +2148,42 @@ class BitmapData {
             argb[offset + 3] = data[offset + 2];
         }
         return new ByteArray(argb, true);
+    }
+    getVector(rect) {
+        const {left, top, width, height} = this.pixelRegion(rect);
+        const result = typedVector("uint", width * height, false);
+        if (!(width && height)) return result;
+        const {data} = this.context.getImageData(left, top, width, height);
+        for (let at = 0, pixel = 0; at < data.length; at += 4, ++pixel)
+            result[pixel] = (data[at + 3] << 24) | (data[at] << 16) | (data[at + 1] << 8) | data[at + 2];
+        return result;
+    }
+    writeRegion(area, read) {
+        if (!(area.width && area.height)) return;
+        const image = this.context.getImageData(area.left, area.top, area.width, area.height);
+        const {data} = image;
+        try {
+            for (let i = 0, pos = 0; i < data.length; i += 4, ++pos) {
+                const color = read(pos);
+                data[i] = color >>> 16 & 255;
+                data[i + 1] = color >>> 8 & 255;
+                data[i + 2] = color & 255;
+                data[i + 3] = this.transparent ? color >>> 24 : 255;
+            }
+        } finally {
+            this.context.putImageData(image, area.left, area.top);
+            this.update();
+        }
+    }
+    setVector(rect, pixels) {
+        const area = this.pixelRegion(rect);
+        if (!pixels || pixels.length < area.width * area.height)
+            throw new RangeError("Vector de pixels BitmapData trop court.");
+        this.writeRegion(area, index => pixels[index]);
+    }
+    setPixels(rect, input) {
+        if (typeof input?.readUnsignedInt !== "function") throw new TypeError("ByteArray attendu pour les pixels.");
+        this.writeRegion(this.pixelRegion(rect), input.readUnsignedInt);
     }
     setPixel(x, y, rgb) {
         x = Math.trunc(x); y = Math.trunc(y);
@@ -2787,6 +2863,9 @@ class Point {
     equals(p) { return this.x === p?.x && this.y === p?.y; }
     add(p) { return new Point(this.x + p.x, this.y + p.y); }
     subtract(p) { return new Point(this.x - p.x, this.y - p.y); }
+    setTo(x, y) { this.x = x; this.y = y; }
+    copyFrom(p) { this.setTo(p.x, p.y); }
+    toString() { return "(x=" + this.x + ", y=" + this.y + ")"; }
 }
 
 class ColorTransform {
@@ -2816,13 +2895,21 @@ class Matrix {
         Object.assign(this, { a, b, c, d, tx, ty });
     }
     clone() { return new Matrix(this.a, this.b, this.c, this.d, this.tx, this.ty); }
+    setTo(a, b, c, d, tx, ty) { Object.assign(this, {a, b, c, d, tx, ty}); }
+    copyFrom(other) { this.setTo(other.a, other.b, other.c, other.d, other.tx, other.ty); }
+    identity() { this.setTo(1, 0, 0, 1, 0, 0); }
     concat(after) {
-        const left = new DOMMatrix([after.a, after.b, after.c, after.d, after.tx, after.ty]);
-        const {a, b, c, d, e, f} = left.multiply(new DOMMatrix([this.a, this.b, this.c, this.d, this.tx, this.ty]));
-        Object.assign(this, { a, b, c, d, tx: e, ty: f });
+        const {a, b, c, d, tx, ty} = this;
+        const {a: aa, b: ab, c: ac, d: ad, tx: ax, ty: ay} = after;
+        this.setTo(aa * a + ac * b, ab * a + ad * b, aa * c + ac * d, ab * c + ad * d,
+            aa * tx + ac * ty + ax, ab * tx + ad * ty + ay);
     }
     translate(x, y) { this.tx += x; this.ty += y; }
-    scale(x, y) { this.concat(new Matrix(x, 0, 0, y)); }
+    scale(x, y) { this.setTo(this.a * x, this.b * y, this.c * x, this.d * y, this.tx * x, this.ty * y); }
+    rotate(radians) {
+        const cos = Math.cos(radians), sin = Math.sin(radians);
+        this.concat(new Matrix(cos, sin, -sin, cos));
+    }
     invert() {
         const determinant = this.a * this.d - this.b * this.c;
         const {a, b, c, d, tx, ty} = this;
@@ -2830,11 +2917,14 @@ class Matrix {
         else Object.assign(this, {a: d / determinant, b: -b / determinant, c: -c / determinant, d: a / determinant,
             tx: (c * ty - d * tx) / determinant, ty: (b * tx - a * ty) / determinant});
     }
-    createGradientBox(width, height, rotation = 0, tx = 0, ty = 0) {
-        const x = width / 1638.4, y = height / 1638.4, cos = Math.cos(rotation), sin = Math.sin(rotation);
-        Object.assign(this, {a: x * cos, b: y * sin, c: -x * sin, d: y * cos,
-            tx: tx + width / 2, ty: ty + height / 2});
+    createBox(sx, sy, rotation = 0, tx = 0, ty = 0) {
+        const cos = Math.cos(rotation), sin = Math.sin(rotation);
+        this.setTo(sx * cos, sy * sin, -sx * sin, sy * cos, tx, ty);
     }
+    createGradientBox(width, height, rotation = 0, tx = 0, ty = 0) {
+        this.createBox(width / 1638.4, height / 1638.4, rotation, tx + width / 2, ty + height / 2);
+    }
+    deltaTransformPoint(point) { return new Point(this.a * point.x + this.c * point.y, this.b * point.x + this.d * point.y); }
     transformPoint(point) { return new Point(this.a * point.x + this.c * point.y + this.tx, this.b * point.x + this.d * point.y + this.ty); }
 }
 
@@ -2844,10 +2934,30 @@ class Vector3D {
     static get Y_AXIS() { return new Vector3D(0, 1, 0); }
     static get Z_AXIS() { return new Vector3D(0, 0, 1); }
     get length() { return Math.hypot(this.x, this.y, this.z); }
+    get lengthSquared() { return this.dotProduct(this); }
     clone() { return new Vector3D(this.x, this.y, this.z, this.w); }
+    static distance(a, b) { return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z); }
+    static angleBetween(a, b) { return Math.acos(Math.max(-1, Math.min(1, a.dotProduct(b) / (a.length * b.length)))); }
+    setTo(x, y, z) { this.x = x; this.y = y; this.z = z; }
+    copyFrom(other) { this.setTo(other.x, other.y, other.z); }
+    add(other) { return new Vector3D(this.x + other.x, this.y + other.y, this.z + other.z); }
+    subtract(other) { return new Vector3D(this.x - other.x, this.y - other.y, this.z - other.z); }
+    incrementBy(other) { this.setTo(this.x + other.x, this.y + other.y, this.z + other.z); }
+    decrementBy(other) { this.setTo(this.x - other.x, this.y - other.y, this.z - other.z); }
+    negate() { this.scaleBy(-1); }
+    project() { this.scaleBy(1 / this.w); }
+    equals(other, allFour = false) { return this.x === other.x && this.y === other.y && this.z === other.z && (!allFour || this.w === other.w); }
+    nearEquals(other, tolerance, allFour = false) {
+        return Math.abs(this.x - other.x) < tolerance && Math.abs(this.y - other.y) < tolerance &&
+            Math.abs(this.z - other.z) < tolerance && (!allFour || Math.abs(this.w - other.w) < tolerance);
+    }
     scaleBy(factor) { this.x *= factor; this.y *= factor; this.z *= factor; }
     normalize() { const length = this.length; if (length) this.scaleBy(1 / length); return length; }
     dotProduct(other) { return this.x * other.x + this.y * other.y + this.z * other.z; }
+    crossProduct(other) {
+        return new Vector3D(this.y * other.z - this.z * other.y, this.z * other.x - this.x * other.z,
+            this.x * other.y - this.y * other.x, 1);
+    }
 }
 
 class Matrix3D {
@@ -2860,6 +2970,10 @@ class Matrix3D {
     identity() { this.value = new DOMMatrix(); }
     append(other) { this.value.preMultiplySelf(other.value); }
     prepend(other) { this.value.multiplySelf(other.value); }
+    appendTranslation(x, y, z) { this.value.preMultiplySelf(new DOMMatrix().translateSelf(x, y, z)); }
+    prependTranslation(x, y, z) { this.value.translateSelf(x, y, z); }
+    appendScale(x, y, z) { this.value.preMultiplySelf(new DOMMatrix().scaleSelf(x, y, z)); }
+    prependScale(x, y, z) { this.value.scaleSelf(x, y, z); }
     appendRotation(degrees, axis, pivot = null) {
         const rotation = new DOMMatrix();
         if (pivot) rotation.translateSelf(pivot.x, pivot.y, pivot.z);
@@ -2876,6 +2990,28 @@ class Matrix3D {
     transformVector(point) {
         const result = this.value.transformPoint(new DOMPoint(point.x, point.y, point.z));
         return new Vector3D(result.x, result.y, result.z, result.w);
+    }
+    deltaTransformVector(point) {
+        const result = this.value.transformPoint(new DOMPoint(point.x, point.y, point.z, 0));
+        return new Vector3D(result.x, result.y, result.z, result.w);
+    }
+    transformVectors(input, output) {
+        const {m11, m12, m13, m21, m22, m23, m31, m32, m33, m41, m42, m43} = this.value;
+        const count = input.length - input.length % 3;
+        if (output.length < count) output.length = count;
+        for (let i = 0; i < count; i += 3) {
+            const x = input[i], y = input[i + 1], z = input[i + 2];
+            output[i] = m11 * x + m21 * y + m31 * z + m41;
+            output[i + 1] = m12 * x + m22 * y + m32 * z + m42;
+            output[i + 2] = m13 * x + m23 * y + m33 * z + m43;
+        }
+    }
+    transpose() {
+        const values = this.rawData;
+        for (let row = 0; row < 4; ++row)
+            for (let col = row + 1; col < 4; ++col)
+                [values[row * 4 + col], values[col * 4 + row]] = [values[col * 4 + row], values[row * 4 + col]];
+        this.rawData = values;
     }
 }
 
@@ -2948,8 +3084,16 @@ class Rectangle {
     get top() { return this.y; } set top(value) { this.height = this.bottom - value; this.y = value; }
     get bottom() { return this.y + this.height; } set bottom(value) { this.height = value - this.y; }
     clone() { return new Rectangle(this.x, this.y, this.width, this.height); }
+    setTo(x, y, width, height) { Object.assign(this, {x, y, width, height}); }
+    copyFrom(rectangle) { this.setTo(rectangle.x, rectangle.y, rectangle.width, rectangle.height); }
+    setEmpty() { this.setTo(0, 0, 0, 0); }
+    isEmpty() { return this.width <= 0 || this.height <= 0; }
+    equals(rectangle) { return this.x === rectangle.x && this.y === rectangle.y && this.width === rectangle.width && this.height === rectangle.height; }
     contains(x, y) { return x >= this.left && x < this.right && y >= this.top && y < this.bottom; }
     containsPoint(point) { return this.contains(point.x, point.y); }
+    containsRect(rectangle) {
+        return rectangle.left >= this.left && rectangle.right <= this.right && rectangle.top >= this.top && rectangle.bottom <= this.bottom;
+    }
     intersects(rectangle) {
         return Math.min(this.right, rectangle.right) > Math.max(this.left, rectangle.left) &&
             Math.min(this.bottom, rectangle.bottom) > Math.max(this.top, rectangle.top);
@@ -2961,6 +3105,15 @@ class Rectangle {
         return width > 0 && height > 0 ? new Rectangle(left, top, width, height) : new Rectangle();
     }
     offset(x, y) { this.x += x; this.y += y; }
+    offsetPoint(point) { this.offset(point.x, point.y); }
+    inflate(x, y) { this.setTo(this.x - x, this.y - y, this.width + 2 * x, this.height + 2 * y); }
+    inflatePoint(point) { this.inflate(point.x, point.y); }
+    union(rectangle) {
+        if (this.isEmpty()) return rectangle.clone();
+        if (rectangle.isEmpty()) return this.clone();
+        const x = Math.min(this.left, rectangle.left), y = Math.min(this.top, rectangle.top);
+        return new Rectangle(x, y, Math.max(this.right, rectangle.right) - x, Math.max(this.bottom, rectangle.bottom) - y);
+    }
 }
 
 )JS" R"JS(function displayBounds(node, target) {
@@ -3282,10 +3435,19 @@ const browserMedia = mediaAdapters({
     problem: scriptProblem,
 });
 
+const applicationMemories = new WeakMap();
+function memoryOf(domain) {
+    let memory = applicationMemories.get(domain);
+    if (!memory) applicationMemories.set(domain, memory = createDomainMemory());
+    return memory;
+}
+
 function applicationDomain(parent = null) {
     const libraries = [];
-    return {
+    const domain = {
         parentDomain: parent,
+        get domainMemory() { return memoryOf(domain).active; },
+        set domainMemory(value) { memoryOf(domain).active = value; },
         install(library) { if (!libraries.includes(library)) libraries.push(library); },
         hasDefinition(name) {
             const key = String(name).replace("::", ".");
@@ -3300,6 +3462,8 @@ function applicationDomain(parent = null) {
             throw new ReferenceError("Définition ActionScript introuvable : " + name);
         },
     };
+    displayTypes.set(domain, "ApplicationDomain");
+    return domain;
 }
 
 )JS" R"JS(function movieRoute(url, bundle) {
@@ -3546,6 +3710,7 @@ function scriptLoader(owner = mainBundle) {
     const view = scriptSprite("Loader"), node = displayNodes.get(view);
     const screen = element("g");
     const info = scriptDispatcher();
+    displayTypes.set(info, "LoaderInfo");
     node.append(screen);
     let pending, clip;
     Object.assign(info, { bytes: null, bytesLoaded: 0, bytesTotal: 0, loaderURL: location.href, url: "", applicationDomain: null, content: null });
@@ -3615,7 +3780,9 @@ function scriptLoader(owner = mainBundle) {
                 start();
             } else {
                 const bytes = binary?.bytes();
-                if (/\.swf$/i.test(url.pathname) || bytes && [67, 70, 90].includes(bytes[0]) && bytes[1] === 87 && bytes[2] === 83)
+                const isSwf = bytes ? [67, 70, 90].includes(bytes[0]) && bytes[1] === 87 && bytes[2] === 83 :
+                    /\.swf$/i.test(url.pathname);
+                if (isSwf)
                     throw new Error("Projet SWF lié introuvable : " + raw);
                 let blob;
                 if (bytes) blob = new Blob([bytes]);
@@ -3626,16 +3793,16 @@ function scriptLoader(owner = mainBundle) {
                 }
                 const objectUrl = URL.createObjectURL(blob);
                 try {
-                    const image = await loadImage(objectUrl, current.signal);
+                    const [image, imageBytes] = await Promise.all([loadImage(objectUrl, current.signal), bytes ?? blob.arrayBuffer()]);
                     if (pending !== current) return;
-                    const content = scriptSprite("DisplayObject");
-                    const surface = element("foreignObject", { width: image.naturalWidth * 20, height: image.naturalHeight * 20 });
-                    image.style.cssText = "display:block;width:100%;height:100%";
-                    surface.append(image);
-                    displayNodes.get(content).append(surface);
-                    screen.append(displayNodes.get(content));
+                    const pixels = new BitmapData(image.naturalWidth, image.naturalHeight, true, 0, image);
+                    // The decoded image is now in the canvas. Its blob URL is temporary.
+                    pixels.linkedUrl = "";
+                    const content = scriptBitmap(pixels), contentNode = displayNodes.get(content);
+                    displayParents.set(contentNode, () => view);
+                    screen.append(contentNode);
                     info.content = content;
-                    info.bytes = new ByteArray(await blob.arrayBuffer());
+                    info.bytes = new ByteArray(imageBytes, true);
                     info.bytesLoaded = info.bytesTotal = blob.size;
                 } finally { URL.revokeObjectURL(objectUrl); }
             }
@@ -3759,6 +3926,9 @@ function makeNativeObject(name, ...args) {
     case "LoaderContext": return { checkPolicyFile: Boolean(args[0]), applicationDomain: args[1], securityDomain: args[2] };
     case "XML": case "XMLList": return scriptXml(args[0], name);
     case "QName": return new QName(...args);
+    case "Namespace": return new Namespace(...args);
+    case "IOError": return new IOError(...args);
+    case "EOFError": return new EOFError(...args);
     case "Timer": return scriptTimer(...args);
     case "Point": return new Point(...args);
     case "Rectangle": return new Rectangle(...args);
@@ -3828,6 +3998,7 @@ function describeType(value) {
 
 const nativeSymbols = {
     JSON,
+    EventPhase: { CAPTURING_PHASE: 1, AT_TARGET: 2, BUBBLING_PHASE: 3 },
     Utils3D: { projectVector(matrix, point) {
         const value = matrix.transformVector(point);
         if (value.w) value.scaleBy(1 / value.w);
@@ -3904,14 +4075,11 @@ const nativeSymbols = {
         if (Array.isArray(value)) return "Array";
         const native = displayTypes.get(value);
         if (native) {
-            if (["TextField", "TextFormat", "Font", "StyleSheet"].includes(native)) return "flash.text::" + native;
-            if (["MovieClip", "Sprite", "Bitmap", "BitmapData", "Loader", "Shape", "SimpleButton", "DisplayObject"].includes(native))
-                return "flash.display::" + native;
-            return native;
+            return (platformQualifiedNames.get(native) ?? native).replace(/\.([^.]+)$/, "::$1");
         }
         return ({ string: "String", boolean: "Boolean", function: "Function" })[typeof value] ?? "Object";
     },
-    ApplicationDomain: { get currentDomain() { return mainDomain; } },
+    ApplicationDomain: { MIN_DOMAIN_MEMORY_LENGTH: minDomainMemoryLength, get currentDomain() { return mainDomain; } },
 };
 
 )JS" R"JS(const nativeClasses = new Map();
@@ -3919,6 +4087,7 @@ const platformNames = new WeakMap(), platformDefinitions = new Map(), platformDe
 const platformGroups = {
     display: "Sprite MovieClip Shape SimpleButton Bitmap BitmapData Loader LoaderInfo Graphics Stage Stage3D",
     display3D: "Context3D VertexBuffer3D IndexBuffer3D Program3D",
+    errors: "IOError EOFError",
     events: "Event EventDispatcher MouseEvent KeyboardEvent FocusEvent TextEvent TimerEvent ErrorEvent IOErrorEvent SecurityErrorEvent StatusEvent ActivityEvent ProgressEvent DataEvent HTTPStatusEvent AsyncErrorEvent SampleDataEvent NetStatusEvent",
     filters: "BlurFilter GlowFilter DropShadowFilter BevelFilter DisplacementMapFilter ColorMatrixFilter",
     geom: "Point Rectangle Matrix Matrix3D Vector3D PerspectiveProjection ColorTransform",
@@ -3932,6 +4101,7 @@ const platformStaticGroups = {
     display: "GradientType BitmapDataChannel StageScaleMode StageAlign StageQuality BlendMode CapsStyle JointStyle LineScaleMode",
     display3D: "Context3DRenderMode Context3DProfile Context3DTriangleFace Context3DVertexBufferFormat",
     external: "ExternalInterface",
+    events: "EventPhase",
     filters: "BitmapFilterType DisplacementMapFilterMode",
     geom: "Utils3D",
     media: "SoundMixer Microphone",
@@ -3944,9 +4114,10 @@ const platformStaticGroups = {
 const platformKeys = groups => new Map(Object.entries(groups).flatMap(([group, list]) =>
     list.split(" ").map(short => ["flash." + group + "." + short, short])));
 const platformTypes = platformKeys(platformGroups), platformStatics = platformKeys(platformStaticGroups);
+const platformQualifiedNames = new Map([...platformTypes].map(([qualified, short]) => [short, qualified]));
 const languageTypes = new Map(Object.entries({Object, Array, Boolean, Number, String, Date, RegExp, Error,
     ReferenceError, TypeError, RangeError, Function, Math, JSON}));
-for (const name of ["XML", "XMLList", "QName"]) platformTypes.set(name, name);
+for (const name of ["XML", "XMLList", "QName", "Namespace"]) platformTypes.set(name, name);
 
 function platformHasDefinition(key) {
     return platformTypes.has(key) || platformStatics.has(key) || languageTypes.has(key);
@@ -4045,8 +4216,10 @@ const classHooks = {
                 type.getCamera = () => navigator.mediaDevices?.getUserMedia ? nativeObject("Camera") : null;
                 Object.defineProperty(type, "names", {get: () => mediaNames.get("videoinput") ?? []});
             }
-            if (name === "Vector3D") for (const key of ["X_AXIS", "Y_AXIS", "Z_AXIS"])
-                Object.defineProperty(type, key, {get: () => Vector3D[key]});
+            if (name === "Vector3D") {
+                for (const key of ["X_AXIS", "Y_AXIS", "Z_AXIS"]) Object.defineProperty(type, key, {get: () => Vector3D[key]});
+                Object.assign(type, {distance: Vector3D.distance, angleBetween: Vector3D.angleBetween});
+            }
             if (name === "Point") {
                 type.distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
                 type.interpolate = (a, b, factor) => new Point(b.x + (a.x - b.x) * factor, b.y + (a.y - b.y) * factor);
@@ -4071,11 +4244,17 @@ const classHooks = {
             kind === "ActivityEvent" ? { activating: Boolean(detail) } :
             kind === "SampleDataEvent" ? { position: detail, data: extra } :
             kind === "NetStatusEvent" ? { info: detail } : { text: detail };
-        return Object.assign(scriptEvent(type, bubbles, cancelable, undefined, kind), fields);
+        const event = Object.assign(scriptEvent(type, bubbles, cancelable, undefined, kind), fields);
+        event.clone = () => classHooks.event(kind, type, bubbles, cancelable, detail, extra);
+        event.isDefaultPrevented = () => event.defaultPrevented;
+        return event;
     },
     eventName: name => name === "CONTEXT3D_CREATE" ? "context3DCreate" :
         name.toLowerCase().replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()),
     isType: (value, type) => {
+        type = platformTypes.get(type) ?? type;
+        if (type === "EOFError") return value instanceof EOFError;
+        if (type === "IOError") return value instanceof IOError;
         if (type.endsWith("Event")) return isEvent(value, type);
         if (type === "DisplayObject") return displayNodes.has(value);
         const displayed = displayTypes.get(value);
@@ -4090,6 +4269,9 @@ const classHooks = {
         if (type === "Matrix") return value instanceof Matrix;
         if (type === "Matrix3D") return value instanceof Matrix3D;
         if (type === "Vector3D") return value instanceof Vector3D;
+        if (type === "Namespace") return value instanceof Namespace;
+        if (type === "QName") return value instanceof QName;
+        if (type === "TextFormat") return value instanceof TextFormat;
         if (type === "ColorTransform") return value instanceof ColorTransform;
         if (type === "BitmapData") return bitmapDataViews.has(value);
         if (type === "ByteArray") return value instanceof ByteArray;
@@ -4189,6 +4371,7 @@ function makeBundle(scene, actions, definitions, page, address = page, wasm = un
         wasm,
         host: (chain, defs) => classHooks.host(chain, defs, bundle),
         native: (name, ...args) => bundleNative(bundle, name, args),
+        memory: () => memoryOf(bundle.domain ?? mainDomain).operations,
         nativeSymbol(name) {
             if (name === "navigateToURL")
                 return (request, target) => browserMedia.navigate(request, target, value => movieAddress(value, bundle));
@@ -4196,7 +4379,7 @@ function makeBundle(scene, actions, definitions, page, address = page, wasm = un
                 const key = String(value).replace("::", ".");
                 return bundle.classes.has(key) ? bundle.classes.definition(key) : (bundle.domain ?? mainDomain).getDefinition(key);
             };
-            if (name === "ApplicationDomain") return { currentDomain: bundle.domain ?? mainDomain };
+            if (name === "ApplicationDomain") return { MIN_DOMAIN_MEMORY_LENGTH: minDomainMemoryLength, currentDomain: bundle.domain ?? mainDomain };
             return nativeSymbols[name];
         },
     });
@@ -5243,7 +5426,7 @@ function animate(time) {
     if (running) {
         const movieStep = 1000 / data.fps;
         const interval = 1000 / stageView.frameRate;
-        accumulated = Math.min(accumulated + Math.min(time - previous, 100), Math.max(100, interval));
+        accumulated = Math.min(accumulated + Math.min(time - (previous ?? time), 100), Math.max(100, interval));
         // Spread catch-up work across paints after a long main-thread task.
         const workLimit = accumulated >= 2 * interval ? performance.now() + 8 : Infinity;
         while (accumulated >= interval) {

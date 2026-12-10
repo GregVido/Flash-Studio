@@ -2,6 +2,7 @@
 
 import argparse
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -75,15 +76,26 @@ def make_swf(abc, catalog):
     symbols = struct.pack("<HH", 2, 0) + b"studio.lab.Lab\0" + struct.pack("<H", 7) + b"studio.lab.LabData\0"
     records = tag(69, struct.pack("<I", flags)) + tag(9, bytes((11, 20, 35))) + authored_animation()
     records += tag(87, struct.pack("<HI", 7, 0) + catalog)
-    records += tag(82, struct.pack("<I", 0) + b"studio.lab\0" + abc)
-    records += tag(76, symbols) + place(6, 1, 448, 290, b"nativeTimeline") + tag(1) + tag(0)
-    body = rect(WIDTH * 20, HEIGHT * 20) + struct.pack("<HH", FPS * 256, 1) + records
+    records += abc_tag(abc)
+    records += tag(76, symbols) + place(6, 1, 448, 290, b"nativeTimeline") + tag(1)
+    return wrap_swf(records)
+
+
+def abc_tag(abc):
+    return tag(82, struct.pack("<I", 0) + b"studio.lab\0" + abc)
+
+
+def wrap_swf(records):
+    body = rect(WIDTH * 20, HEIGHT * 20) + struct.pack("<HH", FPS * 256, 1) + records + tag(0)
     return b"CWS" + bytes([43]) + struct.pack("<I", len(body) + 8) + zlib.compress(body, 9)
 
 
 def sdk_blocks(swc):
     with ZipFile(swc) as archive:
-        data = archive.read("library.swf")
+        yield from abc_blocks(archive.read("library.swf"))
+
+
+def abc_blocks(data):
     if data[:3] == b"CWS":
         data = data[:8] + zlib.decompress(data[8:])
     elif data[:3] != b"FWS":
@@ -107,6 +119,45 @@ def checked(args):
     return result.stdout.replace(b"\r\n", b"\n")
 
 
+def add_opcode_fixtures(cli, work, abc):
+    sections = re.split(r"^\[([a-z0-9-]+) (\w+)\][ \t]*$", (HERE / "Opcodes.pcode").read_text("utf-8"), flags=re.M)
+    if len(sections) < 4 or sections[0].strip():
+        raise ValueError("Invalid bytecode fixture list")
+    editable = work / "fixtures.swf"
+    editable.write_bytes(wrap_swf(abc_tag(abc)))
+    methods = {}
+    for row in checked([cli, "abc-list", editable, "0"]).decode().splitlines():
+        index, owner, signature, _ = row.split("\t")
+        if owner == "studio.lab.Lab":
+            name = signature.removeprefix("function ").split("(", 1)[0]
+            methods[name] = index
+
+    pcode = work / "fixture.pcode"
+    exercised = {}
+    for scenario, method, body in zip(sections[1::3], sections[2::3], sections[3::3], strict=True):
+        baseline = checked([cli, "abc-pcode", editable, "0", methods[method]]).decode()
+        frame = [line for line in baseline.splitlines() if line.startswith((".locals ", ".scope "))]
+        if len(frame) != 2 or not body.strip().startswith(".stack "):
+            raise ValueError(f"Incorrect method frame for {method}")
+        pcode.write_text("\n".join(frame) + "\n" + body.strip() + "\n", encoding="utf-8")
+        edited = work / "edited.swf"
+        checked([cli, "abc-edit", editable, "0", methods[method], pcode, edited])
+        edited.replace(editable)
+        patch = checked([cli, "abc-pcode", editable, "0", methods[method]]).decode()
+        for opcode in re.findall(r"^L[0-9a-fA-F]+:\s+(\w+)", patch, re.M):
+            exercised.setdefault(opcode, set()).add(scenario)
+    abc, = abc_blocks(editable.read_bytes())
+    return abc, exercised
+
+
+def opcode_index(table, exercised):
+    lines = []
+    for line in table.decode().splitlines():
+        opcode = line.split("\t")[1]
+        lines.append(line + "\t" + ",".join(sorted(exercised.get(opcode, ()))))
+    return ("\n".join(lines) + "\n").encode()
+
+
 def build(cli, tools, output):
     swc = tools / "playerglobal.swc"
     catalog = checked([cli, "as3-api", swc])
@@ -128,17 +179,18 @@ def build(cli, tools, output):
         abc_path = work / "Lab.abc"
         if completed.returncode or not abc_path.is_file():
             raise RuntimeError((completed.stdout + completed.stderr).decode("utf-8", "replace"))
-        abc = abc_path.read_bytes()
+        abc, exercised = add_opcode_fixtures(cli, work, abc_path.read_bytes())
         inventory = work / "inventory.swf"
         inventory.write_bytes(make_swf(abc, b""))
         opcodes = checked([cli, "abc-opcodes", inventory])
         if b"\tcallproperty\t0\t" in opcodes or b"\treturnvoid\t0\t" in opcodes:
             raise ValueError("No useful AVM2 instructions were observed in the showcase")
-        output.write_bytes(make_swf(abc, catalog + b"OPCODES\n" + opcodes))
+        output.write_bytes(make_swf(abc, catalog + b"OPCODES\n" + opcode_index(opcodes, exercised)))
     names = [line for line in catalog.splitlines() if line.startswith(b"T\t")]
     members = [line for line in catalog.splitlines() if line.startswith(b"M\t")]
     emitted = sum(int(line.split(b"\t")[2]) > 0 for line in opcodes.splitlines())
-    print(f"{output} | {len(names)} API types | {len(members)} API members | {emitted} emitted AVM2 instructions")
+    print(f"{output} | {len(names)} API types | {len(members)} API members | "
+          f"{emitted} emitted AVM2 instructions | {len(exercised)} directly exercised opcodes")
 
 
 if __name__ == "__main__":
