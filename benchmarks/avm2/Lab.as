@@ -13,6 +13,9 @@ package studio.lab
 
     public final class Lab extends Sprite
     {
+        // Flash Player binds the named instance placed by build.py to this public slot.
+        public var nativeTimeline:MovieClip;
+
         private static const INK:uint = 0x0B1423;
         private static const SIDE:uint = 0x101C2D;
         private static const PANEL:uint = 0x142238;
