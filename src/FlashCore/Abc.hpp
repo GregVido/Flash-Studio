@@ -26,6 +26,7 @@ struct AbcMember
     std::string name, declaration;
     std::optional<unsigned> method;
     std::vector<AbcMetadata> metadata;
+    bool as3_namespace = false;
 };
 
 struct AbcClass

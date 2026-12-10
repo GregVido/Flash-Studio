@@ -851,6 +851,12 @@ void Abc::read_traits(Reader& input, AbcClass* type, bool static_member, ScriptT
         }
         default: throw std::runtime_error("Trait ABC inconnu.");
         }
+        if (type && type->members.size() > member_index)
+        {
+            const auto ns = at(multinames_, named).ns;
+            type->members[member_index].as3_namespace = ns && at(namespace_kinds_, ns) == 0x08 &&
+                at(strings_, at(namespaces_, ns)) == "http://adobe.com/AS3/2006/builtin";
+        }
         if (flags & 64)
         {
             const auto items = bounded_count(input);
@@ -2498,17 +2504,21 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0x63: assign_local(arg(0), i); break;
             case 0x64: stack.push(std::string(global_scope)); break;
             case 0x65:
+            {
+                const auto local_scopes = static_cast<unsigned>(own_scope) + static_cast<unsigned>(activation.has_value());
+                const auto with_start = local_scopes + static_cast<unsigned>(caught.has_value());
                 if (own_scope && arg(0) == 0)
                     stack.push(local(0));
                 else if (activation && arg(0) == static_cast<unsigned>(own_scope))
                     stack.push(std::string(activation_scope));
-                else if (with_depth && arg(0) >= static_cast<unsigned>(own_scope) + static_cast<unsigned>(activation.has_value()) &&
-                    arg(0) - static_cast<unsigned>(own_scope) - static_cast<unsigned>(activation.has_value()) < with_depth)
-                    stack.push(std::format("{}[{}]", scopes, arg(0) - static_cast<unsigned>(own_scope) -
-                        static_cast<unsigned>(activation.has_value())));
+                else if (caught && arg(0) == local_scopes)
+                    stack.push(caught->instance);
+                else if (with_depth && arg(0) >= with_start && arg(0) - with_start < with_depth)
+                    stack.push(std::format("{}[{}]", scopes, arg(0) - with_start));
                 else
                     throw std::runtime_error("Objet de portée non reconnu.");
                 break;
+            }
             case 0x66: stack.push(read_property()); break;
             case 0x6A: stack.push("delete " + reference()); break;
             case 0x6C: stack.push(slot_name(stack.pop())); break;

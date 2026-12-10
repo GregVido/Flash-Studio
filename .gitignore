@@ -5,3 +5,4 @@ src/FlashStudio/Editor/node_modules/
 *.VC.db
 __pycache__/
 *.swf
+!benchmarks/avm2/FlashStudio-Lab.swf

@@ -141,6 +141,7 @@ let bundleSequence = 0;
 const rasterImages = new Map();
 const rasterDecodes = new WeakMap();
 const linkedPixels = new WeakMap();
+const linkedBytes = new WeakMap();
 const defined = new Map();
 const assetsById = new Map();
 const clonedAssetUses = Symbol("clonedAssetUses");
@@ -3244,6 +3245,19 @@ async function preloadLinkedPixels(scene, page) {
     if (loaded.size) linkedPixels.set(scene, loaded);
 }
 
+async function preloadLinkedBytes(scene, page) {
+    const records = Object.entries(scene.binary ?? {});
+    if (!records.length) return;
+    const loaded = new Map();
+    await Promise.all(records.map(async ([id, asset]) => {
+        try {
+            const reply = await fetch(new URL(asset.url, page));
+            if (reply.ok) loaded.set(Number(id), new Uint8Array(await reply.arrayBuffer()));
+        } catch { /* Report the missing data if the linked class is constructed. */ }
+    }));
+    linkedBytes.set(scene, loaded);
+}
+
 )JS" R"JS(function trimMovieRequests() {
     while (cachedMovieBytes > movieByteBudget || movieRequests.size > 32) {
         const [url, request] = movieRequests.entries().next().value;
@@ -3270,7 +3284,7 @@ function loadMovieAssets(page, address, original, sourcePath) {
             const {scene, definitions, actions} = files;
             const lazy = lazyAssetPaths.some(prefix => address.pathname.startsWith(prefix));
             const source = original ?? readMovieSource(scene, page, undefined, early);
-            const pixels = Promise.all([preloadLinkedPixels(scene, page), loadFonts(scene, page)]);
+            const pixels = Promise.all([preloadLinkedPixels(scene, page), preloadLinkedBytes(scene, page), loadFonts(scene, page)]);
             let visuals;
             if (actions.length || Object.values(scene.clips).some(clip => clip.legacyInitialize))
                 visuals = Promise.all([pixels, ...Object.values(scene.assets).filter(asset => asset.url && !asset.paths && !asset.solidPath).map(asset =>
@@ -3282,7 +3296,8 @@ function loadMovieAssets(page, address, original, sourcePath) {
         pendingMovies.set(page.href, pending);
         pending.then(assets => {
             pendingMovies.delete(page.href);
-            const size = assets.size + (assets.bytes?.byteLength ?? 0);
+            let size = assets.size + (assets.bytes?.byteLength ?? 0);
+            for (const bytes of linkedBytes.get(assets.scene)?.values() ?? []) size += bytes.byteLength;
             if (size > movieByteBudget) return;
             movieRequests.set(page.href, pending);
             cachedMovieSizes.set(pending, size);
@@ -3570,6 +3585,9 @@ function describeType(value) {
 }
 
 const nativeSymbols = {
+    JSON,
+    ObjectEncoding: { AMF0: 0, AMF3: 3, DEFAULT: 3 },
+    GradientType: { LINEAR: "linear", RADIAL: "radial" },
     BitmapDataChannel: { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8 },
     BitmapFilterType: { INNER: "inner", OUTER: "outer", FULL: "full" },
     CapsStyle: { NONE: "none", ROUND: "round", SQUARE: "square" },
@@ -3727,6 +3745,12 @@ const classHooks = {
             pixels.linkedImage = linkedPixels.get(bundle.scene)?.get(symbol);
             return pixels;
         }
+        if (base === "flash.utils.ByteArray") {
+            const bytes = linkedBytes.get(bundle?.scene)?.get(symbol);
+            if (!bytes && bundle?.scene.binary?.[symbol])
+                throw new Error("Données binaires liées indisponibles : " + bundle.scene.binary[symbol].url);
+            return new ByteArray(bytes, true);
+        }
         if (symbol !== undefined) {
             if (bundle.scene.clips[symbol]) return makeLinkedClip(symbol, bundle);
             if (bundle.scene.buttons[symbol]) return makeLinkedButton(symbol, bundle);
@@ -3786,6 +3810,8 @@ function makeBundle(scene, actions, definitions, page, address = page, wasm = un
         if (button.type && !bundle.symbols.has(button.type)) bundle.symbols.set(button.type, Number(id));
     for (const [id, asset] of Object.entries(scene.assets))
         if (asset.type && !bundle.symbols.has(asset.type)) bundle.symbols.set(asset.type, Number(id));
+    for (const [id, asset] of Object.entries(scene.binary ?? {}))
+        if (!bundle.symbols.has(asset.type)) bundle.symbols.set(asset.type, Number(id));
     for (const [name, id] of Object.entries(scene.soundClasses ?? {})) bundle.symbols.set(name, id);
     bundle.classes = new ConvertedClasses(definitions, {
         ...classHooks,
@@ -4850,7 +4876,7 @@ try {
     const {scene, actions, definitions, wasm} = await loadMovieFiles(bundleUrl, {html: documentUrl});
     data = scene;
     const bitmapSources = Promise.all([preloadVisuals(data, definitions, bundleUrl),
-        preloadLinkedPixels(data, bundleUrl), loadFonts(data, bundleUrl)]);
+        preloadLinkedPixels(data, bundleUrl), preloadLinkedBytes(data, bundleUrl), loadFonts(data, bundleUrl)]);
     const [network, index] = await configuration;
     let hasMovieRoutes = false;
     if (index?.ok) {

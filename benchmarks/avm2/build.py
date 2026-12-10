@@ -1,0 +1,151 @@
+"""Build the AVM2 Lab showcase with the same compiler and SDK as Flash Studio."""
+
+import argparse
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+from zipfile import ZipFile
+import zlib
+
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+WIDTH, HEIGHT, FPS = 1120, 700, 60
+
+
+def bits(*fields):
+    value = "".join(f"{number & ((1 << width) - 1):0{width}b}" for number, width in fields)
+    return int(value.ljust((len(value) + 7) // 8 * 8, "0"), 2).to_bytes((len(value) + 7) // 8, "big")
+
+
+def rect(right, bottom):
+    width = max(right, bottom).bit_length() + 1
+    return bits((width, 5), (0, width), (right, width), (0, width), (bottom, width))
+
+
+def tag(code, content=b""):
+    header = struct.pack("<H", (code << 6) | min(len(content), 63))
+    if len(content) >= 63:
+        header += struct.pack("<I", len(content))
+    return header + content
+
+
+def translation(x, y):
+    width = max(x.bit_length(), y.bit_length()) + 1
+    return bits((0, 1), (0, 1), (width, 5), (x, width), (y, width))
+
+
+def place(character, depth, x, y, name=b""):
+    placement = struct.pack("<BHH", 38 if name else 6, depth, character) + translation(x * 20, y * 20)
+    return tag(26, placement + (name + b"\0" if name else b""))
+
+
+def authored_shape(character, width, height, color):
+    w, h = width * 20, height * 20
+    records = [(1, 4), (0, 4), (2, 6), (1, 1)]
+    for vertical, delta in [(0, w), (1, h), (0, -w), (1, -h)]:
+        size = abs(delta).bit_length() + 1
+        records.extend([(1, 1), (1, 1), (size - 2, 4), (0, 1), (vertical, 1), (delta, size)])
+    records.append((0, 6))
+    return tag(32, struct.pack("<H", character) + rect(w, h) + bytes([1, 0, *color, 255, 0]) + bits(*records))
+
+
+def authored_animation():
+    # This native timeline also moves in the inspector's script-free preview.
+    shapes = [(224, 120, (14, 30, 48)), (116, 10, (66, 232, 198)), (72, 10, (115, 145, 242)),
+              (32, 10, (254, 185, 122)), (10, 10, (213, 252, 243))]
+    definitions = b"".join(authored_shape(i, w, h, color) for i, (w, h, color) in enumerate(shapes, 1))
+    frames = bytearray()
+    for index in range(120):
+        x = 24 + 2 * min(index, 119 - index)
+        if index == 0:
+            for depth, y in [(1, 0), (2, 28), (3, 52), (4, 76)]:
+                frames.extend(place(depth, depth, 0 if depth == 1 else 24, y))
+            frames.extend(place(5, 5, x, 99))
+        else:
+            frames.extend(tag(26, struct.pack("<BH", 5, 5) + translation(x * 20, 1980)))
+        frames.extend(tag(1))
+    return definitions + tag(39, struct.pack("<HH", 6, 120) + frames + tag(0))
+
+
+def make_swf(abc, catalog):
+    flags = 0x29  # AS3, GPU hint and network sandbox
+    symbols = struct.pack("<HH", 2, 0) + b"studio.lab.Lab\0" + struct.pack("<H", 7) + b"studio.lab.LabData\0"
+    records = tag(69, struct.pack("<I", flags)) + tag(9, bytes((11, 20, 35))) + authored_animation()
+    records += tag(87, struct.pack("<HI", 7, 0) + catalog)
+    records += tag(82, struct.pack("<I", 0) + b"studio.lab\0" + abc)
+    records += tag(76, symbols) + place(6, 1, 448, 290, b"nativeTimeline") + tag(1) + tag(0)
+    body = rect(WIDTH * 20, HEIGHT * 20) + struct.pack("<HH", FPS * 256, 1) + records
+    return b"CWS" + bytes([43]) + struct.pack("<I", len(body) + 8) + zlib.compress(body, 9)
+
+
+def sdk_blocks(swc):
+    with ZipFile(swc) as archive:
+        data = archive.read("library.swf")
+    if data[:3] == b"CWS":
+        data = data[:8] + zlib.decompress(data[8:])
+    elif data[:3] != b"FWS":
+        raise ValueError("Unsupported SDK library compression")
+    width = data[8] >> 3
+    cursor = 8 + (5 + 4 * width + 7) // 8 + 4
+    while cursor < len(data):
+        key, = struct.unpack_from("<H", data, cursor)
+        cursor += 2
+        size = key & 63
+        if size == 63:
+            size, = struct.unpack_from("<I", data, cursor)
+            cursor += 4
+        if key >> 6 == 82:
+            yield data[data.index(b"\0", cursor + 4) + 1:cursor + size]
+        cursor += size
+
+
+def checked(args):
+    result = subprocess.run([str(arg) for arg in args], check=True, capture_output=True)
+    return result.stdout.replace(b"\r\n", b"\n")
+
+
+def build(cli, tools, output):
+    swc = tools / "playerglobal.swc"
+    catalog = checked([cli, "as3-api", swc])
+    if b"T\tflash.display3D.Context3D\n" not in catalog or b"T\tflash.net.Socket\n" not in catalog:
+        raise ValueError("The SDK API inventory is incomplete")
+    java = shutil.which("java")
+    if not java:
+        raise ValueError("Java is required to run asc.jar")
+    with tempfile.TemporaryDirectory(prefix="avm2-lab-", dir=output.parent) as temp:
+        work = Path(temp)
+        for source in HERE.glob("*.as"):
+            shutil.copyfile(source, work / source.name)
+        args = [java, "-jar", tools / "asc.jar", "-AS3", "-strict", "-md"]
+        for index, content in enumerate(sdk_blocks(swc)):
+            lib = f"lib{index}.abc"
+            (work / lib).write_bytes(content)
+            args.extend(["-import", lib])
+        completed = subprocess.run([str(arg) for arg in args + ["Lab.as"]], cwd=work, capture_output=True)
+        abc_path = work / "Lab.abc"
+        if completed.returncode or not abc_path.is_file():
+            raise RuntimeError((completed.stdout + completed.stderr).decode("utf-8", "replace"))
+        abc = abc_path.read_bytes()
+        inventory = work / "inventory.swf"
+        inventory.write_bytes(make_swf(abc, b""))
+        opcodes = checked([cli, "abc-opcodes", inventory])
+        if b"\tcallproperty\t0\t" in opcodes or b"\treturnvoid\t0\t" in opcodes:
+            raise ValueError("No useful AVM2 instructions were observed in the showcase")
+        output.write_bytes(make_swf(abc, catalog + b"OPCODES\n" + opcodes))
+    names = [line for line in catalog.splitlines() if line.startswith(b"T\t")]
+    members = [line for line in catalog.splitlines() if line.startswith(b"M\t")]
+    emitted = sum(int(line.split(b"\t")[2]) > 0 for line in opcodes.splitlines())
+    print(f"{output} | {len(names)} API types | {len(members)} API members | {emitted} emitted AVM2 instructions")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--flash-tool", type=Path, default=ROOT / "artifacts/bin/x64/Release/FlashTool/FlashTool.exe")
+    parser.add_argument("--tools", type=Path, default=ROOT / "artifacts/bin/x64/Release/FlashStudio/tools/as3")
+    parser.add_argument("--output", type=Path, default=HERE / "FlashStudio-Lab.swf")
+    options = parser.parse_args()
+    options.output.resolve().parent.mkdir(parents=True, exist_ok=True)
+    build(options.flash_tool.resolve(), options.tools.resolve(), options.output.resolve())

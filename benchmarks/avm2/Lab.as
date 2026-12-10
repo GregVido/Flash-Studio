@@ -1,0 +1,497 @@
+package studio.lab
+{
+    import flash.display.*;
+    import flash.display3D.*;
+    import flash.events.*;
+    import flash.filters.*;
+    import flash.geom.*;
+    import flash.media.*;
+    import flash.net.*;
+    import flash.system.*;
+    import flash.text.*;
+    import flash.utils.*;
+
+    public final class Lab extends Sprite
+    {
+        private static const INK:uint = 0x0B1423;
+        private static const SIDE:uint = 0x101C2D;
+        private static const PANEL:uint = 0x142238;
+        private static const BORDER:uint = 0x2C405A;
+        private static const PAPER:uint = 0xF1F6FF;
+        private static const MUTED:uint = 0xA8BCD4;
+        private static const AQUA:uint = 0x53E8CE;
+        private static const BLUE:uint = 0x829BFF;
+        private static const AMBER:uint = 0xFABB83;
+        private static const RED:uint = 0xFF8C9C;
+        private static const NETWORK:String = "http://127.0.0.1:8765";
+
+        private var pageNames:Array = ["Vue d’ensemble", "Langage et données", "Rendu 2D et texte", "3D et GPU",
+            "Audio et médias", "Réseau", "Couverture", "Rapport"];
+        private var pageTitles:Array = ["Banc d’essai ActionScript 3", "Langage et données", "Rendu 2D et texte", "3D et GPU",
+            "Audio et médias", "Réseau local", "Catalogue et bytecode", "Résultats de la session"];
+        private var pageHelp:Array = ["Mesures de rendu, tests fonctionnels et inventaire Flash Player 32.",
+            "Types, contrôle de flux, XML, mémoire binaire et sérialisation.",
+            "Display list, rendu bitmap, masques, filtres et typographie.",
+            "Projections, matrices et rendu hors écran avec Stage3D.",
+            "Synthèse audio, événements et contrôle de lecture.",
+            "HTTP et sockets sur le serveur de test local.",
+            "Compare le SDK de référence aux classes et membres annoncés par le moteur.",
+            "Les résultats JSON peuvent être sélectionnés et copiés."];
+
+        private var page:int = 0;
+        private var offset:int = 0;
+        private var sidebar:Sprite = new Sprite();
+        private var content:Sprite = new Sprite();
+        private var art:Shape;
+        private var fpsText:TextField;
+        private var memoryText:TextField;
+        private var samples:Array = [];
+        private var measuredFps:Number = -1;
+        private var frameCount:int = 0;
+        private var fpsStart:int = 0;
+        private var now:int = 0;
+        private var jobs:Array = [];
+        private var queue:Array = [];
+        private var running:Boolean = false;
+        private var activeJob:Object;
+        private var started:int;
+        private var timeout:Timer;
+        private var cleanup:Function;
+        private var measurement:Object;
+        private var sessionStart:int = 0;
+        private var catalogMode:int = 0;
+        private var catalogQuery:String = "";
+        private var memoryApi:Object;
+
+        public function Lab()
+        {
+            if (stage)
+                initialize();
+            else
+                addEventListener(Event.ADDED_TO_STAGE, ready);
+        }
+
+        private function ready(event:Event):void
+        {
+            removeEventListener(Event.ADDED_TO_STAGE, ready);
+            initialize();
+        }
+
+        private function initialize():void
+        {
+            stage.scaleMode = StageScaleMode.SHOW_ALL;
+            stage.align = StageAlign.TOP_LEFT;
+            box(this, 0, 0, 1120, 700, INK, 0);
+            addChild(sidebar);
+            addChild(content);
+            buildJobs();
+            attempt(loadIndex, indexFailed);
+            attempt(bindMemory, memoryUnavailable);
+            showPage(0);
+            fpsStart = getTimer();
+            addEventListener(Event.ENTER_FRAME, animate);
+        }
+
+        private function box(host:Sprite, x:Number, y:Number, w:Number, h:Number, color:uint, radius:Number = 14,
+            outline:uint = 0):void
+        {
+            var g:* = host.graphics;
+            if (outline)
+                g.lineStyle(1, outline);
+            g.beginFill(color);
+            g.drawRoundRect(x, y, w, h, radius * 2, radius * 2);
+            g.endFill();
+            if (outline)
+                g.lineStyle();
+        }
+
+        private function label(host:Sprite, value:String, x:Number, y:Number, width:Number, size:int = 14, color:uint = PAPER,
+            bold:Boolean = false, lines:Boolean = false, selectable:Boolean = false):TextField
+        {
+            var line:TextField = new TextField();
+            line.x = x;
+            line.y = y;
+            line.width = width;
+            line.height = lines ? 52 : size + 8;
+            line.multiline = lines;
+            line.wordWrap = lines;
+            line.selectable = selectable;
+            line.mouseEnabled = selectable;
+            line.defaultTextFormat = new TextFormat("_sans", size, color, bold);
+            line.text = value;
+            host.addChild(line);
+            return line;
+        }
+
+        private function button(host:Sprite, text:String, x:Number, y:Number, width:Number, action:Function,
+            emphasis:Boolean = false, selected:Boolean = false):void
+        {
+            var control:Sprite = new Sprite();
+            control.x = x;
+            control.y = y;
+            control.buttonMode = true;
+            control.mouseChildren = false;
+            buttonFill(control, width, emphasis, selected, false);
+            label(control, text, 12, 8, width - 18, 14, emphasis ? INK : selected ? AQUA : PAPER, true);
+            control.addEventListener(MouseEvent.ROLL_OVER, function(event:MouseEvent):void
+            {
+                buttonFill(control, width, emphasis, selected, true);
+            });
+            control.addEventListener(MouseEvent.ROLL_OUT, function(event:MouseEvent):void
+            {
+                buttonFill(control, width, emphasis, selected, false);
+            });
+            control.addEventListener(MouseEvent.CLICK, function(event:MouseEvent):void { action(); });
+            host.addChild(control);
+        }
+
+        private function buttonFill(control:Sprite, width:Number, emphasis:Boolean, selected:Boolean, hover:Boolean):void
+        {
+            control.graphics.clear();
+            var color:uint = hover ? 0x2A415E : selected ? 0x1B3B48 : PANEL;
+            if (emphasis)
+                color = hover ? 0x8AFFE9 : AQUA;
+            box(control, 0, 0, width, 36, color, 9);
+        }
+
+        private function clear(host:Sprite):void
+        {
+            while (host.numChildren)
+                host.removeChildAt(host.numChildren - 1);
+            host.graphics.clear();
+        }
+
+        private function bindMemory():void { memoryApi = getDefinitionByName("flash.system.System"); }
+        private function memoryUnavailable(message:String):void { memoryApi = null; }
+        private function memoryUsage():Number { return memoryApi ? Number(memoryApi.totalMemory) : -1; }
+
+        private function defer(work:Function, milliseconds:int):Timer
+        {
+            var timer:Timer = new Timer(milliseconds, 1);
+            timer.addEventListener(TimerEvent.TIMER_COMPLETE, function(event:TimerEvent):void { work(); });
+            timer.start();
+            return timer;
+        }
+
+        private function attempt(work:Function, failed:Function):void
+        {
+            try { work(); }
+            catch (error:Error) { failed(error.message); }
+        }
+
+        private function navAction(index:int):Function
+        {
+            return function():void { showPage(index); };
+        }
+
+        private function showPage(index:int):void
+        {
+            page = index;
+            offset = 0;
+            clear(sidebar);
+            box(sidebar, 0, 0, 211, 700, SIDE, 0);
+            box(sidebar, 18, 24, 35, 35, AQUA, 10);
+            label(sidebar, "F", 28, 29, 20, 18, INK, true);
+            label(sidebar, "Flash Studio", 62, 24, 143, 17, PAPER, true);
+            label(sidebar, "AVM2 Lab", 63, 45, 136, 12, MUTED);
+            for (var indexNav:int = 0; indexNav < pageNames.length; indexNav++)
+                button(sidebar, String(pageNames[indexNav]), 13, 106 + indexNav * 47, 183, navAction(indexNav), false, page == indexNav);
+            box(sidebar, 13, 606, 183, 70, PANEL, 12);
+            fpsText = label(sidebar, "Cadence · mesure en cours", 24, 619, 170, 12, AQUA, true);
+            memoryText = label(sidebar, "Mémoire · —", 24, 643, 170, 12, MUTED);
+            drawPage();
+        }
+
+        private function drawPage():void
+        {
+            clear(content);
+            art = null;
+            label(content, String(pageTitles[page]), 237, 25, 840, 35, PAPER, true);
+            label(content, String(pageHelp[page]), 239, 76, 860, 15, MUTED);
+            if (page == 0)
+                overview();
+            else if (page <= 5)
+                testPage();
+            else if (page == 6)
+                catalogPage();
+            else
+                reportPage();
+            if (running)
+                label(content, activeJob ? "En cours · " + activeJob.title : "Préparation des tests…", 239, 665, 840, 13, AQUA);
+        }
+
+        private function overview():void
+        {
+            box(content, 239, 113, 535, 302, PANEL, 20, BORDER);
+            box(content, 796, 113, 300, 302, SIDE, 20, BORDER);
+            label(content, "Scène temps réel", 260, 132, 320, 22, PAPER, true);
+            label(content, "Rotation 3D projetée et cadence par image", 262, 164, 440, 13, MUTED);
+            art = new Shape();
+            art.x = 506;
+            art.y = 295;
+            content.addChild(art);
+            label(content, "Campagne de tests", 819, 135, 250, 22, PAPER, true);
+            var totals:Object = countResults();
+            label(content, totals.pass + " réussis   ·   " + totals.fail + " en échec", 820, 180, 251, 17, AQUA, true);
+            label(content, (totals.skip + " contextuels   ·   " + totals.pending + " à lancer"), 820, 208, 252, 13, MUTED);
+            label(content, "Les tests réseau se lancent depuis leur rubrique.", 819, 252, 235, 13, MUTED, false, true);
+            button(content, running ? "Campagne en cours" : "Lancer les tests locaux", 819, 329, 254, runLocal, true);
+
+            metric(239, "Cas fonctionnels", String(jobs.length), "Assertions et durée par test");
+            metric(528, "API de référence", String(apiMembers), apiTypes.length + " types du SDK Flash Player 32");
+            metric(817, "Instructions émises", opEmitted + " / " + opRows.length, "Inventaire statique du SWF");
+            label(content, "Les écarts apparaissent dans Couverture. Le rapport permet de comparer deux exécutions.",
+                241, 594, 840, 14, MUTED);
+        }
+
+        private function metric(x:Number, heading:String, value:String, caption:String):void
+        {
+            box(content, x, 442, 279, 132, PANEL, 16, BORDER);
+            label(content, heading, x + 17, 457, 245, 14, MUTED, true);
+            label(content, value, x + 15, 479, 245, 32, PAPER, true);
+            label(content, caption, x + 17, 537, 245, 12, MUTED);
+        }
+
+        private function testPage():void
+        {
+            button(content, running ? "Campagne en cours" : "Tester cette rubrique", 239, 113, 194, runPage, true);
+            button(content, "Voir le rapport", 446, 113, 140, navAction(7));
+            if (page == 5)
+                label(content, "Serveur · 127.0.0.1:8765  /  TCP :8766  /  XMLSocket :8767", 603, 120, 477, 12, MUTED);
+            var list:Array = jobsFor(page);
+            visibleRows(list, "Aucun test pour cette rubrique.");
+        }
+
+        private function jobsFor(group:int):Array
+        {
+            var selected:Array = [];
+            for each (var job:Object in jobs)
+                if (job.group == group)
+                    selected.push(job);
+            return selected;
+        }
+
+        private function countResults():Object
+        {
+            var totals:Object = {pass:0, fail:0, skip:0, pending:0};
+            for each (var job:Object in jobs)
+                totals[job.status] = int(totals[job.status]) + 1;
+            return totals;
+        }
+
+        private function visibleRows(rows:Array, empty:String, host:Sprite = null):void
+        {
+            if (!host) host = content;
+            var length:int = rows.length;
+            offset = Math.max(0, Math.min(offset, Math.max(0, length - 8)));
+            if (length == 0)
+                label(host, empty, 242, 192, 829, 16, MUTED);
+            for (var i:int = 0; i < 8 && i + offset < length; i++)
+                resultRow(host, rows[i + offset], i);
+            if (length > 8)
+            {
+                button(host, "Précédent", 240, 607, 108, previousRows);
+                button(host, "Suivant", 358, 607, 108, nextRows);
+                label(host, (offset + 1) + "–" + Math.min(offset + 8, length) + " / " + length, 480, 614, 220, 14, MUTED);
+            }
+        }
+
+        private function previousRows():void { offset -= 8; drawPage(); }
+        private function nextRows():void { offset += 8; drawPage(); }
+
+        private function resultRow(host:Sprite, result:Object, index:int):void
+        {
+            var y:int = 167 + index * 53;
+            box(host, 239, y, 856, 47, index % 2 == 0 ? PANEL : SIDE, 9);
+            var color:uint = statusColor(String(result.status));
+            label(host, result.caption || statusName(String(result.status)), 250, y + 13, 104, 12, color, true);
+            label(host, String(result.title), 359, y + 3, 617, 14, PAPER, true);
+            label(host, String(result.detail || ""), 360, y + 24, 605, 12, MUTED);
+            if (result.ms != null)
+                label(host, result.ms + " ms", 999, y + 13, 91, 13, MUTED);
+        }
+
+        private function statusName(value:String):String
+        {
+            if (value == "pass") return "Réussi";
+            if (value == "fail") return "Échec";
+            if (value == "skip") return "Contextuel";
+            return "À lancer";
+        }
+
+        private function statusColor(value:String):uint
+        {
+            if (value == "pass") return AQUA;
+            if (value == "fail") return RED;
+            if (value == "skip") return AMBER;
+            return MUTED;
+        }
+
+        private function runLocal():void { startJobs(jobs.filter(isLocal)); }
+        private function runPage():void { startJobs(jobsFor(page)); }
+        private function isLocal(job:Object, index:int, all:Array):Boolean { return job.group != 5; }
+
+        private function startJobs(selected:Array):void
+        {
+            if (running || inventoryRunning || !selected.length)
+                return;
+            sessionStart = getTimer();
+            queue = selected.concat();
+            for each (var job:Object in queue)
+            {
+                job.status = "pending";
+                job.detail = job.description;
+                job.ms = null;
+                job.metrics = null;
+            }
+            running = true;
+            drawPage();
+            defer(runNext, 1);
+        }
+
+        private function runNext():void
+        {
+            if (!queue.length)
+            {
+                running = false;
+                activeJob = null;
+                drawPage();
+                return;
+            }
+            activeJob = queue.shift();
+            started = getTimer();
+            timeout = defer(expired, activeJob.limit);
+            attempt(invokeJob, jobFailed);
+        }
+
+        private function invokeJob():void
+        {
+            if (activeJob.async)
+                activeJob.work();
+            else
+                finish("pass", String(activeJob.work()));
+        }
+
+        private function jobFailed(message:String):void { finish("fail", message); }
+        private function cleanupFailed(message:String):void { trace("Nettoyage", message); }
+
+        private function expired():void
+        {
+            finish(activeJob.context ? "skip" : "fail", "Délai dépassé");
+        }
+
+        private function finish(status:String, detail:String):void
+        {
+            if (!activeJob) return;
+            timeout.stop();
+            var done:Object = activeJob;
+            activeJob = null;
+            measurement = null;
+            if (cleanup != null)
+            {
+                var release:Function = cleanup;
+                cleanup = null;
+                attempt(release, cleanupFailed);
+            }
+            done.status = status;
+            done.detail = detail;
+            done.ms = getTimer() - started;
+            drawPage();
+            defer(runNext, 1);
+        }
+
+        private function check(condition:Boolean, message:String):void
+        {
+            if (!condition)
+                throw new Error(message);
+        }
+
+        private function benchmark(iterations:int, operation:Function, message:String):void
+        {
+            operation(Math.min(32, iterations));
+            measurement = {iterations:iterations, operation:operation, message:message, normalized:[], trials:[], checksum:null};
+            defer(nextTrial, 1);
+        }
+
+        private function nextTrial():void
+        {
+            if (measurement)
+                attempt(measureTrial, jobFailed);
+        }
+
+        private function measureTrial():void
+        {
+            var sample:Object = measurement;
+            var start:int = getTimer();
+            var elapsed:int = 0;
+            var repeats:int = 0;
+            while (elapsed < 16 && repeats < 512)
+            {
+                sample.checksum = sample.operation(sample.iterations);
+                repeats++;
+                elapsed = getTimer() - start;
+            }
+            sample.trials.push({repeats:repeats, elapsedMs:elapsed});
+            sample.normalized.push(elapsed / repeats);
+            if (sample.trials.length < 5)
+            {
+                defer(nextTrial, 1);
+                return;
+            }
+            sample.normalized.sort(numberOrder);
+            var median:Number = sample.normalized[2];
+            activeJob.metrics = {iterations:sample.iterations, medianMs:median, trials:sample.trials, checksum:sample.checksum};
+            finish("pass", sample.message + " · " + sample.iterations + " it. · médiane " + median.toFixed(3) + " ms · témoin " + sample.checksum);
+        }
+
+        private function numberOrder(first:Number, second:Number):Number { return first - second; }
+
+        private function reportPage():void
+        {
+            var document:Object = {format:1, title:"Flash Studio AVM2 Lab", player:Capabilities.version, targetFps:60,
+                measuredFps:measuredFps < 0 ? null : measuredFps, fpsSamples:samples, bytes:memoryUsage(),
+                startedMs:sessionStart, opcodeKinds:opEmitted,
+                api:{types:apiTypes.length, members:apiMembers, visible:presentMembers, missing:missingMembers,
+                    unavailable:unavailableMembers, notChecked:apiMembers - presentMembers - missingMembers - unavailableMembers,
+                    issues:APIIssues()},
+                tests:[]};
+            for each (var job:Object in jobs)
+                document.tests.push({id:job.id, name:job.title, status:job.status, milliseconds:job.ms,
+                    detail:job.detail, metrics:job.metrics});
+            box(content, 238, 116, 856, 535, PANEL, 16, BORDER);
+            var text:TextField = label(content, JSON.stringify(document, null, 2), 253, 130, 824, 13, PAPER, false, true, true);
+            text.height = 504;
+            text.addEventListener(MouseEvent.MOUSE_WHEEL, scrollReport);
+        }
+
+        private function scrollReport(event:MouseEvent):void
+        {
+            var text:TextField = TextField(event.currentTarget);
+            text.scrollV = Math.max(1, Math.min(text.maxScrollV, text.scrollV - event.delta * 2));
+        }
+
+        include "Visual.as";
+        include "Probes.as";
+        include "Network.as";
+        include "Catalogue.as";
+    }
+
+    public final class LabData extends ByteArray
+    {
+    }
+
+    internal interface IMeasure
+    {
+        function increment(value:int):int;
+    }
+
+    internal class BaseMeasure
+    {
+        public function increment(value:int):int { return value + 1; }
+    }
+
+    internal final class Measure extends BaseMeasure implements IMeasure
+    {
+        override public function increment(value:int):int { return super.increment(value) + 1; }
+    }
+}

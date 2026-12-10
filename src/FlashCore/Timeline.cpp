@@ -2210,7 +2210,7 @@ std::string export_timeline(const Movie& movie, const std::filesystem::path& des
     const std::function<std::string(const Asset&)>& share_visual, const std::function<void(unsigned)>& progress, WasmProgram* wasm)
 {
     std::filesystem::create_directories(destination / "assets");
-    std::string assets = "{", audios = "{", audio_timing = "{", buttons = "{", clips = "{";
+    std::string assets = "{", audios = "{", audio_timing = "{", buttons = "{", clips = "{", binary = "{";
     std::set<unsigned> visual;
     std::vector<std::pair<unsigned, std::size_t>> sprites;
     const auto entry = [](std::string& object, unsigned id, std::string value)
@@ -2308,6 +2308,11 @@ std::string export_timeline(const Movie& movie, const std::filesystem::path& des
                 constexpr unsigned rates[]{5512, 11025, 22050, 44100};
                 const auto priming = flags >> 4 == 2 ? static_cast<std::int16_t>(input.u16()) : 0;
                 entry(audio_timing, id, std::format("[{},{},{}]", rates[(flags >> 2) & 3], samples, priming));
+            }
+            else if (tag.code == 87)
+            {
+                if (const auto script = scripts.find(id); script != scripts.end() && !script->second.type.empty())
+                    entry(binary, id, std::format("{{\"url\":{},\"type\":{}}}", json_string(path), json_string(script->second.type)));
             }
             else if (displayed)
             {
@@ -2409,10 +2414,10 @@ std::string export_timeline(const Movie& movie, const std::filesystem::path& des
         legacy_symbols += json_string(name) + ':' + std::to_string(id);
     }
     const auto& h = movie.header();
-    return std::format("{{\"fps\":{:g},\"viewBox\":[{},{},{},{}],\"assets\":{},\"audio\":{},\"audioTiming\":{},\"buttons\":{},\"clips\":{},\"legacySymbols\":{},\"byteSize\":{}}}",
+    return std::format("{{\"fps\":{:g},\"viewBox\":[{},{},{},{}],\"assets\":{},\"audio\":{},\"audioTiming\":{},\"buttons\":{},\"clips\":{},\"binary\":{},\"legacySymbols\":{},\"byteSize\":{}}}",
         playback_fps(movie), h.left, h.top, std::max<std::int64_t>(20, std::int64_t{h.right} - h.left),
         std::max<std::int64_t>(20, std::int64_t{h.bottom} - h.top), assets + '}', audios + '}', audio_timing + '}', buttons + '}',
-        clips + '}', legacy_symbols + '}', h.expanded_size);
+        clips + '}', binary + '}', legacy_symbols + '}', h.expanded_size);
 }
 }
 }

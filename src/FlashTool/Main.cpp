@@ -2,6 +2,7 @@
 #include "../FlashCore/Abc.hpp"
 #include "../FlashCore/Search.hpp"
 #include "../FlashCore/ClassEditing.hpp"
+#include "../FlashCore/Avm2Code.hpp"
 
 #include <Windows.h>
 #include <algorithm>
@@ -9,6 +10,8 @@
 #include <charconv>
 #include <format>
 #include <iostream>
+#include <map>
+#include <sstream>
 
 namespace
 {
@@ -109,6 +112,8 @@ void usage()
   FlashTool export-html5-workspace <dossier source> <dossier vide> [film principal] [--js|--wasm]
   FlashTool abc-list <film.swf> <tag>
   FlashTool abc-classes <film.swf> <tag>
+  FlashTool as3-api <playerglobal.swc|builtin.abc>
+  FlashTool abc-opcodes <film.swf>
   FlashTool abc-class <film.swf> <tag> <classe>
   FlashTool abc-audit <film.swf> <tag>
   FlashTool abc-coverage <film.swf> <tag>
@@ -148,7 +153,70 @@ int wmain(int argc, wchar_t** argv)
     try
     {
         const std::wstring_view command = argv[1];
-        if (argc >= 4 && command == L"search")
+        if (argc == 3 && command == L"as3-api")
+        {
+            std::map<std::string, std::map<std::pair<bool, std::string>, std::string_view>> catalog;
+            const auto classes = flash::read_as3_library(argv[2]);
+            for (const auto& type : classes)
+            {
+                if (!type.declaration.starts_with("public "))
+                    continue;
+                auto& members = catalog[type.qualified];
+                for (const auto& member : type.members)
+                {
+                    if ((!type.interface_type && !member.as3_namespace && !member.declaration.starts_with("public ")) ||
+                        member.name == type.name)
+                        continue;
+                    auto name = std::string_view(member.name);
+                    const auto accessor = name.starts_with("get ") || name.starts_with("set ");
+                    if (accessor) name.remove_prefix(4);
+                    const auto kind = accessor ? "accessor" : member.method ? "method" :
+                        member.declaration.find("const ") == std::string::npos ? "variable" : "constant";
+                    const auto modifiers = std::string_view(member.declaration).substr(0, member.declaration.find_first_of(":("));
+                    members.insert_or_assign({modifiers.find("static ") != std::string_view::npos, std::string(name)}, kind);
+                }
+            }
+            for (const auto& [qualified, members] : catalog)
+            {
+                std::cout << "T\t" << qualified << '\n';
+                for (const auto& [key, kind] : members)
+                    std::cout << "M\t" << (key.first ? "S" : "I") << '\t' << key.second << '\t' << kind << '\n';
+            }
+        }
+        else if (argc == 3 && command == L"abc-opcodes")
+        {
+            const auto movie = flash::Movie::open(argv[2]);
+            std::map<std::string, std::size_t, std::less<>> counts;
+            for (std::size_t tag = 0; tag < movie.tags().size(); ++tag)
+            {
+                if (movie.tags()[tag].code != 72 && movie.tags()[tag].code != 82)
+                    continue;
+                const flash::AbcModule abc(flash::abc_bytecode(movie, tag));
+                for (const auto& method : abc.methods())
+                {
+                    if (!method.code_size)
+                        continue;
+                    std::istringstream listing(abc.pcode(method.id));
+                    for (std::string line; std::getline(listing, line);)
+                    {
+                        if (!line.starts_with('L'))
+                            continue;
+                        const auto colon = line.find(':');
+                        const auto start = colon == line.npos ? line.npos : line.find_first_not_of(" \t", colon + 1);
+                        if (start != line.npos)
+                            ++counts[line.substr(start, line.find_first_of(" \t", start) - start)];
+                    }
+                }
+            }
+            for (const auto& op : flash::script::opcodes)
+                if (!op.name.empty())
+                {
+                    const auto found = counts.find(op.name);
+                    std::cout << std::format("{:02X}\t{}\t{}\t{}\n", op.value, op.name,
+                        found == counts.end() ? 0 : found->second, op.unknown_operands ? "internal" : "known");
+                }
+        }
+        else if (argc >= 4 && command == L"search")
         {
             flash::SearchOptions options;
             for (int i = 4; i < argc; ++i)
