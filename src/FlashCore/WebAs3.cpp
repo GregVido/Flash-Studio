@@ -24,15 +24,17 @@ bool browser_type(std::string_view name)
     return in(name, {"Sprite", "MovieClip", "Shape", "SimpleButton", "Bitmap", "BitmapData", "GlowFilter", "BlurFilter",
         "DropShadowFilter", "BevelFilter", "DisplacementMapFilter", "ColorMatrixFilter", "Timer", "Point", "Rectangle", "Matrix", "ColorTransform", "EventDispatcher",
         "TextField", "TextFormat", "StyleSheet", "Font", "ByteArray", "LocalConnection", "URLRequest", "URLRequestHeader",
-        "URLVariables", "URLLoader", "Socket", "XMLSocket", "Sound", "SoundTransform", "SoundLoaderContext",
+        "URLVariables", "URLLoader", "URLStream", "NetConnection", "Socket", "XMLSocket", "Sound", "SoundTransform", "SoundLoaderContext",
         "Loader", "LoaderContext", "ApplicationDomain", "XML", "XMLList", "Dictionary", "FileReference", "Camera", "Video",
-        "FileFilter", "JPEGEncoderOptions", "PNGEncoderOptions"});
+        "FileFilter", "JPEGEncoderOptions", "PNGEncoderOptions", "QName", "Matrix3D", "Vector3D", "PerspectiveProjection",
+        "Stage3D", "Context3D", "VertexBuffer3D", "IndexBuffer3D", "Program3D"});
 }
 
 bool flash_event(std::string_view name)
 {
     return in(name, {"Event", "MouseEvent", "KeyboardEvent", "FocusEvent", "TextEvent", "TimerEvent", "IOErrorEvent",
-        "ErrorEvent", "StatusEvent", "ActivityEvent", "ProgressEvent", "DataEvent", "HTTPStatusEvent", "SecurityErrorEvent", "AsyncErrorEvent"});
+        "ErrorEvent", "StatusEvent", "ActivityEvent", "ProgressEvent", "DataEvent", "HTTPStatusEvent", "SecurityErrorEvent", "AsyncErrorEvent",
+        "NetStatusEvent", "SampleDataEvent"});
 }
 
 std::vector<std::string_view> scan(std::string_view source)
@@ -200,8 +202,38 @@ class Compiler
     {
         if (eat("*")) return "*";
         auto value = name();
-        while (eat(".")) value = name();
+        while (eat("."))
+        {
+            if (value == "Vector" && eat("<"))
+            {
+                vector_parameter();
+                return "Vector";
+            }
+            value = name();
+        }
         return value;
+    }
+    std::string vector_parameter()
+    {
+        std::string element;
+        if (eat("*")) element = "*";
+        else
+        {
+            element = name();
+            while (eat("."))
+            {
+                if (element == "Vector" && eat("<"))
+                {
+                    element += ".<" + vector_parameter() + '>';
+                    break;
+                }
+                element += '.' + std::string(name());
+            }
+        }
+        if (peek() == ">>" || peek() == ">>>")
+            tokens_[cursor_].remove_prefix(1);
+        else expect(">");
+        return element;
     }
     std::string qualified_class(std::string_view first)
     {
@@ -300,6 +332,14 @@ class Compiler
                 return {"clip.construct(" + value + (args.empty() ? "" : ", " + args) + ')'};
             }
             const auto first = name();
+            if (first == "Vector" && eat("."))
+            {
+                expect("<");
+                const auto element = vector_parameter();
+                expect("(");
+                const auto args = arguments(")");
+                return {"clip.vector(" + json_string(element) + (args.empty() ? "" : ", " + args) + ')'};
+            }
             const auto local = first == "this" || locals_.contains(first);
             const auto known_class = local ? std::string{} : qualified_class(first);
             if (local || (known_class.empty() && (scope_.fields.contains(first) || scope_.statics.contains(first))))
@@ -366,6 +406,12 @@ class Compiler
             return {std::string(take())};
         }
         auto id = name();
+        if (id == "Vector" && eat("."))
+        {
+            expect("<");
+            auto element = vector_parameter();
+            return {"clip.vectorType(" + json_string(element) + ')'};
+        }
         if (scope_.lowered_flow && id.starts_with("__flashstudio") && peek() == "(")
         {
             if (id == "__flashstudioEnumerationNext") return {"clip.enumerationNext"};
@@ -374,9 +420,11 @@ class Compiler
             if (id == "__flashstudioWithObject") return {"clip.withObject"};
             if (id == "__flashstudioWithGet") return {"clip.withGet"};
             if (id == "__flashstudioCheckFilter") return {"clip.checkFilter"};
+            if (id == "__flashstudioApplyType") return {"clip.applyType"};
         }
         if (in(id, {"true", "false", "null", "undefined", "NaN", "Infinity"})) return {std::string(id)};
         if (id == "this") return {closures_ ? "this" : "clip.self"};
+        if (id == "Vector" && scope_.lowered_flow) return {"clip.vectorBase"};
         if (id == "super") return {"clip.superView"};
         if (id == "trace") return {"console.log"};
         if (id == "Array" && peek() == ".")
@@ -419,7 +467,7 @@ class Compiler
         {
             expect(".");
             const auto package = name();
-            if (!in(package, {"events", "external", "net", "utils", "display", "filters", "system", "media", "text", "geom", "ui"}))
+            if (!in(package, {"events", "external", "net", "utils", "display", "display3D", "filters", "system", "media", "text", "geom", "ui"}))
                 fail("Paquet Flash à porter");
             expect(".");
             id = name();
@@ -429,10 +477,10 @@ class Compiler
         if (in(id, {"JSON", "ObjectEncoding", "GradientType", "URLRequestMethod", "URLLoaderDataFormat", "Endian", "SoundMixer", "Security", "SecurityDomain",
             "StageScaleMode", "StageAlign", "StageQuality", "TextFieldType", "TextFieldAutoSize", "BlendMode", "Mouse", "Keyboard", "navigateToURL", "getTimer",
             "BitmapFilterType", "DisplacementMapFilterMode", "CapsStyle", "JointStyle", "LineScaleMode", "TextFormatAlign",
-            "ApplicationDomain", "getDefinitionByName", "getQualifiedClassName", "describeType", "Capabilities", "ExternalInterface", "BitmapDataChannel"}))
+            "ApplicationDomain", "getDefinitionByName", "getQualifiedClassName", "describeType", "Capabilities", "ExternalInterface", "BitmapDataChannel",
+            "Utils3D", "Microphone", "SharedObject", "Context3DRenderMode", "Context3DProfile",
+            "Context3DTriangleFace", "Context3DVertexBufferFormat"}))
             return {"clip.nativeSymbol(" + json_string(id) + ')'};
-        if (id == "SharedObject" && peek() == ".")
-            return {"clip.nativeSymbol(\"SharedObject\")"};
         if (id == "Function" && peek() != "(")
             return {"Function"};
         if (in(id, {"XML", "XMLList"}) && peek() == "(")
@@ -498,6 +546,8 @@ class Compiler
                 if (value.text == "clip.self") value.text = "clip.view";
                 if (!attribute && key == "sortOn")
                     value = {"clip.sortOn.bind(null, " + value.text + ')'};
+                else if (!attribute && key == "sort" && peek() == "(")
+                    value = {"clip.sortMethod(" + value.text + ')'};
                 else
                     value = {value.text + '[' + json_string((attribute ? "@" : "") + std::string(key)) + ']', {}, true};
             }
@@ -548,6 +598,17 @@ class Compiler
                     continue;
                 }
                 const auto first = name();
+                if (first == "Vector" || (first == "__AS3__" && peek() == "." && peek(1) == "vec" &&
+                    peek(2) == "." && peek(3) == "Vector"))
+                {
+                    if (first != "Vector") { take(); take(); take(); take(); }
+                    expect(".");
+                    expect("<");
+                    auto element = vector_parameter();
+                    left = {"clip.vectorTest(" + left.text + ", " + json_string(element) + ", " +
+                        (op == "as" ? "true" : "false") + ')'};
+                    continue;
+                }
                 if (locals_.contains(first))
                 {
                     left = {"clip.dynamicType(" + left.text + ", $" + std::string(first) + ", " +
@@ -561,7 +622,7 @@ class Compiler
                 if (!in(annotation, {"Object", "Array", "Number", "String", "Boolean", "int", "uint",
                     "MovieClip", "Sprite", "SimpleButton", "DisplayObject", "InteractiveObject", "DisplayObjectContainer",
                     "TextField", "Error", "TypeError", "RangeError",
-                    "ArgumentError", "Date", "RegExp", "Class", "Function", "SharedObject", "SoundChannel", "BitmapFilter"}) && !browser_type(annotation) &&
+                    "ArgumentError", "ReferenceError", "Date", "RegExp", "Class", "Function", "SharedObject", "SoundChannel", "BitmapFilter"}) && !browser_type(annotation) &&
                     !flash_event(annotation) && known.empty())
                     fail(std::format("Conversion de type {} à porter", annotation));
                 left = {"clip." + std::string(op == "as" ? "asType" : "isType") + '(' + left.text + ", " + json_string(annotation) + ')'};
@@ -578,7 +639,12 @@ class Compiler
             if (rank == 1)
             {
                 if (!left.writable) fail("Affectation invalide");
-                if (!left.type.empty() && op != "=") fail("Affectation composée avec coercition à porter");
+                if (!left.type.empty() && op != "=" && left.index_arguments.empty())
+                {
+                    const auto calculation = '(' + left.text + " " + std::string(op.substr(0, op.size() - 1)) + " " + right.text + ')';
+                    left = {'(' + left.text + " = " + convert(left.type, calculation) + ')'};
+                    continue;
+                }
                 if (left.index_arguments.empty())
                     left = {'(' + left.text + " " + std::string(op) + " " + convert(left.type, std::move(right.text)) + ')'};
                 else if (op == "=")
@@ -828,6 +894,15 @@ class Compiler
         {
             do
             {
+                if (peek() == "." && peek(1) == "." && peek(2) == ".")
+                {
+                    take(); take(); take();
+                    const auto key = name();
+                    if (method || !parameters.empty()) parameters += ", ";
+                    parameters += "...$" + std::string(key);
+                    locals_.insert_or_assign(key, "Array");
+                    break;
+                }
                 const auto key = name();
                 const auto annotation = eat(":") ? type() : "*";
                 if (method || !parameters.empty()) parameters += ", ";

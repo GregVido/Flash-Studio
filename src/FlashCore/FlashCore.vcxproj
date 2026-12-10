@@ -62,6 +62,9 @@
     <ClInclude Include="WebClassRuntime.hpp" />
     <ClInclude Include="WebText.hpp" />
     <ClInclude Include="WebMedia.hpp" />
+    <ClInclude Include="WebCompression.hpp" />
+    <ClInclude Include="WebLzma.inc" />
+    <ClInclude Include="WebStage3D.hpp" />
     <ClInclude Include="WebAvm1.hpp" />
     <ClInclude Include="Avm1Code.hpp" />
     <ClInclude Include="WebServer.hpp" />

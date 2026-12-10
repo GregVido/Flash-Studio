@@ -3,6 +3,8 @@
 #include "WebClassRuntime.hpp"
 #include "WebText.hpp"
 #include "WebMedia.hpp"
+#include "WebCompression.hpp"
+#include "WebStage3D.hpp"
 #include "WebAvm1.hpp"
 #include "WebServer.hpp"
 #include "WebWasmRuntime.hpp"
@@ -82,7 +84,7 @@ constexpr std::string_view page = R"HTML(<!doctype html>
 
 constexpr std::string_view stage_script = R"JS(
 import { ConvertedClasses, convertedClassName, convertedDescription, convertedMethodReceiver, scriptDictionary } from "./as3.js";
-import { createTextField, loadFonts, StyleSheet, TextFormat, scriptXml, isXml, xmlProperty } from "./text.js";
+import { createTextField, loadFonts, StyleSheet, TextFormat, QName, scriptXml, isXml, xmlProperty } from "./text.js";
 import { mediaAdapters, syncTimelineAudio, ByteArray, URLRequest, URLRequestHeader, URLVariables, SoundTransform } from "./media.js";
 import { createLegacyRuntime } from "./avm1.js";
 
@@ -167,6 +169,7 @@ const bitmapSurfaces = new WeakMap();
 const bitmapDataViews = new WeakMap();
 const bitmapViews = new WeakMap();
 const bitmapPatterns = new WeakMap();
+const scriptGradients = new WeakMap();
 const rasterAssetBounds = new WeakMap();
 const playbackEpoch = performance.now();
 const background = element("rect");
@@ -634,7 +637,8 @@ const generatedEventKinds = new Map(Object.entries({
     link: "TextEvent", textInput: "TextEvent", timer: "TimerEvent", timerComplete: "TimerEvent",
     progress: "ProgressEvent", socketData: "ProgressEvent", data: "DataEvent", status: "StatusEvent",
     httpStatus: "HTTPStatusEvent", httpResponseStatus: "HTTPStatusEvent",
-    ioError: "IOErrorEvent", securityError: "SecurityErrorEvent", asyncError: "AsyncErrorEvent",
+    ioError: "IOErrorEvent", securityError: "SecurityErrorEvent", asyncError: "AsyncErrorEvent", netStatus: "NetStatusEvent",
+    sampleData: "SampleDataEvent",
 }));
 const eventParents = new Map(Object.entries({
     IOErrorEvent: "ErrorEvent", SecurityErrorEvent: "ErrorEvent", AsyncErrorEvent: "ErrorEvent",
@@ -1091,6 +1095,7 @@ function eventView(node) {
                         currentTarget: displayViews.get(node), target: displayObjectFor(event.target) ?? displayViews.get(node),
                         text: event.text ?? (typeof event.detail === "string" ? event.detail : event.detail?.text ?? ""),
                         data: event.data ?? event.detail?.data,
+                        info: event.info ?? event.detail?.info, position: event.position ?? event.detail?.position,
                         level: event.level ?? event.detail?.level, code: event.code ?? event.detail?.code,
                         bytesLoaded: event.bytesLoaded ?? event.detail?.bytesLoaded ?? 0,
                         bytesTotal: event.bytesTotal ?? event.detail?.bytesTotal ?? 0,
@@ -1386,6 +1391,27 @@ function graphics(container) {
             scaleStroke = scaleMode !== "none";
         },
         beginFill(value, alpha = 1) { path = null; fill = color(value); fillAlpha = alpha; },
+        beginGradientFill(kind, colors, alphas, ratios, matrix = null, spread = "pad", interpolation = "rgb", focal = 0) {
+            if (!colors?.length || colors.length !== alphas?.length || colors.length !== ratios?.length)
+                throw new TypeError("Points de dégradé invalides.");
+            const id = "script-gradient-" + (++masks);
+            const radial = kind === "radial", radius = 819.2;
+            const axis = radial ? { cx: 0, cy: 0, r: radius, fx: Math.max(-1, Math.min(1, focal)) * radius, fy: 0 } :
+                { x1: -radius, y1: 0, x2: radius, y2: 0 };
+            const m = matrix?.clone() ?? new Matrix();
+            const gradient = element(radial ? "radialGradient" : "linearGradient", {
+                id, ...axis, gradientUnits: "userSpaceOnUse", spreadMethod: spread,
+                "color-interpolation": interpolation === "linearRGB" ? "linearRGB" : "sRGB",
+                gradientTransform: `matrix(${m.a * 20} ${m.b * 20} ${m.c * 20} ${m.d * 20} ${m.tx * 20} ${m.ty * 20})`,
+            });
+            const stops = colors.map((value, i) => [Math.max(0, Math.min(255, ratios[i])) / 255,
+                color(value), Math.max(0, Math.min(1, alphas[i]))]).sort((a, b) => a[0] - b[0]);
+            for (const [offset, value, opacity] of stops)
+                gradient.append(element("stop", { offset, "stop-color": value, "stop-opacity": opacity }));
+            container.append(gradient);
+            scriptGradients.set(gradient, { radial, axis, m, stops });
+            path = null; fill = "url(#" + id + ")"; fillAlpha = 1;
+        },
         beginBitmapFill(bitmap, matrix = null, repeat = true, smooth = false) {
             if (!bitmap?.width || !bitmap.height || !bitmap.canvas) throw new TypeError("BitmapData du remplissage invalide.");
             const id = "bitmap-pattern-" + (++masks), w = bitmap.width * 20, h = bitmap.height * 20;
@@ -1402,6 +1428,9 @@ function graphics(container) {
         moveTo(nextX, nextY) { if (path) draw("M " + point(nextX, nextY)); x = nextX; y = nextY; },
         lineTo(nextX, nextY) { draw("L " + point(nextX, nextY)); x = nextX; y = nextY; },
         curveTo(cx, cy, nextX, nextY) { draw("Q " + point(cx, cy) + " " + point(nextX, nextY)); x = nextX; y = nextY; },
+        cubicCurveTo(cx1, cy1, cx2, cy2, nextX, nextY) {
+            draw("C " + point(cx1, cy1) + " " + point(cx2, cy2) + " " + point(nextX, nextY)); x = nextX; y = nextY;
+        },
         drawRect(left, top, width, height) { add("rect", { x: left * 20, y: top * 20, width: width * 20, height: height * 20 }); },
         drawRoundRect(left, top, width, height, ellipseWidth, ellipseHeight = ellipseWidth) {
             if (![left, top, width, height, ellipseWidth, ellipseHeight].every(value => Number.isFinite(Number(value)))) return;
@@ -1859,6 +1888,11 @@ function scriptSprite(kind, offsetX = () => 0, effectChanged) {
     let effects = [], blend = "normal";
     const appearance = displayTransform(node, () => effects);
     view.transform = appearance;
+    const refreshTransform = installSpriteDepth(view, appearance, node, transform, () => {
+        const { x, y, scaleX, scaleY, rotation } = transform;
+        node.setAttribute("transform", "translate(" + x * 20 + " " + y * 20 + ") rotate(" + rotation +
+            ") scale(" + scaleX + " " + scaleY + ")");
+    });
     for (const key of Object.keys(transform))
         Object.defineProperty(view, key, {
             get: () => key === "x" ? transform.x + offsetX() * transform.scaleX : transform[key],
@@ -1869,11 +1903,7 @@ function scriptSprite(kind, offsetX = () => 0, effectChanged) {
                 transform[key] = next;
                 if (key === "alpha") node.setAttribute("opacity", next);
                 else if (key === "visible") node.setAttribute("display", next ? "inline" : "none");
-                else {
-                    const { x, y, scaleX, scaleY, rotation } = transform;
-                    node.setAttribute("transform", "translate(" + x * 20 + " " + y * 20 + ") rotate(" + rotation +
-                        ") scale(" + scaleX + " " + scaleY + ")");
-                }
+                else refreshTransform();
             },
         });
     Object.defineProperties(view, {
@@ -2064,6 +2094,21 @@ class BitmapData {
     }
     getPixel(x, y) { return this.readPixel(x, y, false); }
     getPixel32(x, y) { return this.readPixel(x, y, true); }
+    getPixels(rect) {
+        const left = Math.max(0, Math.trunc(rect.x)), top = Math.max(0, Math.trunc(rect.y));
+        const width = Math.min(this.width, Math.trunc(rect.x + rect.width)) - left;
+        const height = Math.min(this.height, Math.trunc(rect.y + rect.height)) - top;
+        if (width <= 0 || height <= 0) return new ByteArray();
+        const { data } = this.context.getImageData(left, top, width, height);
+        const argb = new Uint8Array(data.length);
+        for (let offset = 0; offset < data.length; offset += 4) {
+            argb[offset] = data[offset + 3];
+            argb[offset + 1] = data[offset];
+            argb[offset + 2] = data[offset + 1];
+            argb[offset + 3] = data[offset + 2];
+        }
+        return new ByteArray(argb, true);
+    }
     setPixel(x, y, rgb) {
         x = Math.trunc(x); y = Math.trunc(y);
         if (x < 0 || y < 0 || x >= this.width || y >= this.height) return;
@@ -2086,6 +2131,7 @@ class BitmapData {
     clone() {
         const copy = new BitmapData(this.width, this.height, this.transparent, 0);
         copy.context.drawImage(this.canvas, 0, 0);
+        copy.update();
         return copy;
     }
     dispose() {
@@ -2208,8 +2254,36 @@ class BitmapData {
         this.context.putImageData(image, rect.x, rect.y);
         this.update();
     }
-)JS" R"JS(    applyFilter(source, rect, target, filter) {
+)JS" R"JS(    generateFilterRect(rect, filter) {
+        const bounds = rect.clone();
+        const effect = filterEffect(filter);
+        if (!effect || effect[0] === 6 || (effect[0] === 2 && (effect[7] & 128)) || (effect[0] === 3 && effect[10] === "inner"))
+            return bounds;
+        const x = Math.ceil(effect[1] / 2), y = Math.ceil(effect[2] / 2);
+        const dx = effect[0] === 2 ? effect[3] : 0, dy = effect[0] === 2 ? effect[4] : 0;
+        bounds.left = Math.floor(Math.min(rect.left, rect.left + dx - x));
+        bounds.top = Math.floor(Math.min(rect.top, rect.top + dy - y));
+        bounds.right = Math.ceil(Math.max(rect.right, rect.right + dx + x));
+        bounds.bottom = Math.ceil(Math.max(rect.bottom, rect.bottom + dy + y));
+        return bounds;
+    }
+    applyFilter(source, rect, target, filter) {
         if (!source?.width || !source.height || rect.width < 1 || rect.height < 1) return;
+        if (displayTypes.get(filter) === "ColorMatrixFilter") {
+            const image = source.context.getImageData(rect.x, rect.y, rect.width, rect.height);
+            const values = filter.matrix, bytes = image.data;
+            for (let i = 0; i < bytes.length; i += 4) {
+                const r = bytes[i], g = bytes[i + 1], b = bytes[i + 2], a = bytes[i + 3];
+                for (let channel = 0; channel < 4; ++channel) {
+                    const row = channel * 5;
+                    bytes[i + channel] = values[row] * r + values[row + 1] * g + values[row + 2] * b + values[row + 3] * a + values[row + 4];
+                }
+                if (!this.transparent) bytes[i + 3] = 255;
+            }
+            this.context.putImageData(image, target.x, target.y);
+            this.update();
+            return;
+        }
         if (displayTypes.get(filter) === "DisplacementMapFilter" && filter.mapBitmap?.width && filter.mapBitmap.height) {
             this.context.putImageData(displacePixels(this.context, source, rect, filter), target.x, target.y);
             this.update();
@@ -2588,16 +2662,35 @@ function paintDisplayContents(node, context, resources) {
             const alpha = context.globalAlpha;
             if (fill !== "none") {
                 const id = fill.match(/^url\(#(.+)\)$/)?.[1];
-                const pattern = id && bitmapPatterns.get(document.getElementById(id));
+                const definition = id && (document.getElementById(id) ?? node.parentElement?.querySelector("#" + CSS.escape(id)));
+                const pattern = definition && bitmapPatterns.get(definition);
+                const gradient = definition && scriptGradients.get(definition);
                 let brush = fill;
+                let fillPath = shape, gradientMatrix;
                 if (pattern) {
                     brush = context.createPattern(pattern.bitmap.canvas, pattern.repeat ? "repeat" : "no-repeat");
                     const {a, b, c, d, tx, ty} = pattern.matrix ?? new Matrix();
                     brush?.setTransform(new DOMMatrix([a * 20, b * 20, c * 20, d * 20, tx * 20, ty * 20]));
+                } else if (gradient) {
+                    const { radial, axis, m, stops } = gradient;
+                    if (Math.abs(m.a * m.d - m.b * m.c) > Number.EPSILON) {
+                        gradientMatrix = new DOMMatrix([m.a * 20, m.b * 20, m.c * 20, m.d * 20, m.tx * 20, m.ty * 20]);
+                        fillPath = new Path2D();
+                        // Keep the fill in gradient coordinates and compensate the path.
+                        // Canvas applies its current transform when it paints the gradient.
+                        fillPath.addPath(shape, gradientMatrix.inverse());
+                        brush = radial ? context.createRadialGradient(axis.fx, axis.fy, 0, axis.cx, axis.cy, axis.r) :
+                            context.createLinearGradient(axis.x1, axis.y1, axis.x2, axis.y2);
+                        for (const [offset, value, opacity] of stops)
+                            brush.addColorStop(offset, value + Math.round(opacity * 255).toString(16).padStart(2, "0"));
+                    } else brush = stops.at(-1)[1];
                 }
+                if (gradientMatrix) { context.save(); context.transform(gradientMatrix.a, gradientMatrix.b, gradientMatrix.c,
+                    gradientMatrix.d, gradientMatrix.e, gradientMatrix.f); }
                 context.fillStyle = brush ?? "transparent";
                 context.globalAlpha = alpha * Math.min(1, Number(node.getAttribute("fill-opacity") ?? 1));
-                context.fill(shape, node.getAttribute("fill-rule") === "evenodd" ? "evenodd" : "nonzero");
+                context.fill(fillPath, node.getAttribute("fill-rule") === "evenodd" ? "evenodd" : "nonzero");
+                if (gradientMatrix) context.restore();
             }
             if (stroke && stroke !== "none") {
                 context.strokeStyle = stroke;
@@ -2730,7 +2823,122 @@ class Matrix {
     }
     translate(x, y) { this.tx += x; this.ty += y; }
     scale(x, y) { this.concat(new Matrix(x, 0, 0, y)); }
+    invert() {
+        const determinant = this.a * this.d - this.b * this.c;
+        const {a, b, c, d, tx, ty} = this;
+        if (!determinant) Object.assign(this, {a: 1, b: 0, c: 0, d: 1, tx: -tx, ty: -ty});
+        else Object.assign(this, {a: d / determinant, b: -b / determinant, c: -c / determinant, d: a / determinant,
+            tx: (c * ty - d * tx) / determinant, ty: (b * tx - a * ty) / determinant});
+    }
+    createGradientBox(width, height, rotation = 0, tx = 0, ty = 0) {
+        const x = width / 1638.4, y = height / 1638.4, cos = Math.cos(rotation), sin = Math.sin(rotation);
+        Object.assign(this, {a: x * cos, b: y * sin, c: -x * sin, d: y * cos,
+            tx: tx + width / 2, ty: ty + height / 2});
+    }
     transformPoint(point) { return new Point(this.a * point.x + this.c * point.y + this.tx, this.b * point.x + this.d * point.y + this.ty); }
+}
+
+class Vector3D {
+    constructor(x = 0, y = 0, z = 0, w = 0) { Object.assign(this, { x, y, z, w }); }
+    static get X_AXIS() { return new Vector3D(1, 0, 0); }
+    static get Y_AXIS() { return new Vector3D(0, 1, 0); }
+    static get Z_AXIS() { return new Vector3D(0, 0, 1); }
+    get length() { return Math.hypot(this.x, this.y, this.z); }
+    clone() { return new Vector3D(this.x, this.y, this.z, this.w); }
+    scaleBy(factor) { this.x *= factor; this.y *= factor; this.z *= factor; }
+    normalize() { const length = this.length; if (length) this.scaleBy(1 / length); return length; }
+    dotProduct(other) { return this.x * other.x + this.y * other.y + this.z * other.z; }
+}
+
+class Matrix3D {
+    constructor(data = null) { this.value = data == null ? new DOMMatrix() : new DOMMatrix(Array.from(data)); }
+    clone() { return new Matrix3D(this.rawData); }
+    get rawData() { return Array.from(this.value.toFloat64Array()); }
+    set rawData(data) { this.value = new DOMMatrix(Array.from(data)); }
+    get position() { return new Vector3D(this.value.m41, this.value.m42, this.value.m43); }
+    set position(point) { this.value.m41 = point.x; this.value.m42 = point.y; this.value.m43 = point.z; }
+    identity() { this.value = new DOMMatrix(); }
+    append(other) { this.value.preMultiplySelf(other.value); }
+    prepend(other) { this.value.multiplySelf(other.value); }
+    appendRotation(degrees, axis, pivot = null) {
+        const rotation = new DOMMatrix();
+        if (pivot) rotation.translateSelf(pivot.x, pivot.y, pivot.z);
+        rotation.rotateAxisAngleSelf(axis.x, axis.y, axis.z, degrees);
+        if (pivot) rotation.translateSelf(-pivot.x, -pivot.y, -pivot.z);
+        this.value.preMultiplySelf(rotation);
+    }
+    invert() {
+        const inverse = this.value.inverse();
+        if (!Number.isFinite(inverse.m11)) return false;
+        this.value = inverse;
+        return true;
+    }
+    transformVector(point) {
+        const result = this.value.transformPoint(new DOMPoint(point.x, point.y, point.z));
+        return new Vector3D(result.x, result.y, result.z, result.w);
+    }
+}
+
+class PerspectiveProjection {
+    projectionCenter = new Point(stageView.stageWidth / 2, stageView.stageHeight / 2);
+    #fieldOfView = 55;
+    get fieldOfView() { return this.#fieldOfView; }
+    set fieldOfView(value) {
+        if (!(value > 0 && value < 180)) throw new RangeError("Champ de vision invalide.");
+        this.#fieldOfView = value;
+    }
+    get focalLength() { return stageView.stageWidth / (2 * Math.tan(this.#fieldOfView * Math.PI / 360)); }
+    set focalLength(value) { this.fieldOfView = 360 * Math.atan(stageView.stageWidth / (2 * value)) / Math.PI; }
+    toMatrix3D() {
+        const matrix = new Matrix3D();
+        matrix.value.m34 = 1 / this.focalLength;
+        return matrix;
+    }
+}
+
+function installSpriteDepth(view, appearance, node, transform, repaint2D) {
+    const depth = {z: 0, rotationX: 0, rotationY: 0, scaleZ: 1};
+    let active = false, perspective = null, explicit = null;
+    const matrix = () => {
+        if (explicit) return explicit.clone();
+        const value = new Matrix3D();
+        value.value.translateSelf(transform.x, transform.y, depth.z);
+        value.value.rotateSelf(depth.rotationX, depth.rotationY, transform.rotation);
+        value.value.scaleSelf(transform.scaleX, transform.scaleY, depth.scaleZ);
+        return value;
+    };
+    const refresh = () => {
+        if (!active) return repaint2D();
+        const m = matrix().value;
+        const center = perspective?.projectionCenter;
+        const focal = perspective?.focalLength ?? stageView.stageWidth * 0.96;
+        const cx = center?.x ?? stageView.stageWidth / 2, cy = center?.y ?? stageView.stageHeight / 2;
+        const w = 1 + m.m43 / Math.max(1, focal);
+        const x = cx + (m.m41 - cx) / w, y = cy + (m.m42 - cy) / w;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        const sx = m.m13 / Math.max(1, focal), sy = m.m23 / Math.max(1, focal);
+        node.setAttribute("transform", `matrix(${(m.a - (x - cx) * sx) / w} ${(m.b - (y - cy) * sx) / w} ${(m.c - (x - cx) * sy) / w} ${(m.d - (y - cy) * sy) / w} ${x * 20} ${y * 20})`);
+    };
+    for (const key of Object.keys(depth))
+        Object.defineProperty(view, key, {
+            get: () => key === "z" && explicit ? explicit.position.z : depth[key],
+            set: value => {
+                if (!Number.isFinite(Number(value))) return;
+                depth[key] = Number(value);
+                explicit = null; active = true;
+                refresh();
+            },
+        });
+    Object.defineProperties(appearance, {
+        perspectiveProjection: { get: () => perspective, set: value => { perspective = value; refresh(); } },
+        matrix3D: { get: () => active ? matrix() : null, set: value => {
+            explicit = value?.clone() ?? null;
+            active = explicit !== null;
+            if (!active) Object.assign(depth, {z: 0, rotationX: 0, rotationY: 0, scaleZ: 1});
+            refresh();
+        } },
+    });
+    return refresh;
 }
 
 class Rectangle {
@@ -3081,13 +3289,14 @@ function applicationDomain(parent = null) {
         install(library) { if (!libraries.includes(library)) libraries.push(library); },
         hasDefinition(name) {
             const key = String(name).replace("::", ".");
-            return libraries.some(library => library.has(key)) || Boolean(parent?.hasDefinition(key));
+            return libraries.some(library => library.has(key)) || Boolean(parent ? parent.hasDefinition(key) : platformHasDefinition(key));
         },
         getDefinition(name) {
             const key = String(name).replace("::", ".");
             const library = libraries.find(item => item.has(key));
             if (library) return library.definition(key);
-            if (parent?.hasDefinition(key)) return parent.getDefinition(key);
+            if (parent) return parent.getDefinition(key);
+            if (platformHasDefinition(key)) return platformDefinition(key);
             throw new ReferenceError("Définition ActionScript introuvable : " + name);
         },
     };
@@ -3446,7 +3655,11 @@ function scriptLoader(owner = mainBundle) {
 
 function nativeObject(name, ...args) {
     const view = makeNativeObject(name, ...args);
-    if (typeof view === "object" && view !== null) displayTypes.set(view, name);
+    if (typeof view === "object" && view !== null) {
+        displayTypes.set(view, name);
+        if (name.endsWith("Filter") && typeof view.clone !== "function")
+            Object.defineProperty(view, "clone", { value: () => Object.assign(nativeObject(name), view) });
+    }
     return view;
 }
 
@@ -3493,6 +3706,9 @@ function makeNativeObject(name, ...args) {
     case "DisplacementMapFilter": return displacementFilter(...args);
     case "ColorTransform": return new ColorTransform(...args);
     case "Matrix": return new Matrix(...args);
+    case "Matrix3D": return new Matrix3D(...args);
+    case "Vector3D": return new Vector3D(...args);
+    case "PerspectiveProjection": return new PerspectiveProjection();
     case "Font": return Object.assign({ fontName: "sans-serif", fontStyle: "regular", fontType: "device" }, args[0]);
     case "ByteArray": return new ByteArray();
     case "Dictionary": return scriptDictionary(Boolean(args[0]));
@@ -3504,6 +3720,31 @@ function makeNativeObject(name, ...args) {
     case "URLRequestHeader": return new URLRequestHeader(...args);
     case "URLVariables": return new URLVariables(...args);
     case "URLLoader": return browserMedia.urlLoader(...args);
+    case "URLStream": return browserMedia.urlStream(httpAddress);
+    case "NetConnection": {
+        const connection = scriptDispatcher();
+        let generation = 0, connected = false;
+        const status = (code, level = "status") => connection.dispatchEvent(scriptEvent("netStatus", false, false, {info: {code, level}}));
+        Object.defineProperty(connection, "connected", {get: () => connected});
+        connection.connect = command => {
+            const attempt = ++generation;
+            connected = false;
+            queueMicrotask(() => {
+                if (attempt !== generation) return;
+                connected = command == null;
+                if (connected) status("NetConnection.Connect.Success");
+                else status("NetConnection.Connect.Failed", "error");
+            });
+        };
+        connection.close = () => {
+            ++generation;
+            if (connected) {
+                connected = false;
+                queueMicrotask(() => status("NetConnection.Connect.Closed"));
+            }
+        };
+        return connection;
+    }
     case "Socket": case "XMLSocket": {
         const view = browserMedia.socket(name === "XMLSocket");
         if (args[0]) view.connect(...args);
@@ -3517,6 +3758,7 @@ function makeNativeObject(name, ...args) {
     case "ApplicationDomain": return applicationDomain(args[0] ?? mainDomain);
     case "LoaderContext": return { checkPolicyFile: Boolean(args[0]), applicationDomain: args[1], securityDomain: args[2] };
     case "XML": case "XMLList": return scriptXml(args[0], name);
+    case "QName": return new QName(...args);
     case "Timer": return scriptTimer(...args);
     case "Point": return new Point(...args);
     case "Rectangle": return new Rectangle(...args);
@@ -3558,7 +3800,7 @@ function trackLockKeys(event) {
 for (const type of ["keydown", "keyup", "pointerdown"]) stage.addEventListener(type, trackLockKeys, true);
 
 function describeType(value) {
-    const type = convertedDescription(value);
+    const type = convertedDescription(value) ?? describePlatform(value);
     const xmlCode = text => String(text ?? "").replace(/[&<"']/g, char =>
         ({ "&": "&amp;", "<": "&lt;", '"': "&quot;", "'": "&apos;" })[char]);
     const qualified = name => name.replace(/\.([^.]+)$/, "::$1");
@@ -3586,6 +3828,16 @@ function describeType(value) {
 
 const nativeSymbols = {
     JSON,
+    Utils3D: { projectVector(matrix, point) {
+        const value = matrix.transformVector(point);
+        if (value.w) value.scaleBy(1 / value.w);
+        return value;
+    } },
+    Microphone: { get names() { return mediaNames.get("audioinput") ?? []; } },
+    Context3DRenderMode: { AUTO: "auto", SOFTWARE: "software" },
+    Context3DProfile: { BASELINE: "baseline", BASELINE_CONSTRAINED: "baselineConstrained" },
+    Context3DTriangleFace: { NONE: "none", FRONT: "front", BACK: "back", FRONT_AND_BACK: "frontAndBack" },
+    Context3DVertexBufferFormat: { FLOAT_1: "float1", FLOAT_2: "float2", FLOAT_3: "float3", FLOAT_4: "float4" },
     ObjectEncoding: { AMF0: 0, AMF3: 3, DEFAULT: 3 },
     GradientType: { LINEAR: "linear", RADIAL: "radial" },
     BitmapDataChannel: { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8 },
@@ -3611,6 +3863,7 @@ const nativeSymbols = {
     TextFieldAutoSize: { NONE: "none", LEFT: "left", RIGHT: "right", CENTER: "center" },
     Security: { loadPolicyFile() {}, allowDomain() {}, allowInsecureDomain() {} },
     Capabilities: { version: navigator.appVersion },
+    System: { get totalMemory() { return performance.memory?.usedJSHeapSize ?? -1; } },
     SharedObject: sharedObject,
     ExternalInterface: {
         available: true,
@@ -3634,6 +3887,7 @@ const nativeSymbols = {
             for (const clip of activeStreams) clip.stream.audio.volume = browserMedia.masterVolume;
         },
         stopAll: () => { browserMedia.stopAll(); root?.stopSounds(); },
+        computeSpectrum: browserMedia.computeSpectrum,
     },
     getTimer: () => Math.trunc(performance.now() - playbackEpoch),
     describeType,
@@ -3642,6 +3896,8 @@ const nativeSymbols = {
     getQualifiedClassName(value) {
         if (value === null) return "null";
         if (value === undefined) return "void";
+        const platform = platformNames.get(value);
+        if (platform) return platform.replace(/\.([^.]+)$/, "::$1");
         const type = convertedClassName(value);
         if (type) return type.replace(/\.([^.]+)$/, "::$1");
         if (typeof value === "number") return Number.isInteger(value) && value >= -2147483648 && value <= 2147483647 ? "int" : "Number";
@@ -3659,6 +3915,106 @@ const nativeSymbols = {
 };
 
 )JS" R"JS(const nativeClasses = new Map();
+const platformNames = new WeakMap(), platformDefinitions = new Map(), platformDescriptions = new WeakMap();
+const platformGroups = {
+    display: "Sprite MovieClip Shape SimpleButton Bitmap BitmapData Loader LoaderInfo Graphics Stage Stage3D",
+    display3D: "Context3D VertexBuffer3D IndexBuffer3D Program3D",
+    events: "Event EventDispatcher MouseEvent KeyboardEvent FocusEvent TextEvent TimerEvent ErrorEvent IOErrorEvent SecurityErrorEvent StatusEvent ActivityEvent ProgressEvent DataEvent HTTPStatusEvent AsyncErrorEvent SampleDataEvent NetStatusEvent",
+    filters: "BlurFilter GlowFilter DropShadowFilter BevelFilter DisplacementMapFilter ColorMatrixFilter",
+    geom: "Point Rectangle Matrix Matrix3D Vector3D PerspectiveProjection ColorTransform",
+    media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Video",
+    net: "URLRequest URLRequestHeader URLVariables URLLoader URLStream NetConnection LocalConnection Socket XMLSocket FileReference FileFilter",
+    system: "ApplicationDomain LoaderContext",
+    text: "TextField TextFormat StyleSheet Font",
+    utils: "ByteArray Dictionary Timer",
+};
+const platformStaticGroups = {
+    display: "GradientType BitmapDataChannel StageScaleMode StageAlign StageQuality BlendMode CapsStyle JointStyle LineScaleMode",
+    display3D: "Context3DRenderMode Context3DProfile Context3DTriangleFace Context3DVertexBufferFormat",
+    external: "ExternalInterface",
+    filters: "BitmapFilterType DisplacementMapFilterMode",
+    geom: "Utils3D",
+    media: "SoundMixer Microphone",
+    net: "ObjectEncoding URLRequestMethod URLLoaderDataFormat SharedObject navigateToURL",
+    system: "Capabilities Security SecurityDomain System",
+    text: "TextFieldType TextFieldAutoSize TextFormatAlign",
+    ui: "Mouse Keyboard",
+    utils: "Endian getTimer describeType getDefinitionByName getQualifiedClassName",
+};
+const platformKeys = groups => new Map(Object.entries(groups).flatMap(([group, list]) =>
+    list.split(" ").map(short => ["flash." + group + "." + short, short])));
+const platformTypes = platformKeys(platformGroups), platformStatics = platformKeys(platformStaticGroups);
+const languageTypes = new Map(Object.entries({Object, Array, Boolean, Number, String, Date, RegExp, Error,
+    ReferenceError, TypeError, RangeError, Function, Math, JSON}));
+for (const name of ["XML", "XMLList", "QName"]) platformTypes.set(name, name);
+
+function platformHasDefinition(key) {
+    return platformTypes.has(key) || platformStatics.has(key) || languageTypes.has(key);
+}
+
+function platformDefinition(key) {
+    if (platformDefinitions.has(key)) return platformDefinitions.get(key);
+    let value;
+    if (platformTypes.has(key)) value = classHooks.nativeClass(platformTypes.get(key));
+    else if (languageTypes.has(key)) value = languageTypes.get(key);
+    else {
+        const symbol = nativeSymbols[platformStatics.get(key)];
+        value = typeof symbol === "function" ? symbol : Object.defineProperties(function () {
+            throw new TypeError("Classe ActionScript statique.");
+        }, Object.getOwnPropertyDescriptors(symbol));
+    }
+    platformNames.set(value, key);
+    platformDefinitions.set(key, value);
+    return value;
+}
+
+function describePlatform(value) {
+    const name = platformNames.get(value);
+    if (!name) return null;
+    if (platformDescriptions.has(value)) return platformDescriptions.get(value);
+    const traits = (initial, recursive = false) => {
+        const members = new Map();
+        for (let item = initial; item && item !== Object.prototype && item !== Function.prototype;
+            item = recursive ? Object.getPrototypeOf(item) : null) {
+            for (const [member, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(item))) {
+                if (members.has(member) || member === "constructor" ||
+                    (!recursive && ["name", "length", "prototype", "arguments", "caller"].includes(member))) continue;
+                const accessor = descriptor.get || descriptor.set;
+                members.set(member, { name: member, kind: accessor ? "accessor" :
+                    typeof descriptor.value === "function" ? "method" : descriptor.writable ? "variable" : "constant",
+                    access: accessor ? descriptor.get && descriptor.set ? "readwrite" : descriptor.get ? "readonly" : "writeonly" : null });
+            }
+        }
+        return [...members.values()];
+    };
+    const describe = (entries, staticAccess) => ({name, bases: [], interfaces: [], traits: entries, sealed: true, staticAccess});
+    const result = describe(traits(value), true);
+    const short = platformTypes.get(name);
+    let sample;
+    if (languageTypes.has(name)) sample = value.prototype;
+    else if (short?.endsWith("Event")) {
+        // Event instances are delivered through eventView. Their transferable data fields are native.
+        sample = classHooks.event(short, "");
+    } else if (short && !["Context3D", "Program3D", "IndexBuffer3D", "VertexBuffer3D", "SoundChannel"].includes(short)) {
+        if (short === "Stage") sample = stageView;
+        else if (short === "Stage3D") sample = stageView.stage3Ds[0];
+        else if (short === "LoaderInfo") sample = loaderInfo;
+        else if (short === "Graphics") sample = graphics(element("g"));
+        else sample = short === "BitmapData" ? nativeObject(short, 1, 1) : nativeObject(short);
+    }
+    if (sample) result.factory = describe(traits(sample, true), false);
+    platformDescriptions.set(value, result);
+    return result;
+}
+
+)JS" R"JS(const mediaNames = new Map();
+navigator.mediaDevices?.enumerateDevices().then(devices => {
+    for (const {kind, label} of devices) {
+        const names = mediaNames.get(kind) ?? [];
+        names.push(label || (kind === "audioinput" ? "Microphone " : "Camera ") + (names.length + 1));
+        mediaNames.set(kind, names);
+    }
+}).catch(() => {});
 const registeredFonts = new Map();
 const classHooks = {
     native: nativeObject,
@@ -3685,11 +4041,20 @@ const classHooks = {
                 };
                 type.enumerateFonts = () => [...registeredFonts.values()];
             }
-            if (name === "Camera") type.getCamera = () =>
-                navigator.mediaDevices?.getUserMedia ? nativeObject("Camera") : null;
+            if (name === "Camera") {
+                type.getCamera = () => navigator.mediaDevices?.getUserMedia ? nativeObject("Camera") : null;
+                Object.defineProperty(type, "names", {get: () => mediaNames.get("videoinput") ?? []});
+            }
+            if (name === "Vector3D") for (const key of ["X_AXIS", "Y_AXIS", "Z_AXIS"])
+                Object.defineProperty(type, key, {get: () => Vector3D[key]});
+            if (name === "Point") {
+                type.distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+                type.interpolate = (a, b, factor) => new Point(b.x + (a.x - b.x) * factor, b.y + (a.y - b.y) * factor);
+                type.polar = (length, angle) => new Point(length * Math.cos(angle), length * Math.sin(angle));
+            }
             if (event) type = new Proxy(type, {
                 get(target, key, receiver) {
-                    if (typeof key === "string" && /^[A-Z][A-Z_]*$/.test(key)) return classHooks.eventName(key);
+                    if (typeof key === "string" && /^[A-Z][A-Z0-9_]*$/.test(key)) return classHooks.eventName(key);
                     return Reflect.get(target, key, receiver);
                 },
             });
@@ -3703,10 +4068,13 @@ const classHooks = {
             kind === "ProgressEvent" ? { bytesLoaded: detail, bytesTotal: extra } :
             kind === "HTTPStatusEvent" ? { status: detail } :
             kind === "DataEvent" ? { text: detail, data: detail } :
-            kind === "ActivityEvent" ? { activating: Boolean(detail) } : { text: detail };
+            kind === "ActivityEvent" ? { activating: Boolean(detail) } :
+            kind === "SampleDataEvent" ? { position: detail, data: extra } :
+            kind === "NetStatusEvent" ? { info: detail } : { text: detail };
         return Object.assign(scriptEvent(type, bubbles, cancelable, undefined, kind), fields);
     },
-    eventName: name => name.toLowerCase().replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()),
+    eventName: name => name === "CONTEXT3D_CREATE" ? "context3DCreate" :
+        name.toLowerCase().replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()),
     isType: (value, type) => {
         if (type.endsWith("Event")) return isEvent(value, type);
         if (type === "DisplayObject") return displayNodes.has(value);
@@ -3720,7 +4088,10 @@ const classHooks = {
         if (type === "Point") return value instanceof Point;
         if (type === "Rectangle") return value instanceof Rectangle;
         if (type === "Matrix") return value instanceof Matrix;
+        if (type === "Matrix3D") return value instanceof Matrix3D;
+        if (type === "Vector3D") return value instanceof Vector3D;
         if (type === "ColorTransform") return value instanceof ColorTransform;
+        if (type === "BitmapData") return bitmapDataViews.has(value);
         if (type === "ByteArray") return value instanceof ByteArray;
         if (type === "URLRequest") return value instanceof URLRequest;
         if (type === "URLVariables") return value instanceof URLVariables;
@@ -3854,12 +4225,62 @@ const loaderInfo = Object.assign(eventView(loaderNode), {
 displayViews.set(loaderNode, loaderInfo);
 const stageView = Object.assign(Object.create(null), eventView(stage));
 stageView.loaderInfo = loaderInfo;
+let stage3DSurfaces;
+function stage3DSurface() {
+    const surface = scriptDispatcher();
+    const layer = element("foreignObject", {"pointer-events": "none"});
+    let context = null, x = 0, y = 0, visible = true, request = 0;
+    const update = () => {
+        layer.setAttribute("x", x * 20);
+        layer.setAttribute("y", y * 20);
+        layer.setAttribute("display", visible ? "inline" : "none");
+    };
+    Object.defineProperties(surface, {
+        context3D: {get: () => context},
+        x: {get: () => x, set: value => { x = Number(value) || 0; update(); }},
+        y: {get: () => y, set: value => { y = Number(value) || 0; update(); }},
+        visible: {get: () => visible, set: value => { visible = Boolean(value); update(); }},
+    });
+    surface.requestContext3D = async (mode = "auto", profile = "baseline") => {
+        const serial = ++request;
+        try {
+            if (mode !== "auto" || !["baseline", "baselineConstrained"].includes(profile))
+                throw new Error("Profil Stage3D non pris en charge.");
+            const {createContext} = await import("./stage3d.js");
+            if (serial !== request) return;
+            if (context) context.dispose();
+            const canvas = document.createElement("canvas");
+            canvas.style.cssText = "display:block;width:100%;height:100%";
+            const tag = (value, name) => { displayTypes.set(value, name); return value; };
+            const created = createContext(canvas, () => {
+                if (context === created) { context = null; layer.remove(); layer.replaceChildren(); }
+            }, tag);
+            if (!created) throw new Error("WebGL indisponible.");
+            context = tag(created, "Context3D");
+            const configure = created.configureBackBuffer;
+            created.configureBackBuffer = (width, height, ...options) => {
+                configure(width, height, ...options);
+                layer.setAttribute("width", canvas.width * 20);
+                layer.setAttribute("height", canvas.height * 20);
+            };
+            layer.replaceChildren(canvas);
+            art.before(layer);
+            update();
+            surface.dispatchEvent(scriptEvent("context3DCreate"));
+        } catch (error) {
+            if (serial === request) surface.dispatchEvent(scriptEvent("error", false, false, {text: error.message}, "ErrorEvent"));
+        }
+    };
+    displayTypes.set(surface, "Stage3D");
+    return surface;
+}
 let stageQuality = "high", stageFrameRate, focusRequest;
 stageView.contains = view => {
     const node = displayNodes.get(view);
     return Boolean(node && stage.contains(node));
 };
 Object.defineProperties(stageView, {
+    stage3Ds: {get: () => stage3DSurfaces ??= Object.freeze([stage3DSurface()])},
     quality: { get: () => stageQuality, set: value => {
         const mode = String(value).toLowerCase();
         if (stageQuality !== mode) { stageQuality = mode; stage.dataset.flashQuality = mode; }
@@ -5638,6 +6059,9 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     write_text(shared / "as3.js", web::class_runtime);
     write_text(shared / "text.js", web::text_runtime);
     write_text(shared / "media.js", web::media_runtime);
+    write_text(shared / "compression.js", web::compression_runtime);
+    write_text(shared / "lzma.js", web::lzma_runtime);
+    write_text(shared / "stage3d.js", web::stage3d_runtime);
     write_text(shared / "avm1.js", web::avm1_runtime);
     if (backend == WebBackend::webassembly)
     {
@@ -5828,7 +6252,7 @@ ExportReport export_html5_movie(const Movie* provided, std::string_view title, c
     log.step = log.english ? "Write export reports" : "Écrire les rapports d’export";
     report.log_file = log.write(summary);
     write_web_guide(packages.destination, entry, language, log.backend, details, report.log_file);
-    report.files += routes.size() + 9 + !report.log_file.empty();
+    report.files += routes.size() + 12 + !report.log_file.empty();
     if (log.backend == WebBackend::webassembly) report.files += 2;
     return report;
 }

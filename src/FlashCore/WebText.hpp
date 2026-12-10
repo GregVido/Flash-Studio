@@ -345,7 +345,22 @@ function textSelectionOffset(runs, node, offset, length) {
     const paddingRight = () => gutter + (values.defaultTextFormat?.rightMargin == null ? right : pixels(values.defaultTextFormat.rightMargin));
     const paddingWidth = () => paddingLeft() + paddingRight();
     const passwordInput = () => values.displayAsPassword && values.type === "input" ? content.firstElementChild : null;
-    const plainText = () => html ? content.innerText : source;
+    const plainText = () => {
+        if (!html) return source;
+        if (content.isConnected) return content.innerText;
+        // Detached TextFields still expose line breaks from Flash HTML markup.
+        const append = (node, parts) => {
+            if (node.nodeType === Node.TEXT_NODE) parts.push(node.data);
+            else if (node.nodeName === "BR") parts.push("\n");
+            else {
+                for (const child of node.childNodes) append(child, parts);
+                if (["P", "DIV", "LI"].includes(node.nodeName) && parts.at(-1) !== "\n") parts.push("\n");
+            }
+        };
+        const parts = [];
+        for (const child of content.childNodes) append(child, parts);
+        return parts.join("");
+    };
     const boundedIndex = (index, length) => Math.min(length, Math.max(0, index | 0));
 
     function readSelection() {
@@ -483,7 +498,7 @@ function textSelectionOffset(runs, node, offset, length) {
         } });
     Object.defineProperties(field, {
         offsetX: { value: () => horizontalShift },
-        text: { enumerable: true, get: () => html ? content.innerText : source, set: value => {
+        text: { enumerable: true, get: plainText, set: value => {
             value = String(value ?? "");
             if (!html && source === value) return;
             html = false;
@@ -509,6 +524,12 @@ function textSelectionOffset(runs, node, offset, length) {
             set: value => { fieldHeight = pixels(value); updateBounds(); } },
         textWidth: { enumerable: true, get: () => measure()[0] },
         textHeight: { enumerable: true, get: () => measure()[1] },
+        numLines: { enumerable: true, get: () => {
+            const paragraphs = plainText().split(/\r\n|\n|\r/).length;
+            if (!values.wordWrap) return paragraphs;
+            const lineHeight = parseFloat(content.style.lineHeight);
+            return Math.max(paragraphs, lineHeight > 0 ? Math.round(measure()[1] / lineHeight) : 1);
+        } },
         length: { enumerable: true, get: () => field.text.length },
         caretIndex: { enumerable: true, get: () => { readSelection(); return caret; } },
         selectionBeginIndex: { enumerable: true, get: () => { readSelection(); return Math.min(anchor, caret); } },
@@ -554,10 +575,29 @@ export function scriptXml(value, kind = "XML") {
     return xmlView(wrapped ? [...document.documentElement.childNodes] : [document.documentElement], kind);
 }
 
+export class QName {
+    constructor(uri, localName) {
+        if (uri instanceof QName && arguments.length === 1) {
+            this.uri = uri.uri;
+            this.localName = uri.localName;
+        } else if (arguments.length < 2) {
+            this.localName = arguments.length ? String(uri) : "";
+            this.uri = this.localName === "*" ? null : "";
+        } else {
+            this.uri = uri == null ? null : String(uri);
+            this.localName = String(localName);
+        }
+    }
+    toString() { return this.uri === null ? "*::" + this.localName : this.uri ? this.uri + "::" + this.localName : this.localName; }
+}
+
 function xmlView(nodes, kind = "XMLList") {
-    const children = (parent, name) => [...(parent.children ?? [])].filter(child => name === "*" || child.localName === name);
+    const matches = (node, name) => name instanceof QName ?
+        (name.localName === "*" || node.localName === name.localName) && (name.uri === null || (node.namespaceURI ?? "") === name.uri) :
+        name === "*" || node.localName === String(name);
+    const children = (parent, name) => [...(parent.children ?? [])].filter(child => matches(child, name));
     const matching = name => nodes.flatMap(node => children(node, name));
-    const attrs = name => nodes.flatMap(node => [...(node.attributes ?? [])].filter(attribute => name === "*" || attribute.localName === name));
+    const attrs = name => nodes.flatMap(node => [...(node.attributes ?? [])].filter(attribute => matches(attribute, name)));
     const indexName = /^(0|[1-9]\d*)$/;
     const property = key => indexName.test(key) ? (nodes[key] ? xmlView([nodes[key]], "XML") : undefined) :
         key.startsWith("@") ? xmlView(attrs(key.slice(1))) : xmlView(matching(key));
@@ -569,12 +609,20 @@ function xmlView(nodes, kind = "XMLList") {
         length: () => nodes.length,
         toString: text, toXMLString: serialized, valueOf: text,
         children: () => xmlView(nodes.flatMap(node => [...(node.childNodes ?? [])])),
-        elements: (name = "*") => xmlView(matching(String(name))),
-        child: name => xmlView(matching(String(name))),
-        attribute: name => xmlView(attrs(String(name))),
+        elements: (name = "*") => xmlView(matching(name)),
+        child: name => xmlView(matching(name)),
+        attribute: name => xmlView(attrs(name)),
         attributes: () => xmlView(attrs("*")),
         descendants: (name = "*") => xmlView(nodes.flatMap(node => [...(node.getElementsByTagName?.("*") ?? [])]
-            .filter(child => name === "*" || child.localName === name))),
+            .filter(child => matches(child, name)))),
+        setChildren(value) {
+            const parent = nodes[0];
+            if (!parent || parent.nodeType !== Node.ELEMENT_NODE) return view;
+            const replacement = xmlObjects.get(value)?.nodes;
+            if (replacement) parent.replaceChildren(...replacement.map(child => child.cloneNode(true)));
+            else parent.textContent = String(value);
+            return view;
+        },
         name: () => nodes[0]?.nodeName ?? null,
         localName: () => nodes[0]?.localName ?? null,
         text: () => xmlView(nodes.flatMap(node => [...(node.childNodes ?? [])].filter(child => child.nodeType === Node.TEXT_NODE))),

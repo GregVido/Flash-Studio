@@ -4,7 +4,9 @@
 
 namespace flash::web
 {
-inline constexpr std::string_view media_runtime = R"JS(const byteIndex = /^(0|[1-9]\d*)$/;
+inline constexpr std::string_view media_runtime = R"JS(import { compressBytes, uncompressBytes, compressLzma, uncompressLzma } from "./compression.js";
+
+const byteIndex = /^(0|[1-9]\d*)$/;
 
 export class ByteArray {
     #bytes = new Uint8Array(32);
@@ -13,6 +15,7 @@ export class ByteArray {
     #position = 0;
     #shared = false;
     endian = "bigEndian";
+    objectEncoding = 3;
 
     constructor(input, shared = false) {
         if (input != null) {
@@ -146,7 +149,179 @@ export class ByteArray {
         try { destination.writeBytes(new ByteArray(data)); }
         finally { destination.position = previous; }
     }
+    writeObject(value) {
+        if (this.objectEncoding !== 3) throw new RangeError("Encodage AMF0 non pris en charge.");
+        const output = new ByteArray();
+        writeAmf3(output, value);
+        this.writeBytes(output);
+    }
+    readObject() {
+        if (this.objectEncoding !== 3) throw new RangeError("Encodage AMF0 non pris en charge.");
+        const endian = this.endian;
+        this.endian = "bigEndian";
+        try { return readAmf3(this); }
+        finally { this.endian = endian; }
+    }
+    #replace(bytes, atEnd) {
+        this.#bytes = bytes;
+        this.#view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        this.#length = bytes.length;
+        this.#position = atEnd ? bytes.length : 0;
+        this.#shared = false;
+    }
+    compress(algorithm = "zlib") {
+        const data = this.#bytes.subarray(0, this.#length);
+        if (algorithm === "lzma") this.#replace(compressLzma(data), true);
+        else if (algorithm === "zlib" || algorithm === "deflate") this.#replace(compressBytes(data, algorithm === "deflate"), true);
+        else throw new RangeError("Algorithme ByteArray non pris en charge : " + algorithm);
+    }
+    uncompress(algorithm = "zlib") {
+        const data = this.#bytes.subarray(0, this.#length);
+        if (algorithm === "lzma") this.#replace(uncompressLzma(data), false);
+        else if (algorithm === "zlib" || algorithm === "deflate") this.#replace(uncompressBytes(data, algorithm === "deflate"), false);
+        else throw new RangeError("Algorithme ByteArray non pris en charge : " + algorithm);
+    }
+    deflate() { this.compress("deflate"); }
+    inflate() { this.uncompress("deflate"); }
     toString() { return new TextDecoder().decode(this.bytes()); }
+}
+
+)JS" R"JS(function writeU29(output, value) {
+    if (value >= 0x200000) {
+        output.writeByte((value >>> 22) | 0x80);
+        output.writeByte((value >>> 15) | 0x80);
+        output.writeByte((value >>> 8) | 0x80);
+        output.writeByte(value);
+        return;
+    }
+    if (value >= 0x4000) output.writeByte((value >>> 14) | 0x80);
+    if (value >= 0x80) output.writeByte((value >>> 7) | 0x80);
+    output.writeByte(value & 0x7f);
+}
+
+function readU29(input) {
+    let value = 0;
+    for (let i = 0; i < 3; ++i) {
+        const byte = input.readUnsignedByte();
+        value = (value << 7) | (byte & 0x7f);
+        if (byte < 0x80) return value;
+    }
+    return (value << 8) | input.readUnsignedByte();
+}
+
+function writeAmf3(output, input) {
+    const strings = new Map(), values = new Map(), encoder = new TextEncoder();
+    const header = (length, flag) => {
+        if (length > 0xfffffff) throw new RangeError("Valeur AMF3 trop grande.");
+        writeU29(output, (length << 1) | flag);
+    };
+    const text = value => {
+        if (strings.has(value)) return header(strings.get(value), 0);
+        const bytes = encoder.encode(value);
+        header(bytes.length, 1);
+        if (bytes.length) {
+            strings.set(value, strings.size);
+            output.writeBytes(new ByteArray(bytes, true));
+        }
+    };
+    const entry = (value, depth) => {
+        if (depth > 256) throw new RangeError("Objet AMF3 trop imbriqué.");
+        if (value === undefined || value === null || typeof value === "boolean") {
+            output.writeByte(value === undefined ? 0 : value === null ? 1 : value ? 3 : 2);
+            return;
+        }
+        if (typeof value === "number") {
+            const integer = Number.isInteger(value) && value >= -0x10000000 && value < 0x10000000;
+            output.writeByte(integer ? 4 : 5);
+            if (integer) writeU29(output, value & 0x1fffffff);
+            else output.writeDouble(value);
+            return;
+        }
+        if (typeof value === "string") { output.writeByte(6); text(value); return; }
+        if (typeof value !== "object") throw new TypeError("Type AMF3 non pris en charge.");
+        const tag = value instanceof Date ? 8 : Array.isArray(value) ? 9 : value instanceof ByteArray ? 12 : 10;
+        output.writeByte(tag);
+        if (values.has(value)) return header(values.get(value), 0);
+        values.set(value, values.size);
+        if (tag === 8) { header(0, 1); output.writeDouble(Number(value)); return; }
+        if (tag === 12) { header(value.length, 1); output.writeBytes(value); return; }
+        if (tag === 9) header(value.length, 1);
+        else {
+            writeU29(output, 0x0b); // Anonymous object with dynamic members.
+            text("");
+        }
+        for (const key of Object.keys(value)) {
+            if (!key || (tag === 9 && byteIndex.test(key) && Number(key) < value.length)) continue;
+            text(key);
+            entry(value[key], depth + 1);
+        }
+        text("");
+        if (tag === 9) for (let index = 0; index < value.length; ++index) entry(value[index], depth + 1);
+    };
+    entry(input, 0);
+}
+
+function readAmf3(input) {
+    const strings = [], objects = [], traits = [];
+    const reference = (table, index) => {
+        if (index >= table.length) throw new RangeError("Référence AMF3 invalide.");
+        return table[index];
+    };
+    const text = () => {
+        const header = readU29(input), length = header >>> 1;
+        if (!(header & 1)) return reference(strings, length);
+        if (!length) return "";
+        const value = input.readUTFBytes(length);
+        strings.push(value);
+        return value;
+    };
+    const field = (target, key, value) => {
+        if (Array.isArray(target) && key === "length") throw new RangeError("Champ de tableau AMF3 invalide.");
+        Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
+    };
+    const entry = depth => {
+        if (depth > 256) throw new RangeError("Objet AMF3 trop imbriqué.");
+        const tag = input.readUnsignedByte();
+        if (tag === 0) return undefined;
+        if (tag === 1) return null;
+        if (tag === 2 || tag === 3) return tag === 3;
+        if (tag === 4) return (readU29(input) << 3) >> 3;
+        if (tag === 5) return input.readDouble();
+        if (tag === 6) return text();
+        if (tag !== 8 && tag !== 9 && tag !== 10 && tag !== 12)
+            throw new RangeError("Marqueur AMF3 non pris en charge : " + tag);
+        const header = readU29(input), length = header >>> 1;
+        if (!(header & 1)) return reference(objects, length);
+        if (tag === 8 || tag === 12) {
+            if (tag === 12 && length > input.bytesAvailable) throw new RangeError("Fin des données AMF3.");
+            const object = tag === 8 ? new Date(input.readDouble()) : new ByteArray();
+            if (tag === 12 && length) input.readBytes(object, 0, length);
+            objects.push(object);
+            return object;
+        }
+        const object = tag === 9 ? [] : {};
+        objects.push(object);
+        if (tag === 9) {
+            if (length > input.bytesAvailable) throw new RangeError("Fin des données AMF3.");
+        } else {
+            let trait;
+            if (!(header & 2)) trait = reference(traits, header >>> 2);
+            else {
+                if (header & 4) throw new TypeError("Objet AMF3 externalisable non pris en charge.");
+                if ((header >>> 4) >= input.bytesAvailable) throw new RangeError("Traits AMF3 tronqués.");
+                text(); // Class alias; unregistered types decode as objects.
+                const names = Array.from({length: header >>> 4}, text);
+                trait = {dynamic: Boolean(header & 8), names};
+                traits.push(trait);
+            }
+            for (const name of trait.names) field(object, name, entry(depth + 1));
+            if (!trait.dynamic) return object;
+        }
+        for (let name; (name = text());) field(object, name, entry(depth + 1));
+        if (tag === 9) for (let i = 0; i < length; ++i) object[i] = entry(depth + 1);
+        return object;
+    };
+    return entry(0);
 }
 
 export class URLRequest {
@@ -417,6 +592,60 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
         return loader;
     }
 
+    function urlStream(address) {
+        const view = dispatcher();
+        const buffer = new ByteArray();
+        let pending, connected = false;
+        Object.defineProperties(view, {
+            connected: { get: () => connected },
+            bytesAvailable: { get: () => buffer.bytesAvailable },
+            endian: { get: () => buffer.endian, set: value => { buffer.endian = value; } },
+            objectEncoding: { get: () => buffer.objectEncoding, set: value => { buffer.objectEncoding = value; } },
+            position: { get: () => buffer.position, set: value => { buffer.position = value; } },
+        });
+        for (const method of ["readBoolean", "readByte", "readUnsignedByte", "readShort", "readUnsignedShort", "readInt",
+            "readUnsignedInt", "readFloat", "readDouble", "readUTF", "readUTFBytes", "readMultiByte", "readBytes", "readObject"])
+            view[method] = buffer[method];
+        view.close = () => { pending?.abort(); pending = undefined; connected = false; };
+        view.load = async request => {
+            view.close();
+            buffer.clear();
+            const operation = pending = new AbortController();
+            let reader;
+            try {
+                const [url, options] = requestOptions(request, address);
+                const response = await fetch(url, { ...options, signal: operation.signal });
+                if (pending !== operation) return;
+                connected = true;
+                emit(view, "open");
+                if (pending !== operation) return;
+                emit(view, "httpStatus", { status: response.status });
+                if (pending !== operation) return;
+                if (!response.ok) throw new Error("HTTP " + response.status + " · " + url);
+                const bytesTotal = Number(response.headers.get("content-length")) || 0;
+                reader = response.body?.getReader();
+                if (reader) {
+                    for (;;) {
+                        const chunk = await reader.read();
+                        if (chunk.done || pending !== operation) break;
+                        buffer.append(chunk.value);
+                        emit(view, "progress", { bytesLoaded: buffer.length, bytesTotal });
+                    }
+                }
+                if (pending === operation) { connected = false; emit(view, "complete"); }
+            } catch (error) {
+                if (pending === operation && error.name !== "AbortError") {
+                    connected = false;
+                    emit(view, "ioError", { text: error.message });
+                }
+            } finally {
+                reader?.releaseLock();
+                if (pending === operation) { pending = undefined; connected = false; }
+            }
+        };
+        return view;
+    }
+
     function localConnection() {
         const view = dispatcher();
         let name, listener, leaseTimer;
@@ -560,7 +789,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
     const mediaVolumes = new Map();
     const blockedAudio = new Map();
     const volumeOf = value => Math.max(0, Math.min(1, Number(value?.volume) || 0));
-    let context, masterGain, masterTransform = new SoundTransform(), decodedBytes = 0;
+    let context, masterGain, analysers, masterTransform = new SoundTransform(), decodedBytes = 0;
     function openAudio() {
         if (typeof AudioContext !== "function") return null;
         if (!context) {
@@ -604,6 +833,94 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
         });
         decodedSounds.set(url, entry);
         return entry.result;
+    }
+
+    function computeSpectrum(output, fft = false, stretch = 0) {
+        if (!(output instanceof ByteArray)) throw new TypeError("ByteArray attendu pour le spectre.");
+        if (context && !analysers) {
+            const splitter = context.createChannelSplitter(2);
+            masterGain.connect(splitter);
+            analysers = [0, 1].map(channel => {
+                const analyser = context.createAnalyser();
+                splitter.connect(analyser, channel);
+                return analyser;
+            });
+        }
+        const samples = new Float32Array(256);
+        const stride = 2 ** Math.max(0, Math.min(3, stretch | 0));
+        output.clear();
+        for (let channel = 0; channel < 2; ++channel) {
+            const analyser = analysers?.[channel];
+            if (analyser) {
+                analyser.fftSize = 512 * stride;
+                const values = new Float32Array(fft ? analyser.frequencyBinCount : analyser.fftSize);
+                if (fft) analyser.getFloatFrequencyData(values);
+                else analyser.getFloatTimeDomainData(values);
+                for (let i = 0; i < samples.length; ++i)
+                    samples[i] = fft ? Math.min(1, 10 ** (values[i * stride] / 20)) : values[i * stride];
+            }
+            for (const value of samples) output.writeFloat(value);
+        }
+        output.position = 0;
+    }
+
+    function generatedChannel(sound, transform) {
+        if (!sound.hasEventListener("sampleData") || !openAudio()) return null;
+        const channel = dispatcher(), gain = context.createGain(), scheduled = new Set();
+        const sampleRate = 44100;
+        let next = context.currentTime, position = 0, pending, ended = false, stopped = false;
+        let settings = transform;
+        gain.gain.value = volumeOf(settings);
+        gain.connect(masterGain);
+        channel.stop = () => {
+            if (stopped) return;
+            stopped = true;
+            clearTimeout(pending);
+            for (const source of scheduled) { source.stop(); source.disconnect(); }
+            scheduled.clear();
+            gain.disconnect();
+            channels.delete(channel);
+        };
+        Object.defineProperties(channel, {
+            position: { get: () => Math.min(position / sampleRate, Math.max(0, context.currentTime - startedAt)) * 1000 },
+            soundTransform: { get: () => settings, set: value => { settings = value; gain.gain.value = volumeOf(settings); } },
+        });
+        const startedAt = next;
+        const finish = () => { channel.stop(); emit(channel, "soundComplete"); };
+        const pump = () => {
+            if (stopped) return;
+            while (!ended && next < context.currentTime + 0.09 && scheduled.size < 4) {
+                const data = new ByteArray();
+                emit(sound, "sampleData", {position, data});
+                if (stopped) return;
+                const frames = Math.min(8192, Math.floor(data.length / 8));
+                ended = frames < 2048;
+                if (!frames) break;
+                data.position = 0;
+                const buffer = context.createBuffer(2, frames, sampleRate);
+                const left = buffer.getChannelData(0), right = buffer.getChannelData(1);
+                for (let i = 0; i < frames; ++i) { left[i] = data.readFloat(); right[i] = data.readFloat(); }
+                const source = context.createBufferSource();
+                source.buffer = buffer;
+                source.connect(gain);
+                source.onended = () => {
+                    scheduled.delete(source);
+                    source.disconnect();
+                    if (!stopped && ended && !scheduled.size) finish();
+                };
+                scheduled.add(source);
+                next = Math.max(next, context.currentTime);
+                source.start(next);
+                next += buffer.duration;
+                position += frames;
+            }
+            if (!ended) pending = setTimeout(pump, 20);
+            else if (!scheduled.size) finish();
+        };
+        channels.add(channel);
+        soundChannels.add(channel);
+        queueMicrotask(pump);
+        return channel;
     }
 
     function sound(request, address, embedded) {
@@ -664,7 +981,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                 sound.isBuffering = false;
             },
 )JS" R"JS(            play(start = 0, loops = 0, transform = new SoundTransform(), end = 0, envelope = null) {
-                if (!source) return null;
+                if (!source) return generatedChannel(view, transform);
                 const channel = dispatcher(), url = new URL(source);
                 soundChannels.add(channel);
                 let remaining = Math.max(0, Number(loops) | 0);
@@ -771,7 +1088,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
     }
 
     return {
-        urlLoader, localConnection, socket, sound, requestOptions, fileReference,
+        urlLoader, urlStream, localConnection, socket, sound, requestOptions, fileReference, computeSpectrum,
         get masterTransform() { return new SoundTransform(masterTransform.volume, masterTransform.pan); },
         set masterTransform(value) {
             masterTransform = new SoundTransform(value?.volume, value?.pan);

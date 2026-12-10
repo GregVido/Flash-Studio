@@ -143,6 +143,95 @@ function coerce(type, value) {
     return value;
 }
 
+const vectors = new WeakMap();
+const vectorBase = Object.freeze({});
+const toInt = value => value | 0;
+const toUint = value => value >>> 0;
+const vectorIndex = /^(0|[1-9]\d*)$/;
+
+function typedVector(type, initial, fixed) {
+    const items = [];
+    const keyType = type.slice(type.lastIndexOf(".") + 1);
+    const append = value => items.push(coerce(keyType, value));
+    if (typeof initial === "number") {
+        const size = initial >>> 0;
+        if (size > 0x1000000) throw new RangeError("Taille de Vector invalide.");
+        items.length = size;
+        items.fill(keyType === "Number" ? 0 : defaultValue(keyType));
+    } else for (const value of initial ?? []) append(value);
+    const oldMethods = new Map();
+    const view = new Proxy(items, {
+        get(target, key, receiver) {
+            if (key === "fixed") return fixed;
+            if (typeof key === "string" && vectorIndex.test(key) && Number(key) >= items.length)
+                throw new RangeError("Indice de Vector hors limites.");
+            if (["push", "pop", "shift", "unshift", "splice"].includes(key)) {
+                if (!oldMethods.has(key)) oldMethods.set(key, (...args) => {
+                    if (key === "push" || key === "unshift") args = args.map(value => coerce(keyType, value));
+                    if (key === "splice") {
+                        const tail = Math.trunc(Number(args[0])) || 0;
+                        const start = tail < 0 ? Math.max(0, items.length + tail) : Math.min(items.length, tail);
+                        const removed = args.length === 0 ? 0 : args.length === 1 ? items.length - start :
+                            Math.min(items.length - start, Math.max(0, Math.trunc(Number(args[1])) || 0));
+                        if (fixed && removed !== Math.max(0, args.length - 2)) throw new RangeError("Vector de taille fixe.");
+                        args = args.slice(0, 2).concat(args.slice(2).map(value => coerce(keyType, value)));
+                        return typedVector(type, items.splice(...args), false);
+                    }
+                    if (fixed && (key === "push" || key === "unshift" ? args.length : items.length))
+                        throw new RangeError("Vector de taille fixe.");
+                    return Reflect.apply(Array.prototype[key], items, args);
+                });
+                return oldMethods.get(key);
+            }
+            return Reflect.get(target, key, receiver);
+        },
+        set(target, key, value) {
+            if (key === "fixed") { fixed = Boolean(value); return true; }
+            if (key === "length") {
+                const count = value >>> 0, old = items.length;
+                if (count > 0x1000000 || (fixed && count !== old)) throw new RangeError("Taille de Vector invalide.");
+                items.length = count;
+                if (count > old) items.fill(keyType === "Number" ? 0 : defaultValue(keyType), old);
+                return true;
+            }
+            if (typeof key !== "string" || !vectorIndex.test(key)) return false;
+            const index = Number(key);
+            if (index > items.length || (fixed && index === items.length)) throw new RangeError("Indice de Vector hors limites.");
+            return Reflect.set(target, key, coerce(keyType, value));
+        },
+        deleteProperty(_, key) {
+            if (typeof key === "string" && vectorIndex.test(key) && Number(key) < items.length) return false;
+            return true;
+        },
+    });
+    vectors.set(view, type);
+    return view;
+}
+
+function sortMethod(items) {
+    const method = items.sort;
+    if (method !== Array.prototype.sort || !Array.isArray(items)) return method.bind(items);
+    return (compare, flags = 0) => {
+        if (typeof compare === "number") { flags = compare; compare = undefined; }
+        if (!flags) return items.sort(compare);
+        const order = (left, right) => {
+            let a = left, b = right;
+            if (flags & 16) { a = Number(a); b = Number(b); }
+            else {
+                a = String(a); b = String(b);
+                if (flags & 1) { a = a.toLowerCase(); b = b.toLowerCase(); }
+            }
+            const result = compare ? Number(compare(left, right)) || 0 : a < b ? -1 : a > b ? 1 : 0;
+            return flags & 2 ? -result : result;
+        };
+        const entries = items.map((value, index) => ({value, index})).sort((a, b) => order(a.value, b.value));
+        if ((flags & 4) && entries.some((entry, index) => index && order(entries[index - 1].value, entry.value) === 0)) return 0;
+        if (flags & 8) return entries.map(item => item.index);
+        entries.forEach((entry, index) => { items[index] = entry.value; });
+        return items;
+    };
+}
+
 function sortOn(items, fields, options = 0) {
     if (!Array.isArray(items)) return items.sortOn(fields, options);
     const names = Array.isArray(fields) ? fields : [fields];
@@ -386,10 +475,27 @@ export class ConvertedClasses {
             },
             native: (name, ...args) => this.#hooks.native(name, ...args),
             nativeClass: name => this.#hooks.nativeClass(name),
-            int: value => value | 0,
-            uint: value => value >>> 0,
+            int: toInt,
+            uint: toUint,
             nativeSymbol: name => this.#hooks.nativeSymbol(name),
-            sortOn,
+            sortOn, sortMethod,
+            vector: (type, length = 0, fixed = false) => typedVector(type, Number(length), Boolean(fixed)),
+            vectorType: type => value => vectors.get(value) === type ? value : typedVector(type, value, false),
+            vectorBase,
+            applyType(base, item) {
+                if (base !== vectorBase) throw new TypeError("Type paramétré ActionScript non pris en charge.");
+                const element = item === toInt ? "int" : item === toUint ? "uint" :
+                    item === null ? "*" : convertedClassName(item) ?? item?.name;
+                if (!element) throw new TypeError("Type d’élément Vector invalide.");
+                return function (value = 0, fixed = false) {
+                    if (!new.target && vectors.get(value) === element) return value;
+                    return typedVector(element, value, Boolean(fixed));
+                };
+            },
+            vectorTest(value, type, cast) {
+                const match = vectors.get(value) === type;
+                return cast ? (match ? value : null) : match;
+            },
             object: as3Object,
             pushWith: (scopes, value) => {
                 if (value == null) throw new TypeError("Valeur de portée ActionScript nulle.");
@@ -582,7 +688,8 @@ export class ConvertedClasses {
         switch (name) {
         case "Object": return true;
         case "Class": case "Function": return typeof value === "function";
-        case "Array": return Array.isArray(value);
+        case "Array": return Array.isArray(value) && !vectors.has(value);
+        case "Vector": return vectors.has(value);
         case "int": return typeof value === "number" && value === (value | 0);
         case "uint": return typeof value === "number" && value === (value >>> 0);
         case "String": case "Number": case "Boolean": return typeof value === name.toLowerCase();
@@ -591,6 +698,7 @@ export class ConvertedClasses {
         case "Error": case "ArgumentError": return value instanceof Error;
         case "TypeError": return value instanceof TypeError;
         case "RangeError": return value instanceof RangeError;
+        case "ReferenceError": return value instanceof ReferenceError;
         }
         return this.#hooks.isType?.(value, name) ?? false;
     }

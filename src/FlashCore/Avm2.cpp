@@ -50,6 +50,7 @@ struct Body
 struct ScriptTraits
 {
     std::vector<unsigned> classes;
+    std::map<unsigned, unsigned> class_slots;
     bool class_only = true;
 };
 
@@ -432,6 +433,7 @@ private:
     std::vector<AbcClass> classes_;
     std::vector<unsigned> class_names_, class_bases_;
     std::map<unsigned, std::vector<unsigned>> class_scripts_;
+    std::map<unsigned, std::map<unsigned, unsigned>> script_class_slots_;
     std::vector<std::int32_t> integers_;
     std::vector<std::uint32_t> unsigned_, namespaces_;
     std::vector<unsigned> namespace_kinds_{0};
@@ -658,6 +660,8 @@ Abc::Abc(ByteView bytes) : bytes_(bytes)
         label(initializer, std::format("script_{}", i));
         ScriptTraits traits;
         read_traits(input, nullptr, false, &traits);
+        if (!traits.class_slots.empty())
+            script_class_slots_.try_emplace(initializer, std::move(traits.class_slots));
         if (traits.class_only && !traits.classes.empty())
             class_scripts_.try_emplace(initializer, std::move(traits.classes));
     }
@@ -846,7 +850,11 @@ void Abc::read_traits(Reader& input, AbcClass* type, bool static_member, ScriptT
         {
             const auto index = input.u30();
             if (script)
+            {
                 script->classes.push_back(index);
+                if (slot_id)
+                    script->class_slots.try_emplace(slot_id, index);
+            }
             break;
         }
         default: throw std::runtime_error("Trait ABC inconnu.");
@@ -1076,7 +1084,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
 {
     if (nesting > 8)
         throw std::runtime_error("Trop de fonctions ActionScript imbriquées.");
-    if (lower_flow && (!body.exceptions.empty() || !static_owner.empty() || body.max_stack > 64))
+    if (lower_flow && (!static_owner.empty() || body.max_stack > 64 || body.exceptions.size() > 128))
         throw std::runtime_error("Graphe de contrôle incompatible avec cette conversion.");
     constexpr std::string_view lexical_scope = "\x01lexical", global_scope = "\x01global";
     constexpr std::string_view activation_scope = "\x01" "activation";
@@ -1122,7 +1130,8 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
     }
     if (body.exceptions.empty())
         simplify_source_flow(instructions, body.code.size(), static_cast<unsigned>(argument_count + 1), body.locals);
-    order_between_handlers(instructions, body);
+    if (!lower_flow)
+        order_between_handlers(instructions, body);
     std::set<std::size_t> control_entries;
     std::set<std::size_t> shared_entries;
     for (const auto& item : instructions)
@@ -1476,7 +1485,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
     std::optional<CatchVariable> caught;
     std::vector<TryRegion> regions;
     const auto unsupported_try = [] { return std::runtime_error("Structure try/catch ou finally non reconnue."); };
-    if (!body.exceptions.empty())
+    if (!lower_flow && !body.exceptions.empty())
     {
         for (std::size_t exception = 0; exception < body.exceptions.size(); ++exception)
         {
@@ -1599,6 +1608,8 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             flow_prefix += '_';
     const auto state = flow_prefix + "State", operands = flow_prefix + "Operands", selector = flow_prefix + "Case";
     const auto scopes = flow_prefix + "Scopes";
+    const auto thrown = flow_prefix + "Thrown";
+    const bool flow_exceptions = lower_flow && !body.exceptions.empty();
     unsigned flow_temporary = 0;
     const auto flow_edge = [&](std::size_t target, const std::vector<std::string>& values, std::size_t scope_depth)
     {
@@ -1623,6 +1634,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
     };
     const auto branch_opcode = [](unsigned op) { return op >= 0x0C && op <= 0x1B; };
     std::set<std::size_t> flow_entries;
+    std::set<std::size_t> handler_prologues;
     bool uses_with = false;
     if (lower_flow)
         for (std::size_t i = first_statement; i < instructions.size(); ++i)
@@ -1637,6 +1649,27 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             if (item.op == 0x32)
                 enumerations.try_emplace({static_cast<unsigned>(item.args[0]), static_cast<unsigned>(item.args[1])},
                     flow_prefix + "Enumeration" + std::to_string(enumerations.size()));
+        }
+    if (flow_exceptions)
+        for (const auto& entry : body.exceptions)
+        {
+            const auto start = destination(entry.from), end = destination(entry.to), target = destination(entry.target);
+            if (start >= end || target >= instructions.size()) throw unsupported_try();
+            flow_entries.insert({start, end, target});
+            auto next = target;
+            if (own_scope)
+            {
+                if (next + 1 >= instructions.size() || instructions[next].op != 0xD0 || instructions[next + 1].op != 0x30)
+                    throw unsupported_try();
+                handler_prologues.insert({next, next + 1});
+                next += 2;
+            }
+            if (activation)
+            {
+                if (next + 1 >= instructions.size() || load_register(instructions[next]) != activation || instructions[next + 1].op != 0x30)
+                    throw unsupported_try();
+                handler_prologues.insert({next, next + 1});
+            }
         }
     const auto flow_values = [](Expressions& stack)
     {
@@ -1709,7 +1742,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 i = guarded->join - 1;
                 continue;
             }
-            if (direct_calls.skipped[i])
+            if (direct_calls.skipped[i] || handler_prologues.contains(i))
                 continue;
             const auto& item = instructions[i];
             const auto op = item.op;
@@ -1764,7 +1797,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             };
             const auto with_target = [&](const std::string& field)
             {
-                if (!with_depth || !field.starts_with('.') || lexical_variable(arg(0)))
+                if (!uses_with || !with_depth || !field.starts_with('.') || lexical_variable(arg(0)))
                     return std::string{};
                 const auto& multiname = at(multinames_, arg(0));
                 if (multiname.ns && at(namespaces_, multiname.ns))
@@ -1904,6 +1937,8 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     return slot->second;
                 if (caught && arg(0) == 1 && owner == caught->instance)
                     return caught->name;
+                if (flow_exceptions && owner != global_scope && owner != activation_scope && owner != lexical_scope && owner != "this")
+                    return owner + '[' + std::to_string(arg(0)) + ']';
                 throw std::runtime_error("Slot de portée non identifié.");
             };
             if (loop_test && i + 1 == last)
@@ -2343,9 +2378,15 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 break;
             }
             case 0x30:
-                if (stack.pop() != local(0))
+            {
+                const auto value = stack.pop();
+                if (i == 1 && own_scope && value == local(0)) break;
+                if (!flow_exceptions || uses_with)
                     throw std::runtime_error("Portée construite dynamiquement.");
+                emit("__flashstudioPushWith(" + scopes + ", " + value + ')');
+                ++with_depth;
                 break;
+            }
             case 0x32:
             {
                 if (!flow)
@@ -2364,7 +2405,9 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 try { source(this->body(index), closure, names, {}, &lexical_variables, nesting + 1, false, nested_methods); }
                 catch (const std::runtime_error& error)
                 {
-                    throw std::runtime_error(std::format("Fonction imbriquée {} · {}", index, error.what()));
+                    if (!flow) throw std::runtime_error(std::format("Fonction imbriquée {} · {}", index, error.what()));
+                    closure = Output{};
+                    source(this->body(index), closure, names, {}, &lexical_variables, nesting + 1, true, nested_methods);
                 }
                 if (nested_methods) nested_methods->insert(index);
                 const auto signature = method_signature(index);
@@ -2434,6 +2477,11 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0x53:
             {
                 auto arguments = stack.arguments(arg(0), true);
+                if (flow && arg(0) == 1)
+                {
+                    stack.push("__flashstudioApplyType(" + stack.pop() + ", " + arguments + ')');
+                    break;
+                }
                 if (arguments == "null")
                     arguments = "*";
                 stack.push(stack.pop() + ".<" + arguments + '>');
@@ -2475,6 +2523,10 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             }
             case 0x56: stack.push(stack.as3_list(arg(0), "[", "]")); break;
             case 0x59: stack.push(reference()); break;
+            case 0x5A:
+                if (!flow_exceptions || arg(0) >= body.exceptions.size()) throw unsupported_try();
+                stack.push("({})");
+                break;
             case 0x5B: stack.push("delete " + reference()); break;
             case 0x5D: case 0x5E:
                 if (!with_depth || with_target(property()).empty()) lexical();
@@ -2521,7 +2573,30 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             }
             case 0x66: stack.push(read_property()); break;
             case 0x6A: stack.push("delete " + reference()); break;
-            case 0x6C: stack.push(slot_name(stack.pop())); break;
+            case 0x6C:
+            {
+                const auto owner = stack.pop();
+                if (owner == global_scope)
+                {
+                    std::optional<unsigned> resolved;
+                    for (const auto& [initializer, slots] : script_class_slots_)
+                    {
+                        if (!std::ranges::any_of(slots, [&](const auto& entry)
+                        {
+                            const auto& type = at(classes_, entry.second).qualified;
+                            return method.label.starts_with(type + "::");
+                        })) continue;
+                        if (const auto slot = slots.find(arg(0)); slot != slots.end())
+                        {
+                            if (resolved) throw std::runtime_error("Slot global ABC ambigu.");
+                            resolved = slot->second;
+                        }
+                    }
+                    if (resolved) { stack.push(at(classes_, *resolved).qualified); break; }
+                }
+                stack.push(slot_name(owner));
+                break;
+            }
             case 0x6D:
             {
                 const auto value = stack.pop_as3_value();
@@ -2665,6 +2740,9 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
     if (lower_flow)
     {
         flow_edge(first_statement, {}, 0);
+        if (flow_exceptions)
+            for (const auto& entry : body.exceptions)
+                flow_edge(destination(entry.target), {""}, 0);
         for (std::size_t next = 0; next < flow_pending.size(); ++next)
         {
             const auto start = flow_pending[next];
@@ -2677,13 +2755,29 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
         }
         out.add("    var " + state + ":int = " + std::to_string(first_statement) + ";\n");
         out.add("    var " + operands + ":Array = [];\n    var " + selector + ":int;\n");
-        if (uses_with) out.add("    var " + scopes + ":Array = [];\n");
+        if (uses_with || flow_exceptions) out.add("    var " + scopes + ":Array = [];\n");
         for (const auto& [registers, name] : enumerations)
             out.add("    var " + name + ":Object = {};\n");
-        out.add("    while (true)\n    {\n        switch (" + state + ")\n        {\n");
+        out.add("    while (true)\n    {\n");
+        if (flow_exceptions) out.add("        try\n        {\n");
+        out.add("        switch (" + state + ")\n        {\n");
         for (const auto& [start, block] : flow_blocks)
             out.add(std::format("            case {}:\n{}            break;\n", start, block.code));
-        out.add("            default: throw new Error(\"Branche AVM2 invalide.\");\n        }\n    }\n");
+        out.add("            default: throw new Error(\"Branche AVM2 invalide.\");\n        }\n");
+        if (flow_exceptions)
+        {
+            out.add("        }\n        catch (" + thrown + ":*)\n        {\n");
+            for (const auto& entry : body.exceptions)
+            {
+                const auto first = destination(entry.from), last = destination(entry.to), target = destination(entry.target);
+                auto match = entry.type ? " && (" + thrown + " is " + qualified_name(entry.type) + ')' : "";
+                out.add(std::format("            if ({} >= {} && {} < {}{})\n            {{\n", state, first, state, last, match));
+                out.add("                " + operands + " = [" + thrown + "];\n                " + scopes + ".length = 0;\n");
+                out.add("                " + state + " = " + std::to_string(target) + ";\n                continue;\n            }\n");
+            }
+            out.add("            throw " + thrown + ";\n        }\n");
+        }
+        out.add("    }\n");
     }
     else
         statement_block(statement_block, first_statement, instructions.size(), 1);
@@ -2830,6 +2924,7 @@ const std::vector<unsigned>* Abc::class_script(unsigned method) const
         };
         if (!accept(0xD0) || !accept(0x30))
             return nullptr;
+        std::set<unsigned> initialized;
         for (const auto index : recorded->second)
         {
             if (index >= classes_.size())
@@ -2854,13 +2949,24 @@ const std::vector<unsigned>* Abc::class_script(unsigned method) const
             if (base)
             {
                 const auto binding = getlex();
-                if (!binding)
-                    return nullptr;
-                const auto lookup = *binding;
-                const auto scoped_lookup = at(multinames_, lookup).kind == 0x09 && last_scope &&
-                    name(last_scope) == name(base) && name(lookup, false) == name(base, false);
-                if (name(lookup) != name(base) && !scoped_lookup)
-                    return nullptr;
+                if (binding)
+                {
+                    const auto lookup = *binding;
+                    const auto scoped_lookup = at(multinames_, lookup).kind == 0x09 && last_scope &&
+                        name(last_scope) == name(base) && name(lookup, false) == name(base, false);
+                    if (name(lookup) != name(base) && !scoped_lookup)
+                        return nullptr;
+                }
+                else
+                {
+                    const auto script = script_class_slots_.find(method);
+                    if (script == script_class_slots_.end() || !accept(0x64) || !accept(0x6C))
+                        return nullptr;
+                    const auto slot = script->second.find(previous_arg());
+                    if (slot == script->second.end() || !initialized.contains(slot->second) ||
+                        at(classes_, slot->second).qualified != name(base))
+                        return nullptr;
+                }
             }
             else if (!accept(0x20))
                 return nullptr;
@@ -2871,6 +2977,7 @@ const std::vector<unsigned>* Abc::class_script(unsigned method) const
                     return nullptr;
             if (!accept(0x68) || name(previous_arg()) != classes_[index].qualified)
                 return nullptr;
+            initialized.insert(index);
         }
         return accept(0x47) && i == instructions.size() ? &recorded->second : nullptr;
     }

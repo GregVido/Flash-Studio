@@ -74,11 +74,12 @@ WebScope class_scope(const AbcClass& type, const Classes& classes, const std::se
         const auto base = classes.find(owner->base);
         if (owner->base == "flash.utils.ByteArray")
         {
-            scope.fields.insert({"length", "position", "bytesAvailable", "endian"});
+            scope.fields.insert({"length", "position", "bytesAvailable", "endian", "objectEncoding"});
             scope.methods.insert({"clear", "readBoolean", "readByte", "readUnsignedByte", "readShort", "readUnsignedShort",
                 "readInt", "readUnsignedInt", "readFloat", "readDouble", "readUTF", "readUTFBytes", "readMultiByte",
                 "readBytes", "writeBoolean", "writeByte", "writeShort", "writeInt", "writeUnsignedInt", "writeFloat",
-                "writeDouble", "writeUTF", "writeUTFBytes", "writeBytes"});
+                "writeDouble", "writeUTF", "writeUTFBytes", "writeBytes", "readObject", "writeObject",
+                "compress", "uncompress", "deflate", "inflate"});
         }
         if (owner->base == "flash.events.Event")
             scope.fields.insert({"type", "bubbles", "cancelable", "target", "currentTarget"});
@@ -102,6 +103,12 @@ WebClass compile_class(const AbcModule& abc, const AbcClass& type, WebScope scop
     output.base = type.base;
     output.sealed = type.sealed;
     output.interfaces = type.interfaces;
+    for (auto& name : output.interfaces)
+    {
+        const auto qualified = type.package + '.' + name;
+        if (!type.package.empty() && name.find('.') == std::string::npos && scope.types.contains(qualified))
+            name = qualified;
+    }
     const auto build_method = [&](const AbcMember& member, std::string_view display, bool constructor, bool static_method)
     {
         WebMethod method;
