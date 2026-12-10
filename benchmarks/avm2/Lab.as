@@ -88,6 +88,7 @@ package studio.lab
         {
             stage.scaleMode = StageScaleMode.SHOW_ALL;
             stage.align = StageAlign.TOP_LEFT;
+            if (nativeTimeline) nativeTimeline.visible = false;
             box(this, 0, 0, 1120, 700, INK, 0);
             addChild(sidebar);
             addChild(content);
@@ -272,6 +273,15 @@ package studio.lab
         {
             button(content, running ? "Campagne en cours" : "Tester cette rubrique", 239, 113, 194, runPage, true);
             button(content, "Voir le rapport", 446, 113, 140, navAction(7));
+            if (page == 2)
+            {
+                button(content, perlinPageVisible ? "Afficher les tests" : "Galerie Perlin", 597, 113, 152, togglePerlinPage);
+                if (perlinPageVisible)
+                {
+                    drawPerlinGallery();
+                    return;
+                }
+            }
             if (page == 5)
                 label(content, "Serveur · 127.0.0.1:8765  /  TCP :8766  /  XMLSocket :8767", 603, 120, 477, 12, MUTED);
             var list:Array = jobsFor(page);
@@ -499,6 +509,7 @@ package studio.lab
         include "Probes.as";
         include "Bytecode.as";
         include "Compatibility.as";
+        include "Perlin.as";
         include "Network.as";
         include "Catalogue.as";
     }

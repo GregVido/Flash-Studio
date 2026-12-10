@@ -10,15 +10,17 @@ Ouvrir [FlashStudio-Lab.swf](FlashStudio-Lab.swf) dans un lecteur autonome compa
 2. **Couverture** compare les résultats de `describeType` à l’inventaire embarqué du SDK. La recherche fonctionne sur les noms qualifiés et les mnémoniques. **Écarts** affiche les signatures absentes et les définitions ou métadonnées inaccessibles. **Bytecode** affiche les occurrences dans l’ABC et signale les instructions ciblées par un scénario P-code.
 3. **Rapport** affiche un JSON sélectionnable. Il contient les résultats par identifiant de test, les instructions validées, les écarts du SDK, la durée de chaque scénario et les mesures brutes. Pour automatiser la capture dans une page qui héberge le SWF, définir `window.flashStudioLabReport = json => { /* recueillir le rapport */ }` avant d’ouvrir l’onglet **Rapport**.
 
+La **Galerie Perlin** de la rubrique **Rendu 2D et texte** affiche les textures produites par `BitmapData.perlinNoise`. Les sept tests comparent les empreintes des 13 120 pixels de chaque texture à celles capturées dans Flash Player 32. Le rapport indique aussi le temps de génération du bitmap. [Référence BitmapData du SDK AIR](https://airsdk.dev/reference/actionscript/3.0/flash/display/BitmapData.html)
+
 | Rubrique | Scénarios |
 | --- | --- |
-| Langage et données | Numérique signé et non signé, branches, tables de sauts, registres locaux, mémoire du domaine, classes, interfaces, fermetures, Vector, Dictionary, RegExp, Date, E4X et espaces de noms, JSON, ByteArray, compression, AMF0 et AMF3, Timer et SharedObject |
-| Rendu 2D et texte | Courbes, dégradés, coins indépendants, lecture et écriture de pixels, filtres, masques, phases des événements, texte riche, CSS, sélection, image chargée depuis un ByteArray et lecture de timeline |
+| Langage et données | Numérique signé et non signé, branches, fusion de pile et ordre d’évaluation, tables de sauts, registres locaux, mémoire du domaine, classes, interfaces, fermetures, Vector, Dictionary, RegExp, Date, E4X et espaces de noms, JSON, ByteArray, compression, AMF0 et AMF3, Timer et SharedObject |
+| Rendu 2D et texte | Courbes, dégradés, coins indépendants, lecture et écriture de pixels, bruit de Perlin, filtres, masques, phases des événements, texte riche, CSS, sélection, image chargée depuis un ByteArray et lecture de timeline |
 | 3D et GPU | Composition des matrices, transformations par lot, perspective et triangle Stage3D avec construction des shaders AGAL et vérification d’un pixel |
 | Audio et médias | Synthèse PCM stéréo muette, spectre, réglage audio et énumération des périphériques proposés par le lecteur |
 | Réseau | URLLoader en GET et POST, URLStream, image externe, Socket TCP, XMLSocket, NetConnection local et LocalConnection |
 
-Un scénario réussi vérifie ses assertions. Un scénario contextuel identifie une condition d’exécution indisponible, par exemple un contexte GPU, un accès réseau local ou un canal audio. Le SWF contient **67 scénarios**, **126 instructions émises** et **61 instructions ciblées par des cas en P-code**. Le rapport valide une instruction ciblée quand tous ses scénarios réussissent. L’inspection des **4 827 membres publics du SDK Flash Player 32** vérifie leur présence dans les métadonnées. Les assertions fonctionnelles s’appliquent aux API exercées par les scénarios. [Référence Stage3D du SDK AIR](https://airsdk.dev/reference/actionscript/3.0/flash/display/Stage3D.html)
+Un scénario réussi vérifie ses assertions. Un scénario contextuel identifie une condition d’exécution indisponible, par exemple un contexte GPU, un accès réseau local ou un canal audio. Le SWF contient **76 scénarios**, **126 instructions émises** et **63 instructions ciblées par des cas en P-code**. Le rapport valide une instruction ciblée quand tous ses scénarios réussissent. L’inspection des **4 827 membres publics du SDK Flash Player 32** vérifie leur présence dans les métadonnées. Les assertions fonctionnelles s’appliquent aux API exercées par les scénarios. [Référence Stage3D du SDK AIR](https://airsdk.dev/reference/actionscript/3.0/flash/display/Stage3D.html)
 
 Les microbenchmarks numériques font un échauffement puis répètent leur bloc de calcul dans chacune des cinq mesures. Le rapport conserve la durée et le nombre de répétitions par mesure, ainsi que la médiane ramenée à un bloc. L’interface récupère la main entre les mesures. Le test d’affichage mesure 90 intervalles d’image en animant 120 clips et reporte la médiane et le P95. Comparer les résultats sur le même appareil, avec la même taille de fenêtre et un onglet au premier plan.
 
@@ -54,7 +56,7 @@ Compiler le projet FlashTool de la solution puis utiliser `asc.jar` et `playergl
 python benchmarks/avm2/build.py
 ```
 
-Le script accepte `--flash-tool`, `--tools` et `--output`. Il assemble la timeline native, la classe de document et un catalogue binaire avec SymbolClass. `FlashTool abc-edit` assemble les corps de méthodes de [Opcodes.pcode](Opcodes.pcode) qui forcent des instructions rarement émises par le compilateur AS3. `FlashTool as3-api` produit le catalogue SDK et `FlashTool abc-opcodes` compte les occurrences dans le bytecode final.
+Le script accepte `--flash-tool`, `--tools` et `--output`. Il assemble la timeline native, la classe de document et un catalogue binaire avec SymbolClass. `FlashTool abc-edit` assemble les corps de méthodes de [Opcodes.pcode](Opcodes.pcode) qui forcent des instructions rarement émises par le compilateur AS3. `FlashTool abc-class` vérifie que ces méthodes se reconstruisent dans la vue **Scripts**. `FlashTool as3-api` produit le catalogue SDK et `FlashTool abc-opcodes` compte les occurrences dans le bytecode final.
 
 ## Comparer JavaScript, WebAssembly et Flash Player
 

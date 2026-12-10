@@ -146,6 +146,14 @@ def add_opcode_fixtures(cli, work, abc):
         patch = checked([cli, "abc-pcode", editable, "0", methods[method]]).decode()
         for opcode in re.findall(r"^L[0-9a-fA-F]+:\s+(\w+)", patch, re.M):
             exercised.setdefault(opcode, set()).add(scenario)
+    class_source = checked([cli, "abc-class", editable, "0", "0"]).decode()
+    if "Corps AVM2 non reconstruit." in class_source:
+        raise ValueError("The Lab class contains an unreconstructed method in the Scripts view")
+    for method in sections[2::3]:
+        signature = rf"^        private function {re.escape(method)}\([^\n]*\n        \{{\n"
+        reconstructed = re.search(signature + r"(.*?)^        \}", class_source, re.M | re.S)
+        if not reconstructed:
+            raise ValueError(f"{method} could not be reconstructed in the Scripts view")
     abc, = abc_blocks(editable.read_bytes())
     return abc, exercised
 

@@ -415,6 +415,7 @@ private:
     void source(const Body& body, Output& out, SourceNames* names = nullptr, std::string_view static_owner = {},
         const CapturedVariables* captured = nullptr, unsigned nesting = 0, bool lower_flow = false,
         std::set<unsigned>* nested_methods = nullptr) const;
+    std::string editor_source(const Body& body, SourceNames* names = nullptr) const;
     void render_body(const Body& body, bool as_source, Output& out, bool strict = false,
         std::set<unsigned>* nested_methods = nullptr) const;
     void validate(unsigned method, const AssembledMethod& assembled, std::size_t added_strings = 0) const;
@@ -1680,13 +1681,17 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
     };
     const auto statement_block = [&](auto&& visit, std::size_t first, std::size_t last, unsigned depth,
         bool expression = false, bool loop_test = false, std::optional<Loop> loop = {}, std::optional<std::string> initial = {},
-        const FlowBlock* flow = nullptr) -> std::string
+        const FlowBlock* flow = nullptr, std::vector<std::string>* carried = nullptr) -> std::string
     {
         if (depth > 24)
             throw std::runtime_error("Trop de blocs ActionScript imbriqués.");
         Expressions stack(256 * 1024);
+        std::string merge_value;
         if (initial)
             stack.push(std::move(*initial));
+        if (carried)
+            for (const auto& value : *carried)
+                stack.push(value);
         auto with_depth = flow ? flow->scope_depth : 0;
         if (flow)
             for (std::size_t i = 0; i < flow->input.size(); ++i)
@@ -2098,12 +2103,12 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                         out.add("\n");
                     continue;
                 }
-                std::string value;
+                std::string condition_value;
                 auto condition = branch_condition(op, stack, false);
                 if (op == 0x11)
-                    value = condition.substr(2, condition.size() - 3);
+                    condition_value = condition.substr(2, condition.size() - 3);
                 else if (op == 0x12)
-                    value = condition;
+                    condition_value = condition;
                 if (loop && !expression && stack.empty() && (end_then == loop->next || end_then == loop->exit) && end_then > last)
                 {
                     out.add(indent + "if (!(" + condition + "))\n" + indent + "{\n" + indent + "    " +
@@ -2119,8 +2124,8 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     const auto retained = stack.as3_top_value();
                     const auto coerces_duplicate = i >= 2 && instructions[i - 2].op == 0x2A &&
                         (instructions[i - 1].op == 0x76 || instructions[i - 1].op == 0x81) &&
-                        value == std::format("Boolean({})", retained);
-                    if (retained != value && !coerces_duplicate)
+                        condition_value == std::format("Boolean({})", retained);
+                    if (retained != condition_value && !coerces_duplicate)
                         throw std::runtime_error(std::format("Valeurs différentes sur les branches du court-circuit à 0x{:04X}.",
                             item.offset));
                     const auto right = visit(visit, i + 2, end_then, depth + 1, true);
@@ -2158,7 +2163,71 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                             throw;
                     }
                 }
-                if (expression || !stack.empty())
+                if (!expression && !stack.empty())
+                {
+                    if (stack.size() > 32)
+                        throw std::runtime_error("Trop de valeurs à fusionner sur la pile.");
+                    auto values = flow_values(stack);
+                    for (auto& value : values)
+                    {
+                        validate_expression(value);
+                        if (values.size() == 1 && value == merge_value)
+                            continue;
+                        const auto saved = snapshot_name();
+                        used_names.insert(saved);
+                        emit("var " + saved + ":* = " + value);
+                        value = saved;
+                    }
+                    merge_value = values.size() == 1 ? values.front() : std::string{};
+                    const auto merge_arm = [&](std::size_t begin, std::size_t end)
+                    {
+                        auto result = values;
+                        visit(visit, begin, end, depth + 1, false, false, loop, {}, nullptr, &result);
+                        if (result.size() != values.size())
+                            throw std::runtime_error("Hauteur de pile différente au point de fusion.");
+                        std::vector<std::pair<std::size_t, std::string>> writes;
+                        for (std::size_t slot = 0; slot < result.size(); ++slot)
+                            if (result[slot] != values[slot])
+                            {
+                                validate_expression(result[slot]);
+                                writes.emplace_back(slot, std::move(result[slot]));
+                            }
+                        if (writes.size() > 1)
+                            for (auto& [slot, value] : writes)
+                            {
+                                // Keep all results before overwriting values another result may read.
+                                const auto saved = snapshot_name();
+                                used_names.insert(saved);
+                                out.add(indent + "    var " + saved + ":* = " + value + ";\n");
+                                value = saved;
+                            }
+                        for (const auto& [slot, value] : writes)
+                            out.add(indent + "    " + values[slot] + " = " + value + ";\n");
+                    };
+                    const bool has_else = end_else != end_then;
+                    const bool else_only = has_else && end_then == i + 1;
+                    if (else_only)
+                        condition = op == 0x11 || (op >= 0x15 && op <= 0x18)
+                            ? condition.substr(2, condition.size() - 3) : "!(" + condition + ')';
+                    out.add(indent + "if (" + condition + ")\n" + indent + "{\n");
+                    if (else_only)
+                        merge_arm(end_then + 1, end_else);
+                    else
+                    {
+                        merge_arm(i + 1, end_then);
+                        if (has_else)
+                        {
+                            out.add(indent + "}\n" + indent + "else\n" + indent + "{\n");
+                            merge_arm(end_then + 1, end_else);
+                        }
+                    }
+                    out.add(indent + "}\n");
+                    for (auto& value : values)
+                        stack.push(std::move(value));
+                    i = end_else - 1;
+                    continue;
+                }
+                if (expression)
                     throw std::runtime_error("Fusion de pile entre des branches non expressionnelles.");
                 out.add(indent + "if (" + condition + ")\n" + indent + "{\n");
                 visit(visit, i + 1, end_then, depth + 1, false, false, loop);
@@ -2383,7 +2452,16 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 if (i == 1 && own_scope && value == local(0)) break;
                 if (!flow_exceptions || uses_with)
                     throw std::runtime_error("Portée construite dynamiquement.");
-                emit("__flashstudioPushWith(" + scopes + ", " + value + ')');
+                if (nested_methods)
+                    emit("__flashstudioPushWith(" + scopes + ", " + value + ')');
+                else
+                {
+                    const auto saved = snapshot_name();
+                    used_names.insert(saved);
+                    emit("var " + saved + ":* = " + value);
+                    emit("if (" + saved + " == null) throw new TypeError()");
+                    emit(scopes + ".push(Object(" + saved + "))");
+                }
                 ++with_depth;
                 break;
             }
@@ -2495,14 +2573,17 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0x53:
             {
                 auto arguments = stack.arguments(arg(0), true);
-                if (flow && arg(0) == 1)
+                if (flow && nested_methods && arg(0) == 1)
                 {
                     stack.push("__flashstudioApplyType(" + stack.pop() + ", " + arguments + ')');
                     break;
                 }
+                auto generic = stack.pop();
+                if (flow && (generic != "Vector" || arguments.starts_with(operands)))
+                    throw std::runtime_error("Type paramétré dynamique dans le graphe.");
                 if (arguments == "null")
                     arguments = "*";
-                stack.push(stack.pop() + ".<" + arguments + '>');
+                stack.push(std::move(generic) + ".<" + arguments + '>');
                 break;
             }
             case 0x55:
@@ -2739,9 +2820,21 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 const auto saved = (value.starts_with(flow_prefix) && digits(value.substr(flow_prefix.size()))) ||
                     (value.starts_with(operands + '[') && value.ends_with(']') &&
                         digits(value.substr(operands.size() + 1, value.size() - operands.size() - 2)));
+                const auto applies_type = [&](std::size_t next) {
+                    return next < last && instructions[next].op == 0x53 && instructions[next].args[0] == 1;
+                };
+                const auto reads_type = op == 0x60 || (op == 0x66 && i > first && instructions[i - 1].op == 0x5D &&
+                    instructions[i - 1].args == item.args);
+                // In native source Vector.<T> needs the lexical name T, even in a lowered block.
+                const bool vector_type = !nested_methods && reads_type &&
+                    ((value == "Vector" &&
+                        ((i + 1 < last && (instructions[i + 1].op == 0x60 || instructions[i + 1].op == 0x20) && applies_type(i + 2)) ||
+                         (i + 2 < last && instructions[i + 1].op == 0x5D && instructions[i + 2].op == 0x66 && applies_type(i + 3)))) ||
+                     (applies_type(i + 1) && (value == "int" || value == "uint" || value == "Number" || value == "Boolean" ||
+                        value == "String" || value == "Object" || value == "Array" || value == "Function")));
                 if (!value.empty() && value != "this" && value != "null" && value != "undefined" &&
                     !value.starts_with('\x01') && !(value.starts_with('"') && value.ends_with('"')) &&
-                    !saved && !digits(value))
+                    !saved && !vector_type && !digits(value))
                 {
                     // Capture operands when produced, so branching never repeats an accessor or a call.
                     const auto temporary = flow_prefix + std::to_string(++flow_temporary);
@@ -2765,6 +2858,11 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 commit_flow(values);
                 emit(state + " = " + std::to_string(last));
             }
+            return {};
+        }
+        if (carried)
+        {
+            *carried = flow_values(stack);
             return {};
         }
         std::string result;
@@ -2818,6 +2916,8 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             out.add("            throw " + thrown + ";\n        }\n");
         }
         out.add("    }\n");
+        if (!nested_methods && method.result && name(method.result) != "void")
+            out.add("    throw new Error(\"Sortie de graphe AVM2 inaccessible.\");\n");
     }
     else
         statement_block(statement_block, first_statement, instructions.size(), 1);
@@ -2839,6 +2939,32 @@ std::string Abc::lower_control_flow(unsigned method, std::set<unsigned>* nested_
     source(body(method), result, nullptr, {}, nullptr, 0, true, nested_methods);
     result.add("}\n");
     return std::move(result).take();
+}
+
+std::string Abc::editor_source(const Body& body, SourceNames* names) const
+{
+    const auto imports = names ? names->imports : std::set<std::string>{};
+    try
+    {
+        Output structured;
+        source(body, structured, names);
+        return std::move(structured).take();
+    }
+    catch (const std::runtime_error& original)
+    {
+        if (names) names->imports = imports;
+        try
+        {
+            Output graph;
+            source(body, graph, names, {}, nullptr, 0, true);
+            auto text = std::move(graph).take();
+            if (text.find("__flashstudio") == std::string::npos)
+                return text;
+        }
+        catch (const std::runtime_error&) {}
+        if (names) names->imports = imports;
+        throw std::runtime_error(original.what());
+    }
 }
 
 std::string Abc::method_signature(unsigned index, std::string_view declared_name, bool constructor) const
@@ -2917,8 +3043,7 @@ std::optional<std::string> Abc::source_problem(unsigned method) const
     {
         if (class_script(method))
             return {};
-        Output discarded;
-        source(body(method), discarded);
+        editor_source(body(method));
         return {};
     }
     catch (const std::runtime_error& error) { return error.what(); }
@@ -3876,9 +4001,14 @@ void Abc::render_body(const Body& body, bool as_source, Output& out, bool strict
     out.add(method_signature(body.method) + "\n{\n");
     try
     {
-        Output source_text;
-        source(body, source_text, nullptr, {}, nullptr, 0, false, nested_methods);
-        out.add(std::move(source_text).take());
+        if (!strict && !nested_methods)
+            out.add(editor_source(body));
+        else
+        {
+            Output source_text;
+            source(body, source_text, nullptr, {}, nullptr, 0, false, nested_methods);
+            out.add(std::move(source_text).take());
+        }
     }
     catch (const std::runtime_error& error)
     {
@@ -4093,12 +4223,16 @@ AbcClassSource Abc::render_class(std::size_t index) const
         add("\n        {\n");
         try
         {
-            Output body_text;
             SourceNames body_names{public_symbols_, type.package, {}};
-            source(body(*member.method), body_text, &body_names);
+            if (member.name == type.name)
+            {
+                Output constructor;
+                source(body(*member.method), constructor, &body_names);
+                append_body(std::move(constructor).take());
+            }
+            else
+                append_body(editor_source(body(*member.method), &body_names));
             names.imports.merge(body_names.imports);
-            const auto content = std::move(body_text).take();
-            append_body(content);
         }
         catch (const std::runtime_error&)
         {

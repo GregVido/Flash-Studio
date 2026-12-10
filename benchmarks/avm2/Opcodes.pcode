@@ -220,6 +220,29 @@ bitor
 next11:
 returnvalue
 
+[opcode-stack-merge codeMergePair]
+.stack 3
+getlocal1
+getlocal2
+getlocal3
+iffalse joined
+swap
+joined: newarray 2
+returnvalue
+
+[opcode-stack-evaluation codeStackEvaluation]
+.stack 3
+getlocal1
+pushnull
+call 0
+getlocal2
+pushnull
+call 0
+iffalse joined
+pushbyte 4
+add
+joined: returnvalue
+
 [opcode-dispatch codeSwitch]
 .stack 1
 getlocal1

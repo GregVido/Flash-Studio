@@ -145,21 +145,15 @@ export async function imageKernels() {
         return new Uint8Array(memory.buffer, 0, bytes);
     };
     return {
-        perlin(data, width, height, grid, seed, channels, grayscale, fractal, total) {
+        perlin(data, width, height, grid, lattice, passes, channels, grayscale, fractal) {
             if (data.length < 32768 || !kernel.perlin) return false;
             const axis = Math.ceil(data.length / 8) * 8;
-            const scratch = reserve(axis + (width + height) * grid.length * 24);
+            const table = axis + grid.byteLength;
+            const scratch = reserve(table + lattice.byteLength);
             if (!scratch) return false;
-            const view = new DataView(scratch.buffer);
-            let position = axis;
-            for (const cell of grid) for (const entries of [cell.x, cell.y]) for (const entry of entries) {
-                view.setInt32(position, entry.first, true);
-                view.setInt32(position + 4, entry.second, true);
-                view.setFloat64(position + 8, entry.fraction, true);
-                view.setFloat64(position + 16, entry.weight, true);
-                position += 24;
-            }
-            kernel.perlin(axis, width, height, grid.length, seed | 0, channels, Number(grayscale), Number(fractal), total);
+            scratch.set(new Uint8Array(grid), axis);
+            scratch.set(new Uint8Array(lattice), table);
+            kernel.perlin(axis, width, height, passes, table, channels, Number(grayscale), Number(fractal));
             data.set(scratch.subarray(0, data.length));
             return true;
         },

@@ -4,6 +4,8 @@
             addProbe(1, "opcode-sign", "Instructions AVM2 · extension de signe", "Bits de signe sur 1, 8 et 16 bits", exactSignProbe);
             addProbe(1, "opcode-coercion", "Instructions AVM2 · coercions", "Références nulles, chaîne nulle et objet inchangé", exactCoercionProbe);
             addProbe(1, "opcode-branches", "Instructions AVM2 · comparaisons et sauts", "Douze branchements avec égalité faible, stricte et NaN", exactBranchesProbe);
+            addProbe(1, "opcode-stack-merge", "Instructions AVM2 · fusion de pile", "Permutation de deux valeurs au point de convergence", exactStackMergeProbe);
+            addProbe(1, "opcode-stack-evaluation", "Instructions AVM2 · ordre d’évaluation", "Appel empilé avant la condition, une fois par passage", exactStackEvaluationProbe);
             addProbe(1, "opcode-dispatch", "Instructions AVM2 · tables de sauts", "Cibles indexées, valeur par défaut et conditions booléennes", exactDispatchProbe);
             addProbe(1, "opcode-registers", "Instructions AVM2 · registres locaux", "Débordement, écriture générique et valeur empilée lors de kill", exactRegistersProbe);
             addProbe(1, "opcode-bits", "Instructions AVM2 · opérations binaires", "Décalages signés et non signés, masques et compléments", exactBitsProbe);
@@ -60,6 +62,26 @@
                 codeBooleanJump(false, true) === 3 && codeBooleanJump(false, false) === 4,
                 "Table de sauts ou condition booléenne incorrecte");
             return "Trois cibles, deux défauts et les quatre valeurs booléennes";
+        }
+
+        private function exactStackMergeProbe():String
+        {
+            var first:Object = {id:1};
+            var second:Object = {id:2};
+            var taken:Array = codeMergePair(first, second, true);
+            var skipped:Array = codeMergePair(first, second, false);
+            check(taken[0] === second && taken[1] === first && skipped[0] === first && skipped[1] === second,
+                "La fusion a écrasé une des références de la pile");
+            return "Deux références permutées dans une seule branche";
+        }
+
+        private function exactStackEvaluationProbe():String
+        {
+            var order:String = "";
+            var load:Function = function():int { order += "A"; return 12; };
+            var take:Function = function():Boolean { order += "B"; return true; };
+            check(codeStackEvaluation(load, take) === 16 && order == "AB", "Un appel a été déplacé ou répété à la fusion");
+            return "Les appels précèdent la fusion dans l’ordre A puis B";
         }
 
         private function workingMemory():ByteArray
@@ -162,6 +184,8 @@
         private function codeMemoryFloat(address:int, a:Number, b:Number):* { throw new Error("P-code mémoire flottante absent"); }
         private function codeReadMemory(address:int):* { throw new Error("P-code li32 absent"); }
         private function codeComparisons(a:*, b:*):* { throw new Error("P-code de branchement absent"); }
+        private function codeMergePair(a:*, b:*, test:Boolean):Array { throw new Error("P-code de fusion absent"); }
+        private function codeStackEvaluation(load:Function, take:Function):* { throw new Error("P-code d’évaluation absent"); }
         private function codeSwitch(value:int):* { throw new Error("P-code lookupswitch absent"); }
         private function codeBooleanJump(a:Boolean, b:Boolean):* { throw new Error("P-code iftrue/iffalse absent"); }
         private function codeRegisters(a:*, b:*, c:*, d:*):Array { throw new Error("P-code des registres absent"); }

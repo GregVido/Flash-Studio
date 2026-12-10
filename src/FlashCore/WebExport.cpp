@@ -2043,7 +2043,108 @@ function scriptTimer(initialDelay, initialRepeats = 0) {
 
 
 const littleEndianPixels = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
-class BitmapData {
+
+// The SVG 1.1 turbulence lattice uses the Park–Miller generator and unit gradients.
+let perlinSeed, perlinLattice;
+function noiseLattice(seed) {
+    seed |= 0;
+    if (seed === perlinSeed) return perlinLattice;
+    const table = new ArrayBuffer(512 + 4 * 256 * 16);
+    const permutation = new Uint8Array(table, 0, 512);
+    const gradients = new Float64Array(table, 512);
+    let state = seed <= 0 ? 1 - seed % 2147483646 : Math.min(seed, 2147483646);
+    const random = () => state = state * 16807 % 2147483647;
+    for (let index = 0; index < gradients.length; index += 2) {
+        const x = (random() & 511) - 256, y = (random() & 511) - 256;
+        const length = Math.sqrt(x * x + y * y);
+        gradients[index] = x / length;
+        gradients[index + 1] = y / length;
+    }
+    for (let index = 0; index < 256; ++index) permutation[index] = index;
+    for (let index = 255; index > 0; --index) {
+        const other = random() & 255, value = permutation[index];
+        permutation[index] = permutation[other];
+        permutation[other] = value;
+    }
+    permutation.copyWithin(256, 0, 256);
+    perlinSeed = seed;
+    return perlinLattice = { table, permutation, gradients };
+}
+
+function noiseFrequency(base, size, stitch) {
+    const frequency = 1 / Number(base);
+    if (!Number.isFinite(frequency) || frequency === 0) return 0;
+    if (!stitch) return frequency;
+    const low = Math.floor(size * frequency) / size, high = Math.ceil(size * frequency) / size;
+    return frequency / low < high / frequency ? low : high;
+}
+
+function noiseAxes(width, height, baseX, baseY, passes, stitch, offsets, permutation) {
+    // Two lattice indices, the fractional coordinate, and its cubic interpolation weight.
+    const grid = new ArrayBuffer((width + height) * passes * 24);
+    const indices = new Int32Array(grid), values = new Float64Array(grid);
+    const freqX = noiseFrequency(baseX, width, stitch), freqY = noiseFrequency(baseY, height, stitch);
+    let entry = 0;
+    for (let octave = 0, ratio = 1; octave < passes; ++octave, ratio *= 2) {
+        const offset = offsets?.[octave];
+        for (let axis = 0; axis < 2; ++axis) {
+            const size = axis === 0 ? width : height, frequency = axis === 0 ? freqX : freqY;
+            const shift = Number(axis === 0 ? offset?.x : offset?.y) || 0;
+            const period = stitch ? Math.trunc(size * frequency + 0.5) * ratio : 0;
+            const wrap = 4096 + period;
+            for (let index = 0; index < size; ++index, ++entry) {
+                const coordinate = (index + shift) * frequency * ratio + 4096;
+                const cell = Math.trunc(coordinate), fraction = coordinate - cell;
+                const first = (cell - (period && cell >= wrap ? period : 0)) & 255;
+                const second = (cell + 1 - (period && cell + 1 >= wrap ? period : 0)) & 255;
+                indices[entry * 6] = axis === 0 ? permutation[first] : first;
+                indices[entry * 6 + 1] = axis === 0 ? permutation[second] : second;
+                values[entry * 3 + 1] = fraction;
+                values[entry * 3 + 2] = fraction * fraction * (3 - 2 * fraction);
+            }
+        }
+    }
+    return grid;
+}
+
+function fillPerlin(data, width, height, grid, lattice, passes, channels, grayscale, fractal) {
+    const order = new Int8Array(4).fill(-1);
+    for (let channel = 0, next = 0; channel < 4; ++channel)
+        if (channels & 1 << channel) order[channel] = grayscale ? (channel === 3 ? 1 : 0) : next++;
+    const indices = new Int32Array(grid), values = new Float64Array(grid);
+    const { permutation, gradients } = lattice;
+    const dot = (gradient, x, y) => gradients[gradient] * x + gradients[gradient + 1] * y;
+    const sample = (x, y, channel) => {
+        let sum = 0;
+        const base = channel * 512;
+        for (let octave = 0, weight = 1; octave < passes; ++octave, weight *= 0.5) {
+            const left = indices[x * 6], right = indices[x * 6 + 1];
+            const top = indices[y * 6], bottom = indices[y * 6 + 1];
+            const dx = values[x * 3 + 1], dy = values[y * 3 + 1], fx = values[x * 3 + 2];
+            const tl = dot(base + 2 * permutation[left + top], dx, dy);
+            const tr = dot(base + 2 * permutation[right + top], dx - 1, dy);
+            const bl = dot(base + 2 * permutation[left + bottom], dx, dy - 1);
+            const br = dot(base + 2 * permutation[right + bottom], dx - 1, dy - 1);
+            const a = tl + fx * (tr - tl), b = bl + fx * (br - bl);
+            const noise = a + values[y * 3 + 2] * (b - a);
+            sum += weight * (fractal ? noise : Math.abs(noise));
+            x += width + height;
+            y += width + height;
+        }
+        return Math.trunc(fractal ? ((sum * 255 + 255) + 0.5) * 0.5 : sum * 255 + 0.5);
+    };
+    for (let y = 0, index = 0; y < height; ++y) {
+        for (let x = 0; x < width; ++x, index += 4) {
+            const row = y + width;
+            if (grayscale) data[index] = data[index + 1] = data[index + 2] = sample(x, row, 0);
+            else for (let channel = 0; channel < 3; ++channel)
+                if (order[channel] >= 0) data[index + channel] = sample(x, row, order[channel]);
+            data[index + 3] = order[3] < 0 ? 255 : sample(x, row, order[3]);
+        }
+    }
+}
+
+)JS" R"JS(class BitmapData {
     constructor(width, height, transparent = true, color = 0xffffffff, image) {
         bitmapDataViews.set(this, this);
         this.canvas = document.createElement("canvas");
@@ -2244,59 +2345,22 @@ class BitmapData {
     perlinNoise(baseX, baseY, octaves, seed, stitch = false, fractal = false, channels = 7, grayscale = false, offsets = []) {
         const width = this.width, height = this.height;
         const image = this.context.createImageData(width, height);
-        const passes = Math.max(1, Math.min(10, octaves | 0));
-        const mix = (a, b, ratio) => a + (b - a) * ratio;
-        const fade = n => n * n * n * (n * (n * 6 - 15) + 10);
-        const axis = (size, base, octave, offset) => {
-            const scale = (2 ** octave) / Math.max(1, Math.abs(base));
-            const period = stitch ? Math.max(1, Math.round(size * scale)) : 0;
-            const factor = period ? period / size : scale;
-            const origin = Number(offset) || 0;
-            const wrap = value => period ? ((value % period) + period) % period : value;
-            return Array.from({ length: size }, (_, index) => {
-                const position = (index + origin) * factor;
-                const left = Math.floor(position), fraction = position - left;
-                return { first: wrap(left), second: wrap(left + 1), fraction, weight: fade(fraction) };
-            });
-        };
-        const grid = Array.from({ length: passes }, (_, octave) => ({
-            x: axis(width, baseX, octave, offsets?.[octave]?.x),
-            y: axis(height, baseY, octave, offsets?.[octave]?.y),
-            amplitude: 2 ** -octave,
-        }));
-        const total = grid.reduce((sum, item) => sum + item.amplitude, 0);
+        const passes = Math.min(16, octaves >>> 0);
+        const lattice = noiseLattice(seed);
+        const grid = noiseAxes(width, height, baseX, baseY, passes, stitch, offsets, lattice.permutation);
         const activeChannels = (grayscale ? 7 : channels & 7) | (this.transparent ? channels & 8 : 0);
-        if (imageKernels?.perlin?.(image.data, width, height, grid, seed, activeChannels, Boolean(grayscale), Boolean(fractal), total)) {
-            this.context.putImageData(image, 0, 0);
-            this.update();
-            return;
-        }
-        const gradient = (x, y, dx, dy, salt) => {
-            let hash = Math.imul(x, 0x1f123bb5) ^ Math.imul(y, 0x5f356495) ^ salt;
-            hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b);
-            return (hash & 1 ? -dx : dx) + (hash & 2 ? -dy : dy);
-        };
-        const noiseAt = (x, y, channel) => {
-            let value = 0;
-            const salt = (seed | 0) + channel * 0x1f123bb5;
-            for (const cell of grid) {
-                const column = cell.x[x], row = cell.y[y];
-                const { first: x0, second: x1, fraction: dx, weight: horizontal } = column;
-                const { first: y0, second: y1, fraction: dy, weight: vertical } = row;
-                const a = mix(gradient(x0, y0, dx, dy, salt), gradient(x1, y0, dx - 1, dy, salt), horizontal);
-                const b = mix(gradient(x0, y1, dx, dy - 1, salt), gradient(x1, y1, dx - 1, dy - 1, salt), horizontal);
-                const sample = mix(a, b, vertical);
-                value += (fractal ? sample : Math.abs(sample)) * cell.amplitude;
+        if (!imageKernels?.perlin?.(image.data, width, height, grid, lattice.table, passes, activeChannels, grayscale, fractal))
+            fillPerlin(image.data, width, height, grid, lattice, passes, activeChannels, grayscale, fractal);
+        if ((activeChannels & 8) && (activeChannels & 7))
+            for (let index = 0; index < image.data.length; index += 4) {
+                // Flash writes premultiplied components. ImageData accepts straight alpha.
+                const alpha = image.data[index + 3];
+                if (alpha === 255) continue;
+                const scale = alpha ? 255 / alpha : 0;
+                image.data[index] *= scale;
+                image.data[index + 1] *= scale;
+                image.data[index + 2] *= scale;
             }
-            return fractal ? 128 + (value / total) * 127 : (value / total) * 255;
-        };
-        for (let y = 0; y < height; ++y) for (let x = 0; x < width; ++x) {
-            const index = (y * width + x) * 4;
-            const shade = grayscale ? noiseAt(x, y, 0) : 0;
-            for (let channel = 0; channel < 3; ++channel)
-                image.data[index + channel] = grayscale ? shade : channels & (1 << channel) ? noiseAt(x, y, channel) : 0;
-            image.data[index + 3] = this.transparent && (channels & 8) ? noiseAt(x, y, 3) : 255;
-        }
         this.context.putImageData(image, 0, 0);
         this.update();
     }

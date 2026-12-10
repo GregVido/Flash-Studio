@@ -73,7 +73,8 @@ assert(kernels.tint(coverage, fill, true));
 assert.deepEqual(coverage, expectedCoverage);
 
 const perlin = stage.slice(stage.indexOf("    perlinNoise("), stage.indexOf("    colorTransform(rect"));
-const noise = new Function("imageKernels", "return ({" + perlin + "}).perlinNoise");
+const lattice = stage.slice(stage.indexOf("let perlinSeed"), stage.indexOf("class BitmapData {"));
+const noise = new Function("imageKernels", lattice + "\nreturn ({" + perlin + "}).perlinNoise");
 let nativeNoiseRuns = 0;
 const sampleNoise = (method, transparent, args) => {
     let output;
