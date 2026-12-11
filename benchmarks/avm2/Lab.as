@@ -8,6 +8,7 @@ package studio.lab
     import flash.external.ExternalInterface;
     import flash.filters.*;
     import flash.geom.*;
+    import flash.globalization.NationalDigitsType;
     import flash.media.*;
     import flash.net.*;
     import flash.system.*;
@@ -41,7 +42,7 @@ package studio.lab
             "Projections, matrices et rendu hors écran avec Stage3D.",
             "Synthèse audio, événements et contrôle de lecture.",
             "HTTP et sockets sur le serveur de test local.",
-            "Compare le SDK de référence aux classes et membres annoncés par le moteur.",
+            "API inspecte le lecteur. Bytecode recense les instructions présentes dans le SWF.",
             "Les résultats JSON peuvent être sélectionnés et copiés."];
 
         private var page:int = 0;
@@ -204,6 +205,7 @@ package studio.lab
             label(sidebar, "AVM2 Lab", 63, 45, 136, 12, MUTED);
             for (var indexNav:int = 0; indexNav < pageNames.length; indexNav++)
                 button(sidebar, String(pageNames[indexNav]), 13, 106 + indexNav * 47, 183, navAction(indexNav), false, page == indexNav);
+            addRobot();
             box(sidebar, 13, 606, 183, 70, PANEL, 12);
             fpsText = label(sidebar, "Cadence · mesure en cours", 24, 619, 170, 12, AQUA, true);
             memoryText = label(sidebar, "Mémoire · —", 24, 643, 170, 12, MUTED);
@@ -506,6 +508,7 @@ package studio.lab
         }
 
         include "Visual.as";
+        include "Mascot.as";
         include "Probes.as";
         include "Bytecode.as";
         include "Compatibility.as";

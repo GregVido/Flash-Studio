@@ -377,6 +377,11 @@ def check(exe, folder, asc=None):
     single_log = (single_failure / "export-html5.log").read_text("utf-8")
     assert "Export interrompu." in single_log and "[Échec] Ouvrir le SWF" in single_log
     assert json.loads((single_failure / "__flashstudio/network.json").read_text("utf-8")) == explicit_network
+    per_movie = {**explicit_network, "backendPort": 8082}
+    (mixed_site / "valid.network.json").write_text(json.dumps(per_movie), encoding="utf-8")
+    individual_export = folder / "html5-individual-network"
+    run("export-html5", mixed_site / "valid.swf", individual_export, "--wasm")
+    assert json.loads((individual_export / "__flashstudio/network.json").read_text("utf-8")) == per_movie
     empty_source = folder / "empty-site"
     empty_source.mkdir()
     empty_export = folder / "html5-empty-site"

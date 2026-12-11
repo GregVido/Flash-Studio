@@ -1,5 +1,6 @@
 #include "Binary.hpp"
 #include "WebExport.hpp"
+#include "WebConstants.hpp"
 #include "WebClassRuntime.hpp"
 #include "WebText.hpp"
 #include "WebMedia.hpp"
@@ -88,6 +89,7 @@ import { createTextField, loadFonts, StyleSheet, TextFormat, QName, Namespace, s
 import { mediaAdapters, syncTimelineAudio, ByteArray, createDomainMemory, minDomainMemoryLength,
     URLRequest, URLRequestHeader, URLVariables, SoundTransform, IOError, EOFError } from "./media.js";
 import { createLegacyRuntime } from "./avm1.js";
+import { platformConstants } from "./platform.js";
 
 const style = document.createElement("style");
 style.textContent = `
@@ -4067,6 +4069,17 @@ const nativeSymbols = {
         const value = matrix.transformVector(point);
         if (value.w) value.scaleBy(1 / value.w);
         return value;
+    }, projectVectors(matrix, vertices, projected, uvts) {
+        const data = matrix.rawData;
+        const count = Math.floor(vertices.length / 3);
+        for (let vertex = 0; vertex < count; ++vertex) {
+            const input = vertex * 3, at = vertex * 2;
+            const x = vertices[input], y = vertices[input + 1], z = vertices[input + 2];
+            const depth = 1 / (x * data[3] + y * data[7] + z * data[11] + data[15]);
+            projected[at] = (x * data[0] + y * data[4] + z * data[8] + data[12]) * depth;
+            projected[at + 1] = (x * data[1] + y * data[5] + z * data[9] + data[13]) * depth;
+            uvts[input + 2] = depth;
+        }
     } },
     Microphone: { get names() { return mediaNames.get("audioinput") ?? []; } },
     Context3DRenderMode: { AUTO: "auto", SOFTWARE: "software" },
@@ -4092,12 +4105,31 @@ const nativeSymbols = {
     BlendMode: { NORMAL: "normal", LAYER: "layer", MULTIPLY: "multiply", SCREEN: "screen", LIGHTEN: "lighten", DARKEN: "darken",
         DIFFERENCE: "difference", ADD: "add", SUBTRACT: "subtract", INVERT: "invert", ALPHA: "alpha", ERASE: "erase", OVERLAY: "overlay", HARDLIGHT: "hardlight" },
     Mouse: { show: () => stage.removeAttribute("data-flash-hide-cursor"), hide: () => stage.setAttribute("data-flash-hide-cursor", "") },
-    Keyboard: { get numLock() { return numLock; }, get capsLock() { return capsLock; },
-        ENTER: 13, SPACE: 32, LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, SHIFT: 16, CONTROL: 17, ESCAPE: 27, TAB: 9 },
+    Keyboard: {
+        get numLock() { return numLock; },
+        get capsLock() { return capsLock; },
+        get hasVirtualKeyboard() { return Boolean(navigator.virtualKeyboard || navigator.maxTouchPoints); },
+        get physicalKeyboardType() { return matchMedia("(any-pointer: fine)").matches ? "alphanumeric" : "none"; },
+        isAccessible: () => document.hasFocus(),
+    },
     TextFieldType: { INPUT: "input", DYNAMIC: "dynamic" },
     TextFieldAutoSize: { NONE: "none", LEFT: "left", RIGHT: "right", CENTER: "center" },
     Security: { loadPolicyFile() {}, allowDomain() {}, allowInsecureDomain() {} },
-    Capabilities: { version: navigator.appVersion },
+    Capabilities: {
+        version: navigator.appVersion,
+        get language() { return navigator.language || "en"; },
+        get os() { return navigator.userAgentData?.platform || navigator.platform; },
+        get manufacturer() { return navigator.vendor; },
+        get screenResolutionX() { return Math.round(screen.width * devicePixelRatio); },
+        get screenResolutionY() { return Math.round(screen.height * devicePixelRatio); },
+        get screenColor() { return screen.colorDepth >= 16 ? "color" : screen.colorDepth > 1 ? "gray" : "bw"; },
+        get pixelAspectRatio() { return 1; },
+        get touchscreenType() { return navigator.maxTouchPoints ? "finger" : "none"; },
+        get hasAudio() { return typeof Audio === "function" || typeof AudioContext === "function"; },
+        get hasMP3() { return typeof Audio === "function" && Boolean(new Audio().canPlayType("audio/mpeg")); },
+        get isDebugger() { return false; },
+        get hasTLS() { return typeof WebSocket === "function"; },
+    },
     System: { get totalMemory() { return performance.memory?.usedJSHeapSize ?? -1; } },
     SharedObject: sharedObject,
     ExternalInterface: {
@@ -4178,6 +4210,21 @@ const platformStaticGroups = {
 const platformKeys = groups => new Map(Object.entries(groups).flatMap(([group, list]) =>
     list.split(" ").map(short => ["flash." + group + "." + short, short])));
 const platformTypes = platformKeys(platformGroups), platformStatics = platformKeys(platformStaticGroups);
+const qualifiedStaticSymbols = new Map([...platformStatics].map(([qualified, short]) => [short, qualified]));
+function installPlatformConstants(target, values) {
+    for (const [member, value] of Object.entries(values)) {
+        const existing = Object.getOwnPropertyDescriptor(target, member);
+        if (!existing || (existing.configurable && Object.hasOwn(existing, "value")))
+            Object.defineProperty(target, member, {value, enumerable: true});
+    }
+    return target;
+}
+for (const [qualified, values] of Object.entries(platformConstants)) {
+    if (platformTypes.has(qualified)) continue;
+    const short = platformStatics.get(qualified);
+    if (short) installPlatformConstants(nativeSymbols[short], values);
+    else platformStatics.set(qualified, null);
+}
 const platformQualifiedNames = new Map([...platformTypes].map(([qualified, short]) => [short, qualified]));
 const languageTypes = new Map(Object.entries({Object, Array, Boolean, Number, String, Date, RegExp, Error,
     ReferenceError, TypeError, RangeError, Function, Math, JSON}));
@@ -4193,7 +4240,7 @@ function platformDefinition(key) {
     if (platformTypes.has(key)) value = classHooks.nativeClass(platformTypes.get(key));
     else if (languageTypes.has(key)) value = languageTypes.get(key);
     else {
-        const symbol = nativeSymbols[platformStatics.get(key)];
+        const symbol = nativeSymbols[platformStatics.get(key)] ?? installPlatformConstants({}, platformConstants[key]);
         value = typeof symbol === "function" ? symbol : Object.defineProperties(function () {
             throw new TypeError("Classe ActionScript statique.");
         }, Object.getOwnPropertyDescriptors(symbol));
@@ -4203,27 +4250,29 @@ function platformDefinition(key) {
     return value;
 }
 
+const observedNativeTraits = new Map();
+function nativeTraits(initial, recursive = false) {
+    const members = new Map();
+    for (let item = initial; item && item !== Object.prototype && item !== Function.prototype;
+        item = recursive ? Object.getPrototypeOf(item) : null) {
+        for (const [member, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(item))) {
+            if (members.has(member) || member === "constructor" ||
+                (!recursive && ["name", "length", "prototype", "arguments", "caller"].includes(member))) continue;
+            const accessor = descriptor.get || descriptor.set;
+            members.set(member, { name: member, kind: accessor ? "accessor" :
+                typeof descriptor.value === "function" ? "method" : descriptor.writable ? "variable" : "constant",
+                access: accessor ? descriptor.get && descriptor.set ? "readwrite" : descriptor.get ? "readonly" : "writeonly" : null });
+        }
+    }
+    return [...members.values()];
+}
+
 function describePlatform(value) {
     const name = platformNames.get(value);
     if (!name) return null;
     if (platformDescriptions.has(value)) return platformDescriptions.get(value);
-    const traits = (initial, recursive = false) => {
-        const members = new Map();
-        for (let item = initial; item && item !== Object.prototype && item !== Function.prototype;
-            item = recursive ? Object.getPrototypeOf(item) : null) {
-            for (const [member, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(item))) {
-                if (members.has(member) || member === "constructor" ||
-                    (!recursive && ["name", "length", "prototype", "arguments", "caller"].includes(member))) continue;
-                const accessor = descriptor.get || descriptor.set;
-                members.set(member, { name: member, kind: accessor ? "accessor" :
-                    typeof descriptor.value === "function" ? "method" : descriptor.writable ? "variable" : "constant",
-                    access: accessor ? descriptor.get && descriptor.set ? "readwrite" : descriptor.get ? "readonly" : "writeonly" : null });
-            }
-        }
-        return [...members.values()];
-    };
     const describe = (entries, staticAccess) => ({name, bases: [], interfaces: [], traits: entries, sealed: true, staticAccess});
-    const result = describe(traits(value), true);
+    const result = describe(nativeTraits(value), true);
     const short = platformTypes.get(name);
     let sample;
     if (languageTypes.has(name)) sample = value.prototype;
@@ -4237,7 +4286,8 @@ function describePlatform(value) {
         else if (short === "Graphics") sample = graphics(element("g"));
         else sample = short === "BitmapData" ? nativeObject(short, 1, 1) : nativeObject(short);
     }
-    if (sample) result.factory = describe(traits(sample, true), false);
+    const members = sample ? nativeTraits(sample, true) : observedNativeTraits.get(short);
+    if (members) result.factory = describe(members, false);
     platformDescriptions.set(value, result);
     return result;
 }
@@ -4289,9 +4339,12 @@ const classHooks = {
                 type.interpolate = (a, b, factor) => new Point(b.x + (a.x - b.x) * factor, b.y + (a.y - b.y) * factor);
                 type.polar = (length, angle) => new Point(length * Math.cos(angle), length * Math.sin(angle));
             }
+            const constants = platformConstants[platformQualifiedNames.get(name)];
+            if (constants) installPlatformConstants(type, constants);
             if (event) type = new Proxy(type, {
                 get(target, key, receiver) {
-                    if (typeof key === "string" && /^[A-Z][A-Z0-9_]*$/.test(key)) return classHooks.eventName(key);
+                    if (typeof key === "string" && !Reflect.has(target, key) && /^[A-Z][A-Z0-9_]*$/.test(key))
+                        return classHooks.eventName(key);
                     return Reflect.get(target, key, receiver);
                 },
             });
@@ -4299,7 +4352,10 @@ const classHooks = {
         }
         return nativeClasses.get(name);
     },
-    nativeSymbol: name => nativeSymbols[name],
+    nativeSymbol(name) {
+        const qualified = name.startsWith("flash.") ? name : qualifiedStaticSymbols.get(name);
+        return qualified ? platformDefinition(qualified) : nativeSymbols[name];
+    },
     event: (kind, type, bubbles, cancelable, detail, extra) => {
         const fields = kind === "StatusEvent" ? { code: detail, level: extra } :
             kind === "ProgressEvent" ? { bytesLoaded: detail, bytesTotal: extra } :
@@ -4444,7 +4500,7 @@ function makeBundle(scene, actions, definitions, page, address = page, wasm = un
                 return bundle.classes.has(key) ? bundle.classes.definition(key) : (bundle.domain ?? mainDomain).getDefinition(key);
             };
             if (name === "ApplicationDomain") return { MIN_DOMAIN_MEMORY_LENGTH: minDomainMemoryLength, currentDomain: bundle.domain ?? mainDomain };
-            return nativeSymbols[name];
+            return classHooks.nativeSymbol(name);
         },
     });
     return bundle;
@@ -4498,10 +4554,18 @@ function stage3DSurface() {
             if (context) context.dispose();
             const canvas = document.createElement("canvas");
             canvas.style.cssText = "display:block;width:100%;height:100%";
-            const tag = (value, name) => { displayTypes.set(value, name); return value; };
+            const tag = (value, name) => {
+                displayTypes.set(value, name);
+                if (!observedNativeTraits.has(name)) {
+                    observedNativeTraits.set(name, nativeTraits(value, true));
+                    const definition = platformDefinitions.get(platformQualifiedNames.get(name));
+                    if (definition) platformDescriptions.delete(definition);
+                }
+                return value;
+            };
             const created = createContext(canvas, () => {
                 if (context === created) { context = null; layer.remove(); layer.replaceChildren(); }
-            }, tag);
+            }, tag, profile);
             if (!created) throw new Error("WebGL indisponible.");
             context = tag(created, "Context3D");
             const configure = created.configureBackBuffer;
@@ -4518,6 +4582,9 @@ function stage3DSurface() {
             if (serial === request) surface.dispatchEvent(scriptEvent("error", false, false, {text: error.message}, "ErrorEvent"));
         }
     };
+    surface.requestContext3DMatchingProfiles = profiles =>
+        surface.requestContext3D("auto", Array.from(profiles ?? []).find(profile => profile === "baseline" ||
+            profile === "baselineConstrained") ?? "");
     displayTypes.set(surface, "Stage3D");
     return surface;
 }
@@ -6289,10 +6356,18 @@ std::string export_setting(const std::filesystem::path& source, const std::files
     return text;
 }
 
-void apply_web_network(Html5ExportLog& log, const std::filesystem::path& source, const std::filesystem::path& project = {})
+void apply_web_network(Html5ExportLog& log, const std::filesystem::path& source, const std::filesystem::path& project = {},
+    const std::filesystem::path& movie = {})
 {
     log.step = log.english ? "Write network configuration" : "Écrire la configuration réseau";
-    const auto network = export_setting(source, project, "flashstudio-network.json");
+    std::string network;
+    if (!movie.empty())
+    {
+        auto adjacent = movie;
+        network = read_small_text(adjacent.replace_extension(".network.json"));
+    }
+    if (network.empty())
+        network = export_setting(source, project, "flashstudio-network.json");
     if (!network.empty())
         write_text(log.destination / "__flashstudio/network.json", network);
 }
@@ -6303,6 +6378,7 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     const auto shared = root / "__flashstudio";
     std::filesystem::create_directories(shared);
     write_text(shared / "stage.js", web::stage_script);
+    write_text(shared / "platform.js", web::platform_constants);
     write_text(shared / "as3.js", web::class_runtime);
     write_text(shared / "text.js", web::text_runtime);
     write_text(shared / "media.js", web::media_runtime);
@@ -6456,7 +6532,7 @@ ExportReport export_html5_movie(const Movie* provided, std::string_view title, c
     auto root = workspace.empty() ? input.parent_path() : normalized_path(workspace);
     if (!input.empty() && !inside(root, input))
         root = input.parent_path();
-    apply_web_network(log, root);
+    apply_web_network(log, root, input.parent_path(), input);
     log.step = log.english ? "Open SWF" : "Ouvrir le SWF";
     std::optional<Movie> opened;
     if (!provided)
@@ -6499,7 +6575,7 @@ ExportReport export_html5_movie(const Movie* provided, std::string_view title, c
     log.step = log.english ? "Write export reports" : "Écrire les rapports d’export";
     report.log_file = log.write(summary);
     write_web_guide(packages.destination, entry, language, log.backend, details, report.log_file);
-    report.files += routes.size() + 12 + !report.log_file.empty();
+    report.files += routes.size() + 13 + !report.log_file.empty();
     if (log.backend == WebBackend::webassembly) report.files += 2;
     return report;
 }

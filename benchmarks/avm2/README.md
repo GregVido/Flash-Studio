@@ -10,7 +10,7 @@ Ouvrir [FlashStudio-Lab.swf](FlashStudio-Lab.swf) dans un lecteur autonome compa
 2. **Couverture** compare les résultats de `describeType` à l’inventaire embarqué du SDK. La recherche fonctionne sur les noms qualifiés et les mnémoniques. **Écarts** affiche les signatures absentes et les définitions ou métadonnées inaccessibles. **Bytecode** affiche les occurrences dans l’ABC et signale les instructions ciblées par un scénario P-code.
 3. **Rapport** affiche un JSON sélectionnable. Il contient les résultats par identifiant de test, les instructions validées, les écarts du SDK, la durée de chaque scénario et les mesures brutes. Pour automatiser la capture dans une page qui héberge le SWF, définir `window.flashStudioLabReport = json => { /* recueillir le rapport */ }` avant d’ouvrir l’onglet **Rapport**.
 
-La **Galerie Perlin** de la rubrique **Rendu 2D et texte** affiche les textures produites par `BitmapData.perlinNoise`. Les sept tests comparent les empreintes des 13 120 pixels de chaque texture à celles capturées dans Flash Player 32. Le rapport indique aussi le temps de génération du bitmap. [Référence BitmapData du SDK AIR](https://airsdk.dev/reference/actionscript/3.0/flash/display/BitmapData.html)
+La mascotte flotte et cligne des yeux dans la barre latérale. Un clic lui fait faire signe. La **Galerie Perlin** de la rubrique **Rendu 2D et texte** affiche les textures produites par `BitmapData.perlinNoise`. Les sept tests comparent les empreintes des 13 120 pixels de chaque texture à celles capturées dans Flash Player 32. Le rapport indique aussi le temps de génération du bitmap. [Référence BitmapData du SDK AIR](https://airsdk.dev/reference/actionscript/3.0/flash/display/BitmapData.html)
 
 | Rubrique | Scénarios |
 | --- | --- |
@@ -20,7 +20,7 @@ La **Galerie Perlin** de la rubrique **Rendu 2D et texte** affiche les textures 
 | Audio et médias | Synthèse PCM stéréo muette, spectre, réglage audio et énumération des périphériques proposés par le lecteur |
 | Réseau | URLLoader en GET et POST, URLStream, image externe, Socket TCP, XMLSocket, NetConnection local et LocalConnection |
 
-Un scénario réussi vérifie ses assertions. Un scénario contextuel identifie une condition d’exécution indisponible, par exemple un contexte GPU, un accès réseau local ou un canal audio. Le SWF contient **76 scénarios**, **126 instructions émises** et **63 instructions ciblées par des cas en P-code**. Le rapport valide une instruction ciblée quand tous ses scénarios réussissent. L’inspection des **4 827 membres publics du SDK Flash Player 32** vérifie leur présence dans les métadonnées. Les assertions fonctionnelles s’appliquent aux API exercées par les scénarios. [Référence Stage3D du SDK AIR](https://airsdk.dev/reference/actionscript/3.0/flash/display/Stage3D.html)
+Un scénario réussi vérifie ses assertions. Un scénario contextuel identifie une condition d’exécution indisponible, par exemple un contexte GPU, un accès réseau local ou un canal audio. Le SWF contient **79 scénarios**, **126 instructions émises** et **63 instructions ciblées par des cas en P-code**. Le rapport valide une instruction ciblée quand tous ses scénarios réussissent. L’inspection des **4 827 membres publics du SDK Flash Player 32** vérifie leur présence dans les métadonnées du lecteur. Elle dépend des définitions et des informations fournies par `describeType`. Les assertions fonctionnelles vérifient les API utilisées par chaque scénario. L’inventaire du bytecode provient du SWF et est commun aux trois lecteurs. [Référence de describeType](https://airsdk.dev/reference/actionscript/3.0/flash/utils/package.html#describeType())
 
 Les microbenchmarks numériques font un échauffement puis répètent leur bloc de calcul dans chacune des cinq mesures. Le rapport conserve la durée et le nombre de répétitions par mesure, ainsi que la médiane ramenée à un bloc. L’interface récupère la main entre les mesures. Le test d’affichage mesure 90 intervalles d’image en animant 120 clips et reporte la médiane et le P95. Comparer les résultats sur le même appareil, avec la même taille de fenêtre et un onglet au premier plan.
 
@@ -32,21 +32,15 @@ python benchmarks/avm2/serve.py
 
 Le serveur écoute sur `127.0.0.1`. Il sert le SWF et les fixtures HTTP sur `8765`, l’écho binaire sur `8766` et XMLSocket sur `8767`. Ouvrir dans le lecteur `http://127.0.0.1:8765/FlashStudio-Lab.swf`, puis lancer la rubrique **Réseau**.
 
-Pour les deux tests TCP dans le navigateur, configurer `__flashstudio/network.json` dans le dossier exporté et lancer le `serve.py` de l’export pendant que le serveur du benchmark tourne.
+Flash Studio reprend automatiquement les routes de [flashstudio-network.json](flashstudio-network.json) à l’export. Pour lancer la page exportée, le pont WebSocket et les services de test ensemble, utiliser la commande suivante et ouvrir l’adresse HTML affichée. `--port` change le port de la page HTML.
 
-```json
-{
-  "http": {},
-  "sockets": {
-    "127.0.0.1:8766": "/__flashstudio_socket/lab-tcp",
-    "127.0.0.1:8767": "/__flashstudio_socket/lab-xml"
-  },
-  "tcp": {
-    "lab-tcp": { "host": "127.0.0.1", "port": 8766 },
-    "lab-xml": { "host": "127.0.0.1", "port": 8767 }
-  }
-}
+```powershell
+python benchmarks/avm2/serve.py --export "chemin/vers/export"
 ```
+
+Le navigateur accède aux deux services TCP par le pont WebSocket. Quand le serveur de test ou le pont est indisponible, le scénario signale un résultat contextuel avec son diagnostic. [API WebSocket du navigateur](https://developer.mozilla.org/en-US/docs/Web/API/WebSocket/WebSocket)
+
+Une copie du SWF hors de ce dossier peut emporter les mêmes routes dans `FlashStudio-Lab.network.json`, placé à côté du film. Pour un export individuel, le fichier `<nom-du-film>.network.json` passe en priorité.
 
 ## Reconstruire le SWF
 

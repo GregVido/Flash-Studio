@@ -112,7 +112,7 @@ void usage()
   FlashTool export-html5-workspace <dossier source> <dossier vide> [film principal] [--js|--wasm]
   FlashTool abc-list <film.swf> <tag>
   FlashTool abc-classes <film.swf> <tag>
-  FlashTool as3-api <playerglobal.swc|builtin.abc>
+  FlashTool as3-api <playerglobal.swc|builtin.abc> [--constants]
   FlashTool abc-opcodes <film.swf>
   FlashTool abc-class <film.swf> <tag> <classe>
   FlashTool abc-audit <film.swf> <tag>
@@ -153,7 +153,35 @@ int wmain(int argc, wchar_t** argv)
     try
     {
         const std::wstring_view command = argv[1];
-        if (argc == 3 && command == L"as3-api")
+        if (argc == 4 && command == L"as3-api" && std::wstring_view(argv[3]) == L"--constants")
+        {
+            for (const auto& type : flash::read_as3_library(argv[2]))
+            {
+                if (!type.qualified.starts_with("flash.") || !type.declaration.starts_with("public "))
+                    continue;
+                bool constants_only = true;
+                std::map<std::string, std::string_view> constants;
+                for (const auto& member : type.members)
+                {
+                    if (!member.declaration.starts_with("public ") || member.name == type.name)
+                        continue;
+                    if (!member.declaration.starts_with("public static const "))
+                    {
+                        constants_only = false;
+                        continue;
+                    }
+                    const auto value = member.declaration.find(" = ");
+                    if (value != std::string::npos)
+                        constants.emplace(member.name, std::string_view(member.declaration).substr(value + 3));
+                }
+                if (constants.empty())
+                    continue;
+                std::cout << "T\t" << type.qualified << '\t' << (constants_only ? "enum" : "mixed") << '\n';
+                for (const auto& [name, value] : constants)
+                    std::cout << "C\t" << name << '\t' << value << '\n';
+            }
+        }
+        else if (argc == 3 && command == L"as3-api")
         {
             std::map<std::string, std::map<std::pair<bool, std::string>, std::string_view>> catalog;
             const auto classes = flash::read_as3_library(argv[2]);

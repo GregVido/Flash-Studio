@@ -1,8 +1,10 @@
 """Loopback HTTP, TCP and XMLSocket fixtures for Flash Studio AVM2 Lab."""
 
 import argparse
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import runpy
 from pathlib import Path
 import socketserver
 import struct
@@ -104,12 +106,21 @@ class FixtureTCP(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
-def serve(movie):
+def serve(movie, export=None, port=8000):
     FixtureHTTP.movie = movie.resolve(strict=True)
-    with ThreadingHTTPServer((HOST, HTTP), FixtureHTTP) as http, \
-            FixtureTCP((HOST, TCP), FixtureSocket) as tcp, \
-            FixtureTCP((HOST, XML), FixtureSocket) as xml:
-        for server in (tcp, xml):
+    with ExitStack() as stack:
+        http = stack.enter_context(ThreadingHTTPServer((HOST, HTTP), FixtureHTTP))
+        tcp = stack.enter_context(FixtureTCP((HOST, TCP), FixtureSocket))
+        xml = stack.enter_context(FixtureTCP((HOST, XML), FixtureSocket))
+        preview = None
+        if export:
+            export = export.resolve(strict=True)
+            catalog = json.loads((export / "__flashstudio/catalog.json").read_text("utf-8"))
+            handler = runpy.run_path(str(export / "serve.py"))["SiteHandler"]
+            preview = stack.enter_context(ThreadingHTTPServer((HOST, port), handler))
+            print(f"http://{HOST}:{preview.server_port}/{catalog['entry'].lstrip('/')}", flush=True)
+        listeners = [tcp, xml] + ([preview] if preview else [])
+        for server in listeners:
             Thread(target=server.serve_forever, daemon=True).start()
         print(f"http://{HOST}:{HTTP}/FlashStudio-Lab.swf | TCP {TCP} | XMLSocket {XML}", flush=True)
         try:
@@ -121,4 +132,7 @@ def serve(movie):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--swf", type=Path, default=Path(__file__).with_name("FlashStudio-Lab.swf"))
-    serve(parser.parse_args().swf)
+    parser.add_argument("--export", type=Path, help="Also serve a Flash Studio HTML5 export with its WebSocket bridge")
+    parser.add_argument("--port", type=int, default=8000, help="HTTP port for --export")
+    options = parser.parse_args()
+    serve(options.swf, options.export, options.port)

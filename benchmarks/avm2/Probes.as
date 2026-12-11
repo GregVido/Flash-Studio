@@ -473,7 +473,7 @@
                 surface.removeEventListener(ErrorEvent.ERROR, unavailable);
                 if (surface.context3D) surface.context3D.dispose(false);
             };
-            surface.requestContext3D(Context3DRenderMode.AUTO, Context3DProfile.BASELINE);
+            surface.requestContext3DMatchingProfiles(Vector.<String>([Context3DProfile.BASELINE]));
         }
 
         private function gpuTriangle(gpu:Context3D):String

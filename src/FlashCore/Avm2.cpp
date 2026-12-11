@@ -91,6 +91,7 @@ struct StringDecoders
 struct SourceNames
 {
     const std::map<std::string, std::string, std::less<>>& symbols;
+    const std::set<std::string, std::less<>>& class_names;
     std::string_view package;
     std::set<std::string> imports;
 
@@ -123,7 +124,8 @@ struct SourceNames
                 {
                     const auto alias = word.substr(period + 1);
                     const auto found = symbols.find(alias);
-                    if (found != symbols.end() && found->second == word &&
+                    const bool own_class = word.substr(0, period) == package && class_names.contains(word);
+                    if ((own_class || (found != symbols.end() && found->second == word)) &&
                         (!local_names || !local_names->contains(std::string(alias))))
                     {
                         if (word.substr(0, period) != package)
@@ -452,6 +454,7 @@ private:
     std::vector<AbcMetadata> metadata_;
     std::size_t metadata_bytes_{};
     std::map<std::string, std::string, std::less<>> public_symbols_;
+    std::set<std::string, std::less<>> qualified_class_names_;
     std::vector<Method> methods_;
     std::vector<Body> bodies_;
     std::vector<std::optional<std::size_t>> body_by_method_;
@@ -606,6 +609,7 @@ Abc::Abc(ByteView bytes) : bytes_(bytes)
         class_names_.push_back(class_name);
         type.name = name(class_name, false);
         type.qualified = name(class_name);
+        qualified_class_names_.insert(type.qualified);
         if (const auto separator = type.qualified.rfind('.'); separator != std::string::npos)
             type.package = type.qualified.substr(0, separator);
         const auto base = input.u30();
@@ -2480,12 +2484,18 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 break;
             }
             case 0x35: case 0x36: case 0x37: case 0x38: case 0x39:
-                stack.push("avm2.intrinsics.memory." + std::string(opcodes[op].name) + '(' + stack.pop_as3_value() + ')');
-                break;
             case 0x3A: case 0x3B: case 0x3C: case 0x3D: case 0x3E:
             {
-                const auto address = stack.pop_as3_value(), value = stack.pop_as3_value();
-                emit("avm2.intrinsics.memory." + std::string(opcodes[op].name) + '(' + value + ", " + address + ')');
+                const std::string operation(opcodes[op].name);
+                const auto qualified = "avm2.intrinsics.memory." + operation;
+                const bool import = names && !used_names.contains(operation) && !names->symbols.contains(operation);
+                if (import) names->imports.emplace(qualified);
+                const auto& callee = import ? operation : qualified;
+                const auto address = stack.pop_as3_value();
+                if (op < 0x3A)
+                    stack.push(callee + '(' + address + ')');
+                else
+                    emit(callee + '(' + stack.pop_as3_value() + ", " + address + ')');
                 break;
             }
             case 0x40:
@@ -2691,7 +2701,12 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                             resolved = slot->second;
                         }
                     }
-                    if (resolved) { stack.push(at(classes_, *resolved).qualified); break; }
+                    if (resolved)
+                    {
+                        const auto& qualified = at(classes_, *resolved).qualified;
+                        stack.push(names ? names->spell(qualified, &used_names) : qualified);
+                        break;
+                    }
                 }
                 stack.push(slot_name(owner));
                 break;
@@ -4058,7 +4073,7 @@ std::string Abc::render(unsigned method, bool as_source, bool strict, std::set<u
 AbcClassSource Abc::render_class(std::size_t index) const
 {
     const auto& type = classes_.at(index);
-    SourceNames names{public_symbols_, type.package, {}};
+    SourceNames names{public_symbols_, qualified_class_names_, type.package, {}};
     AbcClassSource result;
     Output out(16 * 1024 * 1024);
     std::size_t line = 1;
@@ -4078,7 +4093,7 @@ AbcClassSource Abc::render_class(std::size_t index) const
         try
         {
             Output statements;
-            SourceNames context{public_symbols_, type.package, {}};
+            SourceNames context{public_symbols_, qualified_class_names_, type.package, {}};
             source(body(*initializer->method), statements, &context, type.name);
             static_code = std::move(statements).take();
             const auto prefix = type.name + '.';
@@ -4223,7 +4238,7 @@ AbcClassSource Abc::render_class(std::size_t index) const
         add("\n        {\n");
         try
         {
-            SourceNames body_names{public_symbols_, type.package, {}};
+            SourceNames body_names{public_symbols_, qualified_class_names_, type.package, {}};
             if (member.name == type.name)
             {
                 Output constructor;

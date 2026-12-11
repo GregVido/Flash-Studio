@@ -47,7 +47,11 @@ def verify_report(path, allow_contextual):
     )
     print(f"{path}: {sum(test['status'] == 'pass' for test in tests.values())}/{len(tests)} tests passed, "
           f"{opcodes['verified']} instructions verified, {api['visible']}/{api['members']} SDK members reported")
-    return signature, errors
+    api_signature = (
+        api["visible"], api["missing"], api["unavailable"],
+        sorted((issue["member"], issue["status"]) for issue in api["issues"])
+    )
+    return signature, api_signature, errors
 
 
 def main():
@@ -60,14 +64,18 @@ def main():
     if args.native:
         paths.append(args.native)
     reference = None
+    web_api_reference = None
     errors = []
     for index, path in enumerate(paths):
-        signature, issues = verify_report(path, allow_contextual=index == 2)
+        signature, api_signature, issues = verify_report(path, allow_contextual=index == 2)
         errors.extend(issues)
         if reference is None:
             reference = signature
+            web_api_reference = api_signature
         elif signature != reference:
             errors.append(f"{path}: test IDs, calculation checksums or SWF coverage differ from {paths[0]}")
+        if index == 1 and api_signature != web_api_reference:
+            errors.append(f"{path}: the JavaScript and WebAssembly API inventories differ")
     if errors:
         parser.exit(1, "\n".join(errors) + "\n")
 

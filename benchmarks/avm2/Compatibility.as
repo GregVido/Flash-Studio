@@ -10,6 +10,8 @@
             addProbe(1, "api-bytearray-encoding", "Encodages et copie ByteArray", "UTF-8, caractère accentué et destination à un décalage", multibyteProbe);
             addProbe(1, "api-amf0", "Sérialisation AMF0", "Tableau, référence partagée et cycle", amf0Probe);
             addProbe(1, "api-reflection", "Définitions et réflexion", "ApplicationDomain, classe native et classe convertie", reflectionProbe);
+            addProbe(1, "api-platform-constants", "Constantes du lecteur", "Valeurs de quatre paquets et métadonnées des touches", platformConstantsProbe);
+            addProbe(1, "api-capabilities", "Capacités du lecteur", "Langue, écran et disponibilité audio", capabilitiesProbe);
             addProbe(1, "api-url-variables", "Paramètres d’URL", "Décodage UTF-8, valeurs répétées et en-tête HTTP", urlVariablesProbe);
 
             addProbe(2, "api-event-phases", "Phases et priorité d’événement", "Capture, cible, remontée, prévention et clone", eventPhasesProbe);
@@ -23,6 +25,41 @@
             addProbe(3, "api-matrix-composition", "Composition de Matrix 2D", "Ordre des matrices, vecteur sans translation et inverse", matrixCompositionProbe);
             addProbe(3, "api-vector3d", "Opérations Vector3D", "Produits, angle, distance et projection homogène", vector3DProbe);
             addProbe(3, "api-matrix3d-array", "Transformations 3D par lot", "Deux sommets, vecteur direction et inversion de matrice", matrix3DBatchProbe);
+            addProbe(3, "api-project-vectors", "Projection 3D par lot", "Deux sommets projetés et profondeur UVT", projectVectorsProbe);
+        }
+
+        private function platformConstantsProbe():String
+        {
+            var keyboard:Object = getDefinitionByName("flash.ui.Keyboard");
+            var snapping:Object = getDefinitionByName("flash.display.PixelSnapping");
+            var digits:Object = getDefinitionByName("flash.globalization.NationalDigitsType");
+            var eventType:Object = getDefinitionByName("flash.events.MouseEvent");
+            check(keyboard["A"] === 65 && keyboard["F12"] === 123 && keyboard["KEYNAME_UPARROW"] === "Up" &&
+                snapping["NEVER"] === "never" && digits["EUROPEAN"] === 48 && eventType["DOUBLE_CLICK"] === "doubleClick",
+                "Valeur de constante différente du SDK");
+            check(snapping === PixelSnapping && digits === NationalDigitsType,
+                "La définition directe diffère de la définition obtenue par réflexion");
+            check(reflectMembers(describeType(keyboard))["#A"] === true, "La réflexion ne trouve pas la constante Keyboard.A");
+            return "Touches, PixelSnapping, chiffres Unicode et événement doubleClick";
+        }
+
+        private function capabilitiesProbe():String
+        {
+            check(Capabilities.language.length > 0 && Capabilities.screenResolutionX > 0 && Capabilities.screenResolutionY > 0,
+                "La langue ou les dimensions de l’écran sont indisponibles");
+            check(typeof Capabilities.hasAudio == "boolean", "La capacité audio n’est pas booléenne");
+            return Capabilities.language + " · " + Capabilities.screenResolutionX + " × " + Capabilities.screenResolutionY;
+        }
+
+        private function projectVectorsProbe():String
+        {
+            var matrix:Matrix3D = new Matrix3D(Vector.<Number>([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1]));
+            var points:Vector.<Number> = new Vector.<Number>(4, true);
+            var uvts:Vector.<Number> = Vector.<Number>([0, 1, 0, 1, 0, 0]);
+            Utils3D.projectVectors(matrix, Vector.<Number>([6, 4, 1, 8, 2, 3]), points, uvts);
+            check(points.join(",") == "3,2,2,0.5" && uvts.join(",") == "0,1,0.5,1,0,0.25",
+                "Projection ou UVT incorrects · " + points.join(",") + " · " + uvts.join(","));
+            return "Deux couples projetés avec coordonnées UV conservées";
         }
 
         private function numberEdgesProbe():String

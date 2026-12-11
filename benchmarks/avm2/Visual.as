@@ -19,6 +19,7 @@
             }
             if (art)
                 drawOrbit(art.graphics, now / 1000);
+            animateRobot(now);
         }
 
         private function drawOrbitGuides(g:*):void

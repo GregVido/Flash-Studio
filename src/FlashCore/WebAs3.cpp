@@ -1,5 +1,6 @@
 #include "WebExport.hpp"
 #include "ActionScript.hpp"
+#include "WebConstants.hpp"
 
 #include <cctype>
 #include <charconv>
@@ -481,6 +482,18 @@ class Compiler
             return {"clip.type(" + json_string(known) + ')'};
         if (id == "flash")
         {
+            std::string qualified(id);
+            for (std::size_t offset = 0; offset < 12 && peek(offset) == "." && !peek(offset + 1).empty();
+                offset += 2)
+            {
+                qualified += '.';
+                qualified += peek(offset + 1);
+                if (const auto platform = flash_constant_type(qualified); !platform.empty())
+                {
+                    for (std::size_t i = 0; i < offset + 2; ++i) take();
+                    return {"clip.nativeSymbol(" + json_string(platform) + ')'};
+                }
+            }
             expect(".");
             const auto package = name();
             if (!in(package, {"events", "errors", "external", "net", "utils", "display", "display3D", "filters", "system", "media", "text", "geom", "ui"}))
@@ -489,7 +502,7 @@ class Compiler
             id = name();
         }
         if (flash_event(id) && eat("."))
-            return {"clip.eventName(" + json_string(name()) + ')'};
+            return {"clip.nativeClass(" + json_string(id) + ")[" + json_string(name()) + ']'};
         if (in(id, {"JSON", "ObjectEncoding", "GradientType", "URLRequestMethod", "URLLoaderDataFormat", "Endian", "SoundMixer", "Security", "SecurityDomain",
             "StageScaleMode", "StageAlign", "StageQuality", "TextFieldType", "TextFieldAutoSize", "BlendMode", "Mouse", "Keyboard", "navigateToURL", "getTimer",
             "BitmapFilterType", "DisplacementMapFilterMode", "CapsStyle", "JointStyle", "LineScaleMode", "TextFormatAlign",
@@ -531,6 +544,8 @@ class Compiler
             return {"clip.view[" + json_string(id) + ']', {}, true};
         if (scope_.statics.contains(id))
             return {"clip.staticView[" + json_string(id) + ']', {}, true};
+        if (const auto platform = flash_constant_type(id); !platform.empty())
+            return {"clip.nativeSymbol(" + json_string(platform) + ')'};
         fail(std::format("Référence {} à porter", id));
     }
 

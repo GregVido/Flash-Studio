@@ -1,0 +1,11 @@
+{
+  "http": {},
+  "sockets": {
+    "127.0.0.1:8766": "/__flashstudio_socket/lab-tcp",
+    "127.0.0.1:8767": "/__flashstudio_socket/lab-xml"
+  },
+  "tcp": {
+    "lab-tcp": { "host": "127.0.0.1", "port": 8766 },
+    "lab-xml": { "host": "127.0.0.1", "port": 8767 }
+  }
+}

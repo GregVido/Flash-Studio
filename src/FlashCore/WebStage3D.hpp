@@ -54,7 +54,7 @@ function translateAGAL(data, fragment) {
         ...[...temporary].map(name => "vec4 " + name + " = vec4(0.0);"), ...instructions, "}"].join("\n");
 }
 
-export function createContext(canvas, onDispose, tag) {
+export function createContext(canvas, onDispose, tag, profile = "baseline") {
     const gl = canvas.getContext("webgl", {alpha:true, depth:true, stencil:true, preserveDrawingBuffer:true});
     if (!gl) return null;
     const resources = new Set(), buffers = new WeakMap(), programs = new WeakMap();
@@ -96,13 +96,20 @@ export function createContext(canvas, onDispose, tag) {
         buffers.set(buffer, {handle, count, stride, index});
         return tag(buffer, index ? "IndexBuffer3D" : "VertexBuffer3D");
     }
+    let backBufferWidth = 0, backBufferHeight = 0;
     return {
+        profile,
+        get backBufferWidth() { return backBufferWidth; },
+        get backBufferHeight() { return backBufferHeight; },
+        get maxBackBufferWidth() { return gl.getParameter(gl.MAX_RENDERBUFFER_SIZE); },
+        get maxBackBufferHeight() { return gl.getParameter(gl.MAX_RENDERBUFFER_SIZE); },
         get driverInfo() { return gl.getParameter(gl.RENDERER); },
         configureBackBuffer(width, height, antialias = 0, depth = true) {
             const limit = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
             if (width < 1 || height < 1 || width > limit || height > limit || width * height > 0x1000000)
                 throw new RangeError("Dimensions Stage3D invalides.");
             canvas.width = width; canvas.height = height;
+            backBufferWidth = width; backBufferHeight = height;
             gl.viewport(0, 0, width, height);
             if (depth) gl.enable(gl.DEPTH_TEST);
             else gl.disable(gl.DEPTH_TEST);
@@ -158,6 +165,19 @@ export function createContext(canvas, onDispose, tag) {
                 gl.cullFace(({front: gl.FRONT, back: gl.BACK, frontAndBack: gl.FRONT_AND_BACK})[mode] ?? gl.BACK);
             }
         },
+        setColorMask(red, green, blue, alpha) { gl.colorMask(red, green, blue, alpha); },
+        setDepthTest(enabled, comparison) {
+            gl.depthMask(enabled);
+            gl.depthFunc(({always: gl.ALWAYS, equal: gl.EQUAL, greater: gl.GREATER, greaterEqual: gl.GEQUAL,
+                less: gl.LESS, lessEqual: gl.LEQUAL, never: gl.NEVER, notEqual: gl.NOTEQUAL})[comparison] ?? gl.LESS);
+        },
+        setScissorRectangle(rect) {
+            if (rect == null) gl.disable(gl.SCISSOR_TEST);
+            else {
+                gl.enable(gl.SCISSOR_TEST);
+                gl.scissor(rect.x, backBufferHeight - rect.y - rect.height, rect.width, rect.height);
+            }
+        },
         setVertexBufferAt(slot, buffer, offset = 0, format = "float4") {
             if (buffer == null) { slots.delete(slot); return; }
             const value = buffers.get(buffer), size = /^float([1-4])$/.exec(format)?.[1];
@@ -198,6 +218,7 @@ export function createContext(canvas, onDispose, tag) {
         dispose() {
             if (disposed) return;
             disposed = true;
+            backBufferWidth = backBufferHeight = 0;
             for (const resource of resources) resource.dispose();
             canvas.width = canvas.height = 1;
             onDispose();
