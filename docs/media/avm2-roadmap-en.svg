@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="568" viewBox="0 0 1120 568" role="img" aria-labelledby="title description">
+<title id="title">Remaining AVM2 work</title>
+<desc id="description">Unavailable members and metadata discrepancies in the Web runtime</desc>
+<g font-family="Segoe UI, system-ui, sans-serif">
+<rect x="0" y="0" width="1120" height="568" rx="22" fill="#0b1423"/>
+<text x="40" y="60" fill="#f1f6ff" font-size="42" font-weight="715" text-anchor="start">Remaining AVM2 work</text>
+<text x="43" y="95" fill="#a8bcd4" font-size="20" font-weight="400" text-anchor="start">Unavailable members and metadata discrepancies in the Web runtime</text>
+<g transform="translate(1037 65) scale(0.89)"><rect x="-6" y="25" width="12" height="16" rx="5.5" fill="#53E8CE"/><rect x="-10" y="22" width="20" height="7" rx="2.5" fill="#829BFF"/><rect x="-22" y="0" width="44" height="25" rx="7.0" fill="#2C405A"/><rect x="-19" y="2" width="38" height="20" rx="6.0" fill="#233754"/><rect x="-6" y="10" width="12" height="4" rx="2.0" fill="#FABB83"/><rect x="-31" y="4" width="9" height="15" rx="3.5" fill="#829BFF"/><rect x="23" y="5" width="8" height="24" rx="4.0" fill="#829BFF"/><rect x="-2" y="-40" width="4" height="10" rx="1.5" fill="#829BFF"/><rect x="-4" y="-44" width="8" height="8" rx="4.0" fill="#FABB83"/><rect x="-35" y="-24" width="11" height="19" rx="4.0" fill="#829BFF"/><rect x="24" y="-24" width="11" height="19" rx="4.0" fill="#829BFF"/><rect x="-30" y="-32" width="60" height="35" rx="9.0" fill="#53E8CE"/><rect x="-26" y="-28" width="52" height="27" rx="7.0" fill="#0B192B"/><rect x="-20" y="-25" width="40" height="2" rx="1.0" fill="#21425C"/><rect x="-13" y="-19" width="7" height="9" rx="3" fill="#53e8ce"/><rect x="6" y="-19" width="7" height="9" rx="3" fill="#53e8ce"/></g>
+<rect x="657" y="126" width="14" height="14" rx="2" fill="#fabb83"/>
+<text x="680" y="139" fill="#a8bcd4" font-size="18" font-weight="400" text-anchor="start">Discrepancies</text>
+<rect x="882" y="126" width="14" height="14" rx="2" fill="#4d6386"/>
+<text x="905" y="139" fill="#a8bcd4" font-size="18" font-weight="400" text-anchor="start">Unavailable</text>
+<rect x="40" y="161" width="1040" height="61" rx="9" fill="#141f33"/>
+<text x="56" y="187" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="start">Video &amp; streaming</text>
+<text x="57" y="209" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">NetStream · AVStream · TVSDK / DRM</text>
+<rect x="529" y="186" width="24.63" height="13" rx="2" fill="#fabb83"/>
+<rect x="553.63" y="186" width="429.37" height="13" rx="2" fill="#4d6386"/>
+<text x="1057" y="198" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">1014</text>
+<rect x="40" y="231" width="1040" height="61" rx="9" fill="#141f33"/>
+<text x="56" y="257" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="start">Display, text &amp; input</text>
+<text x="57" y="279" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">TextLine · TextBlock · TextField</text>
+<rect x="529" y="256" width="109.69" height="13" rx="2" fill="#fabb83"/>
+<rect x="638.69" y="256" width="241.78" height="13" rx="2" fill="#4d6386"/>
+<text x="1057" y="268" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">785</text>
+<rect x="40" y="301" width="1040" height="61" rx="9" fill="#141f33"/>
+<text x="56" y="327" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="start">Networking &amp; integration</text>
+<text x="57" y="349" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">NetGroup · GroupSpecifier · System</text>
+<rect x="529" y="326" width="31.34" height="13" rx="2" fill="#fabb83"/>
+<rect x="560.34" y="326" width="61.79" height="13" rx="2" fill="#4d6386"/>
+<text x="1057" y="338" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">208</text>
+<rect x="40" y="371" width="1040" height="61" rx="9" fill="#141f33"/>
+<text x="56" y="397" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="start">Data &amp; runtime services</text>
+<text x="57" y="419" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">XML APIs · runtime · other packages</text>
+<rect x="529" y="396" width="11.64" height="13" rx="2" fill="#fabb83"/>
+<rect x="540.64" y="396" width="48.36" height="13" rx="2" fill="#4d6386"/>
+<text x="1057" y="408" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">134</text>
+<rect x="40" y="441" width="1040" height="61" rx="9" fill="#141f33"/>
+<text x="56" y="467" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="start">GPU, geometry &amp; filters</text>
+<text x="57" y="489" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">Context3D · Matrix3D · BitmapFilter</text>
+<rect x="529" y="466" width="20.6" height="13" rx="2" fill="#fabb83"/>
+<rect x="549.6" y="466" width="28.65" height="13" rx="2" fill="#4d6386"/>
+<text x="1057" y="478" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">110</text>
+<text x="42" y="539" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">2,251 members to verify or port</text>
+</g></svg>
