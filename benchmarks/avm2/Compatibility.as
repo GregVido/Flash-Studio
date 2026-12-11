@@ -2,10 +2,15 @@
         {
             addProbe(1, "as3-number-edges", "Limites numériques", "NaN, zéro signé, uint et comparaisons", numberEdgesProbe);
             addProbe(1, "as3-sort-flags", "Options de tri Array", "Tri numérique, index d’origine et unicité", arrayOptionsProbe);
+            addProbe(1, "as3-array-members", "API Array", "Constantes statiques, insertion, retrait et tri par propriété", arrayMembersProbe);
+            addProbe(1, "as3-class-prototype", "Métaclasse et prototypes", "Définitions par nom, longueurs et héritage de prototype", classPrototypeProbe);
+            addProbe(1, "as3-date-regexp", "Propriétés Date et RegExp", "Accesseurs UTC, modes s et x et curseur RegExp", dateRegExpProbe);
+            addProbe(1, "as3-error-classes", "Erreurs ActionScript", "Identité, message et identifiant d’ArgumentError et de DefinitionError", errorClassesProbe);
             addProbe(1, "as3-vector-fixed", "Vector à taille fixe", "Longueur, indice invalide et état conservé", fixedVectorProbe);
             addProbe(1, "as3-dictionary-objects", "Clés objet Dictionary", "Identité, énumération et suppression", dictionaryObjectsProbe);
             addProbe(1, "as3-xml-namespaces", "Navigation par espace de noms", "QName, Namespace, attributs et deux URI", xmlNamespacesProbe);
             addProbe(1, "as3-xml-copy", "Copie et mutations XML", "appendChild, prependChild et indépendance de la copie", xmlCopyProbe);
+            addProbe(1, "as3-xml-settings", "Configuration et édition XML", "Espaces, commentaires, insertion et remplacement d’enfants", xmlSettingsProbe);
             addProbe(1, "api-bytearray-eof", "Erreur de fin de ByteArray", "EOFError hérite de IOError et reçoit le bon identifiant", endOfFileProbe);
             addProbe(1, "api-bytearray-encoding", "Encodages et copie ByteArray", "UTF-8, caractère accentué et destination à un décalage", multibyteProbe);
             addProbe(1, "api-amf0", "Sérialisation AMF0", "Tableau, référence partagée et cycle", amf0Probe);
@@ -236,6 +241,68 @@
             return "Index 1, 0, 2 et refus du doublon insensible à la casse";
         }
 
+        private function arrayMembersProbe():String
+        {
+            var definition:Class = getDefinitionByName("Array") as Class;
+            check(definition === Array && definition["length"] === 1 && definition["NUMERIC"] === 16 &&
+                definition["RETURNINDEXEDARRAY"] === 8 && definition["UNIQUESORT"] === 4 &&
+                definition["CASEINSENSITIVE"] === 1 && definition["DESCENDING"] === 2, "Constantes Array incomplètes");
+            var elements:Array = ["alpha", "oméga"];
+            elements.insertAt(-1, "bêta");
+            var method:String = "removeAt";
+            check(elements[method](-1) === "oméga" && elements.join("/") == "alpha/bêta", "Insertion ou retrait avec un indice négatif incorrect");
+            var rows:Array = [{score:2}, {score:11}, {score:5}];
+            rows.sortOn("score", Array.NUMERIC | Array.DESCENDING);
+            var fromDefinition:Array = new definition(11, 2, 5) as Array;
+            var indices:Array = fromDefinition.sort(Array.NUMERIC | Array.RETURNINDEXEDARRAY) as Array;
+            check(rows[0].score === 11 && rows[2].score === 2 && indices.join(",") == "1,2,0" &&
+                fromDefinition.join(",") == "11,2,5", "Tri par propriété ou tri non destructif incorrect");
+            return "Constantes, indices négatifs et tri réfléchis";
+        }
+
+        private function classPrototypeProbe():String
+        {
+            var metatype:Class = getDefinitionByName("Class") as Class;
+            var booleanClass:Class = getDefinitionByName("Boolean") as Class;
+            var parent:Class = LabPrototype;
+            var child:Class = LabPrototypeChild;
+            check(metatype === Class && booleanClass === Boolean && booleanClass["length"] === 1 &&
+                parent is Class && parent.prototype !== child.prototype, "Identité ou accès aux membres de Class incorrect");
+            parent.prototype.labValue = 41;
+            var item:LabPrototypeChild = new child() as LabPrototypeChild;
+            check(item.labValue == 41 && parent.prototype.isPrototypeOf(item) && child.prototype.isPrototypeOf(item),
+                "La propriété du prototype n’est pas héritée");
+            delete parent.prototype.labValue;
+            return "Classe, prototype distinct et propriété héritée";
+        }
+
+        private function dateRegExpProbe():String
+        {
+            var date:Date = new Date(Date.UTC(2024, 0, 7, 18, 5, 9));
+            check(date.fullYearUTC == 2024 && date.dateUTC == 7 && date.dayUTC == 0 &&
+                date.timezoneOffset == date.getTimezoneOffset(), "Lecture des accesseurs Date incorrecte");
+            date.monthUTC = 1;
+            date.secondsUTC = 42;
+            check(date.time == Date.UTC(2024, 1, 7, 18, 5, 42), "Écriture des accesseurs Date incorrecte");
+            var pattern:RegExp = new RegExp("a [ ] .", "gsx");
+            pattern.lastIndex = 1;
+            var found:Array = pattern.exec("Xa \n");
+            check(pattern.extended && pattern.dotall && found && found[0] == "a \n" && pattern.lastIndex == 4,
+                "Modes RegExp ou curseur incorrects");
+            return "Accesseurs UTC, espaces de motif et retour à la ligne";
+        }
+
+        private function errorClassesProbe():String
+        {
+            var input:ArgumentError = new ArgumentError("argument", 2024);
+            var definition:Class = getDefinitionByName("DefinitionError") as Class;
+            var missing:Error = new definition("absent", 2025) as Error;
+            check(input.errorID == 2024 && input.message == "argument" && input is Error &&
+                missing is DefinitionError && missing.errorID == 2025 && !(missing is ArgumentError),
+                "Classe d’erreur ou identifiant incorrect");
+            return "Deux types d’erreur distincts avec leurs identifiants";
+        }
+
         private function fixedVectorProbe():String
         {
             var array:Vector.<int> = new Vector.<int>(2, true);
@@ -287,6 +354,33 @@
             check(copy.elements().length() == 3 && copy.children()[0].localName() == "a" &&
                 copy.children()[2].localName() == "c" && original.elements().length() == 1, "L’ordre XML ou la copie est incorrect");
             return "Insertion des deux côtés avec préservation de l’original";
+        }
+
+        private function xmlSettingsProbe():String
+        {
+            var before:Object = XML.settings();
+            try
+            {
+                XML.setSettings(XML.defaultSettings());
+                XML.ignoreComments = false;
+                XML.ignoreWhitespace = false;
+                XML.prettyPrinting = false;
+                var preserved:XML = new XML("<r>  texte  <!--note--></r>");
+                check(preserved.text()[0].toString() == "  texte  " && preserved.comments().length() == 1,
+                    "Le parseur doit préserver les espaces et les commentaires demandés");
+                XML.ignoreWhitespace = true;
+                XML.ignoreComments = true;
+                var filtered:XML = new XML("<r>  texte  <!--note--></r>");
+                check(filtered.text()[0].toString() == "texte" && filtered.comments().length() == 0,
+                    "Les réglages XML doivent s’appliquer aux nouveaux nœuds");
+                var document:XML = new XML("<r><a/><c/></r>");
+                document.insertChildBefore(document.elements("c")[0], new XML("<b/>"));
+                document.insertChildAfter(null, new XML("<first/>"));
+                document.replace("c", new XML("<last/>"));
+                check(document.toXMLString() == "<r><first/><a/><b/><last/></r>", "Insertion ou remplacement XML incorrect");
+            }
+            finally { XML.setSettings(before); }
+            return "Paramètres XML, ordre des enfants et sérialisation préservés";
         }
 
         private function endOfFileProbe():String

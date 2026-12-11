@@ -64,6 +64,7 @@
     <ClInclude Include="WebClassRuntime.hpp" />
     <ClInclude Include="WebText.hpp" />
     <ClInclude Include="WebGlobalization.hpp" />
+    <ClInclude Include="WebBuiltins.hpp" />
     <ClInclude Include="WebMedia.hpp" />
     <ClInclude Include="WebCompression.hpp" />
     <ClInclude Include="WebLzma.inc" />

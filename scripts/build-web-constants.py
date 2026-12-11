@@ -17,7 +17,7 @@ def generate(cli, sdk):
     for row in declarations.splitlines():
         kind, name, value = row.split("\t", 2)
         if kind == "T":
-            enabled = re.fullmatch(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+", name)
+            enabled = re.fullmatch(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*", name)
             if enabled:
                 constants = classes.setdefault(name, {})
         elif enabled and re.fullmatch(r"[A-Za-z_$][\w$]*", name):

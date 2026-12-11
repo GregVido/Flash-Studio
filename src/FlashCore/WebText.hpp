@@ -575,6 +575,26 @@ export const isXml = (value, kind) => xmlObjects.has(value) && (kind === "XMLLis
 export const xmlProperty = (value, key) => xmlObjects.get(value)?.property(key);
 // The E4X Proxy enumerates its entries. Reflection inspects the callable API instead.
 export const xmlMethods = value => xmlObjects.get(value)?.api;
+const xmlDefaults = Object.freeze({ignoreComments:true, ignoreProcessingInstructions:true, ignoreWhitespace:true,
+    prettyPrinting:true, prettyIndent:2});
+const xmlSettings = {...xmlDefaults};
+
+export function installXmlSettings(type) {
+    const descriptors = {
+        defaultSettings: {value: () => ({...xmlDefaults})},
+        settings: {value: () => ({...xmlSettings})},
+        setSettings: {value(values = null) {
+            if (values == null) Object.assign(xmlSettings, xmlDefaults);
+            else for (const key of Object.keys(xmlDefaults))
+                if (typeof values[key] === typeof xmlDefaults[key]) type[key] = values[key];
+        }},
+    };
+    for (const key of Object.keys(xmlDefaults))
+        descriptors[key] = {get: () => xmlSettings[key], set: value => {
+            xmlSettings[key] = key === "prettyIndent" ? value | 0 : Boolean(value);
+        }};
+    Object.defineProperties(type, descriptors);
+}
 
 function separateXmlAttributes(source) {
     const markup = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(?![!?/])(?:"[^"]*"|'[^']*'|[^<>"'])*>/g;
@@ -605,8 +625,49 @@ export function scriptXml(value, kind = "XML") {
     const source = String(value ?? "");
     const wrapped = kind === "XMLList";
     if (/<!DOCTYPE/i.test(source)) throw new SyntaxError("Type de document XML non pris en charge.");
-    const document = parseXmlDocument(wrapped ? "<entries>" + source + "</entries>" : (source.trim() || "<empty/>"));
-    return xmlView(wrapped ? [...document.documentElement.childNodes] : [document.documentElement], kind);
+    if (!wrapped && !source.trimStart().startsWith("<")) {
+        const plain = xmlSettings.ignoreWhitespace ? source.trim() : source;
+        return xmlView([document.createTextNode(plain)], kind);
+    }
+    const fragment = parseXmlDocument(wrapped ? "<entries>" + source + "</entries>" : source.trim());
+    const root = fragment.documentElement, pending = [root];
+    while (pending.length) {
+        for (const node of [...pending.pop().childNodes]) {
+            switch (node.nodeType) {
+                case Node.ELEMENT_NODE: pending.push(node); break;
+                case Node.COMMENT_NODE: if (xmlSettings.ignoreComments) node.remove(); break;
+                case Node.PROCESSING_INSTRUCTION_NODE: if (xmlSettings.ignoreProcessingInstructions) node.remove(); break;
+                case Node.TEXT_NODE:
+                    if (xmlSettings.ignoreWhitespace) {
+                        const text = node.data.trim();
+                        if (text) node.data = text;
+                        else node.remove();
+                    }
+                    break;
+            }
+        }
+    }
+    return xmlView(wrapped ? [...root.childNodes] : [root], kind);
+}
+
+function serializeXml(node, serializer) {
+    if (node.nodeType === Node.ATTRIBUTE_NODE) return node.value;
+    if (!xmlSettings.prettyPrinting || !node.children?.length) return serializer.serializeToString(node);
+    const root = node.cloneNode(true), work = [[root, 0]];
+    const width = Math.min(128, Math.max(0, xmlSettings.prettyIndent));
+    while (work.length) {
+        const [element, depth] = work.pop();
+        const children = [...element.childNodes];
+        if (!children.length || children.some(child => child.nodeType === Node.TEXT_NODE || child.nodeType === Node.CDATA_SECTION_NODE))
+            continue;
+        const prefix = "\n" + " ".repeat(Math.min(8192, width * (depth + 1)));
+        for (const child of children) {
+            child.before(element.ownerDocument.createTextNode(prefix));
+            if (child.nodeType === Node.ELEMENT_NODE) work.push([child, depth + 1]);
+        }
+        element.append(element.ownerDocument.createTextNode("\n" + " ".repeat(Math.min(8192, width * depth))));
+    }
+    return serializer.serializeToString(root);
 }
 
 const xmlEscape = (value, attribute = false) => String(value).replace(/[&<>"']/g, char =>
@@ -761,6 +822,7 @@ export class Namespace {
         Object.freeze(this);
     }
     toString() { return this.uri; }
+    valueOf() { return this.uri; }
 }
 
 export class QName {
@@ -777,6 +839,7 @@ export class QName {
         }
     }
     toString() { return this.uri === null ? "*::" + this.localName : this.uri ? this.uri + "::" + this.localName : this.localName; }
+    valueOf() { return this; }
 }
 
 function xmlView(nodes, kind = "XMLList") {
@@ -791,17 +854,29 @@ function xmlView(nodes, kind = "XMLList") {
     const indexName = /^(0|[1-9]\d*)$/;
     const property = key => indexName.test(key) ? (nodes[key] ? xmlView([nodes[key]], "XML") : undefined) :
         key.startsWith("@") ? xmlView(attrs(key.slice(1))) : xmlView(matching(key));
-    const serialized = () => nodes.map(node => node.nodeType === Node.ATTRIBUTE_NODE ? node.value :
-        new XMLSerializer().serializeToString(node)).join("\n");
-    const text = () => nodes.length === 1 && nodes[0].children?.length ? serialized() :
-        nodes.filter(node => node.nodeType !== Node.COMMENT_NODE).map(node => node.textContent ?? "").join("");
+    const serialized = () => {
+        const serializer = new XMLSerializer();
+        return nodes.map(node => serializeXml(node, serializer)).join("\n");
+    };
+    const text = () => simple() ? nodes.filter(node => node.nodeType !== Node.COMMENT_NODE &&
+        node.nodeType !== Node.PROCESSING_INSTRUCTION_NODE).map(node => node.textContent ?? "").join("") : serialized();
+    const replacements = value => {
+        const entries = xmlObjects.get(value)?.nodes;
+        return entries ? entries.map(child => child.nodeType === Node.ATTRIBUTE_NODE ? child.value : child.cloneNode(true)) : [String(value)];
+    };
     const edit = (value, operation) => {
         const parent = nodes[0];
         if (!parent || parent.nodeType !== Node.ELEMENT_NODE) return view;
-        const children = xmlObjects.get(value)?.nodes;
-        const textOrNodes = children ?
-            children.map(child => child.nodeType === Node.ATTRIBUTE_NODE ? child.value : child.cloneNode(true)) : [String(value)];
-        parent[operation](...textOrNodes);
+        parent[operation](...replacements(value));
+        return view;
+    };
+    const insert = (reference, value, after) => {
+        const parent = nodes.length === 1 ? nodes[0] : null;
+        if (parent?.nodeType !== Node.ELEMENT_NODE) return undefined;
+        if (reference === null) return edit(value, after ? "prepend" : "append");
+        const child = xmlObjects.get(reference)?.nodes[0];
+        if (!child || child.parentNode !== parent) return undefined;
+        child[after ? "after" : "before"](...replacements(value));
         return view;
     };
     const namespaces = includeParents => {
@@ -833,7 +908,7 @@ function xmlView(nodes, kind = "XMLList") {
             (type !== Node.PROCESSING_INSTRUCTION_NODE || name === "*" || child.target === String(name)))));
     const api = {
         length: () => nodes.length,
-        toString: text, toXMLString: serialized, valueOf: () => view,
+        toString: text, toXMLString: serialized, valueOf: () => view, toJSON: () => kind,
         children: () => xmlView(nodes.flatMap(node => [...(node.childNodes ?? [])])),
         elements: (name = "*") => xmlView(matching(name)),
         child: name => xmlView(indexName.test(String(name)) ? nodes.flatMap(node => {
@@ -865,6 +940,20 @@ function xmlView(nodes, kind = "XMLList") {
         setChildren: value => edit(value, "replaceChildren"),
         appendChild: value => edit(value, "append"),
         prependChild: value => edit(value, "prepend"),
+        insertChildBefore: (reference, value) => insert(reference, value, false),
+        insertChildAfter: (reference, value) => insert(reference, value, true),
+        replace(name, value) {
+            const parent = nodes.length === 1 ? nodes[0] : null;
+            if (parent?.nodeType !== Node.ELEMENT_NODE) return view;
+            const first = indexName.test(String(name)) ? parent.childNodes[Number(name)] : null;
+            const matching = first ? [first] : indexName.test(String(name)) ? [] :
+                (name === "*" ? [...parent.childNodes] : children(parent, name));
+            if (matching.length) {
+                matching[0].replaceWith(...replacements(value));
+                for (const node of matching.slice(1)) node.remove();
+            }
+            return view;
+        },
         copy: () => xmlView(nodes.map(node => node.cloneNode(true)), kind),
         comments: () => filteredChildren(Node.COMMENT_NODE),
         processingInstructions: name => filteredChildren(Node.PROCESSING_INSTRUCTION_NODE, name),

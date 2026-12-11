@@ -14,13 +14,13 @@ La mascotte flotte et cligne des yeux dans la barre latérale. Un clic lui fait 
 
 | Rubrique | Scénarios |
 | --- | --- |
-| Langage et données | Entiers et classes numériques, branches, fusion de pile et ordre d’évaluation, tables de sauts, registres locaux, mémoire du domaine, classes, interfaces, fermetures, Vector, Dictionary, RegExp, Date, E4X, XML classique et espaces de noms, JSON, ByteArray, compression, AMF0 et AMF3, Timer, SharedObject, internationalisation et constantes du SDK |
+| Langage et données | Entiers et classes numériques, branches, fusion de pile et ordre d’évaluation, tables de sauts, registres locaux, mémoire du domaine, classes et prototypes, tri et édition des tableaux, erreurs, fermetures, Vector, Dictionary, RegExp, Date, E4X, XML classique et espaces de noms, JSON, ByteArray, compression, AMF0 et AMF3, Timer, SharedObject, internationalisation et constantes du SDK |
 | Rendu 2D et texte | Courbes, dégradés, coins indépendants, lecture et écriture de pixels, bruit de Perlin, filtres, masques, phases des événements, texte riche, CSS, sélection, image chargée depuis un ByteArray et lecture de timeline |
 | 3D et GPU | Composition des matrices, transformations par lot, perspective et triangle Stage3D avec construction des shaders AGAL et vérification d’un pixel |
 | Audio et médias | Synthèse PCM stéréo muette, spectre, réglage audio et énumération des périphériques proposés par le lecteur |
 | Réseau | URLLoader en GET et POST, URLStream, image externe, Socket TCP, XMLSocket, NetConnection local et LocalConnection |
 
-Un scénario réussi vérifie ses assertions. Un scénario contextuel identifie une condition d’exécution indisponible, par exemple un contexte GPU, un accès réseau local ou un canal audio. Le SWF contient **88 scénarios**, **126 instructions émises** et **63 instructions ciblées par des cas en P-code**. Le rapport valide une instruction ciblée quand tous ses scénarios réussissent.
+Un scénario réussi vérifie ses assertions. Un scénario contextuel identifie une condition d’exécution indisponible, par exemple un contexte GPU, un accès réseau local ou un canal audio. Le SWF contient **93 scénarios**, **126 instructions émises** et **63 instructions ciblées par des cas en P-code**. Le rapport valide une instruction ciblée quand tous ses scénarios réussissent.
 
 L’inspection des **4 827 membres publics du SDK Flash Player 32** vérifie leur présence dans les métadonnées du lecteur. Un membre est **inaccessible** lorsque sa définition ou les métadonnées de sa portée statique ou d’instance sont indisponibles. Sur le Web, la lecture des métadonnées audio et Stage3D fonctionne avant toute création de canal ou de contexte WebGL. Flash Player omet certaines méthodes E4X utilisables de ses métadonnées. Le test de navigation E4X exerce directement ces méthodes. [Référence de describeType](https://airsdk.dev/reference/actionscript/3.0/flash/utils/package.html#describeType())
 

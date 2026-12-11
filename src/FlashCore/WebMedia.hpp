@@ -5,6 +5,7 @@
 namespace flash::web
 {
 inline constexpr std::string_view media_runtime = R"JS(import { compressBytes, uncompressBytes, compressLzma, uncompressLzma } from "./compression.js";
+import { as3Date } from "./builtins.js";
 
 const byteIndex = /^(0|[1-9]\d*)$/;
 const domainSubscription = Symbol("ActionScript domain memory subscription");
@@ -388,7 +389,7 @@ function readAmf3(input) {
         if (!(header & 1)) return reference(objects, length);
         if (tag === 8 || tag === 12) {
             if (tag === 12 && length > input.bytesAvailable) throw new RangeError("Fin des données AMF3.");
-            const object = tag === 8 ? new Date(input.readDouble()) : new ByteArray();
+            const object = tag === 8 ? new as3Date(input.readDouble()) : new ByteArray();
             if (tag === 12 && length) input.readBytes(object, 0, length);
             objects.push(object);
             return object;
@@ -475,7 +476,7 @@ function readAmf0(input) {
             return references[index];
         }
         if (tag === 11) {
-            const date = new Date(input.readDouble());
+            const date = new as3Date(input.readDouble());
             input.readShort(); // UTC offset is legacy metadata.
             references.push(date);
             return date;
@@ -661,7 +662,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
             size: {get: () => file?.size ?? 0},
             type: {get: () => file?.name.match(/\.[^.]+$/)?.[0] ?? null},
             extension: {get: () => file?.name.match(/\.([^.]+)$/)?.[1] ?? null},
-            modificationDate: {get: () => file ? new Date(file.lastModified) : null},
+            modificationDate: {get: () => file ? new as3Date(file.lastModified) : null},
             data: {get: () => data},
         });
         return Object.assign(view, {

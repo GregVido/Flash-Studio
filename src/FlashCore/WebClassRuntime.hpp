@@ -19,9 +19,33 @@ function nativeMathAvailable(mask) {
     return true;
 }
 const classNames = new WeakMap();
+const classObjects = new WeakSet();
+const sharedPrototypes = new Set([Object.prototype, Function.prototype, Boolean.prototype, String.prototype, Number.prototype]);
+const prototypes = new WeakMap();
 const methodReceivers = new WeakMap();
 const emptyArguments = [];
-const as3Object = value => value ?? {};
+export function as3Object(value) { return value ?? {}; }
+as3Object.prototype = Object.prototype;
+export function registerClass(value) { classObjects.add(value); return value; }
+function classPrototype(value) {
+    if (!classObjects.has(value))
+        return value != null && typeof value !== "function" && owns(Object(value), "prototype") ? value.prototype : undefined;
+    const prototype = value.prototype;
+    if (!sharedPrototypes.has(prototype)) return prototype;
+    if (!prototypes.has(value)) {
+        const descriptors = Object.getOwnPropertyDescriptors(prototype);
+        delete descriptors.constructor;
+        prototypes.set(value, Object.create(null, descriptors));
+    }
+    return prototypes.get(value);
+}
+export function as3Class(value) {
+    if (new.target || (value != null && !classObjects.has(value)))
+        throw new TypeError("Conversion ActionScript invalide vers Class.");
+    return value ?? null;
+}
+Object.defineProperty(as3Class, Symbol.hasInstance, {value: value => classObjects.has(value)});
+Object.defineProperty(as3Class.prototype, "prototype", {get() { return classPrototype(this); }});
 const dictionaries = new WeakMap();
 const referenceKey = key => (typeof key === "object" && key !== null) || typeof key === "function";
 
@@ -78,7 +102,15 @@ export function scriptDictionary(weak) {
 
 function getIndex(object, key) {
     const dictionary = dictionaries.get(object);
-    return dictionary ? dictionary.get(key) : object[key];
+    if (dictionary) return dictionary.get(key);
+    if (key === "prototype") return classPrototype(object);
+    const value = object[key];
+    if (typeof key === "string" && Array.isArray(object) && !vectors.has(object) && owns(arrayMethods, key)) {
+        const method = value === undefined && !owns(object, key) || key === "sort" && value === Array.prototype.sort ?
+            arrayMethods[key] : value;
+        if (typeof method === "function" && method === arrayMethods[key]) return method.bind(object);
+    }
+    return value;
 }
 function setIndex(object, key, value) {
     const dictionary = dictionaries.get(object);
@@ -112,6 +144,9 @@ export const convertedMethodReceiver = value => methodReceivers.get(value)?.dere
 
 const objectMethods = {
     valueOf: Object.prototype.valueOf,
+    isPrototypeOf: Object.prototype.isPrototypeOf,
+    hasOwnProperty: Object.prototype.hasOwnProperty,
+    propertyIsEnumerable: Object.prototype.propertyIsEnumerable,
     toString() {
         const name = convertedClassName(this);
         return name ? "[object " + name.slice(name.lastIndexOf(".") + 1) + "]" : Object.prototype.toString.call(this);
@@ -123,7 +158,8 @@ const nativeBases = new Set(["", "Object", "flash.events.Event", "flash.events.E
     "flash.display.SimpleButton", "flash.display.Shape", "flash.display.Loader", "flash.display.Bitmap", "flash.display.BitmapData",
     "flash.text.TextField", "flash.text.Font", "flash.net.Socket", "flash.net.XMLSocket",
     "flash.net.URLLoader", "flash.net.LocalConnection", "flash.media.Sound", "flash.utils.ByteArray", "flash.utils.Timer",
-    "Error", "TypeError", "RangeError", "ReferenceError", "ArgumentError"]);
+    "Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError",
+    "ArgumentError", "DefinitionError", "SecurityError", "UninitializedError", "VerifyError"]);
 
 function defaultValue(type) {
     if (type === "*") return undefined;
@@ -214,12 +250,11 @@ export function typedVector(type, initial, fixed) {
     return view;
 }
 
-function sortMethod(items) {
-    const method = items.sort;
-    if (method !== Array.prototype.sort || !Array.isArray(items)) return method.bind(items);
-    return (compare, flags = 0) => {
+const arrayMethods = {
+    sort(compare, flags = 0) {
+        const items = this;
         if (typeof compare === "number") { flags = compare; compare = undefined; }
-        if (!flags) return items.sort(compare);
+        if (!flags) return Array.prototype.sort.call(items, compare);
         const order = (left, right) => {
             let a = left, b = right;
             if (flags & 16) { a = Number(a); b = Number(b); }
@@ -235,11 +270,24 @@ function sortMethod(items) {
         if (flags & 8) return entries.map(item => item.index);
         entries.forEach((entry, index) => { items[index] = entry.value; });
         return items;
-    };
+    },
+    sortOn(fields, options = 0) { return sortOn(this, fields, options); },
+    insertAt(index, value) { Array.prototype.splice.call(this, index | 0, 0, value); },
+    removeAt(index) { return Array.prototype.splice.call(this, index | 0, 1)[0]; },
+};
+
+export function as3Array(...args) {
+    return Reflect.construct(Array, args, new.target ?? as3Array);
 }
+as3Array.prototype = Object.create(Array.prototype, {
+    constructor: {value: as3Array, writable: true, configurable: true},
+    ...Object.fromEntries(Object.entries(arrayMethods).map(([name, method]) =>
+        [name, {value: method, writable: true, configurable: true}])),
+});
+Object.defineProperty(as3Array, Symbol.hasInstance, {value: value => Array.isArray(value) && !vectors.has(value)});
 
 function sortOn(items, fields, options = 0) {
-    if (!Array.isArray(items)) return items.sortOn(fields, options);
+    if (!Array.isArray(items)) throw new TypeError("Tableau ActionScript requis.");
     const names = Array.isArray(fields) ? fields : [fields];
     const flags = Array.isArray(options) ? options : names.map(() => options);
     const compare = ([left], [right]) => {
@@ -274,6 +322,7 @@ export class ConvertedClasses {
     #parents = new Map();
     #ancestry = new Map();
     #members = new Map();
+    #prototypes = new Map();
     #depth = 0;
     #activeOwner = "";
 
@@ -303,6 +352,17 @@ export class ConvertedClasses {
         const { sealed } = this.#definition(name);
         return { name, host, staticAccess, sealed, registry: this, fields: new Map(), members: new Map(), contexts: new Map(),
             constructors: new Set(), dynamic: Object.create(null), phase: "declared", view: null };
+    }
+
+    #prototype(name) {
+        if (!this.#prototypes.has(name)) {
+            for (const owner of this.#lineage(name).slice().reverse()) {
+                if (this.#prototypes.has(owner)) continue;
+                const parent = this.#definition(owner).base;
+                this.#prototypes.set(owner, Object.create(this.#prototypes.get(parent) ?? Object.prototype));
+            }
+        }
+        return this.#prototypes.get(name) ?? Object.prototype;
     }
 
     #findMember(staticAccess, start, lexical, key) {
@@ -409,14 +469,18 @@ export class ConvertedClasses {
             if (value == null || registry.isType(value, record.name)) return value;
             throw new TypeError("Conversion ActionScript invalide vers " + record.name);
         } : record.dynamic;
+        const prototype = this.#prototype(record.name);
+        if (record.staticAccess) Object.defineProperty(target, "prototype", {value: prototype, writable: false});
         const view = new Proxy(target, {
             construct: (_, args) => this.create(record.name, args),
+            getPrototypeOf: target => record.staticAccess ? Reflect.getPrototypeOf(target) : prototype,
             has: (target, key) => Reflect.has(target, key) || Boolean(find(key)) ||
                 owns(record.dynamic, key) || (record.host != null && key in record.host) ||
-                (!record.staticAccess && owns(objectMethods, key)),
+                (!record.staticAccess && key in prototype),
             get: (_, key) => {
                 if (key === Symbol.hasInstance && record.staticAccess) return value => registry.isType(value, record.name);
                 if (typeof key !== "string") return undefined;
+                if (record.staticAccess && key === "prototype") return prototype;
                 const entry = find(key);
                 if (entry?.getter) return this.#invoke(record, entry.getterOwner ?? entry.owner, entry.getter, emptyArguments);
                 if (entry?.field) {
@@ -434,14 +498,21 @@ export class ConvertedClasses {
                 }
                 if (owns(record.dynamic, key)) return record.dynamic[key];
                 const value = record.host?.[key];
-                if (value === undefined && !record.staticAccess && owns(objectMethods, key) && !(record.host && key in record.host))
-                    return objectMethods[key];
+                if (value === undefined && !(record.host && key in record.host)) {
+                    if (record.staticAccess && key === "length")
+                        return Math.max(0, (this.#definition(record.name).construct?.call?.length ?? 1) - 1);
+                    if (!record.staticAccess && key in prototype) {
+                        const inherited = Reflect.get(prototype, key, record.view);
+                        return inherited === Object.prototype[key] && owns(objectMethods, key) ? objectMethods[key] : inherited;
+                    }
+                }
                 if (record.sealed && !record.staticAccess && value === undefined &&
                     !(record.host && key in record.host) && key !== "then")
                     throw new ReferenceError("Propriété ActionScript introuvable : " + record.name + "." + key);
                 return value;
             },
             set: (_, key, value) => {
+                if (record.staticAccess && key === "prototype") throw new TypeError("Prototype de classe en lecture seule.");
                 const entry = find(key);
                 if (entry?.setter) this.#invoke(record, entry.setterOwner ?? entry.owner, entry.setter, [value]);
                 else if (entry?.field) record.fields.get(entry.owner)[key] = coerce(entry.field.type, value);
@@ -451,6 +522,10 @@ export class ConvertedClasses {
                 return true;
             },
         });
+        if (record.staticAccess && !lexical) {
+            registerClass(view);
+            Object.defineProperty(prototype, "constructor", {value: view, writable: true, configurable: true});
+        }
         classNames.set(view, record);
         return view;
     }
@@ -481,6 +556,7 @@ export class ConvertedClasses {
             },
             native: (name, ...args) => this.#hooks.native(name, ...args),
             nativeClass: name => this.#hooks.nativeClass(name),
+            classPrototype,
             get memory() { return registry.#hooks.memory?.(); },
             int: toInt,
             uint: toUint,
@@ -491,7 +567,6 @@ export class ConvertedClasses {
                 return value;
             },
             nativeSymbol: name => this.#hooks.nativeSymbol(name),
-            sortOn, sortMethod,
             vector: (type, length = 0, fixed = false) => typedVector(type, Number(length), Boolean(fixed)),
             vectorType: type => value => vectors.get(value) === type ? value : typedVector(type, value, false),
             vectorBase,
@@ -700,7 +775,8 @@ export class ConvertedClasses {
         }
         switch (name) {
         case "Object": return true;
-        case "Class": case "Function": return typeof value === "function";
+        case "Class": return classObjects.has(value);
+        case "Function": return typeof value === "function" && !classObjects.has(value);
         case "Array": return Array.isArray(value) && !vectors.has(value);
         case "Vector": return vectors.has(value);
         case "int": return typeof value === "number" && value === (value | 0);
@@ -708,7 +784,7 @@ export class ConvertedClasses {
         case "String": case "Number": case "Boolean": return typeof value === name.toLowerCase();
         case "Date": return value instanceof Date;
         case "RegExp": return value instanceof RegExp;
-        case "Error": case "ArgumentError": return value instanceof Error;
+        case "Error": return value instanceof Error;
         case "TypeError": return value instanceof TypeError;
         case "RangeError": return value instanceof RangeError;
         case "ReferenceError": return value instanceof ReferenceError;

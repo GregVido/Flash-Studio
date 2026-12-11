@@ -46,6 +46,12 @@ bool flash_contract(std::string_view name)
         "IBitmapDrawable", "IEventDispatcher", "IDataInput", "IDataOutput"});
 }
 
+bool language_error(std::string_view name)
+{
+    return in(name, {"Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError",
+        "ArgumentError", "DefinitionError", "SecurityError", "UninitializedError", "VerifyError"});
+}
+
 std::vector<std::string_view> scan(std::string_view source)
 {
     if (source.size() > 256 * 1024)
@@ -386,8 +392,8 @@ class Compiler
             }
             if (type_name == "Object")
                 return {"clip.object(" + arguments(")") + ')'};
-            if (in(type_name, {"Array", "Date", "RegExp", "Error", "TypeError", "RangeError", "ReferenceError"}))
-                return {"new " + std::string(type_name) + '(' + arguments(")") + ')'};
+            if (in(type_name, {"Array", "Date", "RegExp"}) || language_error(type_name))
+                return {"new (clip.nativeSymbol(" + json_string(type_name) + "))(" + arguments(")") + ')'};
             const auto native = std::string_view(type_name).substr(type_name.find_last_of('.') + 1);
             if (browser_type(native) && (native == type_name || std::string_view(type_name).starts_with("flash.")))
             {
@@ -452,20 +458,11 @@ class Compiler
         if (id == "Vector" && scope_.lowered_flow) return {"clip.vectorBase"};
         if (id == "super") return {"clip.superView"};
         if (id == "trace") return {"console.log"};
-        if (id == "Array" && peek() == ".")
-        {
-            constexpr std::string_view flags[]{"CASEINSENSITIVE", "DESCENDING", "UNIQUESORT", "RETURNINDEXEDARRAY", "NUMERIC"};
-            const auto found = std::ranges::find(flags, peek(1));
-            if (found != std::end(flags))
-            {
-                take();
-                take();
-                return {std::to_string(1u << (found - std::begin(flags)))};
-            }
-        }
+        if (in(id, {"Array", "Date", "RegExp"}) || language_error(id) || (id == "Class" && peek() != "("))
+            return {"clip.nativeSymbol(" + json_string(id) + ')'};
         if (id == "Number" && peek() != "(")
             return {"clip.nativeSymbol(\"Number\")"};
-        if (in(id, {"Math", "parseInt", "parseFloat", "isNaN", "isFinite", "Array", "Boolean", "Number", "String", "Date", "RegExp",
+        if (in(id, {"Math", "parseInt", "parseFloat", "isNaN", "isFinite", "Boolean", "Number", "String",
             "encodeURI", "decodeURI", "encodeURIComponent", "decodeURIComponent", "escape", "unescape"}))
             return {std::string(id)};
         if (id == "Object" && !locals_.contains(id) && !scope_.fields.contains(id) && !scope_.statics.contains(id) &&
@@ -586,24 +583,32 @@ class Compiler
                     continue;
                 }
                 const auto attribute = eat("@");
+                if (!attribute && eat("prototype"))
+                {
+                    value = {"clip.classPrototype(" + value.text + ')'};
+                    continue;
+                }
                 const auto key = eat("*") ? "*" : name();
                 if (value.text == "clip.self") value.text = "clip.view";
-                if (!attribute && key == "sortOn")
-                    value = {"clip.sortOn.bind(null, " + value.text + ')'};
-                else if (!attribute && key == "sort" && peek() == "(")
-                    value = {"clip.sortMethod(" + value.text + ')'};
+                if (!attribute && in(key, {"sort", "sortOn", "insertAt", "removeAt"}))
+                {
+                    auto operands = value.text + ", " + json_string(key);
+                    value = {"clip.getIndex(" + operands + ')', {}, true, std::move(operands)};
+                }
                 else
                     value = {value.text + '[' + json_string((attribute ? "@" : "") + std::string(key)) + ']', {}, true};
             }
             else if (eat("["))
             {
-                auto key = expression().text;
+                auto key = expression();
                 expect("]");
-                if (value.type == "Array" || value.type == "String" || value.type == "flash.utils.ByteArray")
-                    value = {value.text + '[' + key + ']', {}, true};
+                if ((value.type == "Array" && (in(key.type, {"int", "uint", "Number"}) ||
+                    (!key.text.empty() && std::ranges::all_of(key.text, digit)))) ||
+                    value.type == "String" || value.type == "flash.utils.ByteArray")
+                    value = {value.text + '[' + key.text + ']', {}, true};
                 else
                 {
-                    auto operands = value.text + ", " + key;
+                    auto operands = value.text + ", " + key.text;
                     value = {"clip.getIndex(" + operands + ')', {}, true, std::move(operands)};
                 }
             }
@@ -665,9 +670,9 @@ class Compiler
                     annotation.erase(0, dot + 1);
                 if (!in(annotation, {"Object", "Array", "Number", "String", "Boolean", "int", "uint",
                     "MovieClip", "Sprite", "SimpleButton",
-                    "TextField", "Error", "TypeError", "RangeError",
-                    "ArgumentError", "ReferenceError", "Date", "RegExp", "Class", "Function", "SharedObject", "SoundChannel"}) &&
-                    !browser_type(annotation) && !flash_event(annotation) && !flash_contract(annotation) && known.empty())
+                    "TextField", "Date", "RegExp", "Class", "Function", "SharedObject", "SoundChannel"}) &&
+                    !browser_type(annotation) && !flash_event(annotation) && !flash_contract(annotation) &&
+                    !language_error(annotation) && known.empty())
                     fail(std::format("Conversion de type {} à porter", annotation));
                 left = {"clip." + std::string(op == "as" ? "asType" : "isType") + '(' + left.text + ", " + json_string(annotation) + ')'};
                 continue;

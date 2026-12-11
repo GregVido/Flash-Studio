@@ -533,6 +533,14 @@ package studio.lab
     {
     }
 
+    internal dynamic class LabPrototype
+    {
+    }
+
+    internal dynamic class LabPrototypeChild extends LabPrototype
+    {
+    }
+
     internal interface IMeasure
     {
         function increment(value:int):int;
