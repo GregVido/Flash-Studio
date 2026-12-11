@@ -147,6 +147,12 @@ const vectors = new WeakMap();
 const vectorBase = Object.freeze({});
 const toInt = value => value | 0;
 const toUint = value => value >>> 0;
+const defineInteger = (convert, minimum, maximum) => Object.defineProperties(convert, {
+    MIN_VALUE: {value: minimum, enumerable: true},
+    MAX_VALUE: {value: maximum, enumerable: true},
+    [Symbol.hasInstance]: {value: value => Number.isInteger(value) && value >= minimum && value <= maximum},
+});
+export const integerTypes = {int: defineInteger(toInt, -2147483648, 2147483647), uint: defineInteger(toUint, 0, 4294967295)};
 const vectorIndex = /^(0|[1-9]\d*)$/;
 
 export function typedVector(type, initial, fixed) {

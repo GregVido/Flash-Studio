@@ -29,7 +29,8 @@ bool browser_type(std::string_view name)
         "Loader", "LoaderContext", "ApplicationDomain", "XML", "XMLList", "Dictionary", "FileReference", "Camera", "Video",
         "FileFilter", "JPEGEncoderOptions", "PNGEncoderOptions", "QName", "Namespace", "Matrix3D", "Vector3D", "PerspectiveProjection",
         "Stage3D", "Context3D", "VertexBuffer3D", "IndexBuffer3D", "Program3D", "IOError", "EOFError",
-        "XMLNode", "XMLDocument"});
+        "XMLNode", "XMLDocument", "LocaleID", "StringTools", "Collator", "NumberFormatter", "NumberParseResult",
+        "CurrencyFormatter", "CurrencyParseResult", "DateTimeFormatter"});
 }
 
 bool flash_event(std::string_view name)
@@ -462,6 +463,8 @@ class Compiler
                 return {std::to_string(1u << (found - std::begin(flags)))};
             }
         }
+        if (id == "Number" && peek() != "(")
+            return {"clip.nativeSymbol(\"Number\")"};
         if (in(id, {"Math", "parseInt", "parseFloat", "isNaN", "isFinite", "Array", "Boolean", "Number", "String", "Date", "RegExp",
             "encodeURI", "decodeURI", "encodeURIComponent", "decodeURIComponent", "escape", "unescape"}))
             return {std::string(id)};
@@ -506,7 +509,7 @@ class Compiler
         {
             expect(".");
             const auto package = name();
-            if (!in(package, {"events", "errors", "external", "net", "utils", "display", "display3D", "filters", "system", "media", "text", "geom", "ui", "xml"}))
+            if (!in(package, {"events", "errors", "external", "net", "utils", "display", "display3D", "filters", "system", "media", "text", "geom", "ui", "xml", "globalization"}))
                 fail("Paquet Flash à porter");
             expect(".");
             id = name();

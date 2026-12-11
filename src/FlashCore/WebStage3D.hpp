@@ -56,7 +56,20 @@ function translateAGAL(data, fragment) {
 
 export function createContext(canvas, onDispose, tag, profile = "baseline") {
     const gl = canvas.getContext("webgl", {alpha:true, depth:true, stencil:true, preserveDrawingBuffer:true});
-    if (!gl) return null;
+    return gl ? contextViews(canvas, gl, onDispose, tag, profile).context : null;
+}
+
+export function stage3DViews() {
+    const views = contextViews(null, null);
+    return {
+        Context3D: views.context,
+        Program3D: views.program(),
+        VertexBuffer3D: views.buffer(0, 0, false),
+        IndexBuffer3D: views.buffer(0, 0, true),
+    };
+}
+
+function contextViews(canvas, gl, onDispose, tag, profile = "baseline") {
     const resources = new Set(), buffers = new WeakMap(), programs = new WeakMap();
     const slots = new Map(), enabled = new Set();
     let active = null, disposed = false;
@@ -71,14 +84,8 @@ export function createContext(canvas, onDispose, tag, profile = "baseline") {
         }
         return shader;
     }
-    function makeBuffer(count, stride, index) {
-        count |= 0; stride |= 0;
-        if (count < 1 || stride < 1 || stride > 64 || count * stride > 0x400000)
-            throw new RangeError("Taille de tampon Stage3D invalide.");
-        const target = index ? gl.ELEMENT_ARRAY_BUFFER : gl.ARRAY_BUFFER;
-        const handle = gl.createBuffer(), width = index ? 2 : 4;
-        gl.bindBuffer(target, handle);
-        gl.bufferData(target, count * stride * width, gl.STATIC_DRAW);
+    function bufferView(count, stride, index, target, handle) {
+        const width = index ? 2 : 4;
         const buffer = {
             uploadFromVector(input, start, size) {
                 if (!buffers.has(buffer)) throw new Error("Tampon Stage3D libéré.");
@@ -92,36 +99,22 @@ export function createContext(canvas, onDispose, tag, profile = "baseline") {
             },
             dispose() { if (buffers.delete(buffer)) gl.deleteBuffer(handle); resources.delete(buffer); },
         };
+        return buffer;
+    }
+    function makeBuffer(count, stride, index) {
+        count |= 0; stride |= 0;
+        if (count < 1 || stride < 1 || stride > 64 || count * stride > 0x400000)
+            throw new RangeError("Taille de tampon Stage3D invalide.");
+        const target = index ? gl.ELEMENT_ARRAY_BUFFER : gl.ARRAY_BUFFER;
+        const handle = gl.createBuffer();
+        gl.bindBuffer(target, handle);
+        gl.bufferData(target, count * stride * (index ? 2 : 4), gl.STATIC_DRAW);
+        const buffer = bufferView(count, stride, index, target, handle);
         resources.add(buffer);
         buffers.set(buffer, {handle, count, stride, index});
         return tag(buffer, index ? "IndexBuffer3D" : "VertexBuffer3D");
     }
-    let backBufferWidth = 0, backBufferHeight = 0;
-    return {
-        profile,
-        get backBufferWidth() { return backBufferWidth; },
-        get backBufferHeight() { return backBufferHeight; },
-        get maxBackBufferWidth() { return gl.getParameter(gl.MAX_RENDERBUFFER_SIZE); },
-        get maxBackBufferHeight() { return gl.getParameter(gl.MAX_RENDERBUFFER_SIZE); },
-        get driverInfo() { return gl.getParameter(gl.RENDERER); },
-        configureBackBuffer(width, height, antialias = 0, depth = true) {
-            const limit = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
-            if (width < 1 || height < 1 || width > limit || height > limit || width * height > 0x1000000)
-                throw new RangeError("Dimensions Stage3D invalides.");
-            canvas.width = width; canvas.height = height;
-            backBufferWidth = width; backBufferHeight = height;
-            gl.viewport(0, 0, width, height);
-            if (depth) gl.enable(gl.DEPTH_TEST);
-            else gl.disable(gl.DEPTH_TEST);
-        },
-        clear(red = 0, green = 0, blue = 0, alpha = 1, depth = 1, stencil = 0, mask = 7) {
-            gl.clearColor(red, green, blue, alpha);
-            gl.clearDepth(depth);
-            gl.clearStencil(stencil);
-            gl.clear((mask & 1 ? gl.COLOR_BUFFER_BIT : 0) | (mask & 2 ? gl.DEPTH_BUFFER_BIT : 0) |
-                (mask & 4 ? gl.STENCIL_BUFFER_BIT : 0));
-        },
-        createProgram() {
+    function programView() {
             const program = {
                 upload(vertex, fragment) {
                     if (!resources.has(program)) throw new Error("Programme Stage3D libéré.");
@@ -147,6 +140,35 @@ export function createContext(canvas, onDispose, tag, profile = "baseline") {
                     resources.delete(program);
                 },
             };
+            return program;
+    }
+    let backBufferWidth = 0, backBufferHeight = 0;
+    const context = {
+        profile,
+        get backBufferWidth() { return backBufferWidth; },
+        get backBufferHeight() { return backBufferHeight; },
+        get maxBackBufferWidth() { return gl.getParameter(gl.MAX_RENDERBUFFER_SIZE); },
+        get maxBackBufferHeight() { return gl.getParameter(gl.MAX_RENDERBUFFER_SIZE); },
+        get driverInfo() { return gl.getParameter(gl.RENDERER); },
+        configureBackBuffer(width, height, antialias = 0, depth = true) {
+            const limit = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
+            if (width < 1 || height < 1 || width > limit || height > limit || width * height > 0x1000000)
+                throw new RangeError("Dimensions Stage3D invalides.");
+            canvas.width = width; canvas.height = height;
+            backBufferWidth = width; backBufferHeight = height;
+            gl.viewport(0, 0, width, height);
+            if (depth) gl.enable(gl.DEPTH_TEST);
+            else gl.disable(gl.DEPTH_TEST);
+        },
+        clear(red = 0, green = 0, blue = 0, alpha = 1, depth = 1, stencil = 0, mask = 7) {
+            gl.clearColor(red, green, blue, alpha);
+            gl.clearDepth(depth);
+            gl.clearStencil(stencil);
+            gl.clear((mask & 1 ? gl.COLOR_BUFFER_BIT : 0) | (mask & 2 ? gl.DEPTH_BUFFER_BIT : 0) |
+                (mask & 4 ? gl.STENCIL_BUFFER_BIT : 0));
+        },
+        createProgram() {
+            const program = programView();
             resources.add(program);
             return tag(program, "Program3D");
         },
@@ -224,6 +246,7 @@ export function createContext(canvas, onDispose, tag, profile = "baseline") {
             onDispose();
         },
     };
+    return {context, program: programView, buffer: bufferView};
 }
 )JS";
 }

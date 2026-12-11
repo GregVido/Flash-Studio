@@ -7,6 +7,7 @@
 
         private function buildJobs():void
         {
+            addProbe(1, "api-device-reflection", "Réflexion audio et GPU", "Membres visibles avant l’ouverture d’un canal ou d’un contexte", deviceReflectionProbe);
             addProbe(1, "integer", "Entiers et opérations bit à bit", "Débordement signé, décalages et boucle déterministe", integerProbe, true, false, 8000);
             addProbe(1, "math", "Calcul flottant", "Math.sqrt, sin, cos, modulo et conversions", mathProbe, true, false, 8000);
             addProbe(1, "dispatch", "Classes, héritage et interfaces", "Override, appels super, casts et accès dynamique", dispatchProbe);

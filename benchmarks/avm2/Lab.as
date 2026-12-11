@@ -9,6 +9,14 @@ package studio.lab
     import flash.filters.*;
     import flash.geom.*;
     import flash.globalization.NationalDigitsType;
+    import flash.globalization.Collator;
+    import flash.globalization.CurrencyFormatter;
+    import flash.globalization.CurrencyParseResult;
+    import flash.globalization.DateTimeFormatter;
+    import flash.globalization.LocaleID;
+    import flash.globalization.NumberFormatter;
+    import flash.globalization.NumberParseResult;
+    import flash.globalization.StringTools;
     import flash.media.*;
     import flash.net.*;
     import flash.system.*;

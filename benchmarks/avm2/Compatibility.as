@@ -14,6 +14,11 @@
             addProbe(1, "api-platform-static", "Constantes d’API multimédia", "Accès direct et réflexion sur NetStream et TextLine", platformStaticProbe);
             addProbe(1, "api-platform-contracts", "Classes de base et interfaces", "DisplayObject, événements et flux binaires", platformContractsProbe);
             addProbe(1, "api-legacy-xml", "XML classique", "Analyse, espace de noms, index et manipulation des nœuds", legacyXmlProbe);
+            addProbe(1, "api-e4x-navigation", "Navigation E4X", "Enfants par index, contenu et parents", e4xNavigationProbe);
+            addProbe(1, "api-locale-collation", "Langues et classement", "Identifiant, majuscule turque et tri numérique", localeCollationProbe);
+            addProbe(1, "api-locale-numbers", "Nombres localisés", "Groupement personnalisé, chiffres arabes et analyse avec indices", localizedNumbersProbe);
+            addProbe(1, "api-locale-currency-date", "Devises et dates", "Montant et symbole, date UTC et motif personnalisé", localizedCurrencyDateProbe);
+            addProbe(1, "api-number-classes", "Classes numériques", "Réflexion de Number, uint, int et fonctions mathématiques", numericClassesProbe);
             addProbe(1, "api-capabilities", "Capacités du lecteur", "Langue, écran et disponibilité audio", capabilitiesProbe);
             addProbe(1, "api-url-variables", "Paramètres d’URL", "Décodage UTF-8, valeurs répétées et en-tête HTTP", urlVariablesProbe);
 
@@ -105,6 +110,98 @@
             check(copy.parentNode == null && root.firstChild === item && document.toString().indexOf("A &amp; B") >= 0,
                 "Retrait ou échappement XML incorrect");
             return "Lecture, copie, insertion et sérialisation XML classique";
+        }
+
+        private function e4xNavigationProbe():String
+        {
+            var root:XML = <root><left/><right>valeur</right></root>;
+            var child:XML = root.child(1)[0];
+            check(child.childIndex() == 1 && child.nodeKind() == "element" && child.hasSimpleContent() &&
+                root.hasComplexContent() && child.parent().contains(root), "Navigation ou contenu E4X incorrect");
+            return "L’enfant d’index 1 retrouve son parent";
+        }
+
+        private function deviceReflectionProbe():String
+        {
+            var audio:Object = getDefinitionByName("flash.media.SoundChannel");
+            var gpu:Object = getDefinitionByName("flash.display3D.Context3D");
+            var source:XML = describeType(audio).child("factory")[0];
+            var context:XML = describeType(gpu).child("factory")[0];
+            check(reflectMembers(source)["#position"] === true && reflectMembers(source)["#stop"] === true &&
+                reflectMembers(context)["#configureBackBuffer"] === true && reflectMembers(context)["#drawTriangles"] === true,
+                "La réflexion dépend de l’activation d’un périphérique");
+            return "API SoundChannel et Context3D disponibles pour l’inspection";
+        }
+
+        private function localeCollationProbe():String
+        {
+            var locale:LocaleID = new LocaleID("zh-Hant-TW");
+            var tools:StringTools = new StringTools("tr-TR");
+            var order:Collator = new Collator("en-US");
+            order.numericComparison = true;
+            order.ignoreCase = true;
+            check(locale.getLanguage() == "zh" && locale.getScript() == "Hant" && locale.getRegion() == "TW" &&
+                new LocaleID("ar").isRightToLeft(), "Décomposition ou sens de lecture de la langue incorrect");
+            var upper:String = tools.toUpperCase("i");
+            var lower:String = tools.toLowerCase("I");
+            var numeric:int = order.compare("p2", "p10");
+            var foldsCase:Boolean = order.equals("ABC", "abc");
+            check(upper == "İ" && lower == "ı" && order.compare("abeille", "bourdon") < 0 && foldsCase,
+                "Casse ou collation incorrecte · " + upper + " · " + lower + " · " + numeric + " · " + foldsCase);
+            check(Collator.getAvailableLocaleIDNames().length > 0, "Aucune langue disponible pour le classement");
+            return "Casse turque et ordre alphabétique · ordre p2/p10 : " + numeric;
+        }
+
+        private function localizedNumbersProbe():String
+        {
+            var formatter:NumberFormatter = new NumberFormatter("en-US");
+            formatter.decimalSeparator = ".";
+            formatter.groupingSeparator = ",";
+            formatter.groupingPattern = "3;*";
+            formatter.negativeNumberFormat = 1;
+            formatter.useGrouping = true;
+            formatter.trailingZeros = true;
+            formatter.fractionalDigits = 2;
+            var text:String = formatter.formatNumber(-1234.5);
+            var parsed:NumberParseResult = formatter.parse("Q" + text + "Z");
+            check(text == "-1,234.50" && parsed.value == -1234.5 && parsed.startIndex == 1 && parsed.endIndex == 10,
+                "Format ou indices d’analyse incorrects · " + text + " · " + parsed.startIndex + "–" + parsed.endIndex);
+            formatter.digitsType = NationalDigitsType.ARABIC_INDIC;
+            var digits:String = formatter.formatInt(123);
+            check(digits == "١٢٣.٠٠" && formatter.parseNumber(digits) == 123, "Aller-retour des chiffres arabes incorrect · " + digits);
+            return text + " · " + digits;
+        }
+
+        private function localizedCurrencyDateProbe():String
+        {
+            var money:CurrencyFormatter = new CurrencyFormatter("en-US");
+            money.setCurrency("USD", "US$");
+            money.positiveCurrencyFormat = 0;
+            money.negativeCurrencyFormat = 0;
+            money.trailingZeros = true;
+            money.fractionalDigits = 2;
+            var price:String = money.format(-12.5, true);
+            var parsed:CurrencyParseResult = money.parse(price);
+            check(price == "(US$12.50)" && parsed.currencyString == "US$" && parsed.value == -12.5,
+                "Montant ou symbole modifié · " + price);
+            var date:DateTimeFormatter = new DateTimeFormatter("en-US", "short", "none");
+            date.setDateTimePattern("yyyy-MM-dd HH:mm:ss");
+            var formatted:String = date.formatUTC(new Date(Date.UTC(2024, 0, 7, 18, 5, 9)));
+            check(formatted == "2024-01-07 18:05:09" && date.getMonthNames().length == 12 &&
+                date.getWeekdayNames().length == 7, "Date UTC ou noms du calendrier incorrects · " + formatted);
+            return price + " · " + formatted;
+        }
+
+        private function numericClassesProbe():String
+        {
+            var unsigned:Object = getDefinitionByName("uint");
+            var signed:Object = getDefinitionByName("int");
+            var math:Object = getDefinitionByName("Number");
+            check(unsigned["MAX_VALUE"] === uint.MAX_VALUE && signed["MIN_VALUE"] === int.MIN_VALUE &&
+                math["PI"] === Math.PI && math["cos"](0) === 1, "Valeurs numériques ou fonctions indisponibles");
+            check(reflectMembers(describeType(math))["#PI"] === true && reflectMembers(describeType(unsigned))["#MAX_VALUE"] === true,
+                "Métadonnées des classes numériques incomplètes");
+            return "Types int, uint et Number accessibles avec leur API numérique";
         }
 
         private function projectVectorsProbe():String

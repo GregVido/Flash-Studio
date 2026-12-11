@@ -573,6 +573,8 @@ const xmlObjects = new WeakMap();
 let xmlErrorNamespace;
 export const isXml = (value, kind) => xmlObjects.has(value) && (kind === "XMLList" || xmlObjects.get(value).kind === "XML");
 export const xmlProperty = (value, key) => xmlObjects.get(value)?.property(key);
+// The E4X Proxy enumerates its entries. Reflection inspects the callable API instead.
+export const xmlMethods = value => xmlObjects.get(value)?.api;
 
 function separateXmlAttributes(source) {
     const markup = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(?![!?/])(?:"[^"]*"|'[^']*'|[^<>"'])*>/g;
@@ -812,12 +814,50 @@ function xmlView(nodes, kind = "XMLList") {
                 }
         return [...bindings.values()];
     };
+    const nodeKind = node => {
+        switch (node?.nodeType) {
+            case Node.ELEMENT_NODE: return "element";
+            case Node.ATTRIBUTE_NODE: return "attribute";
+            case Node.TEXT_NODE: case Node.CDATA_SECTION_NODE: return "text";
+            case Node.COMMENT_NODE: return "comment";
+            case Node.PROCESSING_INSTRUCTION_NODE: return "processing-instruction";
+            default: return undefined;
+        }
+    };
+    const parentOf = node => node?.ownerElement ?? node?.parentElement;
+    const simple = () => nodes.length <= 1 ? !nodes[0]?.children?.length &&
+        !["comment", "processing-instruction"].includes(nodeKind(nodes[0])) :
+        nodes.every(node => nodeKind(node) !== "element");
+    const filteredChildren = (type, name = "*") => xmlView(nodes.flatMap(node =>
+        [...(node.childNodes ?? [])].filter(child => child.nodeType === type &&
+            (type !== Node.PROCESSING_INSTRUCTION_NODE || name === "*" || child.target === String(name)))));
     const api = {
         length: () => nodes.length,
-        toString: text, toXMLString: serialized, valueOf: text,
+        toString: text, toXMLString: serialized, valueOf: () => view,
         children: () => xmlView(nodes.flatMap(node => [...(node.childNodes ?? [])])),
         elements: (name = "*") => xmlView(matching(name)),
-        child: name => xmlView(matching(name)),
+        child: name => xmlView(indexName.test(String(name)) ? nodes.flatMap(node => {
+            const child = node.childNodes?.[Number(name)];
+            return child ? [child] : [];
+        }) : matching(name)),
+        childIndex: () => {
+            const node = nodes[0], parent = node?.parentElement;
+            return parent ? Array.prototype.indexOf.call(parent.childNodes, node) : -1;
+        },
+        parent: () => {
+            const parent = parentOf(nodes[0]);
+            return parent && nodes.every(node => parentOf(node) === parent) ? xmlView([parent], "XML") : undefined;
+        },
+        nodeKind: () => nodeKind(nodes[0]),
+        hasSimpleContent: simple,
+        hasComplexContent: () => !simple() && nodes.some(node => node.nodeType === Node.ELEMENT_NODE),
+        contains: value => {
+            const other = xmlObjects.get(value)?.nodes;
+            return other ? nodes.some(node => other.length === 1 && node.isEqualNode(other[0])) :
+                simple() && nodes.length === 1 && text() === String(value);
+        },
+        propertyIsEnumerable: key => indexName.test(String(key)) && Number(key) < nodes.length,
+        hasOwnProperty: key => key in view,
         attribute: name => xmlView(attrs(name)),
         attributes: () => xmlView(attrs("*")),
         descendants: (name = "*") => xmlView(nodes.flatMap(node => [...(node.getElementsByTagName?.("*") ?? [])]
@@ -826,7 +866,8 @@ function xmlView(nodes, kind = "XMLList") {
         appendChild: value => edit(value, "append"),
         prependChild: value => edit(value, "prepend"),
         copy: () => xmlView(nodes.map(node => node.cloneNode(true)), kind),
-        comments: () => xmlView(nodes.flatMap(node => [...(node.childNodes ?? [])].filter(child => child.nodeType === Node.COMMENT_NODE))),
+        comments: () => filteredChildren(Node.COMMENT_NODE),
+        processingInstructions: name => filteredChildren(Node.PROCESSING_INSTRUCTION_NODE, name),
         name: () => nodes[0]?.localName != null ? new QName(nodes[0].namespaceURI ?? "", nodes[0].localName) : null,
         localName: () => nodes[0]?.localName ?? null,
         namespace(prefix) {
@@ -837,7 +878,11 @@ function xmlView(nodes, kind = "XMLList") {
         },
         namespaceDeclarations: () => namespaces(false),
         inScopeNamespaces: () => namespaces(true),
-        text: () => xmlView(nodes.flatMap(node => [...(node.childNodes ?? [])].filter(child => child.nodeType === Node.TEXT_NODE))),
+        text: () => xmlView(nodes.flatMap(node => [...(node.childNodes ?? [])].filter(child => nodeKind(child) === "text"))),
+        normalize() {
+            for (const node of nodes) node.normalize();
+            return view;
+        },
     };
     const view = new Proxy(Object.create(null), {
         get(_, key) {
@@ -872,7 +917,7 @@ function xmlView(nodes, kind = "XMLList") {
         getOwnPropertyDescriptor: (_, key) => typeof key === "string" && indexName.test(key) && Number(key) < nodes.length ?
             {configurable: true, enumerable: true, value: property(key)} : undefined,
     });
-    xmlObjects.set(view, { kind, nodes, property });
+    xmlObjects.set(view, { kind, nodes, property, api });
     return view;
 }
 )JS";

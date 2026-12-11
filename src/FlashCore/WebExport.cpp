@@ -3,6 +3,7 @@
 #include "WebConstants.hpp"
 #include "WebClassRuntime.hpp"
 #include "WebText.hpp"
+#include "WebGlobalization.hpp"
 #include "WebMedia.hpp"
 #include "WebCompression.hpp"
 #include "WebStage3D.hpp"
@@ -84,11 +85,13 @@ constexpr std::string_view page = R"HTML(<!doctype html>
 )HTML";
 
 constexpr std::string_view stage_script = R"JS(
-import { ConvertedClasses, convertedClassName, convertedDescription, convertedMethodReceiver, scriptDictionary, typedVector } from "./as3.js";
-import { createTextField, loadFonts, StyleSheet, TextFormat, QName, Namespace, scriptXml, isXml, xmlProperty, XMLNode, XMLDocument } from "./text.js";
-import { mediaAdapters, syncTimelineAudio, ByteArray, createDomainMemory, minDomainMemoryLength,
+import { ConvertedClasses, convertedClassName, convertedDescription, convertedMethodReceiver, scriptDictionary, typedVector, integerTypes } from "./as3.js";
+import { createTextField, loadFonts, StyleSheet, TextFormat, QName, Namespace, scriptXml, isXml, xmlProperty, xmlMethods, XMLNode, XMLDocument } from "./text.js";
+import { mediaAdapters, soundChannelView, syncTimelineAudio, ByteArray, createDomainMemory, minDomainMemoryLength,
     URLRequest, URLRequestHeader, URLVariables, SoundTransform, IOError, EOFError } from "./media.js";
 import { createLegacyRuntime } from "./avm1.js";
+import { createContext, stage3DViews } from "./stage3d.js";
+import { globalizationClasses, globalizationName } from "./globalization.js";
 import { platformConstants } from "./platform.js";
 
 const style = document.createElement("style");
@@ -3484,7 +3487,6 @@ function scriptButton(up, over, down, hit) {
 
 const browserMedia = mediaAdapters({
     dispatcher: scriptDispatcher,
-    channelReady: view => observeNative(view, "SoundChannel"),
     emit: (view, type, detail) => {
         const observed = view.hasEventListener(type);
         view.dispatchEvent(scriptEvent(type, false, false, detail));
@@ -3902,6 +3904,7 @@ function nativeObject(name, ...args) {
 }
 
 function makeNativeObject(name, ...args) {
+    if (Object.hasOwn(globalizationClasses, name)) return new globalizationClasses[name](...args);
     switch (name) {
     case "Sprite": case "MovieClip": case "Shape": return scriptSprite(name);
     case "SimpleButton": return scriptButton(...args);
@@ -4174,6 +4177,9 @@ const nativeSymbols = {
         if (platform) return platform.replace(/\.([^.]+)$/, "::$1");
         const type = convertedClassName(value);
         if (type) return type.replace(/\.([^.]+)$/, "::$1");
+        const globalization = globalizationName(value);
+        if (globalization) return "flash.globalization::" + globalization;
+        if (browserMedia.isSoundChannel(value)) return "flash.media::SoundChannel";
         if (typeof value === "number") return Number.isInteger(value) && value >= -2147483648 && value <= 2147483647 ? "int" : "Number";
         if (Array.isArray(value)) return "Array";
         const native = displayTypes.get(value);
@@ -4194,6 +4200,7 @@ const platformGroups = {
     events: "Event EventDispatcher IEventDispatcher MouseEvent KeyboardEvent FocusEvent TextEvent TimerEvent ErrorEvent IOErrorEvent SecurityErrorEvent StatusEvent ActivityEvent ProgressEvent DataEvent HTTPStatusEvent AsyncErrorEvent SampleDataEvent NetStatusEvent",
     filters: "BitmapFilter BlurFilter GlowFilter DropShadowFilter BevelFilter DisplacementMapFilter ColorMatrixFilter",
     geom: "Point Rectangle Matrix Matrix3D Vector3D PerspectiveProjection ColorTransform",
+    globalization: Object.keys(globalizationClasses).join(" "),
     media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Video",
     net: "URLRequest URLRequestHeader URLVariables URLLoader URLStream NetConnection LocalConnection Socket XMLSocket FileReference FileFilter",
     system: "ApplicationDomain LoaderContext",
@@ -4245,8 +4252,14 @@ for (const [qualified, values] of Object.entries(platformConstants)) {
     else platformStatics.set(qualified, null);
 }
 const platformQualifiedNames = new Map([...platformTypes].map(([qualified, short]) => [short, qualified]));
-const languageTypes = new Map(Object.entries({Object, Array, Boolean, Number, String, Date, RegExp, Error,
-    ReferenceError, TypeError, RangeError, Function, Math, JSON}));
+const flashNumber = Object.defineProperties(function (value) {
+    return arguments.length ? Number(value) : 0;
+}, { ...Object.getOwnPropertyDescriptors(Number),
+    [Symbol.hasInstance]: {value: value => typeof value === "number" || value instanceof Number} });
+for (const name of "E LN10 LN2 LOG10E LOG2E PI SQRT1_2 SQRT2 abs acos asin atan atan2 ceil cos exp floor log max min pow random round sin sqrt tan".split(" "))
+    Object.defineProperty(flashNumber, name, Object.getOwnPropertyDescriptor(Math, name));
+const languageTypes = new Map(Object.entries({Object, Array, Boolean, Number:flashNumber, String, Date, RegExp, Error,
+    ReferenceError, TypeError, RangeError, Function, Math, JSON, ...integerTypes}));
 for (const name of ["XML", "XMLList", "QName", "Namespace"]) platformTypes.set(name, name);
 
 function platformHasDefinition(key) {
@@ -4269,24 +4282,19 @@ function platformDefinition(key) {
     return value;
 }
 
-const observedNativeTraits = new Map();
-function observeNative(value, name) {
+let gpuViews;
+function tagNative(value, name) {
     displayTypes.set(value, name);
-    if (!observedNativeTraits.has(name)) {
-        observedNativeTraits.set(name, nativeTraits(value, true));
-        const definition = platformDefinitions.get(platformQualifiedNames.get(name));
-        if (definition) platformDescriptions.delete(definition);
-    }
     return value;
 }
 
-function nativeTraits(initial, recursive = false) {
+function nativeTraits(initial, recursive = false, reportLength = false) {
     const members = new Map();
     for (let item = initial; item && item !== Object.prototype && item !== Function.prototype;
         item = recursive ? Object.getPrototypeOf(item) : null) {
         for (const [member, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(item))) {
-            if (members.has(member) || member === "constructor" ||
-                (!recursive && ["name", "length", "prototype", "arguments", "caller"].includes(member))) continue;
+            if (members.has(member) || member === "constructor" || (!recursive &&
+                (["name", "prototype", "arguments", "caller"].includes(member) || (!reportLength && member === "length")))) continue;
             const accessor = descriptor.get || descriptor.set;
             members.set(member, { name: member, kind: accessor ? "accessor" :
                 typeof descriptor.value === "function" ? "method" : descriptor.writable ? "variable" : "constant",
@@ -4301,23 +4309,26 @@ function describePlatform(value) {
     if (!name) return null;
     if (platformDescriptions.has(value)) return platformDescriptions.get(value);
     const describe = (entries, staticAccess) => ({name, bases: [], interfaces: [], traits: entries, sealed: true, staticAccess});
-    const result = describe(nativeTraits(value), true);
+    const numeric = name === "int" || name === "uint";
+    const result = describe(nativeTraits(value, false, numeric || name === "Number"), true);
     const short = platformTypes.get(name);
     const contract = platformContracts.get(short);
     let sample;
-    if (languageTypes.has(name)) sample = value.prototype;
+    if (languageTypes.has(name)) sample = numeric ? Number.prototype : value.prototype;
     else if (contract) sample = nativeObject(contract[0]);
     else if (short?.endsWith("Event")) {
         // Event instances are delivered through eventView. Their transferable data fields are native.
         sample = classHooks.event(short, "");
-    } else if (short && !["Context3D", "Program3D", "IndexBuffer3D", "VertexBuffer3D", "SoundChannel"].includes(short)) {
+    } else if (short) {
         if (short === "Stage") sample = stageView;
         else if (short === "Stage3D") sample = stageView.stage3Ds[0];
         else if (short === "LoaderInfo") sample = loaderInfo;
         else if (short === "Graphics") sample = graphics(element("g"));
+        else if (short === "SoundChannel") sample = soundChannelView(scriptDispatcher(), () => 0, () => null, () => {}, () => {});
+        else if (name.startsWith("flash.display3D.")) sample = (gpuViews ??= stage3DViews())[short];
         else sample = short === "BitmapData" ? nativeObject(short, 1, 1) : nativeObject(short);
     }
-    let members = sample ? nativeTraits(sample, true) : observedNativeTraits.get(short);
+    let members = sample ? nativeTraits(xmlMethods(sample) ?? sample, true) : undefined;
     if (contract) {
         const names = new Set(contract[1].split(" "));
         members = members.filter(trait => names.has(trait.name));
@@ -4356,6 +4367,11 @@ const classHooks = {
                 return event ? classHooks.event(name, ...args) : nativeObject(name, ...args);
             };
             Object.defineProperty(type, Symbol.hasInstance, { value: value => classHooks.isType(value, name) });
+            if (Object.hasOwn(globalizationClasses, name)) {
+                const implementation = globalizationClasses[name];
+                for (const member of ["getAvailableLocaleIDNames", "determinePreferredLocales"])
+                    if (typeof implementation[member] === "function") type[member] = implementation[member];
+            }
             if (name === "Font") {
                 type.registerFont = fontClass => {
                     if (registeredFonts.has(fontClass)) return;
@@ -4412,6 +4428,7 @@ const classHooks = {
         name.toLowerCase().replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()),
     isType: (value, type) => {
         type = platformTypes.get(type) ?? type;
+        if (Object.hasOwn(globalizationClasses, type)) return value instanceof globalizationClasses[type];
         if (type === "EOFError") return value instanceof EOFError;
         if (type === "IOError") return value instanceof IOError;
         if (type.endsWith("Event")) return isEvent(value, type);
@@ -4596,16 +4613,16 @@ function stage3DSurface() {
         try {
             if (mode !== "auto" || !["baseline", "baselineConstrained"].includes(profile))
                 throw new Error("Profil Stage3D non pris en charge.");
-            const {createContext} = await import("./stage3d.js");
+            await Promise.resolve();
             if (serial !== request) return;
             if (context) context.dispose();
             const canvas = document.createElement("canvas");
             canvas.style.cssText = "display:block;width:100%;height:100%";
             const created = createContext(canvas, () => {
                 if (context === created) { context = null; layer.remove(); layer.replaceChildren(); }
-            }, observeNative, profile);
+            }, tagNative, profile);
             if (!created) throw new Error("WebGL indisponible.");
-            context = observeNative(created, "Context3D");
+            context = tagNative(created, "Context3D");
             const configure = created.configureBackBuffer;
             created.configureBackBuffer = (width, height, ...options) => {
                 configure(width, height, ...options);
@@ -6419,6 +6436,7 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     write_text(shared / "platform.js", web::platform_constants);
     write_text(shared / "as3.js", web::class_runtime);
     write_text(shared / "text.js", web::text_runtime);
+    write_text(shared / "globalization.js", web::globalization_runtime);
     write_text(shared / "media.js", web::media_runtime);
     write_text(shared / "compression.js", web::compression_runtime);
     write_text(shared / "lzma.js", web::lzma_runtime);

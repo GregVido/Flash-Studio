@@ -599,7 +599,15 @@ function connectEnvelope(context, source, output, envelope, startedAt) {
     return [splitter, merger, ...gains];
 }
 
-export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, problem, channelReady }) {
+export function soundChannelView(view, position, transform, setTransform, stop) {
+    view.stop = stop;
+    return Object.defineProperties(view, {
+        position: { get: position },
+        soundTransform: { get: transform, set: setTransform },
+    });
+}
+
+export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, problem }) {
     const openConnections = new Map(), channels = new Set();
     const soundChannels = new WeakSet();
     const messageId = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16)).join("-");
@@ -1052,7 +1060,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
         let settings = transform;
         gain.gain.value = volumeOf(settings);
         gain.connect(masterGain);
-        channel.stop = () => {
+        const stop = () => {
             if (stopped) return;
             stopped = true;
             clearTimeout(pending);
@@ -1061,11 +1069,9 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
             gain.disconnect();
             channels.delete(channel);
         };
-        Object.defineProperties(channel, {
-            position: { get: () => Math.min(position / sampleRate, Math.max(0, context.currentTime - startedAt)) * 1000 },
-            soundTransform: { get: () => settings, set: value => { settings = value; gain.gain.value = volumeOf(settings); } },
-        });
         const startedAt = next;
+        soundChannelView(channel, () => Math.min(position / sampleRate, Math.max(0, context.currentTime - startedAt)) * 1000,
+            () => settings, value => { settings = value; gain.gain.value = volumeOf(settings); }, stop);
         const finish = () => { channel.stop(); emit(channel, "soundComplete"); };
         const pump = () => {
             if (stopped) return;
@@ -1099,7 +1105,6 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
         };
         channels.add(channel);
         soundChannels.add(channel);
-        channelReady?.(channel);
         queueMicrotask(pump);
         return channel;
     }
@@ -1170,7 +1175,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                 let settings = transform, stopped = false, audio, loop, gain, playedAt, duration, envelopeNodes;
                 const volume = () => volumeOf(settings);
                 const syncMediaVolume = () => { audio.volume = volume() * volumeOf(masterTransform); };
-                channel.stop = () => {
+                const stop = () => {
                     if (stopped) return;
                     stopped = true;
                     if (audio) {
@@ -1184,16 +1189,13 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                     blockedAudio.delete(channel);
                 };
                 const finish = () => { channel.stop(); emit(channel, "soundComplete"); };
-                Object.defineProperties(channel, {
-                    position: { get: () => loop ? (offset + (loop.loop ? (context.currentTime - playedAt) % duration :
-                        Math.min(duration, context.currentTime - playedAt))) * 1000 :
-                        (audio?.currentTime ?? offset) * 1000 },
-                    soundTransform: { get: () => settings, set: value => {
+                soundChannelView(channel, () => loop ? (offset + (loop.loop ? (context.currentTime - playedAt) % duration :
+                    Math.min(duration, context.currentTime - playedAt))) * 1000 : (audio?.currentTime ?? offset) * 1000,
+                    () => settings, value => {
                         settings = value;
                         if (audio) syncMediaVolume();
                         if (gain) gain.gain.value = volume();
-                    } },
-                });
+                    }, stop);
                 const playMedia = () => {
                     if (stopped || audio) return;
                     const reuse = loader && !loader.playing && !loader.audio.error && loader.audio.src === url.href;
@@ -1228,7 +1230,6 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                     play();
                 };
                 channels.add(channel);
-                channelReady?.(channel);
                 if (url.origin === location.origin && (embedded || remaining > 0 || end > 0) && openAudio()) {
                     soundBuffer(url.href, context).then(buffer => {
                         if (stopped) return;
