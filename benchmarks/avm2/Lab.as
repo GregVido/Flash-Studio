@@ -13,6 +13,7 @@ package studio.lab
     import flash.net.*;
     import flash.system.*;
     import flash.text.*;
+    import flash.ui.Keyboard;
     import flash.utils.*;
 
     public final class Lab extends Sprite
@@ -42,7 +43,7 @@ package studio.lab
             "Projections, matrices et rendu hors écran avec Stage3D.",
             "Synthèse audio, événements et contrôle de lecture.",
             "HTTP et sockets sur le serveur de test local.",
-            "API inspecte le lecteur. Bytecode recense les instructions présentes dans le SWF.",
+            "Inventaire Flash Player 32 et comparaison avec les métadonnées du moteur.",
             "Les résultats JSON peuvent être sélectionnés et copiés."];
 
         private var page:int = 0;
@@ -327,9 +328,9 @@ package studio.lab
         private function previousRows():void { offset -= 8; drawPage(); }
         private function nextRows():void { offset += 8; drawPage(); }
 
-        private function resultRow(host:Sprite, result:Object, index:int):void
+        private function resultRow(host:Sprite, result:Object, index:int, top:int = 167):void
         {
-            var y:int = 167 + index * 53;
+            var y:int = top + index * 53;
             box(host, 239, y, 856, 47, index % 2 == 0 ? PANEL : SIDE, 9);
             var color:uint = statusColor(String(result.status));
             label(host, result.caption || statusName(String(result.status)), 250, y + 13, 104, 12, color, true);
@@ -390,7 +391,7 @@ package studio.lab
                     inspectAfterTests = false;
                     runInventory();
                 }
-                else drawPage();
+                drawPage();
                 return;
             }
             activeJob = queue.shift();
