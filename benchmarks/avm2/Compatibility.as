@@ -11,6 +11,9 @@
             addProbe(1, "api-amf0", "Sérialisation AMF0", "Tableau, référence partagée et cycle", amf0Probe);
             addProbe(1, "api-reflection", "Définitions et réflexion", "ApplicationDomain, classe native et classe convertie", reflectionProbe);
             addProbe(1, "api-platform-constants", "Constantes du lecteur", "Valeurs de quatre paquets et métadonnées des touches", platformConstantsProbe);
+            addProbe(1, "api-platform-static", "Constantes d’API multimédia", "Accès direct et réflexion sur NetStream et TextLine", platformStaticProbe);
+            addProbe(1, "api-platform-contracts", "Classes de base et interfaces", "DisplayObject, événements et flux binaires", platformContractsProbe);
+            addProbe(1, "api-legacy-xml", "XML classique", "Analyse, espace de noms, index et manipulation des nœuds", legacyXmlProbe);
             addProbe(1, "api-capabilities", "Capacités du lecteur", "Langue, écran et disponibilité audio", capabilitiesProbe);
             addProbe(1, "api-url-variables", "Paramètres d’URL", "Décodage UTF-8, valeurs répétées et en-tête HTTP", urlVariablesProbe);
 
@@ -49,6 +52,59 @@
                 "La langue ou les dimensions de l’écran sont indisponibles");
             check(typeof Capabilities.hasAudio == "boolean", "La capacité audio n’est pas booléenne");
             return Capabilities.language + " · " + Capabilities.screenResolutionX + " × " + Capabilities.screenResolutionY;
+        }
+
+        private function platformStaticProbe():String
+        {
+            var stream:Object = getDefinitionByName("flash.net.NetStream");
+            var line:Object = getDefinitionByName("flash.text.engine.TextLine");
+            check(stream["CONNECT_TO_FMS"] === "connectToFMS" && line["MAX_LINE_WIDTH"] === 1000000,
+                "Les constantes de ces classes doivent être lisibles");
+            check(NetStream.CONNECT_TO_FMS === stream["CONNECT_TO_FMS"], "Accès divergent à la même constante");
+            check(reflectMembers(describeType(stream))["#CONNECT_TO_FMS"] === true,
+                "La constante NetStream manque dans la réflexion");
+            return "Constantes NetStream et TextLine";
+        }
+
+        private function platformContractsProbe():String
+        {
+            var display:Object = getDefinitionByName("flash.display.DisplayObject");
+            var input:Object = getDefinitionByName("flash.utils.IDataInput");
+            var sprite:Sprite = new Sprite();
+            var bytes:ByteArray = new ByteArray();
+            var writer:IDataOutput = bytes as IDataOutput;
+            var reader:IDataInput = bytes as IDataInput;
+            check(sprite is DisplayObjectContainer && sprite is IEventDispatcher && new Shape() is IBitmapDrawable,
+                "Conformité incorrecte aux classes de la liste d’affichage");
+            check(reader != null && writer != null && !(sprite is IDataInput), "Conformité incorrecte aux flux binaires");
+            writer.writeShort(4660);
+            bytes.position = 0;
+            check(reader.readUnsignedShort() === 4660, "Valeur binaire modifiée par les interfaces");
+            var displayDescription:XML = describeType(display).child("factory")[0];
+            var inputDescription:XML = describeType(input).child("factory")[0];
+            check(reflectMembers(displayDescription)["#x"] === true &&
+                reflectMembers(inputDescription)["#readUnsignedShort"] === true, "Métadonnées des contrats incomplètes");
+            return "Sprite, Shape et ByteArray reconnus par leurs contrats";
+        }
+
+        private function legacyXmlProbe():String
+        {
+            var document:XMLDocument = new XMLDocument();
+            document.ignoreWhite = true;
+            document.parseXML('<?xml version="1.0"?><p:root xmlns:p="urn:lab">\n<item id="A">A &amp; B</item></p:root>');
+            var root:XMLNode = document.firstChild;
+            var item:XMLNode = root.firstChild;
+            check(root.localName == "root" && root.prefix == "p" && root.namespaceURI == "urn:lab" &&
+                document.idMap["A"] === item && item.firstChild.nodeValue == "A & B", "Analyse XML classique incorrecte");
+            var copy:XMLNode = item.cloneNode(true);
+            copy.attributes.id = "B";
+            root.insertBefore(copy, item);
+            check(document is XMLNode && root.childNodes.length == 2 && copy.nextSibling === item &&
+                item.previousSibling === copy && copy.firstChild.nodeType == XMLNodeType.TEXT_NODE, "Copie ou insertion XML incorrecte");
+            copy.removeNode();
+            check(copy.parentNode == null && root.firstChild === item && document.toString().indexOf("A &amp; B") >= 0,
+                "Retrait ou échappement XML incorrect");
+            return "Lecture, copie, insertion et sérialisation XML classique";
         }
 
         private function projectVectorsProbe():String

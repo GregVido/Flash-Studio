@@ -10,28 +10,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def existing_types():
-    stage = (ROOT / "src/FlashCore/WebExport.cpp").read_text("utf-8")
-    tables = re.findall(r"const platform(?:Static)?Groups = \{([^}]+)\};", stage)
-    if len(tables) != 2:
-        raise ValueError("The runtime class lists could not be located")
-    return {
-        f"flash.{group}.{name}"
-        for table in tables
-        for group, names in re.findall(r'(\w+): "([^"]+)"', table)
-        for name in names.split()
-    }
-
-
 def generate(cli, sdk):
     declarations = subprocess.check_output([cli, "as3-api", sdk, "--constants"], encoding="utf-8")
-    known = existing_types()
     enabled = False
     classes = {}
     for row in declarations.splitlines():
         kind, name, value = row.split("\t", 2)
         if kind == "T":
-            enabled = value == "enum" or name in known
+            enabled = re.fullmatch(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+", name)
             if enabled:
                 constants = classes.setdefault(name, {})
         elif enabled and re.fullmatch(r"[A-Za-z_$][\w$]*", name):

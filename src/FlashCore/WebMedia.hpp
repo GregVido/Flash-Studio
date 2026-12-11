@@ -599,7 +599,7 @@ function connectEnvelope(context, source, output, envelope, startedAt) {
     return [splitter, merger, ...gains];
 }
 
-export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, problem }) {
+export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, problem, channelReady }) {
     const openConnections = new Map(), channels = new Set();
     const soundChannels = new WeakSet();
     const messageId = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16)).join("-");
@@ -1099,6 +1099,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
         };
         channels.add(channel);
         soundChannels.add(channel);
+        channelReady?.(channel);
         queueMicrotask(pump);
         return channel;
     }
@@ -1227,6 +1228,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
                     play();
                 };
                 channels.add(channel);
+                channelReady?.(channel);
                 if (url.origin === location.origin && (embedded || remaining > 0 || end > 0) && openAudio()) {
                     soundBuffer(url.href, context).then(buffer => {
                         if (stopped) return;

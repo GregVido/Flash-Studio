@@ -157,7 +157,7 @@ int wmain(int argc, wchar_t** argv)
         {
             for (const auto& type : flash::read_as3_library(argv[2]))
             {
-                if (!type.qualified.starts_with("flash.") || !type.declaration.starts_with("public "))
+                if (!type.declaration.starts_with("public "))
                     continue;
                 bool constants_only = true;
                 std::map<std::string, std::string_view> constants;

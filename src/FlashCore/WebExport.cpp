@@ -85,7 +85,7 @@ constexpr std::string_view page = R"HTML(<!doctype html>
 
 constexpr std::string_view stage_script = R"JS(
 import { ConvertedClasses, convertedClassName, convertedDescription, convertedMethodReceiver, scriptDictionary, typedVector } from "./as3.js";
-import { createTextField, loadFonts, StyleSheet, TextFormat, QName, Namespace, scriptXml, isXml, xmlProperty } from "./text.js";
+import { createTextField, loadFonts, StyleSheet, TextFormat, QName, Namespace, scriptXml, isXml, xmlProperty, XMLNode, XMLDocument } from "./text.js";
 import { mediaAdapters, syncTimelineAudio, ByteArray, createDomainMemory, minDomainMemoryLength,
     URLRequest, URLRequestHeader, URLVariables, SoundTransform, IOError, EOFError } from "./media.js";
 import { createLegacyRuntime } from "./avm1.js";
@@ -633,6 +633,7 @@ const maskElements = new FinalizationRegistry(mask => mask.remove());
 const maskSources = new WeakMap();
 const reportedErrors = new Set();
 const eventKinds = new WeakMap();
+const eventDispatchers = new WeakSet();
 const eventObjects = new WeakMap();
 const objectEvents = new WeakMap();
 const activeEvents = new WeakMap();
@@ -3321,7 +3322,10 @@ function resizeDisplay(node, view, dimension, value) {
 
 function scriptDispatcher() {
     const events = new EventTarget();
-    const view = Object.assign(eventView(events), { bindView: instance => displayViews.set(events, instance) });
+    const view = Object.assign(eventView(events), { bindView(instance) {
+        eventDispatchers.add(instance);
+        displayViews.set(events, instance);
+    } });
     view.bindView(view);
     return view;
 }
@@ -3480,6 +3484,7 @@ function scriptButton(up, over, down, hit) {
 
 const browserMedia = mediaAdapters({
     dispatcher: scriptDispatcher,
+    channelReady: view => observeNative(view, "SoundChannel"),
     emit: (view, type, detail) => {
         const observed = view.hasEventListener(type);
         view.dispatchEvent(scriptEvent(type, false, false, detail));
@@ -3991,6 +3996,8 @@ function makeNativeObject(name, ...args) {
     case "ApplicationDomain": return applicationDomain(args[0] ?? mainDomain);
     case "LoaderContext": return { checkPolicyFile: Boolean(args[0]), applicationDomain: args[1], securityDomain: args[2] };
     case "XML": case "XMLList": return scriptXml(args[0], name);
+    case "XMLNode": return new XMLNode(...args);
+    case "XMLDocument": return new XMLDocument(...args);
     case "QName": return new QName(...args);
     case "Namespace": return new Namespace(...args);
     case "IOError": return new IOError(...args);
@@ -4181,18 +4188,30 @@ const nativeSymbols = {
 )JS" R"JS(const nativeClasses = new Map();
 const platformNames = new WeakMap(), platformDefinitions = new Map(), platformDescriptions = new WeakMap();
 const platformGroups = {
-    display: "Sprite MovieClip Shape SimpleButton Bitmap BitmapData Loader LoaderInfo Graphics Stage Stage3D",
+    display: "Sprite MovieClip Shape SimpleButton Bitmap BitmapData Loader LoaderInfo Graphics Stage Stage3D DisplayObject InteractiveObject DisplayObjectContainer IBitmapDrawable",
     display3D: "Context3D VertexBuffer3D IndexBuffer3D Program3D",
     errors: "IOError EOFError",
-    events: "Event EventDispatcher MouseEvent KeyboardEvent FocusEvent TextEvent TimerEvent ErrorEvent IOErrorEvent SecurityErrorEvent StatusEvent ActivityEvent ProgressEvent DataEvent HTTPStatusEvent AsyncErrorEvent SampleDataEvent NetStatusEvent",
-    filters: "BlurFilter GlowFilter DropShadowFilter BevelFilter DisplacementMapFilter ColorMatrixFilter",
+    events: "Event EventDispatcher IEventDispatcher MouseEvent KeyboardEvent FocusEvent TextEvent TimerEvent ErrorEvent IOErrorEvent SecurityErrorEvent StatusEvent ActivityEvent ProgressEvent DataEvent HTTPStatusEvent AsyncErrorEvent SampleDataEvent NetStatusEvent",
+    filters: "BitmapFilter BlurFilter GlowFilter DropShadowFilter BevelFilter DisplacementMapFilter ColorMatrixFilter",
     geom: "Point Rectangle Matrix Matrix3D Vector3D PerspectiveProjection ColorTransform",
     media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Video",
     net: "URLRequest URLRequestHeader URLVariables URLLoader URLStream NetConnection LocalConnection Socket XMLSocket FileReference FileFilter",
     system: "ApplicationDomain LoaderContext",
     text: "TextField TextFormat StyleSheet Font",
-    utils: "ByteArray Dictionary Timer",
+    utils: "ByteArray Dictionary Timer IDataInput IDataOutput",
+    xml: "XMLNode XMLDocument",
 };
+// Views share implementations, but a base class or interface only declares its own API.
+const platformContracts = new Map(Object.entries({
+    DisplayObject: ["Shape", "alpha blendMode cacheAsBitmap filters getBounds getRect globalToLocal height hitTestObject hitTestPoint loaderInfo localToGlobal mask mouseX mouseY name parent root rotation rotationX rotationY scaleX scaleY scaleZ stage transform visible width x y z"],
+    InteractiveObject: ["Sprite", "accessibilityImplementation contextMenu doubleClickEnabled focusRect mouseEnabled needsSoftKeyboard requestSoftKeyboard softKeyboardInputAreaOfInterest tabEnabled tabIndex"],
+    DisplayObjectContainer: ["Sprite", "addChild addChildAt areInaccessibleObjectsUnderPoint contains getChildAt getChildByName getChildIndex getObjectsUnderPoint mouseChildren numChildren removeChild removeChildAt removeChildren setChildIndex stopAllMovieClips swapChildren swapChildrenAt tabChildren textSnapshot"],
+    IBitmapDrawable: ["Shape", ""],
+    BitmapFilter: ["BlurFilter", "clone"],
+    IEventDispatcher: ["EventDispatcher", "addEventListener dispatchEvent hasEventListener removeEventListener willTrigger"],
+    IDataInput: ["ByteArray", "bytesAvailable endian objectEncoding readBoolean readByte readBytes readDouble readFloat readInt readMultiByte readObject readShort readUTF readUTFBytes readUnsignedByte readUnsignedInt readUnsignedShort"],
+    IDataOutput: ["ByteArray", "endian objectEncoding writeBoolean writeByte writeBytes writeDouble writeFloat writeInt writeMultiByte writeObject writeShort writeUTF writeUTFBytes writeUnsignedInt"],
+}));
 const platformStaticGroups = {
     display: "GradientType BitmapDataChannel StageScaleMode StageAlign StageQuality BlendMode CapsStyle JointStyle LineScaleMode",
     display3D: "Context3DRenderMode Context3DProfile Context3DTriangleFace Context3DVertexBufferFormat",
@@ -4251,6 +4270,16 @@ function platformDefinition(key) {
 }
 
 const observedNativeTraits = new Map();
+function observeNative(value, name) {
+    displayTypes.set(value, name);
+    if (!observedNativeTraits.has(name)) {
+        observedNativeTraits.set(name, nativeTraits(value, true));
+        const definition = platformDefinitions.get(platformQualifiedNames.get(name));
+        if (definition) platformDescriptions.delete(definition);
+    }
+    return value;
+}
+
 function nativeTraits(initial, recursive = false) {
     const members = new Map();
     for (let item = initial; item && item !== Object.prototype && item !== Function.prototype;
@@ -4274,8 +4303,10 @@ function describePlatform(value) {
     const describe = (entries, staticAccess) => ({name, bases: [], interfaces: [], traits: entries, sealed: true, staticAccess});
     const result = describe(nativeTraits(value), true);
     const short = platformTypes.get(name);
+    const contract = platformContracts.get(short);
     let sample;
     if (languageTypes.has(name)) sample = value.prototype;
+    else if (contract) sample = nativeObject(contract[0]);
     else if (short?.endsWith("Event")) {
         // Event instances are delivered through eventView. Their transferable data fields are native.
         sample = classHooks.event(short, "");
@@ -4286,7 +4317,11 @@ function describePlatform(value) {
         else if (short === "Graphics") sample = graphics(element("g"));
         else sample = short === "BitmapData" ? nativeObject(short, 1, 1) : nativeObject(short);
     }
-    const members = sample ? nativeTraits(sample, true) : observedNativeTraits.get(short);
+    let members = sample ? nativeTraits(sample, true) : observedNativeTraits.get(short);
+    if (contract) {
+        const names = new Set(contract[1].split(" "));
+        members = members.filter(trait => names.has(trait.name));
+    }
     if (members) result.factory = describe(members, false);
     platformDescriptions.set(value, result);
     return result;
@@ -4305,6 +4340,7 @@ const classHooks = {
     native: nativeObject,
     xmlProperty,
     bindNativeView(native, view) {
+        if (eventDispatchers.has(native)) eventDispatchers.add(view);
         const type = displayTypes.get(native);
         if (type !== undefined) displayTypes.set(view, type);
         const bitmap = bitmapDataViews.get(native);
@@ -4315,7 +4351,10 @@ const classHooks = {
     nativeClass(name) {
         if (!nativeClasses.has(name)) {
             const event = name.endsWith("Event");
-            let type = function (...args) { return event ? classHooks.event(name, ...args) : nativeObject(name, ...args); };
+            let type = function (...args) {
+                if (platformContracts.has(name)) throw new TypeError("Type ActionScript non constructible : " + name);
+                return event ? classHooks.event(name, ...args) : nativeObject(name, ...args);
+            };
             Object.defineProperty(type, Symbol.hasInstance, { value: value => classHooks.isType(value, name) });
             if (name === "Font") {
                 type.registerFont = fontClass => {
@@ -4353,7 +4392,7 @@ const classHooks = {
         return nativeClasses.get(name);
     },
     nativeSymbol(name) {
-        const qualified = name.startsWith("flash.") ? name : qualifiedStaticSymbols.get(name);
+        const qualified = platformHasDefinition(name) ? name : qualifiedStaticSymbols.get(name);
         return qualified ? platformDefinition(qualified) : nativeSymbols[name];
     },
     event: (kind, type, bubbles, cancelable, detail, extra) => {
@@ -4378,10 +4417,18 @@ const classHooks = {
         if (type.endsWith("Event")) return isEvent(value, type);
         if (type === "DisplayObject") return displayNodes.has(value);
         const displayed = displayTypes.get(value);
+        if (type === "IBitmapDrawable") return displayNodes.has(value) || bitmapDataViews.has(value);
+        if (type === "EventDispatcher" || type === "IEventDispatcher")
+            return displayNodes.has(value) || eventDispatchers.has(value) || displayed === "Timer" || displayed === "LoaderInfo";
+        if (type === "IDataInput") return value instanceof ByteArray || displayed === "Socket" || displayed === "URLStream";
+        if (type === "IDataOutput") return value instanceof ByteArray || displayed === "Socket";
+        if (type === "XMLNode") return value instanceof XMLNode;
+        if (type === "XMLDocument") return value instanceof XMLDocument;
         if (type === "Sprite") return displayed === "MovieClip" || displayed === "Sprite";
-        if (type === "DisplayObjectContainer") return displayed === "MovieClip" || displayed === "Sprite" || displayed === "Loader";
+        if (type === "DisplayObjectContainer")
+            return displayed === "MovieClip" || displayed === "Sprite" || displayed === "Loader" || value === stageView;
         if (type === "InteractiveObject")
-            return ["MovieClip", "Sprite", "Loader", "SimpleButton", "TextField"].includes(displayed);
+            return ["MovieClip", "Sprite", "Loader", "SimpleButton", "TextField"].includes(displayed) || value === stageView;
         if (type === "BitmapFilter") return ["GlowFilter", "BlurFilter", "DropShadowFilter", "BevelFilter",
             "DisplacementMapFilter", "ColorMatrixFilter"].includes(displayed);
         if (type === "Point") return value instanceof Point;
@@ -4554,20 +4601,11 @@ function stage3DSurface() {
             if (context) context.dispose();
             const canvas = document.createElement("canvas");
             canvas.style.cssText = "display:block;width:100%;height:100%";
-            const tag = (value, name) => {
-                displayTypes.set(value, name);
-                if (!observedNativeTraits.has(name)) {
-                    observedNativeTraits.set(name, nativeTraits(value, true));
-                    const definition = platformDefinitions.get(platformQualifiedNames.get(name));
-                    if (definition) platformDescriptions.delete(definition);
-                }
-                return value;
-            };
             const created = createContext(canvas, () => {
                 if (context === created) { context = null; layer.remove(); layer.replaceChildren(); }
-            }, tag, profile);
+            }, observeNative, profile);
             if (!created) throw new Error("WebGL indisponible.");
-            context = tag(created, "Context3D");
+            context = observeNative(created, "Context3D");
             const configure = created.configureBackBuffer;
             created.configureBackBuffer = (width, height, ...options) => {
                 configure(width, height, ...options);

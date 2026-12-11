@@ -15,6 +15,9 @@ package studio.lab
     import flash.text.*;
     import flash.ui.Keyboard;
     import flash.utils.*;
+    import flash.xml.XMLDocument;
+    import flash.xml.XMLNode;
+    import flash.xml.XMLNodeType;
 
     public final class Lab extends Sprite
     {

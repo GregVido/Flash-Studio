@@ -28,7 +28,8 @@ bool browser_type(std::string_view name)
         "URLVariables", "URLLoader", "URLStream", "NetConnection", "Socket", "XMLSocket", "Sound", "SoundTransform", "SoundLoaderContext",
         "Loader", "LoaderContext", "ApplicationDomain", "XML", "XMLList", "Dictionary", "FileReference", "Camera", "Video",
         "FileFilter", "JPEGEncoderOptions", "PNGEncoderOptions", "QName", "Namespace", "Matrix3D", "Vector3D", "PerspectiveProjection",
-        "Stage3D", "Context3D", "VertexBuffer3D", "IndexBuffer3D", "Program3D", "IOError", "EOFError"});
+        "Stage3D", "Context3D", "VertexBuffer3D", "IndexBuffer3D", "Program3D", "IOError", "EOFError",
+        "XMLNode", "XMLDocument"});
 }
 
 bool flash_event(std::string_view name)
@@ -36,6 +37,12 @@ bool flash_event(std::string_view name)
     return in(name, {"Event", "MouseEvent", "KeyboardEvent", "FocusEvent", "TextEvent", "TimerEvent", "IOErrorEvent",
         "ErrorEvent", "StatusEvent", "ActivityEvent", "ProgressEvent", "DataEvent", "HTTPStatusEvent", "SecurityErrorEvent", "AsyncErrorEvent",
         "NetStatusEvent", "SampleDataEvent"});
+}
+
+bool flash_contract(std::string_view name)
+{
+    return in(name, {"DisplayObject", "InteractiveObject", "DisplayObjectContainer", "BitmapFilter",
+        "IBitmapDrawable", "IEventDispatcher", "IDataInput", "IDataOutput"});
 }
 
 std::vector<std::string_view> scan(std::string_view source)
@@ -480,7 +487,7 @@ class Compiler
             return {"$" + std::string(id), local->second, true};
         if (const auto known = qualified_class(id); !known.empty())
             return {"clip.type(" + json_string(known) + ')'};
-        if (id == "flash")
+        if (peek() == ".")
         {
             std::string qualified(id);
             for (std::size_t offset = 0; offset < 12 && peek(offset) == "." && !peek(offset + 1).empty();
@@ -494,9 +501,12 @@ class Compiler
                     return {"clip.nativeSymbol(" + json_string(platform) + ')'};
                 }
             }
+        }
+        if (id == "flash")
+        {
             expect(".");
             const auto package = name();
-            if (!in(package, {"events", "errors", "external", "net", "utils", "display", "display3D", "filters", "system", "media", "text", "geom", "ui"}))
+            if (!in(package, {"events", "errors", "external", "net", "utils", "display", "display3D", "filters", "system", "media", "text", "geom", "ui", "xml"}))
                 fail("Paquet Flash à porter");
             expect(".");
             id = name();
@@ -518,15 +528,15 @@ class Compiler
             auto args = arguments(")");
             return {"clip.native(" + json_string(id) + (args.empty() ? "" : ", " + args) + ')'};
         }
-        if ((browser_type(id) || flash_event(id) ||
-            in(id, {"Class", "Function", "SharedObject", "DisplayObject", "InteractiveObject", "DisplayObjectContainer", "BitmapFilter"})) && peek() == "(")
+        if ((browser_type(id) || flash_event(id) || flash_contract(id) ||
+            in(id, {"Class", "Function", "SharedObject"})) && peek() == "(")
         {
             expect("(");
             auto value = expression().text;
             expect(")");
             return {"clip.cast(" + value + ", " + json_string(id) + ')'};
         }
-        if (browser_type(id) || flash_event(id) || in(id, {"DisplayObject", "InteractiveObject", "DisplayObjectContainer", "BitmapFilter"}))
+        if (browser_type(id) || flash_event(id) || flash_contract(id))
             return {"clip.nativeClass(" + json_string(id) + ')'};
         if (scope_.static_method && scope_.statics.contains(id))
             return {"clip.staticView[" + json_string(id) + ']', {}, true};
@@ -651,10 +661,10 @@ class Compiler
                 if (const auto dot = annotation.rfind('.'); dot != std::string::npos && known.empty())
                     annotation.erase(0, dot + 1);
                 if (!in(annotation, {"Object", "Array", "Number", "String", "Boolean", "int", "uint",
-                    "MovieClip", "Sprite", "SimpleButton", "DisplayObject", "InteractiveObject", "DisplayObjectContainer",
+                    "MovieClip", "Sprite", "SimpleButton",
                     "TextField", "Error", "TypeError", "RangeError",
-                    "ArgumentError", "ReferenceError", "Date", "RegExp", "Class", "Function", "SharedObject", "SoundChannel", "BitmapFilter"}) && !browser_type(annotation) &&
-                    !flash_event(annotation) && known.empty())
+                    "ArgumentError", "ReferenceError", "Date", "RegExp", "Class", "Function", "SharedObject", "SoundChannel"}) &&
+                    !browser_type(annotation) && !flash_event(annotation) && !flash_contract(annotation) && known.empty())
                     fail(std::format("Conversion de type {} à porter", annotation));
                 left = {"clip." + std::string(op == "as" ? "asType" : "isType") + '(' + left.text + ", " + json_string(annotation) + ')'};
                 continue;

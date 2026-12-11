@@ -580,13 +580,8 @@ function separateXmlAttributes(source) {
         tag.replace(/("[^"]*"|'[^']*')(?=[^\s="'<>/]+\s*=)/g, "$1 "));
 }
 
-export function scriptXml(value, kind = "XML") {
-    if (isXml(value, kind)) return value;
+function parseXmlDocument(xml) {
     const parser = new DOMParser();
-    const source = String(value ?? "");
-    const wrapped = kind === "XMLList";
-    if (/<!DOCTYPE/i.test(source)) throw new SyntaxError("Type de document XML non pris en charge.");
-    const xml = wrapped ? "<entries>" + source + "</entries>" : (source.trim() || "<empty/>");
     const invalid = document => {
         if (!document.getElementsByTagName("parsererror").length) return false;
         if (xmlErrorNamespace === undefined)
@@ -600,7 +595,154 @@ export function scriptXml(value, kind = "XML") {
         if (xml === separated || invalid(document = parser.parseFromString(separated, "application/xml")))
             throw new SyntaxError("XML ActionScript invalide.");
     }
+    return document;
+}
+
+export function scriptXml(value, kind = "XML") {
+    if (isXml(value, kind)) return value;
+    const source = String(value ?? "");
+    const wrapped = kind === "XMLList";
+    if (/<!DOCTYPE/i.test(source)) throw new SyntaxError("Type de document XML non pris en charge.");
+    const document = parseXmlDocument(wrapped ? "<entries>" + source + "</entries>" : (source.trim() || "<empty/>"));
     return xmlView(wrapped ? [...document.documentElement.childNodes] : [document.documentElement], kind);
+}
+
+const xmlEscape = (value, attribute = false) => String(value).replace(/[&<>"']/g, char =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': attribute ? "&quot;" : '"', "'": attribute ? "&apos;" : "'" })[char]);
+
+export class XMLNode {
+    #children = [];
+    #parent = null;
+    attributes = Object.create(null);
+
+    constructor(type, value) {
+        this.nodeType = Number(type) >>> 0;
+        this.nodeName = this.nodeType === 1 && value != null ? String(value) : null;
+        this.nodeValue = this.nodeType === 3 && value != null ? String(value) : null;
+    }
+
+    get childNodes() { return this.#children.slice(); }
+    get firstChild() { return this.#children[0] ?? null; }
+    get lastChild() { return this.#children.at(-1) ?? null; }
+    get parentNode() { return this.#parent; }
+    get nextSibling() { return this.#sibling(1); }
+    get previousSibling() { return this.#sibling(-1); }
+    get localName() { return this.nodeName == null ? null : this.nodeName.slice(this.nodeName.lastIndexOf(":") + 1); }
+    get prefix() {
+        if (this.nodeName == null) return null;
+        const index = this.nodeName.indexOf(":");
+        return index === -1 ? "" : this.nodeName.slice(0, index);
+    }
+    get namespaceURI() { return this.nodeName == null ? null : this.getNamespaceForPrefix(this.prefix); }
+
+    #sibling(offset) {
+        const siblings = this.#parent?.#children;
+        return siblings?.[siblings.indexOf(this) + offset] ?? null;
+    }
+
+    #insert(node, before) {
+        if (!(node instanceof XMLNode) || node === before) return;
+        if (before !== null && before?.#parent !== this) return;
+        for (let ancestor = this; ancestor !== null; ancestor = ancestor.#parent)
+            if (ancestor === node) throw new RangeError("Un nœud XML ne peut pas contenir un de ses parents.");
+        node.removeNode();
+        const index = before === null ? this.#children.length : this.#children.indexOf(before);
+        this.#children.splice(index, 0, node);
+        node.#parent = this;
+    }
+
+    appendChild(node) { this.#insert(node, null); }
+    insertBefore(node, before) { this.#insert(node, before ?? null); }
+    hasChildNodes() { return this.#children.length !== 0; }
+    removeNode() {
+        if (!this.#parent) return;
+        const siblings = this.#parent.#children;
+        siblings.splice(siblings.indexOf(this), 1);
+        this.#parent = null;
+    }
+    cloneNode(deep) {
+        const result = new XMLNode(this.nodeType, this.nodeName ?? this.nodeValue);
+        Object.assign(result.attributes, this.attributes);
+        if (deep) for (const child of this.#children) result.appendChild(child.cloneNode(true));
+        return result;
+    }
+
+    getNamespaceForPrefix(prefix) {
+        const key = prefix ? "xmlns:" + prefix : "xmlns";
+        for (let node = this; node; node = node.#parent) {
+            if (Object.hasOwn(node.attributes, key)) return String(node.attributes[key]);
+        }
+        return prefix === "xml" ? "http://www.w3.org/XML/1998/namespace" : "";
+    }
+
+    getPrefixForNamespace(uri) {
+        const seen = new Set();
+        for (let node = this; node; node = node.#parent) {
+            for (const [key, value] of Object.entries(node.attributes)) {
+                if ((key !== "xmlns" && !key.startsWith("xmlns:")) || seen.has(key)) continue;
+                if (String(value) === String(uri)) return key === "xmlns" ? "" : key.slice(6);
+                seen.add(key);
+            }
+        }
+        if (uri === "http://www.w3.org/XML/1998/namespace") return "xml";
+        return uri ? null : "";
+    }
+
+    toString() {
+        if (this.nodeType === 3) return xmlEscape(this.nodeValue ?? "");
+        const children = this.#children.join("");
+        if (!this.nodeName) return children;
+        let open = "<" + this.nodeName;
+        for (const [name, value] of Object.entries(this.attributes)) open += ' ' + name + '="' + xmlEscape(value, true) + '"';
+        return children.length ? open + ">" + children + "</" + this.nodeName + ">" : open + " />";
+    }
+}
+
+export class XMLDocument extends XMLNode {
+    ignoreWhite = false;
+    idMap = null;
+    docTypeDecl = null;
+    xmlDecl = null;
+
+    constructor(source = null) {
+        super(1, null);
+        if (source != null) this.#parse(source, false);
+    }
+
+    createElement(name) { return new XMLNode(1, name); }
+    createTextNode(value) { return new XMLNode(3, value); }
+    parseXML(source) { this.#parse(source, true); }
+
+    #parse(source, indexIds) {
+        const text = String(source ?? "").replace(/^\uFEFF/, "");
+        const declaration = text.match(/^<\?xml\s[\s\S]*?\?>/);
+        const body = declaration ? text.slice(declaration[0].length) : text;
+        const hasDoctype = /<!DOCTYPE\s/.test(body);
+        const document = parseXmlDocument(hasDoctype ? text : "<entries>" + body + "</entries>");
+        const entries = hasDoctype ? document.childNodes : document.documentElement.childNodes;
+        const ids = indexIds ? Object.create(null) : null;
+        const convert = node => {
+            if (node.nodeType === 3 || node.nodeType === 4)
+                return this.ignoreWhite && /^\s*$/.test(node.nodeValue) ? null : this.createTextNode(node.nodeValue);
+            if (node.nodeType !== 1) return null;
+            const element = this.createElement(node.nodeName);
+            for (const attribute of node.attributes) element.attributes[attribute.name] = attribute.value;
+            if (ids && Object.hasOwn(element.attributes, "id")) ids[element.attributes.id] = element;
+            for (const child of node.childNodes) {
+                const next = convert(child);
+                if (next) element.appendChild(next);
+            }
+            return element;
+        };
+        const children = Array.from(entries, convert).filter(Boolean);
+        while (this.lastChild) this.lastChild.removeNode();
+        for (const child of children) this.appendChild(child);
+        this.xmlDecl = declaration?.[0] ?? null;
+        this.docTypeDecl = document.doctype ? new XMLSerializer().serializeToString(document.doctype) : null;
+        this.idMap = ids;
+    }
+
+    toString() { return (this.xmlDecl ?? "") + (this.docTypeDecl ?? "") + super.toString(); }
 }
 
 export class Namespace {
