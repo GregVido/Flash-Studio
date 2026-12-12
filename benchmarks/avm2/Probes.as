@@ -30,6 +30,7 @@
             addProbe(2, "display", "Hiérarchie d’affichage", "Masque, indices, coordonnées, hitTest et propagation", displayProbe);
             addProbe(2, "text", "Texte riche", "HTML, styles, TextFormat, sélection et mesures", textProbe);
             addProbe(2, "timeline", "Timeline native", "Goto, lecture, arrêt et propriété currentFrame", timelineProbe);
+            addTimelineJobs();
             addProbe(2, "render", "Cadence avec objets en mouvement", "120 MovieClips animés pendant 90 images", frameProbe, true, false, 12000);
 
             addProbe(3, "projection", "Matrices 2D et 3D", "Matrix, Matrix3D, Vector3D et projection", projectionProbe);

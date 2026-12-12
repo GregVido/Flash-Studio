@@ -1940,6 +1940,15 @@ std::string timeline_json(const Movie& movie, std::optional<std::size_t> sprite,
     Display display, previous;
     std::string frames = "[";
     std::map<std::string, unsigned> labels;
+    std::map<unsigned, std::string> scene_offsets;
+    std::map<unsigned, std::vector<std::string>> frame_labels;
+    const auto add_label = [&](std::string name, unsigned at)
+    {
+        labels.insert_or_assign(name, at);
+        auto& current = frame_labels[at];
+        if (std::ranges::find(current, name) == current.end())
+            current.push_back(std::move(name));
+    };
     std::string action;
     struct SoundEvent
     {
@@ -2097,7 +2106,7 @@ std::string timeline_json(const Movie& movie, std::optional<std::size_t> sprite,
                 break;
             }
             case 43:
-                labels.insert_or_assign(input.cstring(), frame);
+                add_label(input.cstring(), frame);
                 break;
             case 86:
             {
@@ -2110,8 +2119,13 @@ std::string timeline_json(const Movie& movie, std::optional<std::size_t> sprite,
                     {
                         const auto position = input.v32();
                         auto name = input.cstring();
-                        if (!scenes && position < 65535)
-                            labels.insert_or_assign(std::move(name), position + 1);
+                        if (position < 65535)
+                        {
+                            if (scenes)
+                                scene_offsets.insert_or_assign(position, std::move(name));
+                            else
+                                add_label(std::move(name), position + 1);
+                        }
                     }
                 }
                 break;
@@ -2175,7 +2189,35 @@ std::string timeline_json(const Movie& movie, std::optional<std::size_t> sprite,
         label_json += json_string(name) + ':' + std::to_string(number);
     }
     const auto legacy = script ? store_action(actions, script->legacy_initializer) : "null";
-    return "{\"frames\":" + frames + "],\"labels\":" + label_json + "},\"legacyInitialize\":" + legacy +
+    std::string scene_json;
+    if (!scene_offsets.empty())
+    {
+        scene_json += ",\"scenes\":[";
+        bool comma = false;
+        for (const auto& [offset, name] : scene_offsets)
+        {
+            if (offset >= frame - 1) break;
+            if (std::exchange(comma, true)) scene_json += ',';
+            scene_json += '[' + std::to_string(offset) + ',' + json_string(name) + ']';
+        }
+        scene_json += ']';
+    }
+    if (!frame_labels.empty())
+    {
+        scene_json += ",\"frameLabels\":[";
+        bool comma = false;
+        for (const auto& [at, names] : frame_labels)
+        {
+            if (at >= frame) break;
+            for (const auto& name : names)
+            {
+                if (std::exchange(comma, true)) scene_json += ',';
+                scene_json += '[' + std::to_string(at) + ',' + json_string(name) + ']';
+            }
+        }
+        scene_json += ']';
+    }
+    return "{\"frames\":" + frames + "],\"labels\":" + label_json + '}' + scene_json + ",\"legacyInitialize\":" + legacy +
         ",\"type\":" + (script && !script->type.empty() ? json_string(script->type) : "null") +
         ",\"streams\":" + tracks + "]}";
 }

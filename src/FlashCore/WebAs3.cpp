@@ -23,7 +23,7 @@ bool in(std::string_view value, std::initializer_list<std::string_view> options)
 
 bool browser_type(std::string_view name)
 {
-    return in(name, {"Sprite", "MovieClip", "Shape", "SimpleButton", "Bitmap", "BitmapData", "GlowFilter", "BlurFilter",
+    return in(name, {"Sprite", "MovieClip", "Scene", "FrameLabel", "Shape", "SimpleButton", "Bitmap", "BitmapData", "GlowFilter", "BlurFilter",
         "DropShadowFilter", "BevelFilter", "DisplacementMapFilter", "ColorMatrixFilter", "ConvolutionFilter", "Timer", "Point", "Rectangle", "Matrix", "ColorTransform", "EventDispatcher",
         "TextField", "TextFormat", "TextLineMetrics", "StyleSheet", "Font", "ByteArray", "LocalConnection", "URLRequest", "URLRequestHeader",
         "URLVariables", "URLLoader", "URLStream", "NetConnection", "NetStream", "NetStreamInfo", "NetStreamPlayOptions", "Responder",
@@ -546,6 +546,7 @@ class Compiler
             return {"clip.staticView[" + json_string(id) + ']', {}, true};
         if (!scope_.static_method && (scope_.fields.contains(id) || scope_.methods.contains(id) ||
             in(id, {"stage", "parent", "root", "currentFrame", "totalFrames", "currentFrameLabel", "currentLabel", "currentLabels",
+                "currentScene", "scenes", "framesLoaded", "isPlaying", "nextScene", "prevScene",
                 "addEventListener", "removeEventListener", "dispatchEvent", "hasEventListener", "willTrigger",
                 "play", "stop", "gotoAndPlay", "gotoAndStop", "nextFrame", "prevFrame", "addFrameScript", "loaderInfo", "tabChildren",
                 "numChildren", "addChild", "addChildAt", "removeChild", "removeChildAt", "getChildAt", "getChildByName", "getChildIndex",

@@ -28,7 +28,7 @@ package studio.lab
     import flash.xml.XMLNode;
     import flash.xml.XMLNodeType;
 
-    public final class Lab extends Sprite
+    public final class Lab extends MovieClip
     {
         // Flash Player binds the named instance placed by build.py to this public slot.
         public var nativeTimeline:MovieClip;
@@ -86,6 +86,7 @@ package studio.lab
 
         public function Lab()
         {
+            stop();
             if (stage)
                 initialize();
             else
@@ -528,6 +529,7 @@ package studio.lab
         include "Events.as";
         include "Storage.as";
         include "RemoteStorage.as";
+        include "Timeline.as";
         include "Bitmap.as";
         include "TextField.as";
         include "TextEngine.as";

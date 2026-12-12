@@ -604,7 +604,7 @@ function makeButton(definition, node, parent, ancestry) {
     return view;
 }
 
-)JS" R"JS(const timelineMethods = new Set(["play", "stop", "gotoAndPlay", "gotoAndStop", "nextFrame", "prevFrame", "addFrameScript"]);
+)JS" R"JS(
 const coordinates = new Set(["x", "y", "alpha", "scaleX", "scaleY", "rotation"]);
 const visualProperties = new Set([...coordinates, "visible", "text", "name", "blendMode"]);
 const blendModes = { add: "plus-lighter", layer: "isolate", hardlight: "hard-light" };
@@ -1966,7 +1966,109 @@ function spriteCursor(node) {
     };
 }
 
-function scriptSprite(kind, offsetX = () => 0, effectChanged) {
+)JS" R"JS(function frameLabel(name, frame) {
+    const view = scriptDispatcher();
+    Object.defineProperties(view, {
+        name: {get: () => name, enumerable: true},
+        frame: {get: () => frame, enumerable: true},
+    });
+    return tagNative(view, "FrameLabel");
+}
+
+function timelineScene(name, labels, numFrames) {
+    return tagNative({get name() { return name; }, get labels() { return labels.slice(); },
+        get numFrames() { return numFrames; }}, "Scene");
+}
+
+const timelineLayouts = new WeakMap();
+function timelineLayout(data) {
+    const cached = timelineLayouts.get(data);
+    if (cached) return cached;
+    const total = data.frames.length;
+    const metadata = data.scenes?.length ? data.scenes : [[0, ""]];
+    const ranges = metadata[0][0] === 0 ? metadata : [[0, ""], ...metadata];
+    const scenes = ranges.map(([offset, name], index) => ({name, offset, end: ranges[index + 1]?.[0] ?? total, labels: []}));
+    const labels = (data.frameLabels ?? Object.entries(data.labels ?? {}).map(([name, frame]) => [frame, name]))
+        .slice().sort((a, b) => a[0] - b[0]);
+    let scene = 0;
+    for (const [frame, name] of labels) {
+        while (scene + 1 < scenes.length && frame > scenes[scene].end) scene++;
+        scenes[scene].labels.push([frame - scenes[scene].offset, name]);
+    }
+    const layout = {scenes, labels, total};
+    timelineLayouts.set(data, layout);
+    return layout;
+}
+
+function registerFrameScripts(timeline, bindings) {
+    for (let i = 0; i + 1 < bindings.length; i += 2) {
+        const frame = Number(bindings[i]) + 1, callback = bindings[i + 1];
+        if (!Number.isInteger(frame) || frame < 1 || frame > timeline.data.frames.length) continue;
+        if (callback == null) timeline.frameScripts.delete(frame);
+        else if (typeof callback === "function") timeline.frameScripts.set(frame, callback);
+        else throw new as3Errors.TypeError("Script d’image ActionScript invalide.");
+    }
+}
+
+const timelineMembers = new Set(["currentFrame", "totalFrames", "framesLoaded", "isPlaying", "scenes", "currentScene",
+    "currentLabels", "currentLabel", "currentFrameLabel", "play", "stop", "gotoAndPlay", "gotoAndStop", "nextFrame",
+    "prevFrame", "nextScene", "prevScene", "addFrameScript"]);
+
+function movieTimelineView(timeline) {
+    let sceneViews;
+    const layout = () => timelineLayout(timeline.data);
+    const atScene = () => layout().scenes.findLastIndex(scene => scene.offset < Math.max(timeline.frame, 1));
+    const current = () => layout().scenes[atScene()];
+    const views = () => sceneViews ??= layout().scenes.map(scene => timelineScene(scene.name,
+        scene.labels.map(([frame, name]) => frameLabel(name, frame)), scene.end - scene.offset));
+    function goto(frame, name, play) {
+        const scene = name == null ? current() : layout().scenes.find(scene => scene.name === String(name));
+        if (!scene) throw new as3Errors.ArgumentError("Scène ActionScript introuvable : " + name, 2109);
+        let target;
+        if (typeof frame === "string") target = scene.labels.find(label => label[1] === frame)?.[0];
+        else target = Math.trunc(Number(frame));
+        if (!Number.isFinite(target)) throw new as3Errors.ArgumentError("Image ActionScript introuvable : " + frame, 2108);
+        timeline.jump(scene.offset + target, play);
+    }
+    function moveScene(delta) {
+        const scene = layout().scenes[atScene() + delta];
+        if (scene) timeline.jump(scene.offset + 1, false);
+    }
+    return {
+        get currentFrame() { return timeline.frame - current().offset; },
+        get totalFrames() { return timeline.data.frames.length; },
+        get framesLoaded() { return timeline.data.frames.length; },
+        get isPlaying() { return timeline.playing && timeline.data.frames.length > 1; },
+        get scenes() { return views().slice(); },
+        get currentScene() { return views()[atScene()]; },
+        get currentLabels() { return views()[atScene()].labels; },
+        get currentLabel() { return layout().labels.findLast(([frame]) => frame <= timeline.frame)?.[1] ?? null; },
+        get currentFrameLabel() { return layout().labels.find(([frame]) => frame === timeline.frame)?.[1] ?? null; },
+        play: () => timeline.play(),
+        stop: () => timeline.stop(),
+        gotoAndPlay: (frame, scene = null) => goto(frame, scene, true),
+        gotoAndStop: (frame, scene = null) => goto(frame, scene, false),
+        nextFrame: () => timeline.jump(timeline.frame + 1, false),
+        prevFrame: () => timeline.jump(timeline.frame - 1, false),
+        nextScene: () => moveScene(1),
+        prevScene: () => moveScene(-1),
+        addFrameScript: (...bindings) => registerFrameScripts(timeline, bindings),
+    };
+}
+
+const emptyMovieTimeline = {frames: [null]};
+function dynamicMovieTimeline(node) {
+    const timeline = {data: emptyMovieTimeline, frame: 0, playing: false, frameScripts: new Map(),
+        play() {}, stop() {}, jump() {}};
+    node.addEventListener("addedToStage", () => {
+        timeline.frame = 1;
+        try { timeline.frameScripts.get(1)?.(); }
+        catch (error) { scriptProblem(error); }
+    }, {once: true});
+    return movieTimelineView(timeline);
+}
+
+)JS" R"JS(function scriptSprite(kind, offsetX = () => 0, effectChanged) {
     const node = element("g"), drawing = element("g"), children = element("g");
     let visibleView;
     node.append(drawing, children);
@@ -2045,9 +2147,7 @@ function scriptSprite(kind, offsetX = () => 0, effectChanged) {
         } },
     });
     if (kind === "Sprite" || kind === "MovieClip") Object.defineProperties(view, spriteCursor(node));
-    if (kind === "MovieClip") Object.assign(view, {
-        currentFrame: 1, totalFrames: 1, currentLabels: [], currentLabel: null, currentFrameLabel: null, stop() {}, play() {},
-    });
+    if (kind === "MovieClip") Object.defineProperties(view, Object.getOwnPropertyDescriptors(dynamicMovieTimeline(node)));
     view.bindView = instance => {
         visibleView = instance;
         displayNodes.set(instance, node);
@@ -4556,6 +4656,8 @@ function makeNativeObject(name, ...args) {
     if (Object.hasOwn(flashText.classes, name)) return new flashText.classes[name](...args);
     switch (name) {
     case "Sprite": case "MovieClip": case "Shape": return scriptSprite(name);
+    case "FrameLabel": return frameLabel(args[0] == null ? null : String(args[0]), args[1] | 0);
+    case "Scene": return timelineScene(args[0] ?? "", args[1] ?? [], args[2] | 0);
     case "SimpleButton": return scriptButton(...args);
     case "Video": return scriptVideo(...args);
     case "Camera": return scriptCamera();
@@ -4970,7 +5072,7 @@ const flashText = textEngine({
     },
 });
 const platformGroups = {
-    display: "Sprite MovieClip Shape SimpleButton Bitmap BitmapData Loader LoaderInfo Graphics Stage Stage3D DisplayObject InteractiveObject DisplayObjectContainer IBitmapDrawable",
+    display: "Sprite MovieClip Scene FrameLabel Shape SimpleButton Bitmap BitmapData Loader LoaderInfo Graphics Stage Stage3D DisplayObject InteractiveObject DisplayObjectContainer IBitmapDrawable",
     display3D: "Context3D VertexBuffer3D IndexBuffer3D Program3D",
     errors: "IOError EOFError",
     events: ["EventDispatcher", "IEventDispatcher", "UncaughtErrorEvents", ...flashEventNames].join(" "),
@@ -5690,7 +5792,8 @@ const legacy = createLegacyRuntime({
 });
 
 )JS" R"JS(function displayView(owner, clip, layer, node) {
-    const state = Object.create(null), handlers = eventView(node), bound = new Map();
+    const state = Object.create(null), handlers = eventView(node);
+    let timeline;
     if (clip) Object.defineProperties(state, spriteCursor(node));
     let effects = [];
     const appearance = displayTransform(node, () => effects);
@@ -5722,15 +5825,7 @@ const legacy = createLegacyRuntime({
             if (Object.hasOwn(access, name)) return access[name];
             if (clip) {
                 if (name === "graphics") return clip.drawGraphics();
-                if (name === "currentFrame") return clip.frame;
-                if (name === "totalFrames") return clip.data.frames.length;
-                if (name === "currentLabels") return clip.labels.slice();
-                if (name === "currentLabel") return clip.labels.findLast(label => label.frame <= clip.frame)?.name ?? null;
-                if (name === "currentFrameLabel") return clip.labels.find(label => label.frame === clip.frame)?.name ?? null;
-                if (timelineMethods.has(name)) {
-                    if (!bound.has(name)) bound.set(name, clip[name].bind(clip));
-                    return bound.get(name);
-                }
+                if (timelineMembers.has(name)) return (timeline ??= movieTimelineView(clip))[name];
                 if (name === "numChildren") return clip.childList.order.length;
                 if (Object.hasOwn(clip.childList, name)) return clip.childList[name];
                 const named = clip.namedLayer(name);
@@ -5822,8 +5917,6 @@ class Clip {
         this.bundle = bundle;
         this.info = parent?.info;
         this.data = bundle.scene.clips[id];
-        this.labels = Object.entries(this.data.labels).map(([name, frame]) => ({ name, frame }))
-            .sort((left, right) => left.frame - right.frame);
         this.layers = new Map();
         this.variables = Object.create(null);
         this.frame = 0;
@@ -5856,16 +5949,14 @@ class Clip {
     }
     gotoAndPlay(frame) { this.play(); this.seek(frame); }
     gotoAndStop(frame) { this.stop(); this.seek(frame); }
-    nextFrame() { this.gotoAndStop(this.frame + 1); }
-    prevFrame() { this.gotoAndStop(this.frame - 1); }
-    addFrameScript(...bindings) {
-        for (let i = 0; i + 1 < bindings.length; i += 2) {
-            const frame = Number(bindings[i]) + 1, callback = bindings[i + 1];
-            if (!Number.isInteger(frame) || frame < 1 || frame > this.data.frames.length) continue;
-            if (callback == null) this.frameScripts.delete(frame);
-            else if (typeof callback === "function") this.frameScripts.set(frame, callback);
-            else throw new TypeError("Script d’image ActionScript invalide.");
-        }
+    jump(frame, play) {
+        if (this.executingFrameScript) { this.pendingTimelineJump = {frame, play}; return; }
+        if (this.timelineJumpDepth >= 32) return;
+        this.timelineJumpDepth = (this.timelineJumpDepth ?? 0) + 1;
+        try {
+            if (play) this.gotoAndPlay(frame);
+            else this.gotoAndStop(frame);
+        } finally { this.timelineJumpDepth--; }
     }
     elapsed() { return Math.trunc(performance.now() - playbackEpoch); }
     legacyContext() { return legacy.context(this); }
@@ -6337,8 +6428,16 @@ class Clip {
         const [, , , action, events] = this.data.frames[this.frame - 1];
         for (const sound of events) playSound(sound, this);
         this.run(action);
-        try { this.frameScripts.get(this.frame)?.(); }
-        catch (error) { scriptProblem(error); }
+        const callback = this.frameScripts.get(this.frame);
+        if (callback) {
+            this.executingFrameScript = true;
+            try { callback(); }
+            catch (error) { scriptProblem(error); }
+            finally { this.executingFrameScript = false; }
+            const pending = this.pendingTimelineJump;
+            this.pendingTimelineJump = undefined;
+            if (pending) this.jump(pending.frame, pending.play);
+        }
     }
 
     tick() {

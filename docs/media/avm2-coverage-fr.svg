@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="507" viewBox="0 0 1120 507" role="img" aria-labelledby="title description">
 <title id="title">Couverture AVM2</title>
-<desc id="description">WebAssembly / JavaScript · 3 062 / 422 / 1 343 · 142 / 142. Flash Player · 4 523 / 274 / 30 · 137 / 142.</desc>
+<desc id="description">WebAssembly / JavaScript · 3 078 / 411 / 1 338 · 146 / 146. Flash Player · 4 523 / 274 / 30 · 141 / 146.</desc>
 <g font-family="Segoe UI, system-ui, sans-serif">
 <rect x="0" y="0" width="1120" height="507" rx="22" fill="#0b1423" />
 <text x="38" y="63" fill="#f1f6ff" font-size="46" font-weight="720" text-anchor="start">Couverture AVM2</text>
@@ -13,20 +13,20 @@
 <rect x="511" y="132" width="13" height="13" rx="3" fill="#4d6386" />
 <text x="536" y="144" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">Inaccessibles</text>
 <text x="42" y="196" fill="#f1f6ff" font-size="21" font-weight="650" text-anchor="start">JavaScript / Wasm</text>
-<rect x="42" y="210" width="657.19" height="14" rx="2" fill="#53e8ce" />
-<rect x="699.19" y="210" width="90.57" height="14" rx="2" fill="#fabb83" />
-<rect x="789.76" y="210" width="288.24" height="14" rx="2" fill="#4d6386" />
-<text x="1078" y="196" fill="#a8bcd4" font-size="19" font-weight="500" text-anchor="end">3 062 / 422 / 1 343</text>
+<rect x="42" y="210" width="660.62" height="14" rx="2" fill="#53e8ce" />
+<rect x="702.62" y="210" width="88.21" height="14" rx="2" fill="#fabb83" />
+<rect x="790.83" y="210" width="287.17" height="14" rx="2" fill="#4d6386" />
+<text x="1078" y="196" fill="#a8bcd4" font-size="19" font-weight="500" text-anchor="end">3 078 / 411 / 1 338</text>
 <text x="42" y="297" fill="#f1f6ff" font-size="21" font-weight="650" text-anchor="start">Flash Player</text>
 <rect x="42" y="311" width="970.75" height="14" rx="2" fill="#53e8ce" />
 <rect x="1012.75" y="311" width="58.81" height="14" rx="2" fill="#fabb83" />
 <rect x="1071.56" y="311" width="6.44" height="14" rx="2" fill="#4d6386" />
 <text x="1078" y="297" fill="#a8bcd4" font-size="19" font-weight="500" text-anchor="end">4 523 / 274 / 30</text>
 <rect x="42" y="373" width="244" height="104" rx="12" fill="#141f33" stroke="#2c405a" />
-<text x="60" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">142 / 142</text>
+<text x="60" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">146 / 146</text>
 <text x="60" y="451" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">Scénarios Web réussis</text>
 <rect x="306" y="373" width="244" height="104" rx="12" fill="#141f33" stroke="#2c405a" />
-<text x="324" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">137 / 142</text>
+<text x="324" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">141 / 146</text>
 <text x="324" y="451" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">Scénarios Flash Player</text>
 <rect x="570" y="373" width="244" height="104" rx="12" fill="#141f33" stroke="#2c405a" />
 <text x="588" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">127 / 192</text>

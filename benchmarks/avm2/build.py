@@ -61,6 +61,8 @@ def authored_animation():
     frames = bytearray()
     for index in range(120):
         x = 24 + 2 * min(index, 119 - index)
+        if index in (0, 29):
+            frames.extend(tag(43, b"avance\0" if index == 0 else b"pose\0"))
         if index == 0:
             for depth, y in [(1, 0), (2, 28), (3, 52), (4, 76)]:
                 frames.extend(place(depth, depth, 0 if depth == 1 else 24, y))
@@ -71,22 +73,34 @@ def authored_animation():
     return definitions + tag(39, struct.pack("<HH", 6, 120) + frames + tag(0))
 
 
+def scene_table(entries):
+    # All fixture offsets fit in the one-byte form of EncodedU32.
+    return bytes([len(entries)]) + b"".join(bytes([position]) + label.encode("utf-8") + b"\0"
+                                           for position, label in entries)
+
+
 def make_swf(abc, catalog):
     flags = 0x29  # AS3, GPU hint and network sandbox
     symbols = struct.pack("<HH", 2, 0) + b"studio.lab.Lab\0" + struct.pack("<H", 7) + b"studio.lab.LabData\0"
     records = tag(69, struct.pack("<I", flags)) + tag(9, bytes((11, 20, 35))) + authored_animation()
     records += tag(87, struct.pack("<HI", 7, 0) + catalog)
     records += abc_tag(abc)
-    records += tag(76, symbols) + place(6, 1, 448, 290, b"nativeTimeline") + tag(1)
-    return wrap_swf(records)
+    scenes = scene_table([(0, "Ouverture"), (3, "Suite"), (6, "Conclusion")])
+    labels = {0: "départ", 2: "repère", 3: "repère", 5: "pause", 7: "fin"}
+    records += tag(76, symbols) + tag(86, scenes + scene_table(list(labels.items()))) + place(6, 1, 448, 290, b"nativeTimeline")
+    for frame in range(8):
+        if frame in labels:
+            records += tag(43, labels[frame].encode("utf-8") + b"\0")
+        records += tag(1)
+    return wrap_swf(records, 8)
 
 
 def abc_tag(abc):
     return tag(82, struct.pack("<I", 0) + b"studio.lab\0" + abc)
 
 
-def wrap_swf(records):
-    body = rect(WIDTH * 20, HEIGHT * 20) + struct.pack("<HH", FPS * 256, 1) + records + tag(0)
+def wrap_swf(records, frames=1):
+    body = rect(WIDTH * 20, HEIGHT * 20) + struct.pack("<HH", FPS * 256, frames) + records + tag(0)
     return b"CWS" + bytes([43]) + struct.pack("<I", len(body) + 8) + zlib.compress(body, 9)
 
 
