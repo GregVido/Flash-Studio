@@ -1,34 +1,37 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="507" viewBox="0 0 1120 507" role="img" aria-labelledby="title description">
 <title id="title">Couverture AVM2</title>
-<desc id="description">Membres du SDK Flash Player 32 · 4 827. JavaScript / Wasm 2576 / 442 / 1809 / 93 / 0</desc>
+<desc id="description">WebAssembly / JavaScript · 3 031 / 435 / 1 361 · 131 / 131. Flash Player · 4 523 / 274 / 30 · 126 / 131.</desc>
 <g font-family="Segoe UI, system-ui, sans-serif">
-<rect x="0" y="0" width="1120" height="507" rx="22" fill="#0b1423"/>
+<rect x="0" y="0" width="1120" height="507" rx="22" fill="#0b1423" />
 <text x="38" y="63" fill="#f1f6ff" font-size="46" font-weight="720" text-anchor="start">Couverture AVM2</text>
 <text x="41" y="98" fill="#a8bcd4" font-size="20" font-weight="400" text-anchor="start">Membres du SDK Flash Player 32 · 4 827</text>
-<g transform="translate(1037 65) scale(0.89)"><rect x="-6" y="25" width="12" height="16" rx="5.5" fill="#53E8CE"/><rect x="-10" y="22" width="20" height="7" rx="2.5" fill="#829BFF"/><rect x="-22" y="0" width="44" height="25" rx="7.0" fill="#2C405A"/><rect x="-19" y="2" width="38" height="20" rx="6.0" fill="#233754"/><rect x="-6" y="10" width="12" height="4" rx="2.0" fill="#FABB83"/><rect x="-31" y="4" width="9" height="15" rx="3.5" fill="#829BFF"/><rect x="23" y="5" width="8" height="24" rx="4.0" fill="#829BFF"/><rect x="-2" y="-40" width="4" height="10" rx="1.5" fill="#829BFF"/><rect x="-4" y="-44" width="8" height="8" rx="4.0" fill="#FABB83"/><rect x="-35" y="-24" width="11" height="19" rx="4.0" fill="#829BFF"/><rect x="24" y="-24" width="11" height="19" rx="4.0" fill="#829BFF"/><rect x="-30" y="-32" width="60" height="35" rx="9.0" fill="#53E8CE"/><rect x="-26" y="-28" width="52" height="27" rx="7.0" fill="#0B192B"/><rect x="-20" y="-25" width="40" height="2" rx="1.0" fill="#21425C"/><rect x="-13" y="-19" width="7" height="9" rx="3" fill="#53e8ce"/><rect x="6" y="-19" width="7" height="9" rx="3" fill="#53e8ce"/></g>
-<rect x="42" y="132" width="13" height="13" rx="3" fill="#53e8ce"/>
+<g transform="translate(1037 65) scale(0.89)"><rect x="-6" y="25" width="12" height="16" rx="5.5" fill="#53E8CE" /><rect x="-10" y="22" width="20" height="7" rx="2.5" fill="#829BFF" /><rect x="-22" y="0" width="44" height="25" rx="7.0" fill="#2C405A" /><rect x="-19" y="2" width="38" height="20" rx="6.0" fill="#233754" /><rect x="-6" y="10" width="12" height="4" rx="2.0" fill="#FABB83" /><rect x="-31" y="4" width="9" height="15" rx="3.5" fill="#829BFF" /><rect x="23" y="5" width="8" height="24" rx="4.0" fill="#829BFF" /><rect x="-2" y="-40" width="4" height="10" rx="1.5" fill="#829BFF" /><rect x="-4" y="-44" width="8" height="8" rx="4.0" fill="#FABB83" /><rect x="-35" y="-24" width="11" height="19" rx="4.0" fill="#829BFF" /><rect x="24" y="-24" width="11" height="19" rx="4.0" fill="#829BFF" /><rect x="-30" y="-32" width="60" height="35" rx="9.0" fill="#53E8CE" /><rect x="-26" y="-28" width="52" height="27" rx="7.0" fill="#0B192B" /><rect x="-20" y="-25" width="40" height="2" rx="1.0" fill="#21425C" /><rect x="-13" y="-19" width="7" height="9" rx="3" fill="#53e8ce" /><rect x="6" y="-19" width="7" height="9" rx="3" fill="#53e8ce" /></g>
+<rect x="42" y="132" width="13" height="13" rx="3" fill="#53e8ce" />
 <text x="67" y="144" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">Annoncés</text>
-<rect x="256" y="132" width="13" height="13" rx="3" fill="#fabb83"/>
+<rect x="256" y="132" width="13" height="13" rx="3" fill="#fabb83" />
 <text x="281" y="144" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">Écarts</text>
-<rect x="511" y="132" width="13" height="13" rx="3" fill="#4d6386"/>
+<rect x="511" y="132" width="13" height="13" rx="3" fill="#4d6386" />
 <text x="536" y="144" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">Inaccessibles</text>
 <text x="42" y="196" fill="#f1f6ff" font-size="21" font-weight="650" text-anchor="start">JavaScript / Wasm</text>
-<rect x="42" y="210" width="552.88" height="14" rx="2" fill="#53e8ce"/>
-<rect x="594.88" y="210" width="94.86" height="14" rx="2" fill="#fabb83"/>
-<rect x="689.74" y="210" width="388.26" height="14" rx="2" fill="#4d6386"/>
-<text x="1078" y="196" fill="#a8bcd4" font-size="19" font-weight="500" text-anchor="end">2 576   /   442   /   1 809</text>
+<rect x="42" y="210" width="650.53" height="14" rx="2" fill="#53e8ce" />
+<rect x="692.53" y="210" width="93.36" height="14" rx="2" fill="#fabb83" />
+<rect x="785.89" y="210" width="292.11" height="14" rx="2" fill="#4d6386" />
+<text x="1078" y="196" fill="#a8bcd4" font-size="19" font-weight="500" text-anchor="end">3 031 / 435 / 1 361</text>
 <text x="42" y="297" fill="#f1f6ff" font-size="21" font-weight="650" text-anchor="start">Flash Player</text>
-<rect x="42" y="311" width="970.75" height="14" rx="2" fill="#53e8ce"/>
-<rect x="1012.75" y="311" width="58.81" height="14" rx="2" fill="#fabb83"/>
-<rect x="1071.56" y="311" width="6.44" height="14" rx="2" fill="#4d6386"/>
-<text x="1078" y="297" fill="#a8bcd4" font-size="19" font-weight="500" text-anchor="end">4 523   /   274   /   30</text>
-<rect x="42" y="373" width="329" height="104" rx="12" fill="#141f33" stroke="#2c405a"/>
-<text x="60" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">93 / 93</text>
+<rect x="42" y="311" width="970.75" height="14" rx="2" fill="#53e8ce" />
+<rect x="1012.75" y="311" width="58.81" height="14" rx="2" fill="#fabb83" />
+<rect x="1071.56" y="311" width="6.44" height="14" rx="2" fill="#4d6386" />
+<text x="1078" y="297" fill="#a8bcd4" font-size="19" font-weight="500" text-anchor="end">4 523 / 274 / 30</text>
+<rect x="42" y="373" width="244" height="104" rx="12" fill="#141f33" stroke="#2c405a" />
+<text x="60" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">131 / 131</text>
 <text x="60" y="451" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">Scénarios Web réussis</text>
-<rect x="394" y="373" width="329" height="104" rx="12" fill="#141f33" stroke="#2c405a"/>
-<text x="412" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">126 / 192</text>
-<text x="412" y="451" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">Instructions émises</text>
-<rect x="746" y="373" width="329" height="104" rx="12" fill="#141f33" stroke="#2c405a"/>
-<text x="764" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">63</text>
-<text x="764" y="451" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">Instructions vérifiées</text>
+<rect x="306" y="373" width="244" height="104" rx="12" fill="#141f33" stroke="#2c405a" />
+<text x="324" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">126 / 131</text>
+<text x="324" y="451" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">Scénarios Flash Player</text>
+<rect x="570" y="373" width="244" height="104" rx="12" fill="#141f33" stroke="#2c405a" />
+<text x="588" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">127 / 192</text>
+<text x="588" y="451" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">Instructions émises</text>
+<rect x="834" y="373" width="244" height="104" rx="12" fill="#141f33" stroke="#2c405a" />
+<text x="852" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">63</text>
+<text x="852" y="451" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">Instructions vérifiées</text>
 </g></svg>

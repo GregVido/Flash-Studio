@@ -20,7 +20,9 @@ La mascotte flotte et cligne des yeux dans la barre latérale. Un clic lui fait 
 | Audio et médias | Synthèse PCM stéréo muette, spectre, réglage audio et énumération des périphériques proposés par le lecteur |
 | Réseau | URLLoader en GET et POST, URLStream, image externe, Socket TCP, XMLSocket, LocalConnection, appels AMF0 et AMF3 sur HTTP et RTMP, lecture FLV, `appendBytes`, lecture RTMP, publication, enregistrement et ajout au FLV |
 
-Un scénario réussi vérifie ses assertions. Un scénario contextuel identifie une condition d’exécution indisponible, par exemple un contexte GPU, un accès réseau local ou une classe absente du lecteur. Le SWF contient **124 scénarios**, **127 instructions émises** et **63 instructions ciblées par des cas en P-code**. Le rapport valide une instruction ciblée quand tous ses scénarios réussissent.
+Un scénario réussi vérifie ses assertions. Un scénario contextuel identifie une condition d’exécution indisponible, par exemple un contexte GPU, un accès réseau local ou une classe absente du lecteur. Le SWF contient **131 scénarios**, **127 instructions émises** et **63 instructions ciblées par des cas en P-code**. Le rapport valide une instruction ciblée quand tous ses scénarios réussissent.
+
+Les scénarios `BitmapData` comparent les canaux et les suites d’octets, les rectangles de couleur, les seuils alpha et les pixels calculés par un noyau de convolution asymétrique. Ils vérifient aussi la fusion, le défilement, la collision de bitmaps et le remplissage de régions. [API BitmapData](https://airsdk.dev/reference/actionscript/3.0/flash/display/BitmapData.html) · [API ConvolutionFilter](https://airsdk.dev/reference/actionscript/3.0/flash/filters/ConvolutionFilter.html)
 
 Les nouveaux scénarios d’événements vérifient les types, les données clonées, les coordonnées scène et locales, l’annulation et les cibles après redistribution. Le banc exerce aussi le signal RENDER, les erreurs asynchrones et les dimensions nominales de LoaderInfo pour un SWF et une image. Les signatures d’événements sont générées depuis le SDK avec [build-web-events.py](../../scripts/build-web-events.py). Les constructeurs de transport de données restent utilisables dans un export même quand le navigateur ne dispose pas d’une source native correspondante. [API EventDispatcher](https://airsdk.dev/reference/actionscript/3.0/flash/events/EventDispatcher.html) · [API LoaderInfo](https://airsdk.dev/reference/actionscript/3.0/flash/display/LoaderInfo.html)
 
@@ -81,3 +83,9 @@ python benchmarks/avm2/verify_reports.py javascript.json webassembly.json --nati
 ```
 
 Le script vérifie les résultats des deux exports, la cohérence des témoins numériques et la réussite des cas P-code. Il accepte les scénarios contextuels signalés par Flash Player, comme une machine qui ne peut pas ouvrir de contexte Stage3D. Le paramètre `--native` est facultatif. Comparer les temps d’exécution séparément avec les mesures brutes des rapports.
+
+Pour actualiser les quatre graphiques des README, exporter aussi l’inventaire WebAssembly depuis **Couverture**. Le script contrôle sa cohérence avec les rapports et enregistre l’empreinte du SWF dans `docs/avm2-snapshot.json`.
+
+```powershell
+python benchmarks/avm2/publish_snapshot.py javascript.json webassembly.json flash-player.json inventory-wasm.json --measured-on AAAA-MM-JJ
+```

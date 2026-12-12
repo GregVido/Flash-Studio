@@ -1,63 +1,63 @@
 {
-  "measuredOn": "2026-12-11",
-  "benchmarkSwfSha256": "86143051ba56d158e6fb594e4714ec6c9d35d8bfae522bf257c640d456e6ed78",
+  "measuredOn": "2026-12-12",
+  "benchmarkSwfSha256": "bd503147be5292ff3e19d3bef0449ad900030d31ef1d2c752197a7cbcd8e5c07",
   "sdk": "Flash Player 32",
   "types": 595,
   "members": 4827,
-  "functionalScenarios": 93,
+  "functionalScenarios": 131,
   "results": {
     "JavaScript": {
-      "announced": 2576,
-      "gaps": 442,
-      "unavailable": 1809,
-      "passed": 93,
+      "announced": 3031,
+      "gaps": 435,
+      "unavailable": 1361,
+      "passed": 131,
       "contextual": 0
     },
     "WebAssembly": {
-      "announced": 2576,
-      "gaps": 442,
-      "unavailable": 1809,
-      "passed": 93,
+      "announced": 3031,
+      "gaps": 435,
+      "unavailable": 1361,
+      "passed": 131,
       "contextual": 0
     },
     "Flash Player": {
       "announced": 4523,
       "gaps": 274,
       "unavailable": 30,
-      "passed": 92,
-      "contextual": 1
+      "passed": 126,
+      "contextual": 5
     }
   },
   "opcodes": {
     "known": 192,
-    "present": 126,
+    "present": 127,
     "verified": 63
   },
   "webGroups": {
     "media": {
-      "announced": 536,
-      "gaps": 55,
-      "unavailable": 959
+      "announced": 527,
+      "gaps": 51,
+      "unavailable": 829
     },
     "display": {
-      "announced": 959,
-      "gaps": 245,
-      "unavailable": 540
-    },
-    "gpu": {
-      "announced": 273,
-      "gaps": 46,
-      "unavailable": 64
+      "announced": 1326,
+      "gaps": 206,
+      "unavailable": 212
     },
     "network": {
-      "announced": 194,
-      "gaps": 70,
-      "unavailable": 138
+      "announced": 265,
+      "gaps": 120,
+      "unavailable": 164
     },
     "runtime": {
-      "announced": 614,
+      "announced": 616,
       "gaps": 26,
-      "unavailable": 108
+      "unavailable": 102
+    },
+    "gpu": {
+      "announced": 297,
+      "gaps": 32,
+      "unavailable": 54
     }
   }
 }

@@ -1540,10 +1540,40 @@ function displacementFilter(mapBitmap = null, mapPoint = null, componentX = 0, c
     return { mapBitmap, mapPoint, componentX, componentY, scaleX, scaleY, mode, color, alpha };
 }
 
+function convolutionFilter(matrixX = 0, matrixY = 0, matrix = null, divisor = 1, bias = 0,
+    preserveAlpha = true, clamp = true, color = 0, alpha = 0) {
+    let columns, rows, kernel = [];
+    const dimension = value => Math.max(0, Math.min(255, value | 0));
+    const view = {
+        get matrixX() { return columns; }, set matrixX(value) { columns = dimension(value); },
+        get matrixY() { return rows; }, set matrixY(value) { rows = dimension(value); },
+        get matrix() { return kernel.slice(); },
+        set matrix(values) {
+            if (!Array.isArray(values)) throw new TypeError("Matrice de convolution invalide.");
+            kernel = Array.from(values, value => Number(value) || 0);
+        },
+        divisor: Number(divisor), bias: Number(bias), preserveAlpha: Boolean(preserveAlpha),
+        clamp: Boolean(clamp), color: color >>> 0 & 0xffffff, alpha: Math.max(0, Math.min(1, Number(alpha) || 0)),
+        clone() { return nativeObject("ConvolutionFilter", columns, rows, kernel, this.divisor, this.bias,
+            this.preserveAlpha, this.clamp, this.color, this.alpha); },
+    };
+    view.matrixX = matrixX;
+    view.matrixY = matrixY;
+    if (matrix != null) view.matrix = matrix;
+    return view;
+}
+
 function filterEffect(effect) {
     const type = displayTypes.get(effect);
     if (type === "ColorMatrixFilter")
         return [6, ...effect.matrix.map((value, i) => i % 5 === 4 ? value / 255 : value)];
+    if (type === "ConvolutionFilter") {
+        const {matrixX, matrixY, divisor, bias, matrix} = effect;
+        if (!(matrixX && matrixY) || !matrix.length) return null;
+        const kernel = Array.from({length: matrixX * matrixY}, (_, index) => matrix[index] ?? 0);
+        const options = (effect.clamp ? 2 : 0) | (effect.preserveAlpha ? 1 : 0);
+        return [5, matrixX, matrixY, Number(divisor) || 1, (Number(bias) || 0) / 255, options, kernel.reverse()];
+    }
     const x = Math.max(0, Number(effect?.blurX) || 0), y = Math.max(0, Number(effect?.blurY) || 0);
     const quality = Math.max(1, Math.min(15, effect?.quality | 0));
     if (type === "BlurFilter") return [1, x, y, quality];
@@ -2183,6 +2213,89 @@ function fillPerlin(data, width, height, grid, lattice, passes, channels, graysc
     }
 }
 
+)JS" R"JS(function argbPixel(data, offset) {
+    return ((data[offset + 3] << 24) | (data[offset] << 16) | (data[offset + 1] << 8) | data[offset + 2]) >>> 0;
+}
+
+function storeArgb(data, offset, color, transparent) {
+    data[offset] = color >>> 16 & 255;
+    data[offset + 1] = color >>> 8 & 255;
+    data[offset + 2] = color & 255;
+    data[offset + 3] = transparent ? color >>> 24 : 255;
+}
+
+function premultipliedArgb(red, green, blue, alpha) {
+    const scale = alpha / 255;
+    return (alpha << 24) | (Math.round(red * scale) << 16) | (Math.round(green * scale) << 8) | Math.round(blue * scale);
+}
+
+function bitmapTransfer(source, destination, rect, target) {
+    const sx = Math.trunc(rect.x), sy = Math.trunc(rect.y), dx = Math.trunc(target.x), dy = Math.trunc(target.y);
+    const left = Math.max(0, -sx, -dx), top = Math.max(0, -sy, -dy);
+    const width = Math.min(Math.trunc(rect.width), source.width - sx, destination.width - dx) - left;
+    const height = Math.min(Math.trunc(rect.height), source.height - sy, destination.height - dy) - top;
+    return width > 0 && height > 0 ? {sx: sx + left, sy: sy + top, dx: dx + left, dy: dy + top, width, height} : null;
+}
+
+const pixelComparisons = new Map([
+    ["<", (a, b) => a < b], ["<=", (a, b) => a <= b], [">", (a, b) => a > b],
+    [">=", (a, b) => a >= b], ["==", (a, b) => a === b], ["!=", (a, b) => a !== b],
+]);
+
+function bitmapImage(value) {
+    const pixels = bitmapDataViews.get(value);
+    if (!pixels) throw new TypeError("BitmapData attendu.");
+    if (!(pixels.width && pixels.height)) throw new as3Errors.ArgumentError("BitmapData libéré.");
+    return pixels;
+}
+
+function convolvePixels(source, area, filter, destination) {
+    const {sx, sy, width, height} = area;
+    const columns = filter.matrixX, rows = filter.matrixY, kernel = filter.matrix;
+    if (!(columns && rows && kernel.length)) return source.context.getImageData(sx, sy, width, height);
+    const centerX = columns >> 1, centerY = rows >> 1;
+    const x0 = Math.max(0, sx - centerX), y0 = Math.max(0, sy - centerY);
+    const x1 = Math.min(source.width, sx + width + columns - centerX - 1);
+    const y1 = Math.min(source.height, sy + height + rows - centerY - 1);
+    const stride = x1 - x0;
+    const input = source.context.getImageData(x0, y0, stride, y1 - y0).data;
+    const output = destination.context.createImageData(width, height);
+    const {data} = output;
+    const edge = [filter.color >>> 16 & 255, filter.color >>> 8 & 255, filter.color & 255, filter.alpha * 255];
+    const divisor = Number(filter.divisor) || 1, bias = Number(filter.bias) || 0;
+    const taps = [];
+    for (let my = 0; my < rows; my++)
+        for (let mx = 0; mx < columns; mx++) {
+            const weight = kernel[my * columns + mx] || 0;
+            if (weight) taps.push([mx - centerX, my - centerY, weight]);
+        }
+    let pixel = 0;
+    for (let y = sy; y < sy + height; y++) {
+        for (let x = sx; x < sx + width; x++, pixel += 4) {
+            let r = 0, g = 0, b = 0, a = 0;
+            for (const [dx, dy, weight] of taps) {
+                let px = x + dx, py = y + dy;
+                let sample = input, offset = 0;
+                if (px < 0 || py < 0 || px >= source.width || py >= source.height) {
+                    if (filter.clamp) {
+                        px = Math.max(0, Math.min(source.width - 1, px));
+                        py = Math.max(0, Math.min(source.height - 1, py));
+                    } else sample = edge;
+                }
+                if (sample === input) offset = ((py - y0) * stride + px - x0) * 4;
+                r += sample[offset] * weight; g += sample[offset + 1] * weight;
+                b += sample[offset + 2] * weight; a += sample[offset + 3] * weight;
+            }
+            data[pixel] = r / divisor + bias;
+            data[pixel + 1] = g / divisor + bias;
+            data[pixel + 2] = b / divisor + bias;
+            data[pixel + 3] = !destination.transparent ? 255 : filter.preserveAlpha ?
+                input[((y - y0) * stride + x - x0) * 4 + 3] : a / divisor + bias;
+        }
+    }
+    return output;
+}
+
 )JS" R"JS(class BitmapData {
     constructor(width, height, transparent = true, color = 0xffffffff, image) {
         bitmapDataViews.set(this, this);
@@ -2277,17 +2390,25 @@ function fillPerlin(data, width, height, grid, lattice, passes, channels, graysc
         return {left, top, width: Math.max(0, width), height: Math.max(0, height)};
     }
     getPixels(rect) {
+        return new ByteArray(this.#pixelBytes(rect, false), true);
+    }
+    copyPixelsToByteArray(rect, destination) {
+        if (!(destination instanceof ByteArray)) throw new TypeError("ByteArray attendu pour les pixels.");
+        const bytes = this.#pixelBytes(rect, destination.endian === "littleEndian");
+        if (bytes.length) destination.writeBytes(new ByteArray(bytes, true));
+    }
+    #pixelBytes(rect, little) {
         const {left, top, width, height} = this.pixelRegion(rect);
-        if (!(width && height)) return new ByteArray();
+        if (!(width && height)) return new Uint8Array();
         const {data} = this.context.getImageData(left, top, width, height);
         const argb = new Uint8Array(data.length);
         for (let offset = 0; offset < data.length; offset += 4) {
-            argb[offset] = data[offset + 3];
-            argb[offset + 1] = data[offset];
-            argb[offset + 2] = data[offset + 1];
-            argb[offset + 3] = data[offset + 2];
+            argb[offset] = data[offset + (little ? 2 : 3)];
+            argb[offset + 1] = data[offset + (little ? 1 : 0)];
+            argb[offset + 2] = data[offset + (little ? 0 : 1)];
+            argb[offset + 3] = data[offset + (little ? 3 : 2)];
         }
-        return new ByteArray(argb, true);
+        return argb;
     }
     getVector(rect) {
         const {left, top, width, height} = this.pixelRegion(rect);
@@ -2295,7 +2416,7 @@ function fillPerlin(data, width, height, grid, lattice, passes, channels, graysc
         if (!(width && height)) return result;
         const {data} = this.context.getImageData(left, top, width, height);
         for (let at = 0, pixel = 0; at < data.length; at += 4, ++pixel)
-            result[pixel] = (data[at + 3] << 24) | (data[at] << 16) | (data[at + 1] << 8) | data[at + 2];
+            result[pixel] = argbPixel(data, at);
         return result;
     }
     writeRegion(area, read) {
@@ -2304,11 +2425,7 @@ function fillPerlin(data, width, height, grid, lattice, passes, channels, graysc
         const {data} = image;
         try {
             for (let i = 0, pos = 0; i < data.length; i += 4, ++pos) {
-                const color = read(pos);
-                data[i] = color >>> 16 & 255;
-                data[i + 1] = color >>> 8 & 255;
-                data[i + 2] = color & 255;
-                data[i + 3] = this.transparent ? color >>> 24 : 255;
+                storeArgb(data, i, read(pos), this.transparent);
             }
         } finally {
             this.context.putImageData(image, area.left, area.top);
@@ -2325,7 +2442,174 @@ function fillPerlin(data, width, height, grid, lattice, passes, channels, graysc
         if (typeof input?.readUnsignedInt !== "function") throw new TypeError("ByteArray attendu pour les pixels.");
         this.writeRegion(this.pixelRegion(rect), input.readUnsignedInt);
     }
-    setPixel(x, y, rgb) {
+
+)JS" R"JS(    #mapPixels(source, rect, target, map) {
+        source = bitmapImage(source);
+        const area = bitmapTransfer(source, this, rect, target);
+        if (!area) return;
+        const {sx, sy, dx, dy, width, height} = area;
+        const input = source.context.getImageData(sx, sy, width, height).data;
+        const output = this.context.getImageData(dx, dy, width, height);
+        for (let offset = 0; offset < input.length; offset += 4) {
+            const color = map(argbPixel(input, offset), argbPixel(output.data, offset));
+            if (color !== undefined) storeArgb(output.data, offset, color, this.transparent);
+        }
+        this.context.putImageData(output, dx, dy);
+        this.update();
+    }
+    threshold(source, rect, target, operation, threshold, color = 0, mask = 0xffffffff, copySource = false) {
+        const compare = pixelComparisons.get(operation);
+        if (!compare) throw new as3Errors.ArgumentError("Opérateur BitmapData.threshold invalide.");
+        const limit = (threshold & mask) >>> 0;
+        let matches = 0;
+        this.#mapPixels(source, rect, target, pixel => {
+            if (!compare((pixel & mask) >>> 0, limit)) return copySource ? pixel : undefined;
+            matches++;
+            return color;
+        });
+        return matches;
+    }
+    paletteMap(source, rect, target, red = null, green = null, blue = null, alpha = null) {
+        this.#mapPixels(source, rect, target, pixel => {
+            const r = pixel >>> 16 & 255, g = pixel >>> 8 & 255, b = pixel & 255, a = pixel >>> 24;
+            return ((red == null ? r << 16 : red[r] | 0) + (green == null ? g << 8 : green[g] | 0) +
+                (blue == null ? b : blue[b] | 0) + (alpha == null ? a << 24 : alpha[a] | 0)) >>> 0;
+        });
+    }
+    merge(source, rect, target, red = 0, green = 0, blue = 0, alpha = 0) {
+        const multiplier = value => Math.min(256, value >>> 0);
+        const r = multiplier(red), g = multiplier(green), b = multiplier(blue), a = multiplier(alpha);
+        const mix = (first, last, shift, amount) =>
+            (((first >>> shift & 255) * amount + (last >>> shift & 255) * (256 - amount)) >>> 8) << shift;
+        this.#mapPixels(source, rect, target, (first, last) =>
+            mix(first, last, 16, r) | mix(first, last, 8, g) | mix(first, last, 0, b) | mix(first, last, 24, a));
+    }
+    scroll(x, y) {
+        x |= 0; y |= 0;
+        if (!(x || y)) return;
+        const area = bitmapTransfer(this, this, this.rect, {x, y});
+        if (!area) return;
+        const {sx, sy, dx, dy, width, height} = area;
+        this.context.putImageData(this.context.getImageData(sx, sy, width, height), dx, dy);
+        this.update();
+    }
+    compare(value) {
+        const other = bitmapImage(value);
+        if (other.width !== this.width) return -3;
+        if (other.height !== this.height) return -4;
+        if (other === this) return 0;
+        const left = this.context.getImageData(0, 0, this.width, this.height).data;
+        const right = other.context.getImageData(0, 0, this.width, this.height).data;
+        let difference;
+        for (let index = 0; index < left.length; index += 4) {
+            const r = left[index] - right[index], g = left[index + 1] - right[index + 1];
+            const b = left[index + 2] - right[index + 2], a = left[index + 3] - right[index + 3];
+            if (!(r || g || b || a)) continue;
+            difference ??= this.context.createImageData(this.width, this.height);
+            const pixels = difference.data;
+            pixels[index] = r || g || b ? r & 255 : 255;
+            pixels[index + 1] = r || g || b ? g & 255 : 255;
+            pixels[index + 2] = r || g || b ? b & 255 : 255;
+            pixels[index + 3] = r || g || b ? 255 : a & 255;
+        }
+        if (!difference) return 0;
+        const result = nativeObject("BitmapData", this.width, this.height, true, 0);
+        result.context.putImageData(difference, 0, 0);
+        result.update();
+        return result;
+    }
+    histogram(rect = null) {
+        const {left, top, width, height} = this.pixelRegion(rect ?? this.rect);
+        const counts = Array.from({length: 4}, () => new Uint32Array(256));
+        if (width && height) {
+            const {data} = this.context.getImageData(left, top, width, height);
+            for (let index = 0; index < data.length; index += 4) {
+                counts[0][data[index]]++;
+                counts[1][data[index + 1]]++;
+                counts[2][data[index + 2]]++;
+                counts[3][data[index + 3]]++;
+            }
+        }
+        return typedVector("Vector.<Number>", counts.map(items => typedVector("Number", items, false)), false);
+    }
+    getColorBoundsRect(mask, color, findColor = true) {
+        const {width, height} = this;
+        const data = this.sample ??= this.context.getImageData(0, 0, width, height).data;
+        // The native lookup compares masked premultiplied pixels to the premultiplied search color.
+        const wanted = this.transparent ?
+            premultipliedArgb(color >>> 16 & 255, color >>> 8 & 255, color & 255, color >>> 24) : color & 0xffffff;
+        if (!this.transparent) mask &= 0xffffff;
+        const find = Boolean(findColor);
+        let left = width, top = height, right = -1, bottom = -1, offset = 0;
+        for (let y = 0; y < height; y++) {
+            for (let x = 0; x < width; x++, offset += 4) {
+                const alpha = data[offset + 3];
+                const pixel = alpha === 255 ? argbPixel(data, offset) :
+                    premultipliedArgb(data[offset], data[offset + 1], data[offset + 2], alpha);
+                if (((pixel & mask) === wanted) !== find) continue;
+                left = Math.min(left, x); top = Math.min(top, y);
+                right = Math.max(right, x); bottom = y;
+            }
+        }
+        return right < left ? new Rectangle() : new Rectangle(left, top, right - left + 1, bottom - top + 1);
+    }
+    hitTest(firstPoint, firstAlphaThreshold, second, secondPoint = null, secondAlphaThreshold = 1) {
+        const bitmap = bitmapDataViews.get(second) ?? bitmapDataViews.get(bitmapViews.get(second)?.());
+        const x = Math.trunc(firstPoint.x), y = Math.trunc(firstPoint.y);
+        if (second instanceof Point) {
+            const atX = Math.trunc(second.x) - x, atY = Math.trunc(second.y) - y;
+            return atX >= 0 && atY >= 0 && atX < this.width && atY < this.height &&
+                (this.getPixel32(atX, atY) >>> 24) >= (firstAlphaThreshold >>> 0);
+        }
+        if (!bitmap && !(second instanceof Rectangle)) throw new as3Errors.ArgumentError("Cible BitmapData.hitTest invalide.");
+        const bx = Math.trunc(secondPoint?.x ?? second.x ?? 0), by = Math.trunc(secondPoint?.y ?? second.y ?? 0);
+        const left = Math.max(x, bx), top = Math.max(y, by);
+        const right = Math.min(x + this.width, bx + (bitmap?.width ?? Math.trunc(second.width)));
+        const bottom = Math.min(y + this.height, by + (bitmap?.height ?? Math.trunc(second.height)));
+        if (left >= right || top >= bottom) return false;
+        const alpha = firstAlphaThreshold >>> 0, otherAlpha = secondAlphaThreshold >>> 0;
+        if (!this.transparent && (!bitmap || !bitmap.transparent)) return true;
+        const first = this.transparent ? this.context.getImageData(left - x, top - y, right - left, bottom - top).data : null;
+        const other = bitmap?.transparent ?
+            bitmap.context.getImageData(left - bx, top - by, right - left, bottom - top).data : null;
+        const length = (right - left) * (bottom - top) * 4;
+        for (let offset = 3; offset < length; offset += 4)
+            if ((!first || first[offset] >= alpha) && (!other || other[offset] >= otherAlpha)) return true;
+        return false;
+    }
+    floodFill(x, y, color) {
+        x |= 0; y |= 0;
+        const {width, height} = this;
+        if (x < 0 || y < 0 || x >= width || y >= height) return;
+        const image = this.context.getImageData(0, 0, width, height);
+        const words = new Uint32Array(image.data.buffer, image.data.byteOffset, width * height);
+        const seed = y * width + x, target = words[seed];
+        const fill = new Uint8Array(4);
+        storeArgb(fill, 0, color, this.transparent);
+        const replacement = new Uint32Array(fill.buffer)[0];
+        if (target === replacement) return;
+        const runs = [seed];
+        while (runs.length) {
+            let at = runs.pop();
+            if (words[at] !== target) continue;
+            const row = at - at % width;
+            const end = row + width;
+            while (at > row && words[at - 1] === target) at--;
+            let up = false, down = false;
+            for (; at < end && words[at] === target; at++) {
+                words[at] = replacement;
+                const hasUp = row > 0 && words[at - width] === target;
+                const hasDown = end < words.length && words[at + width] === target;
+                if (hasUp && !up) runs.push(at - width);
+                if (hasDown && !down) runs.push(at + width);
+                up = hasUp; down = hasDown;
+            }
+        }
+        this.context.putImageData(image, 0, 0);
+        this.update();
+    }
+
+)JS" R"JS(    setPixel(x, y, rgb) {
         x = Math.trunc(x); y = Math.trunc(y);
         if (x < 0 || y < 0 || x >= this.width || y >= this.height) return;
         const alpha = !this.transparent ? 255 : this.sample ?
@@ -2436,7 +2720,7 @@ function fillPerlin(data, width, height, grid, lattice, passes, channels, graysc
 )JS" R"JS(    generateFilterRect(rect, filter) {
         const bounds = rect.clone();
         const effect = filterEffect(filter);
-        if (!effect || effect[0] === 6 || (effect[0] === 2 && (effect[7] & 128)) || (effect[0] === 3 && effect[10] === "inner"))
+        if (!effect || effect[0] >= 5 || (effect[0] === 2 && (effect[7] & 128)) || (effect[0] === 3 && effect[10] === "inner"))
             return bounds;
         const x = Math.ceil(effect[1] / 2), y = Math.ceil(effect[2] / 2);
         const dx = effect[0] === 2 ? effect[3] : 0, dy = effect[0] === 2 ? effect[4] : 0;
@@ -2448,6 +2732,15 @@ function fillPerlin(data, width, height, grid, lattice, passes, channels, graysc
     }
     applyFilter(source, rect, target, filter) {
         if (!source?.width || !source.height || rect.width < 1 || rect.height < 1) return;
+        if (displayTypes.get(filter) === "ConvolutionFilter") {
+            source = bitmapImage(source);
+            const area = bitmapTransfer(source, this, rect, target);
+            if (area) {
+                this.context.putImageData(convolvePixels(source, area, filter, this), area.dx, area.dy);
+                this.update();
+            }
+            return;
+        }
         if (displayTypes.get(filter) === "ColorMatrixFilter") {
             const image = source.context.getImageData(rect.x, rect.y, rect.width, rect.height);
             const values = filter.matrix, bytes = image.data;
@@ -2506,15 +2799,13 @@ function fillPerlin(data, width, height, grid, lattice, passes, channels, graysc
         const channels = [1, 2, 4, 8];
         const readChannel = channels.indexOf(sourceChannel), writeChannel = channels.indexOf(targetChannel);
         if (readChannel < 0 || writeChannel < 0) return;
-        const sx = Math.trunc(rect.x), sy = Math.trunc(rect.y), tx = Math.trunc(target.x), ty = Math.trunc(target.y);
-        const x = Math.max(0, -sx, -tx), y = Math.max(0, -sy, -ty);
-        const width = Math.min(Math.trunc(rect.width), source.width - sx, this.width - tx) - x;
-        const height = Math.min(Math.trunc(rect.height), source.height - sy, this.height - ty) - y;
-        if (width <= 0 || height <= 0) return;
-        const from = source.context.getImageData(sx + x, sy + y, width, height).data;
-        const to = this.context.getImageData(tx + x, ty + y, width, height);
+        const bounds = bitmapTransfer(source, this, rect, target);
+        if (!bounds) return;
+        const {sx, sy, dx, dy, width, height} = bounds;
+        const from = source.context.getImageData(sx, sy, width, height).data;
+        const to = this.context.getImageData(dx, dy, width, height);
         for (let index = 0; index < from.length; index += 4) to.data[index + writeChannel] = from[index + readChannel];
-        this.context.putImageData(to, tx + x, ty + y);
+        this.context.putImageData(to, dx, dy);
         this.update();
     }
     draw(source, matrix = null, color = null, blend = null, clip = null, smoothing = false) {
@@ -4288,6 +4579,7 @@ function makeNativeObject(name, ...args) {
     }
     case "DropShadowFilter": return dropShadowFilter(...args);
     case "BevelFilter": return bevelFilter(...args);
+    case "ConvolutionFilter": return convolutionFilter(...args);
     case "ColorMatrixFilter": {
         const identity = [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0];
         let matrix;
@@ -4560,7 +4852,7 @@ const platformGroups = {
     display3D: "Context3D VertexBuffer3D IndexBuffer3D Program3D",
     errors: "IOError EOFError",
     events: ["EventDispatcher", "IEventDispatcher", "UncaughtErrorEvents", ...flashEventNames].join(" "),
-    filters: "BitmapFilter BlurFilter GlowFilter DropShadowFilter BevelFilter DisplacementMapFilter ColorMatrixFilter",
+    filters: "BitmapFilter BlurFilter GlowFilter DropShadowFilter BevelFilter DisplacementMapFilter ColorMatrixFilter ConvolutionFilter",
     geom: "Point Rectangle Matrix Matrix3D Vector3D PerspectiveProjection ColorTransform",
     globalization: Object.keys(globalizationClasses).join(" "),
     media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Microphone Video",
@@ -4836,7 +5128,7 @@ const classHooks = {
         if (type === "InteractiveObject")
             return ["MovieClip", "Sprite", "Loader", "SimpleButton", "TextField", "TextLine"].includes(displayed) || value === stageView;
         if (type === "BitmapFilter") return ["GlowFilter", "BlurFilter", "DropShadowFilter", "BevelFilter",
-            "DisplacementMapFilter", "ColorMatrixFilter"].includes(displayed);
+            "DisplacementMapFilter", "ColorMatrixFilter", "ConvolutionFilter"].includes(displayed);
         if (type === "Point") return value instanceof Point;
         if (type === "Rectangle") return value instanceof Rectangle;
         if (type === "Matrix") return value instanceof Matrix;

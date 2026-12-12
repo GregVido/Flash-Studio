@@ -30,7 +30,7 @@
 
 ## Bring it to the browser
 
-![Flash Studio’s HTML5 export menu and WebAssembly selector, followed by the AVM2 Lab running in the browser with 93 passing scenarios.](docs/media/studio-html5-loop.gif)
+![Flash Studio’s HTML5 export menu and WebAssembly selector, followed by the AVM2 Lab running in the browser.](docs/media/studio-html5-loop.gif)
 
 **Export → HTML5 → JavaScript or WebAssembly.** Convert one SWF or a folder and keep the original relative paths. Run `py -3 serve.py` from the export directory.
 
@@ -50,11 +50,11 @@ Set language and theme in **Settings**. For connected HTML5 projects, keep `flas
 
 ## AVM2 Lab
 
-[![AVM2 coverage chart. The Web runtime reports 2,576 members, with 442 discrepancies and 1,809 unavailable. Flash Player reports 4,523 members. The Web exports pass all 93 scenarios and verify 63 opcodes.](docs/media/avm2-coverage-en.svg)](docs/avm2-snapshot.json)
+[![AVM2 coverage chart comparing WebAssembly, JavaScript and Flash Player. It shows SDK member availability, functional test results and verified opcodes.](docs/media/avm2-coverage-en.svg)](docs/avm2-snapshot.json)
 
-[![Remaining AVM2 work by family. Video and streaming account for 1,014 entries, display and text for 785, networking and integration for 208, runtime and data for 134, and GPU and filters for 110.](docs/media/avm2-roadmap-en.svg)](docs/avm2-snapshot.json)
+[![AVM2 metadata discrepancies and unavailable members by API family.](docs/media/avm2-roadmap-en.svg)](docs/avm2-snapshot.json)
 
-The bars use the **4,827-member** SDK catalogue and `describeType` metadata. The 93 scenarios test runtime behavior separately. Flash Player passed 92, with Stage3D skipped because its GPU context was unavailable in the test environment.
+The charts use `describeType` to measure the **4,827 SDK members**. The functional campaign includes pixel and byte comparisons for `BitmapData`. Flash Player skipped five scenarios that depended on the test environment, covering Stage3D, geolocation, `Stage.RENDER` and two RTMP capture flows.
 
 [Open the benchmark SWF](benchmarks/avm2/FlashStudio-Lab.swf) · [Run the lab](benchmarks/avm2/README.md) · [Dashboard capture](docs/media/avm2-lab.jpg) · [Measurement data](docs/avm2-snapshot.json)
 

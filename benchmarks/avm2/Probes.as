@@ -43,6 +43,7 @@
             addBytecodeJobs();
             addCompatibilityJobs();
             addEventJobs();
+            addBitmapJobs();
             addTextEngineJobs();
             addPerlinJobs();
             addNetworkJobs();

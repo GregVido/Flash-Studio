@@ -30,7 +30,7 @@
 
 ## Fais-le tourner dans le navigateur
 
-![Menu d’export HTML5 de Flash Studio, choix de WebAssembly, puis laboratoire AVM2 dans le navigateur avec 93 scénarios réussis.](docs/media/studio-html5-loop.gif)
+![Menu d’export HTML5 de Flash Studio, choix de WebAssembly, puis laboratoire AVM2 dans le navigateur.](docs/media/studio-html5-loop.gif)
 
 **Exporter → HTML5 → JavaScript ou WebAssembly.** Convertis un SWF ou un dossier en conservant l’arborescence. Lance `py -3 serve.py` depuis le dossier exporté.
 
@@ -50,11 +50,11 @@ La langue et le thème se règlent dans **Paramètres**. Pour un projet HTML5 co
 
 ## Banc AVM2
 
-[![Couverture AVM2. Le moteur Web annonce 2 576 membres, avec 442 écarts et 1 809 inaccessibles. Flash Player annonce 4 523 membres. Les exports Web réussissent les 93 scénarios et vérifient 63 instructions.](docs/media/avm2-coverage-fr.svg)](docs/avm2-snapshot.json)
+[![Comparatif AVM2 entre WebAssembly, JavaScript et Flash Player, avec la disponibilité des membres du SDK, les résultats des tests et les instructions vérifiées.](docs/media/avm2-coverage-fr.svg)](docs/avm2-snapshot.json)
 
-[![Travail AVM2 restant par famille. 1 014 entrées vidéo et streaming, 785 en affichage et texte, 208 en réseau et intégration, 134 en données et services, et 110 en GPU et filtres.](docs/media/avm2-roadmap-fr.svg)](docs/avm2-snapshot.json)
+[![Écarts de métadonnées et membres AVM2 inaccessibles, par famille d’API.](docs/media/avm2-roadmap-fr.svg)](docs/avm2-snapshot.json)
 
-Les graphiques s’appuient sur les **4 827 membres** du SDK et les métadonnées `describeType`. Les 93 scénarios vérifient séparément le comportement du moteur. Flash Player en réussit 92, avec Stage3D ignoré faute de contexte GPU dans l’environnement de test.
+Les graphiques mesurent les **4 827 membres** du SDK avec `describeType`. La campagne fonctionnelle inclut des comparaisons de pixels et d’octets pour `BitmapData`. Cinq scénarios dépendaient de l’environnement du test Flash Player, pour Stage3D, la géolocalisation, `Stage.RENDER` et deux flux de capture RTMP.
 
 [Ouvrir le SWF du benchmark](benchmarks/avm2/FlashStudio-Lab.swf) · [Lancer le banc](benchmarks/avm2/README.md) · [Capture du tableau de bord](docs/media/avm2-lab.jpg) · [Données de la mesure](docs/avm2-snapshot.json)
 

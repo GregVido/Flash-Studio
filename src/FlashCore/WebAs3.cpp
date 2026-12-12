@@ -24,7 +24,7 @@ bool in(std::string_view value, std::initializer_list<std::string_view> options)
 bool browser_type(std::string_view name)
 {
     return in(name, {"Sprite", "MovieClip", "Shape", "SimpleButton", "Bitmap", "BitmapData", "GlowFilter", "BlurFilter",
-        "DropShadowFilter", "BevelFilter", "DisplacementMapFilter", "ColorMatrixFilter", "Timer", "Point", "Rectangle", "Matrix", "ColorTransform", "EventDispatcher",
+        "DropShadowFilter", "BevelFilter", "DisplacementMapFilter", "ColorMatrixFilter", "ConvolutionFilter", "Timer", "Point", "Rectangle", "Matrix", "ColorTransform", "EventDispatcher",
         "TextField", "TextFormat", "StyleSheet", "Font", "ByteArray", "LocalConnection", "URLRequest", "URLRequestHeader",
         "URLVariables", "URLLoader", "URLStream", "NetConnection", "NetStream", "NetStreamInfo", "NetStreamPlayOptions", "Responder",
         "Socket", "XMLSocket", "Sound", "SoundTransform", "SoundLoaderContext",
@@ -240,9 +240,9 @@ class Compiler
             element = name();
             while (eat("."))
             {
-                if (element == "Vector" && eat("<"))
+                if (in(element, {"Vector", "__AS3__.vec.Vector"}) && eat("<"))
                 {
-                    element += ".<" + vector_parameter() + '>';
+                    element = "Vector.<" + vector_parameter() + '>';
                     break;
                 }
                 element += '.' + std::string(name());
