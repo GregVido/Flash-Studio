@@ -1,9 +1,11 @@
 #include "Binary.hpp"
 #include "WebExport.hpp"
+#include "ClassEditing.hpp"
 #include "WebConstants.hpp"
 #include "WebClassRuntime.hpp"
 #include "WebText.hpp"
 #include "WebTextEngine.hpp"
+#include "WebEvents.hpp"
 #include "WebGlobalization.hpp"
 #include "WebBuiltins.hpp"
 #include "WebMedia.hpp"
@@ -96,11 +98,12 @@ import { createTextField, loadFonts, StyleSheet, TextFormat, QName, Namespace, s
     xmlMethods, installXmlSettings, XMLNode, XMLDocument, resolveTextFont } from "./text.js";
 import { textEngine } from "./text-engine.js";
 import { mediaAdapters, soundChannelView, syncTimelineAudio, ByteArray, createDomainMemory, minDomainMemoryLength,
-    URLRequest, URLRequestHeader, URLVariables, SoundTransform, IOError, EOFError } from "./media.js";
+    URLRequest, URLRequestHeader, URLVariables, SoundTransform, IOError, EOFError, httpStatusFields } from "./media.js";
 import { createLegacyRuntime } from "./avm1.js";
 import { createContext, stage3DViews } from "./stage3d.js";
 import { globalizationClasses, globalizationName } from "./globalization.js";
 import { platformConstants } from "./platform.js";
+import { flashEventNames, eventParent, formatEvent, flashEventObjects } from "./events.js";
 
 const style = document.createElement("style");
 style.textContent = `
@@ -637,6 +640,9 @@ function untrackScriptedNode(node) {
 // Flash broadcasts ENTER_FRAME to display objects even when they are off stage.
 const frameListeners = new Set();
 const frameReferences = new WeakMap();
+const renderListeners = new Set();
+const renderReferences = new WeakMap();
+let renderRequested = false;
 const authoredClips = new WeakMap();
 const scriptMasks = new WeakMap();
 const activeScriptMasks = new Set();
@@ -651,15 +657,26 @@ const objectEvents = new WeakMap();
 const activeEvents = new WeakMap();
 const generatedEventKinds = new Map(Object.entries({
     link: "TextEvent", textInput: "TextEvent", timer: "TimerEvent", timerComplete: "TimerEvent",
-    progress: "ProgressEvent", socketData: "ProgressEvent", data: "DataEvent", status: "StatusEvent",
+    progress: "ProgressEvent", socketData: "ProgressEvent", data: "DataEvent", uploadCompleteData: "DataEvent", status: "StatusEvent",
     httpStatus: "HTTPStatusEvent", httpResponseStatus: "HTTPStatusEvent",
     ioError: "IOErrorEvent", securityError: "SecurityErrorEvent", asyncError: "AsyncErrorEvent", netStatus: "NetStatusEvent",
     sampleData: "SampleDataEvent",
 }));
-const eventParents = new Map(Object.entries({
-    IOErrorEvent: "ErrorEvent", SecurityErrorEvent: "ErrorEvent", AsyncErrorEvent: "ErrorEvent",
-    ErrorEvent: "TextEvent", DataEvent: "TextEvent",
-}));
+const flashEvents = flashEventObjects({
+    associate(view, kind, event) {
+        event ??= scriptEvent(view.type, view.bubbles, view.cancelable, undefined, kind);
+        eventKinds.set(view, kind);
+        eventObjects.set(event, view);
+        objectEvents.set(view, event);
+    },
+    current: view => activeEvents.get(view) ?? objectEvents.get(view),
+    viewOf: node => displayViews.get(node) ?? displayObjectFor(node),
+    toStage(target, x, y) {
+        const node = displayNodes.get(target);
+        return node && node !== stage ? transformPoint({x, y}, node, stage) : {x, y};
+    },
+    update: updateAfterEvent,
+});
 const domEvent = type => ({
     mouseDown: "mousedown", mouseUp: "mouseup", mouseMove: "mousemove", doubleClick: "dblclick",
     mouseOver: "mouseover", mouseOut: "mouseout", rollOver: "pointerenter", rollOut: "pointerleave", mouseWheel: "wheel",
@@ -771,8 +788,9 @@ function transformPoint(point, from, to) {
         matrix.b * point.x + matrix.d * point.y + matrix.f / 20);
 }
 
-// Changes to the display list already reach the browser's next paint.
-function updateAfterEvent() {}
+function updateAfterEvent() {
+    invalidateViewport();
+}
 
 function pointerAccess(node, interactive) {
     let enabled = true, children = true;
@@ -801,6 +819,25 @@ function scriptProblem(error) {
     }
 }
 
+let reportingUncaught = false;
+function scriptListenerError(error, node, callback) {
+    if (!reportingUncaught) {
+        const receiver = convertedMethodReceiver(callback) ?? displayViews.get(node);
+        const info = receiver && "loaderInfo" in Object(receiver) ? receiver.loaderInfo ?? loaderInfo : loaderInfo;
+        const handlers = [info.uncaughtErrorEvents, info.loader?.uncaughtErrorEvents];
+        if (info !== loaderInfo) handlers.push(loaderInfo.uncaughtErrorEvents);
+        reportingUncaught = true;
+        try {
+            for (const events of handlers) {
+                if (!events?.hasEventListener("uncaughtError")) continue;
+                const event = flashEvents.construct("UncaughtErrorEvent", ["uncaughtError", true, true, error]);
+                if (!events.dispatchEvent(event)) return;
+            }
+        } finally { reportingUncaught = false; }
+    }
+    scriptProblem(error);
+}
+
 function scriptEvent(type, bubbles = false, cancelable = false, detail, kind = generatedEventKinds.get(type) ?? "Event") {
     const event = new CustomEvent(domEvent(type), { bubbles, cancelable, detail });
     eventKinds.set(event, kind);
@@ -814,27 +851,32 @@ function eventKind(event) {
 }
 
 function isEvent(value, type) {
-    for (let kind = eventKind(value); kind; kind = kind === "Event" ? null : eventParents.get(kind) ?? "Event")
+    for (let kind = eventKind(value); kind; kind = kind === "Event" ? null : eventParent(kind))
         if (kind === type) return true;
     return false;
 }
 
 function inheritedEvent() {
-    let view, event;
+    let view, event, flashType;
     const active = () => activeEvents.get(view) ?? event;
     return {
         bindView(instance) { view = instance; },
         initialize(type, bubbles, cancelable) {
+            flashType = type;
             event = scriptEvent(type, bubbles, cancelable, undefined, "Event");
             eventKinds.set(view, "Event");
             eventObjects.set(event, view);
             objectEvents.set(view, event);
         },
-        get type() { return event?.type; },
+        get type() { return flashType; },
         get bubbles() { return event?.bubbles ?? false; },
         get cancelable() { return event?.cancelable ?? false; },
-        get target() { return displayObjectFor(active()?.target); },
+        get target() { return displayViews.get(active()?.target) ?? displayObjectFor(active()?.target); },
         get currentTarget() { return displayViews.get(active()?.currentTarget) ?? null; },
+        get eventPhase() { return active()?.eventPhase || 2; },
+        formatToString: formatEvent,
+        toString() { return formatEvent.call(view, "Event", "type", "bubbles", "cancelable", "eventPhase"); },
+        clone() { return flashEvents.construct("Event", [flashType, event?.bubbles, event?.cancelable]); },
         preventDefault() { active()?.preventDefault(); },
         isDefaultPrevented() { return active()?.defaultPrevented ?? false; },
         stopPropagation() { active()?.stopPropagation(); },
@@ -1073,6 +1115,28 @@ const eventListenersByNode = new WeakMap();
 const listenerKey = (type, capture) => JSON.stringify([type, Boolean(capture)]);
 const isObserved = (listeners, type) => Boolean(listeners?.get(listenerKey(type, false))?.size ||
     listeners?.get(listenerKey(type, true))?.size);
+function adaptEvent(event, type, node) {
+    const kind = eventKind(event);
+    const extra = event.detail;
+    const fields = typeof extra === "string" ? {text: extra, data: extra} : {...extra};
+    if (event instanceof KeyboardEvent) Object.assign(fields, {
+        charCode: event.charCode || (event.key?.length === 1 ? event.key.charCodeAt(0) : 0),
+        keyCode: event.keyCode, keyLocation: event.location, ctrlKey: event.ctrlKey,
+        altKey: event.altKey, shiftKey: event.shiftKey,
+    });
+    if (event instanceof FocusEvent) fields.relatedObject = event.relatedTarget === stage ? null : displayObjectFor(event.relatedTarget);
+    if (event instanceof MouseEvent && kind === "MouseEvent") {
+        const target = displayObjectFor(event.target) ?? displayViews.get(node);
+        const eventNode = displayNodes.get(target) ?? (node.getScreenCTM ? node : stage);
+        const point = positionIn(eventNode, event.clientX, event.clientY);
+        Object.assign(fields, {localX: point.x, localY: point.y,
+            relatedObject: displayObjectFor(event.relatedTarget), buttonDown: Boolean(event.buttons & 1),
+            delta: event instanceof WheelEvent ? Math.sign(-event.deltaY) * 3 : 0,
+            movementX: event.movementX, movementY: event.movementY,
+            ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey});
+    }
+    return flashEvents.fromDOM(kind, type, fields, event);
+}
 function eventView(node) {
     const listeners = new Map();
     eventListenersByNode.set(node, listeners);
@@ -1102,64 +1166,22 @@ function eventView(node) {
                         callback(view);
                         return;
                     }
-                    const custom = eventObjects.get(event);
-                    if (custom) {
-                        const previous = activeEvents.get(custom);
-                        activeEvents.set(custom, event);
-                        try { callback(custom); }
-                        finally { if (previous) activeEvents.set(custom, previous); else activeEvents.delete(custom); }
-                        return;
-                    }
-                    const kind = eventKind(event);
-                    const view = {
-                        type, bubbles: event.bubbles, cancelable: event.cancelable, eventPhase: event.eventPhase,
-                        currentTarget: displayViews.get(node), target: displayObjectFor(event.target) ?? displayViews.get(node),
-                        text: event.text ?? (typeof event.detail === "string" ? event.detail : event.detail?.text ?? ""),
-                        data: event.data ?? event.detail?.data,
-                        info: event.info ?? event.detail?.info, position: event.position ?? event.detail?.position,
-                        level: event.level ?? event.detail?.level, code: event.code ?? event.detail?.code,
-                        bytesLoaded: event.bytesLoaded ?? event.detail?.bytesLoaded ?? 0,
-                        bytesTotal: event.bytesTotal ?? event.detail?.bytesTotal ?? 0,
-                        status: event.status ?? event.detail?.status,
-                        keyCode: event.keyCode ?? event.detail?.keyCode ?? 0, charCode: event.charCode ?? event.detail?.charCode ?? 0,
-                        ctrlKey: Boolean(event.ctrlKey ?? event.detail?.ctrlKey), shiftKey: Boolean(event.shiftKey ?? event.detail?.shiftKey),
-                        altKey: Boolean(event.altKey ?? event.detail?.altKey),
-                        preventDefault: () => event.preventDefault(), stopPropagation: () => event.stopPropagation(),
-                        stopImmediatePropagation: () => event.stopImmediatePropagation(),
-                        isDefaultPrevented: () => event.defaultPrevented,
-                    };
-                    if (kind === "MouseEvent" || kind === "KeyboardEvent" || kind === "TimerEvent")
-                        view.updateAfterEvent = updateAfterEvent;
-                    if (eventType === "focusin" || eventType === "focusout")
-                        view.relatedObject = event.relatedTarget === stage ? null : displayObjectFor(event.relatedTarget);
-                    if (kind === "MouseEvent") {
-                        view.relatedObject = displayObjectFor(event.relatedTarget);
-                        view.buttonDown = Boolean(event.buttons & 1);
-                        view.delta = event instanceof WheelEvent ? Math.sign(-event.deltaY) * 3 : 0;
-                        let local, global;
-                        const eventNode = displayNodes.get(view.target) ?? (node.getScreenCTM ? node : stage);
-                        Object.defineProperties(view, {
-                            localX: { get: () => (local ??= positionIn(eventNode, event.clientX, event.clientY)).x },
-                            localY: { get: () => (local ??= positionIn(eventNode, event.clientX, event.clientY)).y },
-                            stageX: { get: () => (global ??= positionIn(stage, event.clientX, event.clientY)).x },
-                            stageY: { get: () => (global ??= positionIn(stage, event.clientX, event.clientY)).y },
-                        });
-                    }
-                    view.clone = () => Object.assign(scriptEvent(type, event.bubbles, event.cancelable, event.detail, kind), {
-                        text: view.text, data: view.data, code: view.code, info: view.info,
-                        bytesLoaded: view.bytesLoaded, bytesTotal: view.bytesTotal, status: view.status,
-                    });
-                    eventKinds.set(view, kind);
-                    if (eventType !== "focusout") callback(view);
-                    else {
-                        const previous = nextFocus;
+                    const view = eventObjects.get(event) ?? adaptEvent(event, type, node);
+                    const previous = activeEvents.get(view), focus = nextFocus;
+                    activeEvents.set(view, event);
+                    flashEvents.recordTarget(view, displayViews.get(event.target) ?? displayObjectFor(event.target));
+                    try {
+                        if (eventType === "focusout") {
                         // The DOM briefly reports body as active during a native focus transfer.
-                        nextFocus = { view: !event.relatedTarget || event.relatedTarget === stage ?
-                            displayObjectFor(pointerEditor?.node) ?? view.relatedObject : view.relatedObject };
-                        try { callback(view); }
-                        finally { nextFocus = previous; }
+                            nextFocus = { view: !event.relatedTarget || event.relatedTarget === stage ?
+                                displayObjectFor(pointerEditor?.node) ?? view.relatedObject : view.relatedObject };
+                        }
+                        callback(view);
+                    } finally {
+                        if (previous) activeEvents.set(view, previous); else activeEvents.delete(view);
+                        if (eventType === "focusout") nextFocus = focus;
                     }
-                } catch (error) { scriptProblem(error); }
+                } catch (error) { scriptListenerError(error, node, callback); }
             };
             const precedesListener = byCallback.size && (priority | 0) > (byCallback.lowestPriority ?? 0);
             handle.priority = priority | 0;
@@ -1176,10 +1198,14 @@ function eventView(node) {
             if (eventType === "click" && node instanceof SVGElement) clickTargets.add(node);
             if (pointerEvents.has(eventType) && node instanceof SVGElement && !node.hasAttribute("role"))
                 node.setAttribute("data-flash-pointer-listener", "");
-            if (eventType === "enterFrame" && node instanceof SVGElement && !frameReferences.has(node)) {
-                const reference = new WeakRef(node);
-                frameReferences.set(node, reference);
-                frameListeners.add(reference);
+            if (node instanceof SVGElement && (eventType === "enterFrame" || eventType === "render")) {
+                const references = eventType === "render" ? renderReferences : frameReferences;
+                const targets = eventType === "render" ? renderListeners : frameListeners;
+                if (!references.has(node)) {
+                    const reference = new WeakRef(node);
+                    references.set(node, reference);
+                    targets.add(reference);
+                }
             }
         },
         removeEventListener(type, callback, capture = false) {
@@ -1194,22 +1220,20 @@ function eventView(node) {
                 if (pointerEvents.has(eventType) && node instanceof SVGElement &&
                     ![...pointerEvents].some(type => listeners.get(JSON.stringify([type, false]))?.size || listeners.get(JSON.stringify([type, true]))?.size))
                     node.removeAttribute("data-flash-pointer-listener");
-                if (eventType === "enterFrame" && !listeners.get(JSON.stringify([eventType, false]))?.size &&
-                    !listeners.get(JSON.stringify([eventType, true]))?.size) {
-                    frameListeners.delete(frameReferences.get(node));
-                    frameReferences.delete(node);
+                if ((eventType === "enterFrame" || eventType === "render") && !isObserved(listeners, eventType)) {
+                    const references = eventType === "render" ? renderReferences : frameReferences;
+                    const targets = eventType === "render" ? renderListeners : frameListeners;
+                    targets.delete(references.get(node));
+                    references.delete(node);
                 }
             }
         },
         dispatchEvent(event) {
             const original = objectEvents.get(event);
             if (original) {
-                if (original.eventPhase === Event.NONE) event = original;
-                else {
-                    const forwarded = scriptEvent(event.type, event.bubbles, event.cancelable, undefined, eventKinds.get(event));
-                    eventObjects.set(forwarded, event);
-                    event = forwarded;
-                }
+                if (original.target !== null || original.eventPhase !== Event.NONE) event = event.clone();
+                flashEvents.recordTarget(event, displayViews.get(node));
+                event = objectEvents.get(event);
             } else if (!(event instanceof Event) && eventKinds.has(event))
                 event = scriptEvent(event.type, event.bubbles, event.cancelable, event, eventKinds.get(event));
             return node.dispatchEvent(event);
@@ -3512,11 +3536,11 @@ function resizeDisplay(node, view, dimension, value) {
     if (previous && Number.isFinite(Number(value))) view[scale] *= Number(value) / previous;
 }
 
-function scriptDispatcher() {
+function scriptDispatcher(target = null) {
     const events = new EventTarget();
     const view = Object.assign(eventView(events), { bindView(instance) {
         eventDispatchers.add(instance);
-        displayViews.set(events, instance);
+        displayViews.set(events, target ?? instance);
     } });
     view.bindView(view);
     return view;
@@ -4060,16 +4084,59 @@ async function linkedMovieReference(page, url, signal) {
         bytes: movieReference(page, url, scene, await readMovieSource(scene, page, signal)) };
 }
 
+const loaderMetadata = new WeakMap();
+function uncaughtErrorEvents() { return tagNative(scriptDispatcher(), "UncaughtErrorEvents"); }
+function scriptLoaderInfo(loader, address, parameters = {}) {
+    const info = tagNative(Object.assign(scriptDispatcher(), { bytes: null, bytesLoaded: 0, bytesTotal: 0,
+        loaderURL: address, url: address, parameters, applicationDomain: null, content: null }), "LoaderInfo");
+    const state = {media: null, sharedEvents: null, uncaughtErrors: null};
+    loaderMetadata.set(info, state);
+    const loaded = key => {
+        const value = state.media?.[key];
+        if (value === undefined) throw new Error("Information de chargement indisponible : " + key);
+        return value;
+    };
+    const sameOrigin = () => info.url && new URL(info.url, address).origin === new URL(address).origin;
+    return Object.defineProperties(info, {
+        loader: {get: () => loader},
+        width: {get: () => loaded("width")}, height: {get: () => loaded("height")},
+        contentType: {get: () => state.media?.type ?? null},
+        frameRate: {get: () => loaded("frameRate")}, swfVersion: {get: () => loaded("swfVersion")},
+        actionScriptVersion: {get: () => loaded("actionScriptVersion")},
+        sameDomain: {get: () => Boolean(sameOrigin())},
+        childAllowsParent: {get: () => Boolean(sameOrigin())},
+        parentAllowsChild: {get: () => Boolean(sameOrigin())},
+        uncaughtErrorEvents: {get: () => state.uncaughtErrors ??= uncaughtErrorEvents()},
+        sharedEvents: {get: () => state.sharedEvents ??= scriptDispatcher()},
+    });
+}
+
+function swfLoaderMetadata(scene) {
+    return {type: "application/x-shockwave-flash", width: scene.viewBox[2] / 20, height: scene.viewBox[3] / 20,
+        frameRate: scene.fps, swfVersion: scene.swfVersion, actionScriptVersion: scene.actionScriptVersion};
+}
+
+function imageMime(bytes, contentType) {
+    if (bytes[0] === 255 && bytes[1] === 216) return "image/jpeg";
+    if (bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71) return "image/png";
+    if (bytes[0] === 71 && bytes[1] === 73 && bytes[2] === 70) return "image/gif";
+    return contentType || null;
+}
+
 function scriptLoader(owner = mainBundle) {
     const view = scriptSprite("Loader"), node = displayNodes.get(view);
     const screen = element("g");
-    const info = scriptDispatcher();
-    displayTypes.set(info, "LoaderInfo");
+    const info = scriptLoaderInfo(view, owner?.source.href ?? location.href);
+    const state = loaderMetadata.get(info);
+    info.url = "";
     node.append(screen);
     let pending, clip;
-    Object.assign(info, { bytes: null, bytesLoaded: 0, bytesTotal: 0, loaderURL: location.href, url: "", applicationDomain: null, content: null });
-    Object.defineProperty(view, "contentLoaderInfo", { value: info, enumerable: true });
-    Object.defineProperty(view, "content", { get: () => info.content });
+    let uncaughtErrors;
+    Object.defineProperties(view, {
+        contentLoaderInfo: {value: info, enumerable: true},
+        content: {get: () => info.content},
+        uncaughtErrorEvents: {get: () => uncaughtErrors ??= uncaughtErrorEvents()},
+    });
     const event = (type, fields) => info.dispatchEvent(scriptEvent(type, false, false, fields));
     const reset = () => {
         pending?.abort();
@@ -4080,6 +4147,7 @@ function scriptLoader(owner = mainBundle) {
             clip = null;
         }
         screen.replaceChildren();
+        state.media = null;
         Object.assign(info, { bytes: null, bytesLoaded: 0, bytesTotal: 0, content: null, applicationDomain: null });
     };
     const loadImage = (url, signal) => new Promise((resolve, reject) => {
@@ -4117,6 +4185,7 @@ function scriptLoader(owner = mainBundle) {
                 const { bundle, bytes } = await loadMovie(page, url, domain, registered?.original, route?.source);
                 if (pending !== current) return;
                 info.applicationDomain = domain;
+                state.media = swfLoaderMetadata(bundle.scene);
                 info.bytes = movieReference(page, url, bundle.scene, bytes);
                 info.bytesLoaded = info.bytesTotal = bundle.scene.byteSize;
                 const display = element("g");
@@ -4142,6 +4211,9 @@ function scriptLoader(owner = mainBundle) {
                 if (bytes) blob = new Blob([bytes]);
                 else {
                     const response = await fetch(url, { ...options, signal: current.signal });
+                    if (pending !== current) return;
+                    info.url = response.url || url.href;
+                    event("httpStatus", httpStatusFields(response));
                     if (!response.ok) throw new Error("HTTP " + response.status + " · " + url);
                     blob = await response.blob();
                 }
@@ -4154,10 +4226,13 @@ function scriptLoader(owner = mainBundle) {
                     pixels.linkedUrl = "";
                     const content = scriptBitmap(pixels), contentNode = displayNodes.get(content);
                     displayParents.set(contentNode, () => view);
+                    Object.defineProperty(content, "loaderInfo", {value: info});
                     screen.append(contentNode);
                     info.content = content;
-                    info.bytes = new ByteArray(imageBytes, true);
+                    const stored = imageBytes instanceof Uint8Array ? imageBytes : new Uint8Array(imageBytes);
+                    info.bytes = new ByteArray(stored, true);
                     info.bytesLoaded = info.bytesTotal = blob.size;
+                    state.media = {type: imageMime(stored, blob.type), width: image.naturalWidth, height: image.naturalHeight};
                 } finally { URL.revokeObjectURL(objectUrl); }
             }
             if (pending === current) {
@@ -4273,7 +4348,7 @@ function makeNativeObject(name, ...args) {
     case "Timer": return scriptTimer(...args);
     case "Point": return new Point(...args);
     case "Rectangle": return new Rectangle(...args);
-    case "EventDispatcher": return scriptDispatcher();
+    case "EventDispatcher": return scriptDispatcher(args[0]);
     default: throw new Error("Construction Flash à porter : " + name);
     }
 }
@@ -4451,6 +4526,8 @@ const nativeSymbols = {
         if (globalization) return "flash.globalization::" + globalization;
         if (browserMedia.isSoundChannel(value)) return "flash.media::SoundChannel";
         if (typeof value === "number") return Number.isInteger(value) && value >= -2147483648 && value <= 2147483647 ? "int" : "Number";
+        const event = eventKinds.get(value);
+        if (event) return "flash.events::" + event;
         if (Array.isArray(value)) return "Array";
         if (value instanceof Date) return "Date";
         if (value instanceof RegExp) return "RegExp";
@@ -4482,7 +4559,7 @@ const platformGroups = {
     display: "Sprite MovieClip Shape SimpleButton Bitmap BitmapData Loader LoaderInfo Graphics Stage Stage3D DisplayObject InteractiveObject DisplayObjectContainer IBitmapDrawable",
     display3D: "Context3D VertexBuffer3D IndexBuffer3D Program3D",
     errors: "IOError EOFError",
-    events: "Event EventDispatcher IEventDispatcher MouseEvent KeyboardEvent FocusEvent TextEvent TimerEvent ErrorEvent IOErrorEvent SecurityErrorEvent StatusEvent ActivityEvent ProgressEvent DataEvent HTTPStatusEvent AsyncErrorEvent SampleDataEvent NetStatusEvent",
+    events: ["EventDispatcher", "IEventDispatcher", "UncaughtErrorEvents", ...flashEventNames].join(" "),
     filters: "BitmapFilter BlurFilter GlowFilter DropShadowFilter BevelFilter DisplacementMapFilter ColorMatrixFilter",
     geom: "Point Rectangle Matrix Matrix3D Vector3D PerspectiveProjection ColorTransform",
     globalization: Object.keys(globalizationClasses).join(" "),
@@ -4504,6 +4581,7 @@ const platformContracts = new Map(Object.entries({
     IEventDispatcher: ["EventDispatcher", "addEventListener dispatchEvent hasEventListener removeEventListener willTrigger"],
     IDataInput: ["ByteArray", "bytesAvailable endian objectEncoding readBoolean readByte readBytes readDouble readFloat readInt readMultiByte readObject readShort readUTF readUTFBytes readUnsignedByte readUnsignedInt readUnsignedShort"],
     IDataOutput: ["ByteArray", "endian objectEncoding writeBoolean writeByte writeBytes writeDouble writeFloat writeInt writeMultiByte writeObject writeShort writeUTF writeUTFBytes writeUnsignedInt"],
+    UncaughtErrorEvents: ["EventDispatcher", "addEventListener dispatchEvent hasEventListener removeEventListener willTrigger"],
 }));
 const platformStaticGroups = {
     display: "GradientType BitmapDataChannel StageScaleMode StageAlign StageQuality BlendMode CapsStyle JointStyle LineScaleMode",
@@ -4731,19 +4809,7 @@ const classHooks = {
         const qualified = platformHasDefinition(name) ? name : qualifiedStaticSymbols.get(name);
         return qualified ? platformDefinition(qualified) : nativeSymbols[name];
     },
-    event: (kind, type, bubbles, cancelable, detail, extra) => {
-        const fields = kind === "StatusEvent" ? { code: detail, level: extra } :
-            kind === "ProgressEvent" ? { bytesLoaded: detail, bytesTotal: extra } :
-            kind === "HTTPStatusEvent" ? { status: detail } :
-            kind === "DataEvent" ? { text: detail, data: detail } :
-            kind === "ActivityEvent" ? { activating: Boolean(detail) } :
-            kind === "SampleDataEvent" ? { position: detail, data: extra } :
-            kind === "NetStatusEvent" ? { info: detail } : { text: detail };
-        const event = Object.assign(scriptEvent(type, bubbles, cancelable, undefined, kind), fields);
-        event.clone = () => classHooks.event(kind, type, bubbles, cancelable, detail, extra);
-        event.isDefaultPrevented = () => event.defaultPrevented;
-        return event;
-    },
+    event: (kind, ...args) => flashEvents.construct(kind, args),
     eventName: name => name === "CONTEXT3D_CREATE" ? "context3DCreate" :
         name.toLowerCase().replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()),
     isType: (value, type) => {
@@ -4783,6 +4849,7 @@ const classHooks = {
         if (type === "BitmapData") return bitmapDataViews.has(value);
         if (type === "ByteArray") return value instanceof ByteArray;
         if (type === "URLRequest") return value instanceof URLRequest;
+        if (type === "URLRequestHeader") return value instanceof URLRequestHeader;
         if (type === "URLVariables") return value instanceof URLVariables;
         if (type === "SoundTransform") return value instanceof SoundTransform;
         if (type === "SoundChannel") return browserMedia.isSoundChannel(value);
@@ -4900,12 +4967,7 @@ function bundleNative(bundle, name, args) {
 }
 const mainDomain = applicationDomain();
 
-const loaderNode = new EventTarget();
-const loaderInfo = Object.assign(eventView(loaderNode), {
-    url: location.href, loaderURL: location.href, parameters: Object.fromEntries(new URLSearchParams(location.search)),
-    bytesLoaded: 1, bytesTotal: 1,
-});
-displayViews.set(loaderNode, loaderInfo);
+const loaderInfo = scriptLoaderInfo(null, location.href, Object.fromEntries(new URLSearchParams(location.search)));
 const stageView = Object.assign(Object.create(null), eventView(stage));
 stageView.loaderInfo = loaderInfo;
 let stage3DSurfaces;
@@ -4964,6 +5026,7 @@ stageView.contains = view => {
     const node = displayNodes.get(view);
     return Boolean(node && stage.contains(node));
 };
+stageView.invalidate = () => { renderRequested = true; };
 Object.defineProperties(stageView, {
     stage3Ds: {get: () => stage3DSurfaces ??= Object.freeze([stage3DSurface()])},
     quality: { get: () => stageQuality, set: value => {
@@ -5915,6 +5978,9 @@ function makeLinkedButton(id, bundle) {
 
 const frameEvent = scriptEvent("enterFrame");
 const frameEventMethods = {
+    formatToString: formatEvent,
+    toString() { return formatEvent.call(this, "Event", "type", "bubbles", "cancelable", "eventPhase"); },
+    clone() { return flashEvents.construct("Event", [this.type, this.bubbles, this.cancelable]); },
     preventDefault: () => frameEvent.preventDefault(),
     stopPropagation: () => frameEvent.stopPropagation(),
     stopImmediatePropagation: () => frameEvent.stopImmediatePropagation(),
@@ -5967,6 +6033,14 @@ function animate(time) {
         }
     }
     previous = time;
+    if (renderRequested) {
+        renderRequested = false;
+        for (const reference of [...renderListeners]) {
+            const node = reference.deref();
+            if (node) node.dispatchEvent(scriptEvent("render"));
+            else renderListeners.delete(reference);
+        }
+    }
     for (const draw of pendingBitmapDraws) draw();
     pendingBitmapDraws.clear();
     if (activeScriptMasks.size) updateScriptMasks();
@@ -5981,6 +6055,7 @@ try {
     ]);
     const {scene, actions, definitions, wasm} = await loadMovieFiles(bundleUrl, {html: documentUrl});
     data = scene;
+    loaderMetadata.get(loaderInfo).media = swfLoaderMetadata(data);
     const bitmapSources = Promise.all([preloadVisuals(data, definitions, bundleUrl),
         preloadLinkedPixels(data, bundleUrl), preloadLinkedBytes(data, bundleUrl), loadFonts(data, bundleUrl)]);
     const [network, index] = await configuration;
@@ -6004,6 +6079,7 @@ try {
     source.pathname = movieExtension(documentUrl, ".swf").pathname;
     imageKernels = await wasmImages;
     mainBundle = makeBundle(data, actions, definitions, bundleUrl, source, wasm);
+    loaderInfo.applicationDomain = mainDomain;
     mainDomain.install(mainBundle.classes);
     loaderInfo.url = mainBundle.source.href;
     loaderInfo.loaderURL = loaderInfo.url;
@@ -6045,6 +6121,8 @@ try {
     }
     background.setAttribute("fill", "#fff");
     root = new Clip(0, art);
+    root.info = loaderInfo;
+    loaderInfo.content = root.view;
     root.seek(1, false);
     stage.tabIndex = -1;
     stage.addEventListener("pointerdown", event => {
@@ -6072,7 +6150,7 @@ try {
     stage.focus({ preventScroll: true });
     running = true;
     root.start();
-    loaderNode.dispatchEvent(scriptEvent("complete"));
+    loaderInfo.dispatchEvent(scriptEvent("complete"));
     {
         for (const type of ["pointermove", "pointerdown", "pointerleave"])
             stage.addEventListener(type, event => dispatchLegacyClipPointer(event, type), {passive: true});
@@ -6490,6 +6568,7 @@ ExportReport write_package(const Movie& movie, const std::filesystem::path& sour
         scene.back() = ']';
     }
     scene += ",\"swfVersion\":" + std::to_string(movie.header().version);
+    scene += std::string(",\"actionScriptVersion\":") + (supports_as3_class_creation(movie) ? "3" : "2");
     if (!movie.recovery_notice().empty())
         scene += ",\"recoveredSource\":true";
     scene += ",\"dependencies\":" + links + "}";
@@ -6759,6 +6838,7 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     write_text(shared / "builtins.js", web::builtins_runtime);
     write_text(shared / "text.js", web::text_runtime);
     write_text(shared / "text-engine.js", web::text_engine_runtime);
+    write_text(shared / "events.js", web::event_runtime);
     write_text(shared / "globalization.js", web::globalization_runtime);
     write_text(shared / "media.js", web::media_runtime);
     write_text(shared / "flv.js", web::flv_runtime);

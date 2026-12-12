@@ -112,7 +112,7 @@ void usage()
   FlashTool export-html5-workspace <dossier source> <dossier vide> [film principal] [--js|--wasm]
   FlashTool abc-list <film.swf> <tag>
   FlashTool abc-classes <film.swf> <tag>
-  FlashTool as3-api <playerglobal.swc|builtin.abc> [--constants]
+  FlashTool as3-api <playerglobal.swc|builtin.abc> [--constants|--event-signatures]
   FlashTool abc-opcodes <film.swf>
   FlashTool abc-class <film.swf> <tag> <classe>
   FlashTool abc-audit <film.swf> <tag>
@@ -179,6 +179,30 @@ int wmain(int argc, wchar_t** argv)
                 std::cout << "T\t" << type.qualified << '\t' << (constants_only ? "enum" : "mixed") << '\n';
                 for (const auto& [name, value] : constants)
                     std::cout << "C\t" << name << '\t' << value << '\n';
+            }
+        }
+        else if (argc == 4 && command == L"as3-api" && std::wstring_view(argv[3]) == L"--event-signatures")
+        {
+            const auto classes = flash::read_as3_library(argv[2]);
+            std::map<std::string_view, std::string_view> parents;
+            for (const auto& type : classes)
+                parents.emplace(type.qualified, type.base);
+            for (const auto& type : classes)
+            {
+                if (!type.declaration.starts_with("public ") || !type.qualified.starts_with("flash.events."))
+                    continue;
+                auto parent = std::string_view(type.qualified);
+                for (std::size_t depth = 0; depth < classes.size() && parent != "flash.events.Event"; ++depth)
+                {
+                    const auto match = parents.find(parent);
+                    if (match == parents.end() || match->second.empty()) break;
+                    parent = match->second;
+                }
+                if (parent != "flash.events.Event") continue;
+                std::cout << "T\t" << type.qualified << '\t' << type.base << '\n';
+                for (const auto& member : type.members)
+                    if (member.declaration.starts_with("public ") && !member.declaration.starts_with("public static "))
+                        std::cout << "D\t" << member.name << '\t' << member.declaration << '\n';
             }
         }
         else if (argc == 3 && command == L"as3-api")

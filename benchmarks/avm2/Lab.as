@@ -525,6 +525,7 @@ package studio.lab
         include "Probes.as";
         include "Bytecode.as";
         include "Compatibility.as";
+        include "Events.as";
         include "TextEngine.as";
         include "Perlin.as";
         include "Network.as";

@@ -549,6 +549,11 @@ export class URLRequestHeader {
     constructor(name = "", value = "") { Object.assign(this, { name, value }); }
 }
 
+export function httpStatusFields(response) {
+    return {status: response.status, redirected: response.redirected, responseURL: response.url,
+        responseHeaders: Array.from(response.headers, ([name, value]) => new URLRequestHeader(name, value))};
+}
+
 export class URLVariables {
     constructor(source) { if (source != null) this.decode(source); }
     decode(source) {
@@ -1706,7 +1711,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                     const response = await fetch(url, { ...options, signal: operation.signal });
                     if (pending !== operation) return;
                     emit(view, "open");
-                    emit(view, "httpStatus", { status: response.status });
+                    emit(view, "httpStatus", httpStatusFields(response));
                     if (!response.ok) throw new Error("HTTP " + response.status + " · " + url);
                     loader.bytesTotal = Number(response.headers.get("content-length")) || 0;
                     const bytes = new Uint8Array(await response.arrayBuffer());
@@ -1753,7 +1758,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 connected = true;
                 emit(view, "open");
                 if (pending !== operation) return;
-                emit(view, "httpStatus", { status: response.status });
+                emit(view, "httpStatus", httpStatusFields(response));
                 if (pending !== operation) return;
                 if (!response.ok) throw new Error("HTTP " + response.status + " · " + url);
                 const bytesTotal = Number(response.headers.get("content-length")) || 0;

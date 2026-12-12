@@ -541,8 +541,10 @@
             loader.contentLoaderInfo.addEventListener(Event.COMPLETE, function(e:Event):void
             {
                 var bitmap:Bitmap = loader.content as Bitmap;
+                var info:LoaderInfo = loader.contentLoaderInfo;
                 var good:Boolean = bitmap != null && bitmap.width == 2 && bitmap.height == 1 &&
-                    bitmap.bitmapData.getPixel(0, 0) == 0x53E8CE;
+                    bitmap.bitmapData.getPixel(0, 0) == 0x53E8CE && info.width == 2 && info.height == 1 &&
+                    info.contentType == "image/png" && info.loader == loader && info.content == bitmap;
                 finish(good ? "pass" : "fail", good ? "PNG 2 × 1 · pixel 0x53e8ce" : "Image ou lecture du pixel incorrecte");
             });
             cleanup = function():void { loader.unloadAndStop(); };

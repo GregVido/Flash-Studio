@@ -1,6 +1,7 @@
 #include "WebExport.hpp"
 #include "ActionScript.hpp"
 #include "WebConstants.hpp"
+#include "WebEvents.hpp"
 
 #include <cctype>
 #include <charconv>
@@ -38,15 +39,14 @@ bool browser_type(std::string_view name)
 
 bool flash_event(std::string_view name)
 {
-    return in(name, {"Event", "MouseEvent", "KeyboardEvent", "FocusEvent", "TextEvent", "TimerEvent", "IOErrorEvent",
-        "ErrorEvent", "StatusEvent", "ActivityEvent", "ProgressEvent", "DataEvent", "HTTPStatusEvent", "SecurityErrorEvent", "AsyncErrorEvent",
-        "NetStatusEvent", "SampleDataEvent"});
+    return flash_event_type(name);
 }
 
 bool flash_contract(std::string_view name)
 {
     return in(name, {"DisplayObject", "InteractiveObject", "DisplayObjectContainer", "BitmapFilter",
-        "IBitmapDrawable", "IEventDispatcher", "IDataInput", "IDataOutput", "ContentElement", "TextLine", "TextJustifier"});
+        "IBitmapDrawable", "IEventDispatcher", "IDataInput", "IDataOutput", "ContentElement", "TextLine", "TextJustifier",
+        "UncaughtErrorEvents", "LoaderInfo"});
 }
 
 bool language_error(std::string_view name)

@@ -42,6 +42,7 @@
 
             addBytecodeJobs();
             addCompatibilityJobs();
+            addEventJobs();
             addTextEngineJobs();
             addPerlinJobs();
             addNetworkJobs();
