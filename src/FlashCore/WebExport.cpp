@@ -94,11 +94,12 @@ constexpr std::string_view stage_script = R"JS(
 import { ConvertedClasses, convertedClassName, convertedDescription, convertedMethodReceiver, scriptDictionary, typedVector,
     as3Array, as3Class, as3Object, registerClass, integerTypes } from "./as3.js";
 import { as3Date, as3RegExp, as3Errors, initializeError } from "./builtins.js";
-import { createTextField, loadFonts, StyleSheet, TextFormat, QName, Namespace, scriptXml, isXml, xmlProperty,
+import { createTextField, loadFonts, StyleSheet, TextFormat, TextLineMetrics, QName, Namespace, scriptXml, isXml, xmlProperty,
     xmlMethods, installXmlSettings, XMLNode, XMLDocument, resolveTextFont } from "./text.js";
 import { textEngine } from "./text-engine.js";
 import { mediaAdapters, soundChannelView, syncTimelineAudio, ByteArray, createDomainMemory, minDomainMemoryLength,
-    URLRequest, URLRequestHeader, URLVariables, SoundTransform, IOError, EOFError, httpStatusFields } from "./media.js";
+    URLRequest, URLRequestHeader, URLVariables, SoundTransform, IOError, EOFError, httpStatusFields,
+    encodeSharedObject, decodeSharedObject } from "./media.js";
 import { createLegacyRuntime } from "./avm1.js";
 import { createContext, stage3DViews } from "./stage3d.js";
 import { globalizationClasses, globalizationName } from "./globalization.js";
@@ -4560,7 +4561,8 @@ function makeNativeObject(name, ...args) {
     case "Camera": return scriptCamera();
     case "Microphone": return scriptMicrophone(...args);
     case "TextField": {
-        const field = createTextField({}, (type, detail) => node.dispatchEvent(scriptEvent(type, true, false, detail)));
+        const field = createTextField({}, (type, detail) => node.dispatchEvent(scriptEvent(type, true, false, detail)),
+            undefined, (...bounds) => new Rectangle(...bounds));
         const view = scriptSprite("TextField", field.offsetX);
         const node = displayNodes.get(view);
         node.append(field.node);
@@ -4569,6 +4571,7 @@ function makeNativeObject(name, ...args) {
         return view;
     }
     case "TextFormat": return new TextFormat(...args);
+    case "TextLineMetrics": return new TextLineMetrics(...args);
     case "StyleSheet": return new StyleSheet();
     case "BitmapData": return new BitmapData(...args);
     case "Bitmap": return scriptBitmap(...args);
@@ -4645,30 +4648,122 @@ function makeNativeObject(name, ...args) {
     }
 }
 
-const localObjects = new Map();
-const sharedObject = {
-    getLocal(name, path = "", secure = false) {
-        if (secure && location.protocol !== "https:") return null;
-        const key = "flashstudio:shared:" + JSON.stringify([path || mainBundle?.source.pathname || "/", String(name)]);
-        if (localObjects.has(key)) return localObjects.get(key);
-        let stored;
-        try { stored = JSON.parse(localStorage.getItem(key)); } catch {}
-        const object = {
-            data: Object.assign(Object.create(null), stored),
-            flush() {
-                try { localStorage.setItem(key, JSON.stringify(this.data)); return "flushed"; }
-                catch { return "pending"; }
-            },
-            clear() {
-                for (const property of Object.keys(this.data)) delete this.data[property];
-                try { localStorage.removeItem(key); } catch {}
-            },
-        };
-        displayTypes.set(object, "SharedObject");
-        localObjects.set(key, object);
-        return object;
-    },
-};
+)JS" R"JS(const localObjects = new Map(), scopedSharedObjectTypes = new WeakMap();
+let defaultSharedObjectEncoding = 3;
+
+function sharedEncoding(value) {
+    value = Number(value) >>> 0;
+    if (value !== 0 && value !== 3) throw new as3Errors.ArgumentError("Encodage SharedObject invalide.");
+    return value;
+}
+
+function sharedObjectPayload(name, data, encoding) {
+    const bytes = encodeSharedObject(name, data, encoding);
+    const segments = [];
+    for (let at = 0; at < bytes.length; at += 0x4000)
+        segments.push(String.fromCharCode(...bytes.subarray(at, at + 0x4000)));
+    return "sol:" + btoa(segments.join(""));
+}
+
+function readLocalSharedObject(key, name) {
+    if (key == null) return null;
+    try {
+        const value = localStorage.getItem(key);
+        if (value == null) return null;
+        if (value.startsWith("sol:")) {
+            const decoded = decodeSharedObject(Uint8Array.from(atob(value.slice(4)), byte => byte.charCodeAt(0)));
+            if (decoded.name === name) return {...decoded, payload: value};
+        } else {
+            // Earlier HTML5 exports stored the same local keys as JSON.
+            const data = Object.fromEntries(Object.entries(JSON.parse(value)));
+            return {data, encoding: defaultSharedObjectEncoding};
+        }
+    } catch { /* An unreadable or inaccessible slot starts with an empty object. */ }
+    return null;
+}
+
+function makeLocalSharedObject(key, name) {
+    const loaded = readLocalSharedObject(key, name);
+    const data = loaded?.data ?? {};
+    let encoding = loaded?.encoding ?? defaultSharedObjectEncoding;
+    let saved = loaded?.payload ?? (loaded ? sharedObjectPayload(name, data, encoding) : null);
+    let dirty = false;
+    function save(force) {
+        if (!Object.keys(data).length && saved == null && !dirty) return "flushed";
+        const body = sharedObjectPayload(name, data, encoding);
+        if (!force && !dirty && body === saved) return "flushed";
+        try { localStorage.setItem(key, body); }
+        catch { return "pending"; }
+        saved = body;
+        dirty = false;
+        return "flushed";
+    }
+    const view = Object.assign(scriptDispatcher(), {
+        clear() {
+            for (const property of Object.keys(data)) delete data[property];
+            try { localStorage.removeItem(key); } catch { return; }
+            saved = null;
+            dirty = false;
+        },
+        flush(minDiskSpace = 0) {
+            if ((minDiskSpace | 0) < 0) throw new as3Errors.RangeError("Espace disque SharedObject invalide.");
+            return save(true);
+        },
+        setDirty(property) {
+            if (property == null) throw new as3Errors.TypeError("Nom de propriété SharedObject manquant.");
+            dirty = true;
+        },
+        setProperty(property, value = null) {
+            if (property == null) throw new as3Errors.TypeError("Nom de propriété SharedObject manquant.");
+            if (Object.hasOwn(data, property) && data[property] === value) return;
+            Object.defineProperty(data, property, {value, writable: true, enumerable: true, configurable: true});
+            dirty = true;
+        },
+    });
+    Object.defineProperties(view, {
+        data: {get: () => data},
+        objectEncoding: {get: () => encoding, set: value => { encoding = sharedEncoding(value); }},
+        size: {get: () => Object.keys(data).length ? encodeSharedObject(name, data, encoding).length : 0},
+    });
+    displayTypes.set(view, "SharedObject");
+    return {view, save};
+}
+
+function getLocalSharedObject(source, name, path = null, secure = false) {
+    if (secure && source.protocol !== "https:")
+        throw new as3Errors.Error("Un SharedObject sécurisé requiert un film HTTPS.", 2134);
+    if (name == null || !String(name) || /[\s~%&\\;:"',<>?#]/.test(name) || String(name).split("/").some(part => part === ".."))
+        throw new Error("Nom de SharedObject invalide.");
+    name = String(name);
+    const moviePath = source.pathname || "/";
+    const scope = path == null || path === "" ? moviePath : String(path);
+    if (scope !== moviePath && !moviePath.startsWith(scope.endsWith("/") ? scope : scope + "/"))
+        throw new Error("Chemin de SharedObject hors du dossier du film.");
+    const identity = [scope, name];
+    if (secure || source.origin !== location.origin) identity.push(Boolean(secure), source.origin);
+    const key = "flashstudio:shared:" + JSON.stringify(identity);
+    if (!localObjects.has(key)) localObjects.set(key, makeLocalSharedObject(key, name));
+    return localObjects.get(key).view;
+}
+
+function sharedObjectTypeFor(bundle) {
+    const type = platformDefinition("flash.net.SharedObject");
+    if (bundle === mainBundle) return type;
+    if (!scopedSharedObjectTypes.has(bundle)) {
+        const getLocal = (...args) => getLocalSharedObject(bundle.source, ...args);
+        const scoped = new Proxy(type, {get: (target, key, receiver) =>
+            key === "getLocal" ? getLocal : Reflect.get(target, key, receiver)});
+        platformNames.set(scoped, "flash.net.SharedObject");
+        scopedSharedObjectTypes.set(bundle, scoped);
+    }
+    return scopedSharedObjectTypes.get(bundle);
+}
+
+window.addEventListener("pagehide", () => {
+    for (const object of localObjects.values()) {
+        try { object.save(false); } catch { /* Data that cannot be serialized stays in memory. */ }
+    }
+});
 
 )JS" R"JS(let numLock = false, capsLock = false;
 function trackLockKeys(event) {
@@ -4772,7 +4867,6 @@ const nativeSymbols = {
         get hasTLS() { return typeof WebSocket === "function"; },
     },
     System: { get totalMemory() { return performance.memory?.usedJSHeapSize ?? -1; } },
-    SharedObject: sharedObject,
     ExternalInterface: {
         available: true,
         call(name, ...args) {
@@ -4856,9 +4950,9 @@ const platformGroups = {
     geom: "Point Rectangle Matrix Matrix3D Vector3D PerspectiveProjection ColorTransform",
     globalization: Object.keys(globalizationClasses).join(" "),
     media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Microphone Video",
-    net: "URLRequest URLRequestHeader URLVariables URLLoader URLStream NetConnection NetStream NetStreamInfo NetStreamPlayOptions Responder LocalConnection Socket XMLSocket FileReference FileFilter",
+    net: "URLRequest URLRequestHeader URLVariables URLLoader URLStream NetConnection NetStream NetStreamInfo NetStreamPlayOptions Responder LocalConnection Socket XMLSocket FileReference FileFilter SharedObject",
     system: "ApplicationDomain LoaderContext",
-    text: "TextField TextFormat StyleSheet Font",
+    text: "TextField TextFormat TextLineMetrics StyleSheet Font",
     "text.engine": [...Object.keys(flashText.classes), "TextLine"].join(" "),
     utils: "ByteArray Dictionary Timer IDataInput IDataOutput",
     xml: "XMLNode XMLDocument",
@@ -4883,7 +4977,7 @@ const platformStaticGroups = {
     filters: "BitmapFilterType DisplacementMapFilterMode",
     geom: "Utils3D",
     media: "SoundMixer",
-    net: "ObjectEncoding URLRequestMethod URLLoaderDataFormat SharedObject navigateToURL",
+    net: "ObjectEncoding URLRequestMethod URLLoaderDataFormat navigateToURL",
     system: "Capabilities Security SecurityDomain System",
     text: "TextFieldType TextFieldAutoSize TextFormatAlign",
     ui: "Mouse Keyboard",
@@ -4996,6 +5090,7 @@ function describePlatform(value) {
         else if (short === "Graphics") sample = graphics(element("g"));
         else if (short === "SoundChannel") sample = soundChannelView(scriptDispatcher(), () => 0, () => null, () => {}, () => {});
         else if (short === "NetStream") sample = nativeObject(short, nativeObject("NetConnection"));
+        else if (short === "SharedObject") sample = makeLocalSharedObject(null, "").view;
         else if (short === "Responder") sample = nativeObject(short, () => {});
         else if (name.startsWith("flash.display3D.")) sample = (gpuViews ??= stage3DViews())[short];
         else sample = short === "BitmapData" ? nativeObject(short, 1, 1) : nativeObject(short);
@@ -5073,6 +5168,13 @@ const classHooks = {
                     get: () => browserMedia.defaultObjectEncoding,
                     set: value => { browserMedia.defaultObjectEncoding = value; },
                 });
+            if (name === "SharedObject") {
+                type.getLocal = (...args) => getLocalSharedObject(mainBundle?.source ?? documentUrl, ...args);
+                Object.defineProperty(type, "defaultObjectEncoding", {
+                    get: () => defaultSharedObjectEncoding,
+                    set: value => { defaultSharedObjectEncoding = sharedEncoding(value); },
+                });
+            }
             if (name === "Vector3D") {
                 for (const key of ["X_AXIS", "Y_AXIS", "Z_AXIS"]) Object.defineProperty(type, key, {get: () => Vector3D[key]});
                 Object.assign(type, {distance: Vector3D.distance, angleBetween: Vector3D.angleBetween});
@@ -5098,6 +5200,7 @@ const classHooks = {
         return nativeClasses.get(name);
     },
     nativeSymbol(name) {
+        if (name === "SharedObject") return platformDefinition("flash.net.SharedObject");
         const qualified = platformHasDefinition(name) ? name : qualifiedStaticSymbols.get(name);
         return qualified ? platformDefinition(qualified) : nativeSymbols[name];
     },
@@ -5137,6 +5240,7 @@ const classHooks = {
         if (type === "Namespace") return value instanceof Namespace;
         if (type === "QName") return value instanceof QName;
         if (type === "TextFormat") return value instanceof TextFormat;
+        if (type === "TextLineMetrics") return value instanceof TextLineMetrics;
         if (type === "ColorTransform") return value instanceof ColorTransform;
         if (type === "BitmapData") return bitmapDataViews.has(value);
         if (type === "ByteArray") return value instanceof ByteArray;
@@ -5230,6 +5334,7 @@ function makeBundle(scene, actions, definitions, page, address = page, wasm = un
         native: (name, ...args) => bundleNative(bundle, name, args),
         memory: () => memoryOf(bundle.domain ?? mainDomain).operations,
         nativeSymbol(name) {
+            if (name === "SharedObject" || name === "flash.net.SharedObject") return sharedObjectTypeFor(bundle);
             if (name === "navigateToURL")
                 return (request, target) => browserMedia.navigate(request, target, value => movieAddress(value, bundle));
             if (name === "getDefinitionByName") return value => {
@@ -5991,7 +6096,7 @@ class Clip {
                 }
                 else {
                     layer.field = createTextField(definition, (type, detail) => node.dispatchEvent(scriptEvent(type, true, false, detail)),
-                        data.fonts?.[definition.fontId] ?? data.fontClasses?.[definition.fontClass]);
+                        data.fonts?.[definition.fontId] ?? data.fontClasses?.[definition.fontClass], (...bounds) => new Rectangle(...bounds));
                     node.append(layer.field.node);
                     if (this.bundle.actions.length && definition.variable)
                         bindLegacyField(this, layer.field, definition.variable);

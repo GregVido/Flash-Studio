@@ -22,6 +22,7 @@
             addProbe(1, "amf", "Sérialisation AMF", "readObject/writeObject, clés dynamiques et tableaux", amfProbe);
             addProbe(1, "timer", "Timers et événements", "Ordonnancement asynchrone et compteur de ticks", timerProbe, true);
             addProbe(1, "storage", "SharedObject", "Aller-retour d’une valeur et restauration de sa valeur initiale", sharedProbe);
+            addStorageJobs();
 
             addProbe(2, "graphics", "Tracés vectoriels", "Courbes, dégradé et lecture d’un pixel rendu", graphicsProbe);
             addProbe(2, "bitmap", "BitmapData", "Copie, ColorTransform, rectangle et pixels", bitmapProbe);
@@ -44,6 +45,7 @@
             addCompatibilityJobs();
             addEventJobs();
             addBitmapJobs();
+            addTextFieldJobs();
             addTextEngineJobs();
             addPerlinJobs();
             addNetworkJobs();

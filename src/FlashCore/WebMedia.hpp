@@ -306,21 +306,24 @@ function readU29(input) {
     return (value << 8) | input.readUnsignedByte();
 }
 
+function amf3Header(output, length, inline) {
+    if (length > 0xfffffff) throw new RangeError("Valeur AMF3 trop grande.");
+    writeU29(output, (length << 1) | inline);
+}
+
+function writeAmf3Text(output, strings, value) {
+    if (strings.has(value)) return amf3Header(output, strings.get(value), 0);
+    const bytes = utf8Encoder.encode(value);
+    amf3Header(output, bytes.length, 1);
+    if (bytes.length) {
+        strings.set(value, strings.size);
+        output.writeBytes(new ByteArray(bytes, true));
+    }
+}
+
 function writeAmf3(output, input, {strings = new Map(), values = new Map()} = {}) {
-    const encoder = utf8Encoder;
-    const header = (length, flag) => {
-        if (length > 0xfffffff) throw new RangeError("Valeur AMF3 trop grande.");
-        writeU29(output, (length << 1) | flag);
-    };
-    const text = value => {
-        if (strings.has(value)) return header(strings.get(value), 0);
-        const bytes = encoder.encode(value);
-        header(bytes.length, 1);
-        if (bytes.length) {
-            strings.set(value, strings.size);
-            output.writeBytes(new ByteArray(bytes, true));
-        }
-    };
+    const header = (length, flag) => amf3Header(output, length, flag);
+    const text = value => writeAmf3Text(output, strings, value);
     const entry = (value, depth) => {
         if (depth > 256) throw new RangeError("Objet AMF3 trop imbriqué.");
         if (value === undefined || value === null || typeof value === "boolean") {
@@ -358,19 +361,22 @@ function writeAmf3(output, input, {strings = new Map(), values = new Map()} = {}
     entry(input, 0);
 }
 
+function amf3Reference(table, index) {
+    if (index >= table.length) throw new RangeError("Référence AMF3 invalide.");
+    return table[index];
+}
+
+function readAmf3Text(input, strings) {
+    const header = readU29(input), length = header >>> 1;
+    if (!(header & 1)) return amf3Reference(strings, length);
+    if (!length) return "";
+    const value = input.readUTFBytes(length);
+    strings.push(value);
+    return value;
+}
+
 function readAmf3(input, {strings = [], objects = [], traits = []} = {}) {
-    const reference = (table, index) => {
-        if (index >= table.length) throw new RangeError("Référence AMF3 invalide.");
-        return table[index];
-    };
-    const text = () => {
-        const header = readU29(input), length = header >>> 1;
-        if (!(header & 1)) return reference(strings, length);
-        if (!length) return "";
-        const value = input.readUTFBytes(length);
-        strings.push(value);
-        return value;
-    };
+    const text = () => readAmf3Text(input, strings);
     const field = (target, key, value) => {
         if (Array.isArray(target) && key === "length") throw new RangeError("Champ de tableau AMF3 invalide.");
         Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
@@ -387,7 +393,7 @@ function readAmf3(input, {strings = [], objects = [], traits = []} = {}) {
         if (tag !== 8 && tag !== 9 && tag !== 10 && tag !== 12)
             throw new RangeError("Marqueur AMF3 non pris en charge : " + tag);
         const header = readU29(input), length = header >>> 1;
-        if (!(header & 1)) return reference(objects, length);
+        if (!(header & 1)) return amf3Reference(objects, length);
         if (tag === 8 || tag === 12) {
             if (tag === 12 && length > input.bytesAvailable) throw new RangeError("Fin des données AMF3.");
             const object = tag === 8 ? new as3Date(input.readDouble()) : new ByteArray();
@@ -401,7 +407,7 @@ function readAmf3(input, {strings = [], objects = [], traits = []} = {}) {
             if (length > input.bytesAvailable) throw new RangeError("Fin des données AMF3.");
         } else {
             let trait;
-            if (!(header & 2)) trait = reference(traits, header >>> 2);
+            if (!(header & 2)) trait = amf3Reference(traits, header >>> 2);
             else {
                 if (header & 4) throw new TypeError("Objet AMF3 externalisable non pris en charge.");
                 if ((header >>> 4) >= input.bytesAvailable) throw new RangeError("Traits AMF3 tronqués.");
@@ -420,7 +426,7 @@ function readAmf3(input, {strings = [], objects = [], traits = []} = {}) {
     return entry(0);
 }
 
-)JS" R"JS(function writeAmf0(output, input, references = new Map()) {
+)JS" R"JS(function writeAmf0(output, input, references = new Map(), amf3 = {strings: new Map(), values: new Map()}) {
     const entry = (value, depth) => {
         if (depth > 256) throw new RangeError("Objet AMF0 trop imbriqué.");
         if (value === undefined || value === null) { output.writeByte(value === null ? 5 : 6); return; }
@@ -440,7 +446,7 @@ function readAmf3(input, {strings = [], objects = [], traits = []} = {}) {
         if (references.size >= 65536) throw new RangeError("Trop de références AMF0.");
         if (value instanceof ByteArray) {
             output.writeByte(17);
-            writeAmf3(output, value);
+            writeAmf3(output, value, amf3);
             return;
         }
         const array = Array.isArray(value);
@@ -461,9 +467,7 @@ function readAmf3(input, {strings = [], objects = [], traits = []} = {}) {
     entry(input, 0);
 }
 
-function readAmf0(input, all = false) {
-    const references = [];
-    const amf3 = {strings: [], objects: [], traits: []};
+function readAmf0(input, all = false, {references = [], amf3 = {strings: [], objects: [], traits: []}} = {}) {
     const entry = (depth, tag = input.readUnsignedByte()) => {
         if (depth > 256) throw new RangeError("Objet AMF0 trop imbriqué.");
         if (tag === 0) return input.readDouble();
@@ -507,6 +511,50 @@ function readAmf0(input, all = false) {
     const values = [];
     while (input.bytesAvailable) values.push(entry(0));
     return values;
+}
+
+)JS" R"JS(export function encodeSharedObject(name, data, encoding) {
+    const output = new ByteArray();
+    output.writeShort(0xbf);
+    output.writeUnsignedInt(0);
+    output.writeUTFBytes("TCSO");
+    output.writeShort(4);
+    output.writeUnsignedInt(0);
+    output.writeUTF(name);
+    output.writeUnsignedInt(encoding);
+    const amf3 = {strings: new Map(), values: new Map()};
+    const references = new Map();
+    for (const key of Object.keys(data)) {
+        if (encoding === 3) {
+            writeAmf3Text(output, amf3.strings, key);
+            writeAmf3(output, data[key], amf3);
+        } else {
+            output.writeUTF(key);
+            writeAmf0(output, data[key], references, amf3);
+        }
+        output.writeByte(0);
+    }
+    const result = output.bytes();
+    new DataView(result.buffer).setUint32(2, result.length - 6);
+    return result;
+}
+
+export function decodeSharedObject(bytes) {
+    const input = new ByteArray(bytes, true);
+    if (input.readUnsignedShort() !== 0xbf || input.readUnsignedInt() !== bytes.length - 6 ||
+        input.readUTFBytes(4) !== "TCSO" || input.readUnsignedShort() !== 4 || input.readUnsignedInt() !== 0)
+        throw new IOError("En-tête de SharedObject invalide.");
+    const name = input.readUTF(), encoding = input.readUnsignedInt();
+    if (encoding !== 0 && encoding !== 3) throw new IOError("Encodage de SharedObject invalide.");
+    const data = {};
+    const amf3 = {strings: [], objects: [], traits: []}, amf0 = {references: [], amf3};
+    while (input.bytesAvailable) {
+        const key = encoding === 3 ? readAmf3Text(input, amf3.strings) : input.readUTF();
+        const value = encoding === 3 ? readAmf3(input, amf3) : readAmf0(input, false, amf0);
+        if (input.readUnsignedByte() !== 0) throw new IOError("Bloc de SharedObject invalide.");
+        Object.defineProperty(data, key, {value, writable: true, enumerable: true, configurable: true});
+    }
+    return {name, encoding, data};
 }
 
 function encodeRtmpAmf(header, values, version) {

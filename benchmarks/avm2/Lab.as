@@ -526,7 +526,9 @@ package studio.lab
         include "Bytecode.as";
         include "Compatibility.as";
         include "Events.as";
+        include "Storage.as";
         include "Bitmap.as";
+        include "TextField.as";
         include "TextEngine.as";
         include "Perlin.as";
         include "Network.as";

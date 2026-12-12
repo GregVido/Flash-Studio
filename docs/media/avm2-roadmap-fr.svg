@@ -19,15 +19,15 @@
 <rect x="40" y="231" width="1040" height="61" rx="9" fill="#141f33" />
 <text x="56" y="257" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="start">Affichage, texte et saisie</text>
 <text x="57" y="279" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">TextLine · TextBlock · TextField</text>
-<rect x="529" y="256" width="106.28" height="13" rx="2" fill="#fabb83" />
-<rect x="635.28" y="256" width="109.37" height="13" rx="2" fill="#4d6386" />
-<text x="1057" y="268" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">418</text>
+<rect x="529" y="256" width="100.6" height="13" rx="2" fill="#fabb83" />
+<rect x="629.6" y="256" width="106.28" height="13" rx="2" fill="#4d6386" />
+<text x="1057" y="268" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">401</text>
 <rect x="40" y="301" width="1040" height="61" rx="9" fill="#141f33" />
 <text x="56" y="327" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="start">Réseau et intégration</text>
 <text x="57" y="349" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">NetGroup · GroupSpecifier · System</text>
-<rect x="529" y="326" width="61.91" height="13" rx="2" fill="#fabb83" />
-<rect x="590.91" y="326" width="84.61" height="13" rx="2" fill="#4d6386" />
-<text x="1057" y="338" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">284</text>
+<rect x="529" y="326" width="63.97" height="13" rx="2" fill="#fabb83" />
+<rect x="592.97" y="326" width="78.42" height="13" rx="2" fill="#4d6386" />
+<text x="1057" y="338" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">276</text>
 <rect x="40" y="371" width="1040" height="61" rx="9" fill="#141f33" />
 <text x="56" y="397" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="start">Données et services</text>
 <text x="57" y="419" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">API XML · runtime · autres</text>
@@ -40,5 +40,5 @@
 <rect x="529" y="466" width="16.51" height="13" rx="2" fill="#fabb83" />
 <rect x="545.51" y="466" width="27.86" height="13" rx="2" fill="#4d6386" />
 <text x="1057" y="478" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">86</text>
-<text x="42" y="539" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">1 796 membres à vérifier ou à porter</text>
+<text x="42" y="539" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">1 771 membres à vérifier ou à porter</text>
 </g></svg>

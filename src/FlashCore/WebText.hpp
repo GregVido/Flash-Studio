@@ -87,6 +87,13 @@ export class TextFormat {
     }
 }
 
+export class TextLineMetrics {
+    constructor(x, width, height, ascent, descent, leading) {
+        Object.assign(this, { x: Number(x), width: Number(width), height: Number(height),
+            ascent: Number(ascent), descent: Number(descent), leading: Number(leading) });
+    }
+}
+
 export class StyleSheet {
     #styles = new Map();
     #listeners = new Set();
@@ -273,6 +280,9 @@ function appendHtml(target, html, sheet, emit, multiline, resolveFont) {
 }
 
 )JS" R"JS(function textSelectionRuns(content, text) {
+    const only = content.firstChild;
+    if (only && only === content.lastChild && only.nodeType === Node.TEXT_NODE && only.length === text.length)
+        return [{ node: only, start: 0 }];
     const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
     const runs = [];
     let offset = 0;
@@ -312,7 +322,121 @@ function textSelectionOffset(runs, node, offset, length) {
     return length;
 }
 
-)JS" R"JS(export function createTextField(definition = {}, emit = () => {}, face) {
+)JS" R"JS(function textParagraphs(text) {
+    const result = [];
+    let start = 0;
+    for (const match of text.matchAll(/\r\n|[\r\n]/g)) {
+        const end = match.index + match[0].length;
+        result.push({start, end, contentEnd: match.index});
+        start = end;
+    }
+    result.push({start, end: text.length, contentEnd: text.length});
+    return result;
+}
+
+function lineOfCharacter(lines, index, length) {
+    if (index < 0 || index >= length) return -1;
+    let low = 0, high = lines.length - 1;
+    while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (lines[middle].end <= index) low = middle + 1;
+        else high = middle;
+    }
+    return low;
+}
+
+// Render paragraph breaks with CSS while preserving the original UTF-16 offsets.
+function visibleText(text, password) {
+    const lines = text.includes("\r") ? text.replace(/\r\n/g, "\u200b\n").replace(/\r/g, "\n") : text;
+    return password ? lines.replace(/[^\n\u200b]/g, "\u2022") : lines;
+}
+
+function verticalTextMetrics(style) {
+    measureContext.font = fontSpec(style);
+    const {fontBoundingBoxAscent, fontBoundingBoxDescent} = measureContext.measureText("M");
+    if (fontBoundingBoxAscent > 0) return [fontBoundingBoxAscent, fontBoundingBoxDescent];
+    const size = parseFloat(style.fontSize);
+    return [size * 0.8, size * 0.2];
+}
+
+function measureTextRows(sample, text, paragraphs, left, top, wordWrap, includeCharacters) {
+    const origin = sample.getBoundingClientRect();
+    const style = getComputedStyle(sample);
+    const [defaultAscent, defaultDescent] = verticalTextMetrics(style);
+    const advance = parseFloat(style.lineHeight);
+    const range = document.createRange();
+    const runs = textSelectionRuns(sample, text).map(({node, start}) => ({node, start, end: start + node.length,
+        metrics: verticalTextMetrics(getComputedStyle(node.parentElement))}));
+    const boxes = includeCharacters ? new Float32Array(text.length * 2).fill(NaN) : null;
+    const measure = (run, start, end) => {
+        range.setStart(run.node, start - run.start);
+        range.setEnd(run.node, end - run.start);
+        return range.getBoundingClientRect();
+    };
+    const rows = [];
+    let runIndex = 0, nextTop = top;
+    const newRow = (start, end, y) => ({start, end, left: Infinity, right: -Infinity, top: y, bottom: y + advance,
+        center: undefined, glyphHeight: 0, ascent: 0, descent: 0});
+    for (const {start, end, contentEnd} of paragraphs) {
+        let row = newRow(start, end, nextTop);
+        while (runIndex < runs.length && runs[runIndex].end <= start) runIndex++;
+        for (let entry = runIndex; entry < runs.length && runs[entry].start < contentEnd; entry++) {
+            const run = runs[entry], limit = Math.min(contentEnd, run.end);
+            for (let index = Math.max(start, run.start); index < limit;) {
+                const first = measure(run, index, index + 1);
+                let stop = limit;
+                if (wordWrap && limit > index + 1 && measure(run, limit - 1, limit).top > first.top) {
+                    // Glyphs in a single styled run share a vertical position up to the next wrap.
+                    let lo = index + 1, hi = limit;
+                    while (lo < hi) {
+                        const mid = (lo + hi) >>> 1;
+                        if (measure(run, mid, mid + 1).top > first.top) hi = mid;
+                        else lo = mid + 1;
+                    }
+                    stop = lo;
+                }
+                const box = stop === index + 1 ? first : measure(run, index, stop);
+                const x = box.left - origin.left + left, y = box.top - origin.top + top;
+                const center = y + box.height / 2;
+                if (wordWrap && row.center !== undefined && center - row.center > Math.min(box.height, row.glyphHeight) / 2) {
+                    row.end = index;
+                    rows.push(row);
+                    row = newRow(index, end, y);
+                }
+                if (row.center === undefined) {
+                    row.center = center;
+                    row.glyphHeight = box.height;
+                    row.top = y;
+                    row.bottom = y + box.height;
+                }
+                row.left = Math.min(row.left, x);
+                row.right = Math.max(row.right, x + box.width);
+                row.top = Math.min(row.top, y);
+                row.bottom = Math.max(row.bottom, y + box.height);
+                row.ascent = Math.max(row.ascent, run.metrics[0]);
+                row.descent = Math.max(row.descent, run.metrics[1]);
+                if (boxes)
+                    for (let char = index; char < stop; char++) {
+                        const glyph = char === index ? first : measure(run, char, char + 1);
+                        const offset = char * 2;
+                        boxes[offset] = glyph.left - origin.left + left;
+                        boxes[offset + 1] = glyph.width;
+                    }
+                index = stop;
+            }
+        }
+        if (row.left === Infinity) {
+            row.left = row.right = left;
+            row.ascent = defaultAscent;
+            row.descent = defaultDescent;
+        }
+        rows.push(row);
+        nextTop = Math.max(row.top + advance, row.bottom);
+    }
+    return {rows, boxes};
+}
+
+)JS" R"JS(export function createTextField(definition = {}, emit = () => {}, face, rectangle) {
     const [x, y, width, height] = (definition.bounds ?? [0, 0, 2000, 2000]).map(value => value / 20);
     const node = document.createElementNS(NS, "foreignObject");
     // Let the browser lay out text at its real font size inside a scene measured in twips.
@@ -336,7 +460,7 @@ function textSelectionOffset(runs, node, offset, length) {
         embedFonts: Boolean(definition.embedFonts || definition.fontClass),
     };
     let html = Boolean(definition.html), source = definition.text ?? "";
-    let fieldWidth = width, fieldHeight = height, horizontalShift = 0, measured, unobserve;
+    let fieldWidth = width, fieldHeight = height, horizontalShift = 0, measured, unobserve, layout, paragraphCache;
     let anchor = 0, caret = 0, selectionPending = false;
     Object.assign(body.style, {
         width: "100%", height: "100%", boxSizing: "border-box", overflow: "hidden",
@@ -392,6 +516,38 @@ function textSelectionOffset(runs, node, offset, length) {
     };
     const boundedIndex = (index, length) => Math.min(length, Math.max(0, index | 0));
 
+    function paragraphs(text) {
+        if (paragraphCache?.text !== text) paragraphCache = {text, rows: textParagraphs(text)};
+        return paragraphCache.rows;
+    }
+
+    function textLayout(text, includeCharacters = false) {
+        const available = Number(node.getAttribute("width")) - paddingWidth();
+        if (layout?.text === text && layout.available === available && (!includeCharacters || layout.boxes)) return layout;
+        // Measure once in local pixels, independently of display-list transforms and focus.
+        const sample = content.cloneNode(true);
+        sample.removeAttribute("contenteditable");
+        Object.assign(sample.style, {position: "fixed", left: "0", top: "0", visibility: "hidden",
+            pointerEvents: "none", width: Math.max(1, available) + "px"});
+        if (passwordInput()) sample.textContent = visibleText(text, true);
+        document.body.append(sample);
+        try {
+            return layout = {text, available, ...measureTextRows(sample, text, paragraphs(text), paddingLeft(), gutter,
+                values.wordWrap, includeCharacters)};
+        } finally { sample.remove(); }
+    }
+
+    const lines = text => values.wordWrap ? textLayout(text).rows : paragraphs(text);
+    function checkedLine(rows, index) {
+        const row = rows[index | 0];
+        if (!row) throw new RangeError("Indice de ligne hors limites.");
+        return row;
+    }
+
+    function atPoint(rows, x, y) {
+        return rows.findIndex(row => x >= row.left && x < row.right && y >= row.top && y < row.bottom);
+    }
+
     function readSelection() {
         const input = passwordInput();
         if (input && !selectionPending) {
@@ -445,6 +601,7 @@ function textSelectionOffset(runs, node, offset, length) {
 
     function renderContent() {
         measured = undefined;
+        layout = undefined;
         content.replaceChildren();
         if (values.displayAsPassword && values.type === "input") {
             const input = document.createElement("input");
@@ -452,19 +609,19 @@ function textSelectionOffset(runs, node, offset, length) {
             input.value = source;
             input.maxLength = values.maxChars || 524288;
             Object.assign(input.style, { font: "inherit", color: "inherit", width: "100%", border: "0", background: "transparent" });
-            input.addEventListener("input", () => { source = input.value; emit("change"); });
+            input.addEventListener("input", () => { source = input.value; measured = layout = undefined; emit("change"); });
             content.removeAttribute("contenteditable");
             content.append(input);
         } else {
             content.contentEditable = values.type === "input" ? "plaintext-only" : "false";
             if (html) appendHtml(content, source, values.styleSheet, emit, values.multiline || values.wordWrap, resolveFont);
-            else content.textContent = values.displayAsPassword ? "\u2022".repeat(source.length) : source;
+            else content.textContent = visibleText(source, values.displayAsPassword);
         }
         updateBounds();
         if (selectionPending) applySelection();
     }
 
-    function render() {
+)JS" R"JS(    function render() {
         node.toggleAttribute("data-flash-passive-text", !values.selectable && values.type !== "input");
         content.style.whiteSpace = values.multiline || values.wordWrap ? "pre-wrap" : "pre";
         content.style.overflowWrap = values.wordWrap ? "anywhere" : "normal";
@@ -489,7 +646,7 @@ function textSelectionOffset(runs, node, offset, length) {
         source = values.maxChars ? text.slice(0, values.maxChars) : text;
         html = false;
         if (source !== text) renderContent();
-        else { measured = undefined; updateBounds(); }
+        else { measured = layout = undefined; updateBounds(); }
         emit("change");
     });
     content.addEventListener("keydown", event => {
@@ -516,6 +673,51 @@ function textSelectionOffset(runs, node, offset, length) {
     }, setTextFormat(format) {
         const changes = Object.entries(format).filter(([key, value]) => value != null && values.defaultTextFormat?.[key] !== value);
         if (changes.length) { values.defaultTextFormat = { ...values.defaultTextFormat, ...Object.fromEntries(changes) }; render(); }
+    }, getLineOffset(lineIndex) {
+        return checkedLine(lines(plainText()), lineIndex).start;
+    }, getLineLength(lineIndex) {
+        const row = checkedLine(lines(plainText()), lineIndex);
+        return row.end - row.start;
+    }, getLineText(lineIndex) {
+        const text = plainText(), row = checkedLine(lines(text), lineIndex);
+        return text.slice(row.start, row.end);
+    }, getLineIndexOfChar(charIndex) {
+        const text = plainText();
+        return lineOfCharacter(lines(text), charIndex | 0, text.length);
+    }, getFirstCharInParagraph(charIndex) {
+        const text = plainText(), rows = paragraphs(text);
+        return rows[lineOfCharacter(rows, charIndex | 0, text.length)]?.start ?? -1;
+    }, getParagraphLength(charIndex) {
+        const text = plainText(), rows = paragraphs(text);
+        const row = rows[lineOfCharacter(rows, charIndex | 0, text.length)];
+        return row ? row.end - row.start : -1;
+    }, getLineMetrics(lineIndex) {
+        const row = checkedLine(textLayout(plainText()).rows, lineIndex);
+        const {left, right, ascent, descent} = row;
+        const leading = Number(values.defaultTextFormat?.leading ?? (definition.leading ?? 0) / 20) || 0;
+        return new TextLineMetrics(left, right - left, ascent + descent, ascent, descent, leading);
+    }, getCharBoundaries(charIndex) {
+        const text = plainText(), index = charIndex | 0;
+        if (index < 0 || index >= text.length) return null;
+        const {rows, boxes} = textLayout(text, true), at = index * 2;
+        const row = rows[lineOfCharacter(rows, index, text.length)];
+        return Number.isFinite(boxes[at]) ? rectangle(boxes[at] - body.scrollLeft, row.top - body.scrollTop,
+            boxes[at + 1], row.bottom - row.top) : null;
+    }, getLineIndexAtPoint(x, y) {
+        if (!(x >= 0 && y >= 0 && x < field.width && y < field.height)) return -1;
+        return atPoint(textLayout(plainText()).rows, Number(x) + body.scrollLeft, Number(y) + body.scrollTop);
+    }, getCharIndexAtPoint(x, y) {
+        if (!(x >= 0 && y >= 0 && x < field.width && y < field.height)) return -1;
+        const {rows, boxes} = textLayout(plainText(), true);
+        x = Number(x) + body.scrollLeft;
+        y = Number(y) + body.scrollTop;
+        const row = rows[atPoint(rows, x, y)];
+        if (!row) return -1;
+        for (let index = row.start; index < row.end; ++index) {
+            const at = index * 2, left = boxes[at];
+            if (x >= left && x < left + boxes[at + 1]) return index;
+        }
+        return -1;
     } };
     const refreshStyles = () => { if (html) render(); };
     for (const key of Object.keys(values))
@@ -553,16 +755,15 @@ function textSelectionOffset(runs, node, offset, length) {
             set: value => { fieldHeight = pixels(value); updateBounds(); } },
         textWidth: { enumerable: true, get: () => measure()[0] },
         textHeight: { enumerable: true, get: () => measure()[1] },
-        numLines: { enumerable: true, get: () => {
-            const paragraphs = plainText().split(/\r\n|\n|\r/).length;
-            if (!values.wordWrap) return paragraphs;
-            const lineHeight = parseFloat(content.style.lineHeight);
-            return Math.max(paragraphs, lineHeight > 0 ? Math.round(measure()[1] / lineHeight) : 1);
-        } },
+        numLines: { enumerable: true, get: () => lines(plainText()).length },
         length: { enumerable: true, get: () => field.text.length },
         caretIndex: { enumerable: true, get: () => { readSelection(); return caret; } },
         selectionBeginIndex: { enumerable: true, get: () => { readSelection(); return Math.min(anchor, caret); } },
         selectionEndIndex: { enumerable: true, get: () => { readSelection(); return Math.max(anchor, caret); } },
+        selectedText: { enumerable: true, get: () => {
+            readSelection();
+            return plainText().slice(Math.min(anchor, caret), Math.max(anchor, caret));
+        } },
         scrollV: { enumerable: true, get: () => Math.floor(body.scrollTop / size) + 1, set: n => { body.scrollTop = Math.max(0, n - 1) * size; } },
         maxScrollV: { enumerable: true, get: () => Math.ceil(Math.max(0, body.scrollHeight - body.clientHeight) / size) + 1 },
     });
