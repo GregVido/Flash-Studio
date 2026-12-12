@@ -5,9 +5,9 @@
 namespace flash::web
 {
 inline constexpr std::string_view media_runtime = R"JS(import { compressBytes, uncompressBytes, compressLzma, uncompressLzma } from "./compression.js";
-import { as3Date } from "./builtins.js";
+import { as3Date, as3Errors } from "./builtins.js";
 import { flvPlayback, LegacyFlvCodec } from "./flv.js";
-import { flvMessages, openRtmpSession } from "./rtmp.js";
+import { flvMessages, openRtmpSession, sharedEvent } from "./rtmp.js";
 
 const byteIndex = /^(0|[1-9]\d*)$/;
 const domainSubscription = Symbol("ActionScript domain memory subscription");
@@ -571,6 +571,69 @@ function encodeRtmpAmf(header, values, version) {
     return output.bytes();
 }
 
+)JS" R"JS(function encodeRtmpShared(name, version, persistent, events, encoding) {
+    const output = new ByteArray();
+    if (encoding === 3) output.writeByte(0);
+    output.writeUTF(name);
+    output.writeUnsignedInt(version);
+    output.writeUnsignedInt(persistent ? 2 : 0);
+    output.writeUnsignedInt(0);
+    const amf0 = new Map(), amf3 = {strings: new Map(), values: new Map()};
+    for (const event of events) {
+        const body = new ByteArray();
+        const writeValue = value => {
+            if (encoding === 3) { body.writeByte(17); writeAmf3(body, value, amf3); }
+            else writeAmf0(body, value, amf0);
+        };
+        if (event.type === sharedEvent.requestChange || event.type === sharedEvent.requestRemove) {
+            body.writeUTF(event.name);
+            if (event.type === sharedEvent.requestChange) writeValue(event.value);
+        } else if (event.type === sharedEvent.send) {
+            writeAmf0(body, event.name, amf0);
+            for (const value of event.args) writeAmf0(body, value, amf0, amf3);
+        }
+        output.writeByte(event.type);
+        output.writeUnsignedInt(body.length);
+        if (body.length) output.writeBytes(body);
+    }
+    return output.bytes();
+}
+
+function decodeRtmpShared(data, type) {
+    const input = new ByteArray(data, true);
+    const selector = type === 16 ? input.readUnsignedByte() : 0;
+    if (selector !== 0 && selector !== 3) throw new RangeError("Encodage SharedObject RTMP inconnu.");
+    const amf3 = {strings: [], objects: [], traits: []};
+    const amf0 = {references: [], amf3};
+    const readName = stream => selector === 3 ? readAmf3Text(stream, amf3.strings) : stream.readUTF();
+    const name = readName(input), version = input.readUnsignedInt(), flags = input.readUnsignedInt();
+    input.readUnsignedInt();
+    const events = [];
+    while (input.bytesAvailable) {
+        const event = input.readUnsignedByte(), length = input.readUnsignedInt();
+        if (length > input.bytesAvailable) throw new EOFError("Événement SharedObject RTMP tronqué.");
+        const body = new ByteArray(input.bytes(input.position, input.position + length), true);
+        input.position += length;
+        const readValue = () => selector === 3 ? readAmf3(body, amf3) : readAmf0(body, false, amf0);
+        if (event === sharedEvent.change) {
+            while (body.bytesAvailable) events.push({type: event, name: readName(body), value: readValue()});
+        } else if (event === sharedEvent.success || event === sharedEvent.remove) {
+            while (body.bytesAvailable) events.push({type: event, name: readName(body)});
+        } else if (event === sharedEvent.send) {
+            const handler = readValue(), args = [];
+            if (typeof handler !== "string") throw new TypeError("Nom de rappel SharedObject invalide.");
+            while (body.bytesAvailable) args.push(readValue());
+            events.push({type: event, name: handler, args});
+        } else if (event === sharedEvent.status) {
+            const code = readName(body), level = body.bytesAvailable ? readName(body) : "error";
+            events.push({type: event, code, level});
+        } else if (event === sharedEvent.clear || event === sharedEvent.useSuccess) {
+            events.push({type: event});
+        }
+    }
+    return {name, version, flags, events};
+}
+
 const rtmpCodec = {
     encode: (method, transaction, object, values, version) =>
         encodeRtmpAmf([method, transaction, object], values, version),
@@ -581,6 +644,8 @@ const rtmpCodec = {
         return readAmf0(input, true);
     },
     metadataPrefix: Uint8Array.of(2, 0, 13, ...utf8Encoder.encode("@setDataFrame")),
+    encodeShared: encodeRtmpShared,
+    decodeShared: decodeRtmpShared,
 };
 
 export class URLRequest {
@@ -833,7 +898,171 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         return view;
     }
 
-    function netConnection(address = resolve) {
+    function remoteSharedObject(name, address, persistent, local) {
+        const view = dispatcher(), data = local?.view.data ?? {};
+        const changes = new Map(), messages = [];
+        const localMethods = new Set(["clear", "close", "connect", "flush", "send", "setDirty", "setProperty",
+            "addEventListener", "removeEventListener", "dispatchEvent", "hasEventListener", "willTrigger"]);
+        let client = view, connection, subscription, generation = 0, version = 0, ready = false, rate = null, timer = null;
+        const status = (code, level = "error", description) => emit(view, "netStatus", {info: {code, level, description}});
+        const assign = (key, value) => Object.defineProperty(data, key, {value, writable: true, enumerable: true, configurable: true});
+        const reset = () => { for (const key of Object.keys(data)) delete data[key]; };
+
+        function flushUpdates() {
+            clearTimeout(timer);
+            timer = null;
+            if (!ready || !subscription || (!changes.size && !messages.length)) return;
+            subscription.send(version, [...changes.values(), ...messages]);
+            changes.clear();
+            messages.length = 0;
+        }
+
+        function schedule() {
+            if (!ready || timer !== null || rate === 0 || !changes.size && !messages.length) return;
+            timer = setTimeout(() => {
+                try { flushUpdates(); }
+                catch (error) { status("SharedObject.BadPersistence", "error", error.message); }
+            }, rate === null ? 0 : 1000 / rate);
+        }
+
+        function close() {
+            generation++;
+            try { flushUpdates(); }
+            finally {
+                const link = subscription;
+                subscription = connection = null;
+                ready = false;
+                try { link?.close(version); }
+                finally { local?.save(false); }
+            }
+        }
+
+        function receive(packet) {
+            version = packet.version;
+            const list = [], calls = [], statuses = [];
+            let initialized = false;
+            for (const event of packet.events) {
+                const key = event.name;
+                switch (event.type) {
+                case sharedEvent.useSuccess: ready = initialized = true; break;
+                case sharedEvent.clear: reset(); list.push({code: "clear"}); break;
+                case sharedEvent.change: {
+                    const oldValue = data[key];
+                    assign(key, event.value);
+                    list.push({code: "change", name: key, oldValue});
+                    break;
+                }
+                case sharedEvent.remove: {
+                    const oldValue = data[key];
+                    delete data[key];
+                    list.push({code: "delete", name: key, oldValue});
+                    break;
+                }
+                case sharedEvent.success: list.push({code: "success", name: key}); break;
+                case sharedEvent.status: statuses.push(event); break;
+                case sharedEvent.send: calls.push(event); break;
+                }
+            }
+            // Data queued before UseSuccess keeps its optimistic value after the initial snapshot.
+            for (const request of changes.values()) {
+                if (request.type === sharedEvent.requestRemove) delete data[request.name];
+                else assign(request.name, request.value);
+            }
+            const current = generation;
+            if (initialized || list.length) emit(view, "sync", {changeList: list});
+            for (const event of statuses) {
+                if (generation !== current) return;
+                status(event.code, event.level);
+            }
+            for (const event of calls) {
+                if (generation !== current) return;
+                const key = event.name;
+                try {
+                    const callback = localMethods.has(key) || key in Object.prototype ? null : client[key];
+                    if (typeof callback !== "function") throw new Error("Rappel SharedObject inconnu : " + key);
+                    callback.apply(client, event.args);
+                } catch (error) { emit(view, "asyncError", {text: String(error), error}); }
+            }
+            schedule();
+        }
+
+        function update(key, remove, value) {
+            if (key == null) throw new as3Errors.TypeError("Nom de propriété SharedObject manquant.");
+            key = String(key);
+            if (remove) delete data[key];
+            else assign(key, value);
+            changes.set(key, {type: remove ? sharedEvent.requestRemove : sharedEvent.requestChange, name: key, value});
+            schedule();
+        }
+
+        Object.defineProperties(view, {
+            client: {get: () => client, set: value => {
+                if (value == null) throw new as3Errors.TypeError("Client SharedObject invalide.");
+                client = value;
+            }},
+            data: {get: () => data},
+            fps: {set: value => {
+                value = Number(value);
+                if (!(value >= 0 && Number.isFinite(value))) throw new as3Errors.RangeError("Cadence SharedObject invalide.");
+                flushUpdates();
+                rate = value;
+            }},
+            objectEncoding: {get: () => connection?.objectEncoding ?? defaultObjectEncoding, set: () => {
+                throw new as3Errors.ReferenceError("L’encodage d’un objet distant est en lecture seule.", 1074);
+            }},
+            size: {get: () => Object.keys(data).length ? encodeSharedObject(name, data, view.objectEncoding).length : 0},
+        });
+        return Object.assign(view, {
+            connect(target) {
+                const session = netConnections.get(target)?.session;
+                if (!session) throw new as3Errors.ArgumentError("Une session NetConnection RTMP est nécessaire.");
+                if (address && new URL(target.uri).href !== address)
+                    throw new as3Errors.SecurityError("La connexion ne correspond pas à la portée du SharedObject.");
+                if (connection === target) return;
+                close();
+                connection = target;
+                version = 0;
+                const attempt = generation;
+                session.ready.then(() => {
+                    if (attempt !== generation) return;
+                    if (local) local.view.objectEncoding = target.objectEncoding;
+                    subscription = session.subscribe(name, persistent, receive, () => {
+                        if (attempt !== generation) return;
+                        clearTimeout(timer);
+                        timer = subscription = connection = null;
+                        ready = false;
+                    });
+                }).catch(error => {
+                    if (attempt !== generation) return;
+                    connection = subscription = null;
+                    status("SharedObject.BadPersistence", "error", error.message ?? error.description);
+                });
+            },
+            close,
+            clear() {
+                changes.clear(); messages.length = 0;
+                try { close(); }
+                finally { reset(); local?.view.clear(); }
+            },
+            flush(minDiskSpace = 0) {
+                flushUpdates();
+                return local?.view.flush(minDiskSpace) ?? "flushed";
+            },
+            setDirty(key) { update(key, !Object.hasOwn(data, key), data[key]); },
+            setProperty(key, value = null) {
+                if (value != null && Object.hasOwn(data, key) && data[key] === value) return;
+                update(key, value == null, value);
+            },
+            send(key, ...args) {
+                if (typeof key !== "string" || !key || key.includes("/") || localMethods.has(key) || key in Object.prototype)
+                    throw new as3Errors.ArgumentError("Nom de rappel SharedObject invalide.");
+                messages.push({type: sharedEvent.send, name: key, args});
+                flushUpdates();
+            },
+        });
+    }
+
+)JS" R"JS(    function netConnection(address = resolve) {
         const view = dispatcher();
         const streams = new Set();
         const transport = {streams, session: null};
@@ -2271,7 +2500,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
 
     return {
         urlLoader, urlStream, localConnection, socket, sound, requestOptions, fileReference, computeSpectrum,
-        netConnection, netStream, netStreamInfo, responder,
+        netConnection, netStream, netStreamInfo, responder, remoteSharedObject,
         streamFeed: value => videoStreams.get(value),
         get defaultObjectEncoding() { return defaultObjectEncoding; },
         set defaultObjectEncoding(value) { defaultObjectEncoding = objectEncoding(value); },

@@ -1,30 +1,30 @@
 {
   "measuredOn": "2026-12-12",
-  "benchmarkSwfSha256": "9113c34037a9cebefbde1554dc37901784867d4f5b28a804b56672a5de2b3ca8",
+  "benchmarkSwfSha256": "1568b8133daa0f6c734c6f06cae96361d29bbc262fa136b03aa27ae397386d32",
   "sdk": "Flash Player 32",
   "types": 595,
   "members": 4827,
-  "functionalScenarios": 140,
+  "functionalScenarios": 142,
   "results": {
     "JavaScript": {
-      "announced": 3056,
-      "gaps": 428,
+      "announced": 3062,
+      "gaps": 422,
       "unavailable": 1343,
-      "passed": 140,
+      "passed": 142,
       "contextual": 0
     },
     "WebAssembly": {
-      "announced": 3056,
-      "gaps": 428,
+      "announced": 3062,
+      "gaps": 422,
       "unavailable": 1343,
-      "passed": 140,
+      "passed": 142,
       "contextual": 0
     },
     "Flash Player": {
       "announced": 4523,
       "gaps": 274,
       "unavailable": 30,
-      "passed": 135,
+      "passed": 137,
       "contextual": 5
     }
   },
@@ -45,8 +45,8 @@
       "unavailable": 206
     },
     "network": {
-      "announced": 273,
-      "gaps": 124,
+      "announced": 279,
+      "gaps": 118,
       "unavailable": 152
     },
     "runtime": {

@@ -17,6 +17,7 @@
             addProbe(5, "rtmp-publish", "RTMP · Publication", "Capture vidéo et audio, envoi au serveur RTMP et fermeture du flux", publishProbe, true, true, 15000);
             addProbe(5, "rtmp-amf0", "RTMP · Appels AMF0", "Appel, callback distant et erreur sur une session RTMP", rtmpAmf0, true, true, 7000);
             addProbe(5, "rtmp-amf3", "RTMP · Appels AMF3", "Commande étendue avec objet et résultat multibloc", rtmpAmf3, true, true, 7000);
+            addRemoteStorageJobs();
             addProbe(5, "rtmp-record-append", "RTMP · Enregistrer puis ajouter", "Deux publications et vérification des pistes ajoutées au premier enregistrement", recordAppendProbe, true, true, 20000);
             addProbe(5, "localconnection", "LocalConnection", "Échange entre deux connexions temporaires dans le lecteur", localConnectionProbe, true, true);
         }

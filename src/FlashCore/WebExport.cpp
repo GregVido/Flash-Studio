@@ -661,7 +661,7 @@ const generatedEventKinds = new Map(Object.entries({
     progress: "ProgressEvent", socketData: "ProgressEvent", data: "DataEvent", uploadCompleteData: "DataEvent", status: "StatusEvent",
     httpStatus: "HTTPStatusEvent", httpResponseStatus: "HTTPStatusEvent",
     ioError: "IOErrorEvent", securityError: "SecurityErrorEvent", asyncError: "AsyncErrorEvent", netStatus: "NetStatusEvent",
-    sampleData: "SampleDataEvent",
+    sampleData: "SampleDataEvent", sync: "SyncEvent",
 }));
 const flashEvents = flashEventObjects({
     associate(view, kind, event) {
@@ -4648,7 +4648,7 @@ function makeNativeObject(name, ...args) {
     }
 }
 
-)JS" R"JS(const localObjects = new Map(), scopedSharedObjectTypes = new WeakMap();
+)JS" R"JS(const localObjects = new Map(), remoteObjects = new Map(), scopedSharedObjectTypes = new WeakMap();
 let defaultSharedObjectEncoding = 3;
 
 function sharedEncoding(value) {
@@ -4729,21 +4729,45 @@ function makeLocalSharedObject(key, name) {
     return {view, save};
 }
 
-function getLocalSharedObject(source, name, path = null, secure = false) {
+function checkedSharedName(source, name, secure) {
     if (secure && source.protocol !== "https:")
         throw new as3Errors.Error("Un SharedObject sécurisé requiert un film HTTPS.", 2134);
     if (name == null || !String(name) || /[\s~%&\\;:"',<>?#]/.test(name) || String(name).split("/").some(part => part === ".."))
         throw new Error("Nom de SharedObject invalide.");
-    name = String(name);
+    return String(name);
+}
+
+function sharedObjectScope(source, path) {
     const moviePath = source.pathname || "/";
     const scope = path == null || path === "" ? moviePath : String(path);
     if (scope !== moviePath && !moviePath.startsWith(scope.endsWith("/") ? scope : scope + "/"))
         throw new Error("Chemin de SharedObject hors du dossier du film.");
-    const identity = [scope, name];
+    return scope;
+}
+
+function getLocalSharedObject(source, name, path = null, secure = false) {
+    name = checkedSharedName(source, name, secure);
+    const identity = [sharedObjectScope(source, path), name];
     if (secure || source.origin !== location.origin) identity.push(Boolean(secure), source.origin);
     const key = "flashstudio:shared:" + JSON.stringify(identity);
     if (!localObjects.has(key)) localObjects.set(key, makeLocalSharedObject(key, name));
     return localObjects.get(key).view;
+}
+
+function getRemoteSharedObject(source, name, path = null, persistence = false, secure = false) {
+    name = checkedSharedName(source, name, secure);
+    const endpoint = path == null || path === "" ? null : new URL(String(path)).href;
+    if (endpoint && !/^rtmps?:\/\//i.test(endpoint)) throw new as3Errors.ArgumentError("Adresse SharedObject RTMP invalide.");
+    const localScope = typeof persistence === "string" ? sharedObjectScope(source, persistence) : null;
+    const persistent = Boolean(persistence) || localScope !== null;
+    const identity = JSON.stringify([source.origin, endpoint ?? source.pathname, name, Boolean(secure), persistent, localScope]);
+    if (!remoteObjects.has(identity)) {
+        const key = "flashstudio:shared-remote:" + identity;
+        const local = localScope === null ? null : makeLocalSharedObject(key, name);
+        if (local) localObjects.set(key, local);
+        remoteObjects.set(identity, tagNative(browserMedia.remoteSharedObject(name, endpoint, persistent, local), "SharedObject"));
+    }
+    return remoteObjects.get(identity);
 }
 
 function sharedObjectTypeFor(bundle) {
@@ -4751,8 +4775,12 @@ function sharedObjectTypeFor(bundle) {
     if (bundle === mainBundle) return type;
     if (!scopedSharedObjectTypes.has(bundle)) {
         const getLocal = (...args) => getLocalSharedObject(bundle.source, ...args);
-        const scoped = new Proxy(type, {get: (target, key, receiver) =>
-            key === "getLocal" ? getLocal : Reflect.get(target, key, receiver)});
+        const getRemote = (...args) => getRemoteSharedObject(bundle.source, ...args);
+        const scoped = new Proxy(type, {get: (target, key, receiver) => {
+            if (key === "getLocal") return getLocal;
+            if (key === "getRemote") return getRemote;
+            return Reflect.get(target, key, receiver);
+        }});
         platformNames.set(scoped, "flash.net.SharedObject");
         scopedSharedObjectTypes.set(bundle, scoped);
     }
@@ -5090,7 +5118,7 @@ function describePlatform(value) {
         else if (short === "Graphics") sample = graphics(element("g"));
         else if (short === "SoundChannel") sample = soundChannelView(scriptDispatcher(), () => 0, () => null, () => {}, () => {});
         else if (short === "NetStream") sample = nativeObject(short, nativeObject("NetConnection"));
-        else if (short === "SharedObject") sample = makeLocalSharedObject(null, "").view;
+        else if (short === "SharedObject") sample = browserMedia.remoteSharedObject("", null, false, null);
         else if (short === "Responder") sample = nativeObject(short, () => {});
         else if (name.startsWith("flash.display3D.")) sample = (gpuViews ??= stage3DViews())[short];
         else sample = short === "BitmapData" ? nativeObject(short, 1, 1) : nativeObject(short);
@@ -5170,6 +5198,7 @@ const classHooks = {
                 });
             if (name === "SharedObject") {
                 type.getLocal = (...args) => getLocalSharedObject(mainBundle?.source ?? documentUrl, ...args);
+                type.getRemote = (...args) => getRemoteSharedObject(mainBundle?.source ?? documentUrl, ...args);
                 Object.defineProperty(type, "defaultObjectEncoding", {
                     get: () => defaultSharedObjectEncoding,
                     set: value => { defaultSharedObjectEncoding = sharedEncoding(value); },

@@ -187,9 +187,12 @@ function rtmpSocket(address, receive, closed, handshake) {
     return {send, close};
 }
 
-)JS" R"JS(export function openRtmpSession(endpoint, uri, encoding, args, codec, events) {
+)JS" R"JS(export const sharedEvent = Object.freeze({use: 1, release: 2, requestChange: 3, change: 4, success: 5,
+    send: 6, status: 7, clear: 8, remove: 9, requestRemove: 10, useSuccess: 11});
+
+export function openRtmpSession(endpoint, uri, encoding, args, codec, events) {
     const connection = defer();
-    const requests = new Map(), publishers = new Map();
+    const requests = new Map(), publishers = new Map(), subscriptions = new Map();
     const timeout = 12000;
     let sequence = 0, ended = false, negotiated = encoding;
 
@@ -215,6 +218,11 @@ function rtmpSocket(address, receive, closed, handshake) {
     }
     const startup = setTimeout(() => socket.close(new Error("Ouverture de la connexion RTMP expirée.")), timeout);
     const socket = rtmpSocket(endpoint, (type, stream, body) => {
+        if (type === 16 || type === 19) {
+            const packet = codec.decodeShared(body, type);
+            subscriptions.get(packet.name)?.receive(packet);
+            return;
+        }
         if (type !== 17 && type !== 20) return;
         const [method, id, object, ...values] = codec.decode(body, type);
         if (method === "_result" || method === "_error") {
@@ -253,6 +261,8 @@ function rtmpSocket(address, receive, closed, handshake) {
         requests.clear();
         for (const publisher of publishers.values()) publisher.failed(error);
         publishers.clear();
+        for (const subscriber of subscriptions.values()) subscriber.closed(error);
+        subscriptions.clear();
         events.closed(error);
     }, () => {
         const destination = new URL(uri);
@@ -341,6 +351,23 @@ function rtmpSocket(address, receive, closed, handshake) {
         };
     }
 
+    function subscribe(name, persistent, receive, closed) {
+        if (ended || subscriptions.has(name)) throw new Error("Abonnement RTMP indisponible : " + name);
+        const subscriber = {receive, closed};
+        subscriptions.set(name, subscriber);
+        const send = (version, updates) => {
+            if (subscriptions.get(name) !== subscriber) throw new Error("Abonnement RTMP fermé.");
+            socket.send(negotiated === 3 ? 16 : 19, 0, codec.encodeShared(name, version, persistent, updates, negotiated));
+        };
+        try { send(0, [{type: sharedEvent.use}]); }
+        catch (error) { subscriptions.delete(name); throw error; }
+        return {send, close(version) {
+            if (subscriptions.get(name) !== subscriber) return;
+            try { if (!ended) send(version, [{type: sharedEvent.release}]); }
+            finally { subscriptions.delete(name); }
+        }};
+    }
+
     return {
         ready: connection.promise,
         call: async (method, values, response) => {
@@ -349,6 +376,7 @@ function rtmpSocket(address, receive, closed, handshake) {
             sendCommand(0, method, 0, null, values, negotiated);
         },
         publish,
+        subscribe,
         close: () => socket.close(new Error("Connexion RTMP fermée.")),
     };
 }

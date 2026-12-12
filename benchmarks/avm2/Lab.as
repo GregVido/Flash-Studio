@@ -527,6 +527,7 @@ package studio.lab
         include "Compatibility.as";
         include "Events.as";
         include "Storage.as";
+        include "RemoteStorage.as";
         include "Bitmap.as";
         include "TextField.as";
         include "TextEngine.as";

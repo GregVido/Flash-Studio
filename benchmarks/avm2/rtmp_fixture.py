@@ -10,6 +10,30 @@ from threading import Lock
 PORT = 19352
 
 
+def shared_text(value):
+    data = value.encode()
+    return struct.pack(">H", len(data)) + data
+
+
+def read_shared_text(data, offset=0):
+    length = struct.unpack_from(">H", data, offset)[0]
+    start = offset + 2
+    end = start + length
+    if end > len(data):
+        raise ValueError("Truncated shared object name")
+    return data[start:end].decode(), end
+
+
+def shared_events(data, offset):
+    while offset < len(data):
+        code, size = struct.unpack_from(">BI", data, offset)
+        offset += 5
+        if offset + size > len(data):
+            raise ValueError("Truncated shared object event")
+        yield code, data[offset:offset + size]
+        offset += size
+
+
 def u24(value):
     return (value & 0xFFFFFF).to_bytes(3, "big")
 
@@ -46,13 +70,20 @@ def read_amf(data, offset):
             name = data[offset:offset + size].decode()
             result[name], offset = read_amf(data, offset + size)
         return result, offset + 3
-    if marker == 17 and data[offset] == 4:
+    if marker == 17 and data[offset] in (4, 6):
+        kind = data[offset]
         value = 0
         for index in range(4):
             part = data[offset + 1 + index]
             value = (value << (8 if index == 3 else 7)) | (part if index == 3 else part & 0x7F)
             if index == 3 or part < 0x80:
-                return value - (1 << 29) if value >= 1 << 28 else value, offset + 2 + index
+                end = offset + 2 + index
+                if kind == 4:
+                    return value - (1 << 29) if value >= 1 << 28 else value, end
+                if not value & 1:
+                    raise ValueError("Fixture AMF3 string reference is unavailable")
+                length = value >> 1
+                return data[end:end + length].decode(), end + length
     raise ValueError(f"Unknown fixture AMF marker {marker}")
 
 
@@ -114,7 +145,74 @@ class FixtureServer(socketserver.ThreadingTCPServer):
         self.recorded = recorded
         self.recordings = []
         self.lock = Lock()
+        self.shared_objects = {}
         super().__init__(address, FixtureSession)
+
+    def update_shared(self, member, kind, packet):
+        prefix = int(kind == 16)
+        if prefix and packet[0] != 0:
+            raise ValueError("Unknown fixture shared object encoding")
+        name, offset = read_shared_text(packet, prefix)
+        _, flags, _ = struct.unpack_from(">III", packet, offset)
+        key = member.application, name
+        with self.lock:
+            for code, body in shared_events(packet, offset + 12):
+                if code == 1:
+                    state = self.shared_objects.setdefault(key, {"version": 1, "flags": flags, "slots": {}, "members": {}})
+                    state["members"][member] = kind
+                    member.shared(kind, name, state, [(11, b""), (8, b"")] + [(4, slot) for slot in state["slots"].values()])
+                    continue
+                state = self.shared_objects.get(key)
+                if not state or member not in state["members"]:
+                    continue
+                if code == 2:
+                    del state["members"][member]
+                    if not state["members"] and not state["flags"] & 2:
+                        del self.shared_objects[key]
+                elif code in (3, 10):
+                    slot, end = read_shared_text(body)
+                    if code == 3:
+                        state["slots"][slot] = body
+                    else:
+                        state["slots"].pop(slot, None)
+                    state["version"] += 1
+                    member.shared(kind, name, state, [(5, body[:end])])
+                    for peer, peer_kind in state["members"].items():
+                        if peer is not member:
+                            peer.shared(peer_kind, name, state, [(4 if code == 3 else 9, body)])
+                elif code == 6:
+                    for peer, peer_kind in state["members"].items():
+                        peer.shared(peer_kind, name, state, [(6, body)])
+
+    def remove_shared_member(self, member):
+        with self.lock:
+            for key, state in list(self.shared_objects.items()):
+                state["members"].pop(member, None)
+                if not state["members"] and not state["flags"] & 2:
+                    del self.shared_objects[key]
+
+    def peer_shared_events(self, peer, name):
+        with self.lock:
+            state = self.shared_objects.get((peer.application, name))
+            if not state or "score" not in state["slots"] or peer in state["members"]:
+                return False
+            slot = shared_text("transient")
+            state["version"] += 1
+            for member, kind in state["members"].items():
+                member.shared(kind, name, state, [(4, slot + amf("échange"))])
+            state["version"] += 1
+            for member, kind in state["members"].items():
+                member.shared(kind, name, state, [(9, slot)])
+            return True
+
+    def update_persistent_shared(self, peer, name):
+        with self.lock:
+            state = self.shared_objects.get((peer.application, name))
+            if not state or not state["flags"] & 2 or "score" not in state["slots"]:
+                return False
+            state["slots"]["held"] = shared_text("held") + amf("repris")
+            state["version"] += 1
+            return True
 
     def commit(self, mode, samples):
         if not self.recorded:
@@ -126,6 +224,11 @@ class FixtureServer(socketserver.ThreadingTCPServer):
 
 
 class FixtureSession(socketserver.StreamRequestHandler):
+    def setup(self):
+        super().setup()
+        self.application = None
+        self.output_lock = Lock()
+
     def receive(self, size):
         data = self.rfile.read(size)
         if len(data) != size:
@@ -184,10 +287,16 @@ class FixtureSession(socketserver.StreamRequestHandler):
         for offset in range(128, len(payload), 128):
             chunks.append(bytes([channel | 0xC0]) + payload[offset:offset + 128])
         # Send a few small writes independently of the chunk boundaries.
-        self.wfile.write(chunks[0][:7])
-        self.wfile.write(chunks[0][7:])
-        for chunk in chunks[1:]:
-            self.wfile.write(chunk)
+        with self.output_lock:
+            self.wfile.write(chunks[0][:7])
+            self.wfile.write(chunks[0][7:])
+            for chunk in chunks[1:]:
+                self.wfile.write(chunk)
+
+    def shared(self, kind, name, state, events):
+        header = shared_text(name) + struct.pack(">III", state["version"], state["flags"], 0)
+        payload = b"".join(struct.pack(">BI", code, len(data)) + data for code, data in events)
+        self.send(kind, 0, (b"\0" if kind == 16 else b"") + header + payload)
 
     def command(self, stream, method, transaction, obj, *values, encoding=0, tail=b"", compressed=False):
         body = b"".join(amf(value) for value in (method, transaction, obj, *values)) + tail
@@ -205,6 +314,8 @@ class FixtureSession(socketserver.StreamRequestHandler):
             self.conversation()
         except (OSError, EOFError, ValueError, IndexError, UnicodeError, struct.error):
             return
+        finally:
+            self.server.remove_shared_member(self)
 
     def conversation(self):
         stream_id = 0
@@ -212,6 +323,9 @@ class FixtureSession(socketserver.StreamRequestHandler):
         encoding = 0
         echo = None
         for kind, stream, time, data in self.messages():
+            if kind in (16, 19):
+                self.server.update_shared(self, kind, data)
+                continue
             if kind in (8, 9, 15, 18):
                 if stream in active:
                     item = active[stream]
@@ -228,6 +342,7 @@ class FixtureSession(socketserver.StreamRequestHandler):
             tx, pos = read_amf(data, pos)
             obj, pos = read_amf(data, pos)
             if method == "connect":
+                self.application = obj.get("app")
                 encoding = int(obj.get("objectEncoding", 0))
                 self.send(5, 0, struct.pack(">I", 4096))
                 self.send(4, 0, b"\x00\x06\0\0\0\x15")
@@ -248,6 +363,11 @@ class FixtureSession(socketserver.StreamRequestHandler):
             elif method == "lab.error":
                 self.command(0, "_error", tx, None,
                              {"level": "error", "code": "NetConnection.Call.Failed", "description": "RTMP fixture fault"})
+            elif method in ("lab.sharedPeer", "lab.sharedReopen"):
+                name, _ = read_amf(data, pos)
+                success = (self.server.peer_shared_events(self, name) if method == "lab.sharedPeer"
+                           else self.server.update_persistent_shared(self, name))
+                self.command(0, "_result", tx, None, tail=b"\x01" + bytes([success]))
             elif method == "createStream":
                 stream_id += 1
                 self.command(0, "_result", tx, None, stream_id)
