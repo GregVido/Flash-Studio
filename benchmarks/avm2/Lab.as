@@ -530,6 +530,7 @@ package studio.lab
         include "Storage.as";
         include "RemoteStorage.as";
         include "Timeline.as";
+        include "VectorGraphics.as";
         include "Bitmap.as";
         include "TextField.as";
         include "TextEngine.as";

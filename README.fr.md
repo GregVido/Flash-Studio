@@ -54,7 +54,7 @@ La langue et le thème se règlent dans **Paramètres**. Pour un projet HTML5 co
 
 [![Écarts de métadonnées et membres AVM2 inaccessibles, par famille d’API.](docs/media/avm2-roadmap-fr.svg)](docs/avm2-snapshot.json)
 
-Les graphiques mesurent les **4 827 membres** du SDK avec `describeType`. La campagne fonctionnelle compare notamment les pixels de `BitmapData`, la disposition de `TextField`, les scènes et scripts d’image de `MovieClip` et la synchronisation RTMP de `SharedObject`. Cinq scénarios ont été ignorés dans Flash Player selon l’environnement de test, pour Stage3D, la géolocalisation, `Stage.RENDER` et deux scénarios de publication RTMP.
+Les graphiques mesurent les **4 827 membres** du SDK avec `describeType`. Les 152 scénarios fonctionnels comprennent des comparaisons de pixels pour les tracés vectoriels, les contours unis, dégradés ou bitmap et les copies de dessins. Cinq scénarios ont été ignorés dans Flash Player selon l’environnement de test, pour Stage3D, la géolocalisation, `Stage.RENDER` et deux scénarios de publication RTMP.
 
 [Ouvrir le SWF du benchmark](benchmarks/avm2/FlashStudio-Lab.swf) · [Lancer le banc](benchmarks/avm2/README.md) · [Capture du tableau de bord](docs/media/avm2-lab.jpg) · [Données de la mesure](docs/avm2-snapshot.json)
 

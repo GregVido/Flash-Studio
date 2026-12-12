@@ -1419,7 +1419,102 @@ function displayChildren(container, owner, repaint) {
     return list;
 }
 
-function graphics(container) {
+)JS" R"JS(const graphicsContexts = new WeakMap();
+const graphicsPaintTypes = new Set(["GraphicsSolidFill", "GraphicsGradientFill", "GraphicsBitmapFill", "GraphicsEndFill"]);
+
+function graphicsChoice(value, choices, property) {
+    value = String(value);
+    if (!choices.includes(value)) throw new as3Errors.ArgumentError("Valeur de " + property + " invalide : " + value, 2008);
+    return value;
+}
+
+class GraphicsPath {
+    #winding;
+    constructor(commands = null, data = null, winding = "evenOdd") {
+        this.commands = commands;
+        this.data = data;
+        this.winding = winding;
+    }
+    get winding() { return this.#winding; }
+    set winding(value) { this.#winding = graphicsChoice(value, ["evenOdd", "nonZero"], "winding"); }
+    #append(command, coordinates) {
+        (this.commands ??= typedVector("int", 0, false)).push(command);
+        (this.data ??= typedVector("Number", 0, false)).push(...coordinates);
+    }
+    moveTo(x, y) { this.#append(1, [x, y]); }
+    lineTo(x, y) { this.#append(2, [x, y]); }
+    curveTo(cx, cy, x, y) { this.#append(3, [cx, cy, x, y]); }
+    wideMoveTo(x, y) { this.#append(4, [0, 0, x, y]); }
+    wideLineTo(x, y) { this.#append(5, [0, 0, x, y]); }
+    cubicCurveTo(cx1, cy1, cx2, cy2, x, y) { this.#append(6, [cx1, cy1, cx2, cy2, x, y]); }
+}
+
+function graphicsGradientFill(type = "linear", colors = null, alphas = null, ratios = null, matrix = null,
+    spreadMethod = "pad", interpolationMethod = "rgb", focalPointRatio = 0) {
+    let gradient, spread, interpolation;
+    const fill = {colors, alphas, ratios, matrix, focalPointRatio: Number(focalPointRatio),
+        get type() { return gradient; },
+        set type(value) { gradient = graphicsChoice(value, ["linear", "radial"], "type"); },
+        get spreadMethod() { return spread; },
+        set spreadMethod(value) { spread = graphicsChoice(value, ["pad", "reflect", "repeat"], "spreadMethod"); },
+        get interpolationMethod() { return interpolation; },
+        set interpolationMethod(value) { interpolation = graphicsChoice(value, ["rgb", "linearRGB"], "interpolationMethod"); },
+    };
+    Object.assign(fill, {type, spreadMethod, interpolationMethod});
+    return fill;
+}
+
+function graphicsStroke(thickness = NaN, pixelHinting = false, scaleMode = "normal", caps = "none", joints = "round",
+    miterLimit = 3, fill = null) {
+    let scale, cap, join;
+    const stroke = {thickness: Number(thickness), pixelHinting: Boolean(pixelHinting), miterLimit: Number(miterLimit), fill,
+        get scaleMode() { return scale; },
+        set scaleMode(value) { scale = graphicsChoice(value, ["normal", "none", "vertical", "horizontal"], "scaleMode"); },
+        get caps() { return cap; },
+        set caps(value) { cap = graphicsChoice(value, ["none", "round", "square"], "caps"); },
+        get joints() { return join; },
+        set joints(value) { join = graphicsChoice(value, ["bevel", "miter", "round"], "joints"); },
+    };
+    Object.assign(stroke, {scaleMode, caps, joints});
+    return stroke;
+}
+
+const graphicsPaintId = paint => paint?.match(/^url\(#(.+)\)$/)?.[1];
+
+// Duplicate the paint definitions together with their paths so the result owns all of its SVG references.
+function copyGraphicsContents(source, destination) {
+    const ids = new Map(), nodes = new Map();
+    for (const original of source.children) {
+        const copy = original.cloneNode(true);
+        nodes.set(original, copy);
+        const gradient = scriptGradients.get(original), pattern = bitmapPatterns.get(original);
+        if (gradient || pattern) {
+            const id = "script-paint-copy-" + (++masks);
+            ids.set(original.id, id);
+            copy.id = id;
+            if (gradient) scriptGradients.set(copy, gradient);
+            if (pattern) bitmapPatterns.set(copy, pattern);
+        }
+        const color = solidAssetColors.get(original);
+        if (color !== undefined) solidAssetColors.set(copy, color);
+    }
+    const remap = paint => {
+        const id = ids.get(graphicsPaintId(paint));
+        return id ? "url(#" + id + ")" : paint;
+    };
+    const fragment = document.createDocumentFragment();
+    for (const copy of nodes.values()) {
+        for (const property of ["fill", "stroke"]) {
+            const original = copy.getAttribute(property), updated = remap(original);
+            if (updated !== original) copy.setAttribute(property, updated);
+        }
+        fragment.append(copy);
+    }
+    destination.replaceChildren(fragment);
+    return {nodes, remap};
+}
+
+)JS" R"JS(function graphics(container) {
     let fill = "none", fillAlpha = 1, stroke = "none", strokeAlpha = 1, strokeWidth = 0;
     let caps = "round", joints = "round", miter = 3, scaleStroke = true;
     let x = 0, y = 0, path = null, commands = "";
@@ -1444,7 +1539,55 @@ function graphics(container) {
         commands += " " + command;
         path.setAttribute("d", commands);
     };
-    return {
+    function gradientPaint(kind, colors, alphas, ratios, matrix = null, spread = "pad", interpolation = "rgb", focal = 0) {
+        if (!colors?.length || colors.length !== alphas?.length || colors.length !== ratios?.length)
+            throw new as3Errors.ArgumentError("Points de dégradé invalides.");
+        const id = "script-gradient-" + (++masks);
+        const radial = kind === "radial", radius = 819.2;
+        const axis = radial ? { cx: 0, cy: 0, r: radius, fx: Math.max(-1, Math.min(1, focal)) * radius, fy: 0 } :
+            { x1: -radius, y1: 0, x2: radius, y2: 0 };
+        const m = matrix?.clone() ?? new Matrix();
+        const gradient = element(radial ? "radialGradient" : "linearGradient", {
+            id, ...axis, gradientUnits: "userSpaceOnUse", spreadMethod: spread,
+            "color-interpolation": interpolation === "linearRGB" ? "linearRGB" : "sRGB",
+            gradientTransform: `matrix(${m.a * 20} ${m.b * 20} ${m.c * 20} ${m.d * 20} ${m.tx * 20} ${m.ty * 20})`,
+        });
+        const stops = colors.map((value, i) => [Math.max(0, Math.min(255, ratios[i])) / 255,
+            color(value), Math.max(0, Math.min(1, alphas[i]))]).sort((a, b) => a[0] - b[0]);
+        for (const [offset, value, opacity] of stops)
+            gradient.append(element("stop", { offset, "stop-color": value, "stop-opacity": opacity }));
+        container.append(gradient);
+        scriptGradients.set(gradient, { radial, axis, m, stops });
+        return "url(#" + id + ")";
+    }
+    function bitmapPaint(bitmap, matrix = null, repeat = true, smooth = false) {
+        if (!bitmap?.width || !bitmap.height || !bitmap.canvas) throw new as3Errors.TypeError("BitmapData du remplissage invalide.");
+        const id = "bitmap-pattern-" + (++masks), w = bitmap.width * 20, h = bitmap.height * 20;
+        const pattern = element("pattern", { id, patternUnits: "userSpaceOnUse", width: repeat ? w : 2000000, height: repeat ? h : 2000000 });
+        matrix = matrix?.clone() ?? null;
+        if (matrix) pattern.setAttribute("patternTransform", `matrix(${matrix.a} ${matrix.b} ${matrix.c} ${matrix.d} ${matrix.tx * 20} ${matrix.ty * 20})`);
+        const image = element("image", { href: bitmap.imageUrl(), width: w, height: h });
+        if (!smooth) image.style.imageRendering = "pixelated";
+        pattern.append(image);
+        container.append(pattern);
+        bitmapPatterns.set(pattern, { bitmap, matrix, repeat, smooth });
+        return "url(#" + id + ")";
+    }
+    function applyPaint(paint, line) {
+        const type = displayTypes.get(paint);
+        let brush, alpha = 1;
+        if (type === "GraphicsSolidFill") { brush = color(paint.color); alpha = paint.alpha; }
+        else if (type === "GraphicsGradientFill")
+            brush = gradientPaint(paint.type, paint.colors, paint.alphas, paint.ratios, paint.matrix,
+                paint.spreadMethod, paint.interpolationMethod, paint.focalPointRatio);
+        else if (type === "GraphicsBitmapFill") brush = bitmapPaint(paint.bitmapData, paint.matrix, paint.repeat, paint.smooth);
+        else if (type === "GraphicsEndFill" || paint == null) brush = "none";
+        else throw new as3Errors.ArgumentError("Pinceau GraphicsData invalide.");
+        path = null;
+        if (line) { stroke = brush; strokeAlpha = alpha; }
+        else { fill = brush; fillAlpha = alpha; }
+    }
+    const view = {
         clear() { container.replaceChildren(); path = null; x = y = 0; fill = stroke = "none"; },
         lineStyle(width, value = 0, alpha = 1, pixelHinting = false, scaleMode = "normal",
             cap = "round", joint = "round", miterLimit = 3) {
@@ -1456,38 +1599,19 @@ function graphics(container) {
             scaleStroke = scaleMode !== "none";
         },
         beginFill(value, alpha = 1) { path = null; fill = color(value); fillAlpha = alpha; },
-        beginGradientFill(kind, colors, alphas, ratios, matrix = null, spread = "pad", interpolation = "rgb", focal = 0) {
-            if (!colors?.length || colors.length !== alphas?.length || colors.length !== ratios?.length)
-                throw new TypeError("Points de dégradé invalides.");
-            const id = "script-gradient-" + (++masks);
-            const radial = kind === "radial", radius = 819.2;
-            const axis = radial ? { cx: 0, cy: 0, r: radius, fx: Math.max(-1, Math.min(1, focal)) * radius, fy: 0 } :
-                { x1: -radius, y1: 0, x2: radius, y2: 0 };
-            const m = matrix?.clone() ?? new Matrix();
-            const gradient = element(radial ? "radialGradient" : "linearGradient", {
-                id, ...axis, gradientUnits: "userSpaceOnUse", spreadMethod: spread,
-                "color-interpolation": interpolation === "linearRGB" ? "linearRGB" : "sRGB",
-                gradientTransform: `matrix(${m.a * 20} ${m.b * 20} ${m.c * 20} ${m.d * 20} ${m.tx * 20} ${m.ty * 20})`,
-            });
-            const stops = colors.map((value, i) => [Math.max(0, Math.min(255, ratios[i])) / 255,
-                color(value), Math.max(0, Math.min(1, alphas[i]))]).sort((a, b) => a[0] - b[0]);
-            for (const [offset, value, opacity] of stops)
-                gradient.append(element("stop", { offset, "stop-color": value, "stop-opacity": opacity }));
-            container.append(gradient);
-            scriptGradients.set(gradient, { radial, axis, m, stops });
-            path = null; fill = "url(#" + id + ")"; fillAlpha = 1;
+        beginGradientFill(...args) {
+            fill = gradientPaint(...args); path = null; fillAlpha = 1;
         },
-        beginBitmapFill(bitmap, matrix = null, repeat = true, smooth = false) {
-            if (!bitmap?.width || !bitmap.height || !bitmap.canvas) throw new TypeError("BitmapData du remplissage invalide.");
-            const id = "bitmap-pattern-" + (++masks), w = bitmap.width * 20, h = bitmap.height * 20;
-            const pattern = element("pattern", { id, patternUnits: "userSpaceOnUse", width: repeat ? w : 2000000, height: repeat ? h : 2000000 });
-            if (matrix) pattern.setAttribute("patternTransform", `matrix(${matrix.a} ${matrix.b} ${matrix.c} ${matrix.d} ${matrix.tx * 20} ${matrix.ty * 20})`);
-            const image = element("image", { href: bitmap.imageUrl(), width: w, height: h });
-            if (!smooth) image.style.imageRendering = "pixelated";
-            pattern.append(image);
-            container.append(pattern);
-            bitmapPatterns.set(pattern, { bitmap, matrix, repeat });
-            path = null; fill = "url(#" + id + ")"; fillAlpha = 1;
+        beginBitmapFill(...args) {
+            fill = bitmapPaint(...args); path = null; fillAlpha = 1;
+        },
+        lineGradientStyle(...args) {
+            if (stroke === "none") return;
+            stroke = gradientPaint(...args); path = null; strokeAlpha = 1;
+        },
+        lineBitmapStyle(...args) {
+            if (stroke === "none") return;
+            stroke = bitmapPaint(...args); path = null; strokeAlpha = 1;
         },
         endFill() { path = null; fill = "none"; },
         moveTo(nextX, nextY) { if (path) draw("M " + point(nextX, nextY)); x = nextX; y = nextY; },
@@ -1495,6 +1619,60 @@ function graphics(container) {
         curveTo(cx, cy, nextX, nextY) { draw("Q " + point(cx, cy) + " " + point(nextX, nextY)); x = nextX; y = nextY; },
         cubicCurveTo(cx1, cy1, cx2, cy2, nextX, nextY) {
             draw("C " + point(cx1, cy1) + " " + point(cx2, cy2) + " " + point(nextX, nextY)); x = nextX; y = nextY;
+        },
+        drawPath(operations, coordinates, winding = "evenOdd") {
+            const rule = graphicsChoice(winding, ["evenOdd", "nonZero"], "winding");
+            if (!operations || !coordinates) throw new as3Errors.TypeError("Vecteurs de tracé manquants.", 2007);
+            const segments = [], lengths = [0, 2, 2, 4, 4, 4, 6];
+            let offset = 0, nextX = x, nextY = y;
+            for (const opcode of operations) {
+                const count = lengths[opcode];
+                if (!count) continue;
+                const end = offset + count;
+                if (end > coordinates.length) throw new as3Errors.ArgumentError("Coordonnées de tracé tronquées.");
+                nextX = coordinates[end - 2]; nextY = coordinates[end - 1];
+                if (opcode === 1 || opcode === 4) segments.push("M " + point(nextX, nextY));
+                else {
+                    if (!segments.length) segments.push("M " + point(x, y));
+                    let segment = opcode === 6 ? "C" : opcode === 3 ? "Q" : "L";
+                    for (let at = opcode === 5 ? offset + 2 : offset; at < end; at += 2)
+                        segment += " " + point(coordinates[at], coordinates[at + 1]);
+                    segments.push(segment);
+                }
+                offset = end;
+            }
+            if (!segments.length) return;
+            path = null;
+            x = nextX; y = nextY;
+            add("path", {d: segments.join(" "), "fill-rule": rule === "evenOdd" ? "evenodd" : "nonzero"});
+        },
+        drawGraphicsData(items) {
+            if (items == null) throw new as3Errors.TypeError("Vector.<IGraphicsData> attendu.", 2007);
+            for (const item of items) {
+                const type = displayTypes.get(item);
+                if (type === "GraphicsPath") {
+                    if (item.commands?.length) view.drawPath(item.commands, item.data, item.winding);
+                }
+                else if (graphicsPaintTypes.has(type)) applyPaint(item, false);
+                else if (type === "GraphicsStroke") {
+                    const width = Number(item.thickness);
+                    if (item.fill && Number.isFinite(width)) {
+                        view.lineStyle(Math.min(255, Math.max(0, width)), 0, 1, item.pixelHinting, item.scaleMode,
+                            item.caps, item.joints, item.miterLimit);
+                        applyPaint(item.fill, true);
+                    } else view.lineStyle();
+                } else if (item != null) throw new as3Errors.ArgumentError("Type GraphicsData à porter : " + type);
+            }
+        },
+        copyFrom(source) {
+            if (source === view) return;
+            const read = graphicsContexts.get(source);
+            if (!read) throw new as3Errors.TypeError("Objet Graphics source invalide.");
+            const state = read();
+            const {nodes, remap} = copyGraphicsContents(state.container, container);
+            ({fillAlpha, strokeAlpha, strokeWidth, caps, joints, miter, scaleStroke, x, y, commands} = state);
+            fill = remap(state.fill); stroke = remap(state.stroke);
+            path = nodes.get(state.path) ?? null;
         },
         drawRect(left, top, width, height) { add("rect", { x: left * 20, y: top * 20, width: width * 20, height: height * 20 }); },
         drawRoundRect(left, top, width, height, ellipseWidth, ellipseHeight = ellipseWidth) {
@@ -1520,6 +1698,10 @@ function graphics(container) {
             add("ellipse", { cx: left * 20 + width * 10, cy: top * 20 + height * 10, rx: width * 10, ry: height * 10 });
         },
     };
+    tagNative(view, "Graphics");
+    graphicsContexts.set(view, () => ({container, fill, fillAlpha, stroke, strokeAlpha, strokeWidth,
+        caps, joints, miter, scaleStroke, x, y, path, commands}));
+    return view;
 }
 
 function glowFilter(color = 0xff0000, alpha = 1, blurX = 6, blurY = 6, strength = 2, quality = 1, inner = false, knockout = false) {
@@ -3038,6 +3220,7 @@ function displacePixels(context, source, rect, effect) {
 }
 
 const tintSurfaces = [], solidTintSurfaces = [], effectSurfaces = [];
+let gradientStrokeSurface;
 
 function solidTint(tint) {
     return tint[0] === 0 && tint[1] === 0 && tint[2] === 0 && tint[3] === 256 && tint[7] === 0;
@@ -3124,6 +3307,9 @@ function cloneBitmapDisplay(node) {
         if (bitmap) bitmapSurfaces.set(destination, bitmap);
         const video = cameraVideos.get(source);
         if (video) cameraVideos.set(destination, video);
+        const gradient = scriptGradients.get(source), pattern = bitmapPatterns.get(source);
+        if (gradient) scriptGradients.set(destination, gradient);
+        if (pattern) bitmapPatterns.set(destination, pattern);
         for (let i = 0; i < source.children.length; ++i) transfer(source.children[i], destination.children[i]);
     };
     transfer(node, copy);
@@ -3166,7 +3352,83 @@ const vectorPaths = new WeakMap(), rasterAddresses = new WeakMap();
         top + Math.abs(b * width) + Math.abs(d * height) > -1;
 }
 
-function paintDisplayContents(node, context, resources) {
+function graphicsPaintDefinition(node, paint) {
+    const id = graphicsPaintId(paint);
+    return id && (node.parentElement?.querySelector("#" + CSS.escape(id)) ?? document.getElementById(id));
+}
+
+function bitmapPaintBrush(context, pattern) {
+    const brush = context.createPattern(pattern.bitmap.canvas, pattern.repeat ? "repeat" : "no-repeat");
+    const {a, b, c, d, tx = 0, ty = 0} = pattern.matrix ?? identityDisplayMatrix;
+    brush?.setTransform(new DOMMatrix([a * 20, b * 20, c * 20, d * 20, tx * 20, ty * 20]));
+    context.imageSmoothingEnabled = pattern.smooth;
+    return brush ?? "transparent";
+}
+
+function colorGradient(brush, stops) {
+    for (const [offset, color, opacity] of stops)
+        brush.addColorStop(offset, color + Math.round(opacity * 255).toString(16).padStart(2, "0"));
+    return brush;
+}
+
+function paintGradientStroke(node, context, shape, gradient) {
+    const {radial, axis, m, stops} = gradient;
+    const determinant = m.a * m.d - m.b * m.c;
+    if (Math.abs(determinant) <= Number.EPSILON) {
+        const last = stops.at(-1);
+        context.strokeStyle = last[1] + Math.round(last[2] * 255).toString(16).padStart(2, "0");
+        context.stroke(shape);
+        return;
+    }
+    if (!radial) {
+        // A gradient's direction transforms with the inverse transpose, unlike its endpoints.
+        const x = (m.a * axis.x1 + m.tx) * 20, y = (m.b * axis.x1 + m.ty) * 20;
+        const dx = m.d / determinant, dy = -m.c / determinant;
+        const length = (axis.x2 - axis.x1) * 20 / (dx * dx + dy * dy);
+        context.strokeStyle = colorGradient(context.createLinearGradient(x, y, x + dx * length, y + dy * length), stops);
+        context.stroke(shape);
+        return;
+    }
+    // Keep the stroke in its original coordinates and apply the radial paint through its alpha mask.
+    const matrix = context.getTransform();
+    const bounds = transformedBounds(localDisplayBounds(node), matrix);
+    const padding = Math.ceil(context.lineWidth * Math.hypot(matrix.a, matrix.b, matrix.c, matrix.d) * context.miterLimit / 2) + 1;
+    const left = Math.max(0, Math.floor(bounds.left) - padding), top = Math.max(0, Math.floor(bounds.top) - padding);
+    const width = Math.min(context.canvas.width, Math.ceil(bounds.right) + padding) - left;
+    const height = Math.min(context.canvas.height, Math.ceil(bounds.bottom) + padding) - top;
+    if (!(width > 0 && height > 0)) return;
+    const surface = gradientStrokeSurface ??= document.createElement("canvas");
+    if (surface.width !== width) surface.width = width;
+    if (surface.height !== height) surface.height = height;
+    const layer = surface.getContext("2d");
+    layer.save();
+    try {
+        layer.clearRect(0, 0, width, height);
+        layer.setTransform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e - left, matrix.f - top);
+        layer.lineWidth = context.lineWidth;
+        layer.lineCap = context.lineCap;
+        layer.lineJoin = context.lineJoin;
+        layer.miterLimit = context.miterLimit;
+        layer.strokeStyle = "#fff";
+        layer.stroke(shape);
+        layer.globalCompositeOperation = "source-in";
+        layer.transform(m.a * 20, m.b * 20, m.c * 20, m.d * 20, m.tx * 20, m.ty * 20);
+        const paintRegion = new Path2D(), deviceRegion = new Path2D();
+        deviceRegion.rect(0, 0, width, height);
+        paintRegion.addPath(deviceRegion, layer.getTransform().inverse());
+        layer.fillStyle = colorGradient(layer.createRadialGradient(axis.fx, axis.fy, 0, axis.cx, axis.cy, axis.r), stops);
+        layer.fill(paintRegion);
+        context.save();
+        context.resetTransform();
+        context.drawImage(surface, left, top);
+        context.restore();
+    } finally {
+        layer.restore();
+        if (width * height > 262144) gradientStrokeSurface = null;
+    }
+}
+
+)JS" R"JS(function paintDisplayContents(node, context, resources) {
         const value = name => Number(node.getAttribute(name) ?? 0);
         switch (node.localName) {
         case "text": {
@@ -3257,16 +3519,13 @@ function paintDisplayContents(node, context, resources) {
             const fill = node.getAttribute("fill") ?? "black", stroke = node.getAttribute("stroke");
             const alpha = context.globalAlpha;
             if (fill !== "none") {
-                const id = fill.match(/^url\(#(.+)\)$/)?.[1];
-                const definition = id && (document.getElementById(id) ?? node.parentElement?.querySelector("#" + CSS.escape(id)));
+                const definition = graphicsPaintDefinition(node, fill);
                 const pattern = definition && bitmapPatterns.get(definition);
                 const gradient = definition && scriptGradients.get(definition);
                 let brush = fill;
                 let fillPath = shape, gradientMatrix;
                 if (pattern) {
-                    brush = context.createPattern(pattern.bitmap.canvas, pattern.repeat ? "repeat" : "no-repeat");
-                    const {a, b, c, d, tx, ty} = pattern.matrix ?? new Matrix();
-                    brush?.setTransform(new DOMMatrix([a * 20, b * 20, c * 20, d * 20, tx * 20, ty * 20]));
+                    brush = bitmapPaintBrush(context, pattern);
                 } else if (gradient) {
                     const { radial, axis, m, stops } = gradient;
                     if (Math.abs(m.a * m.d - m.b * m.c) > Number.EPSILON) {
@@ -3277,8 +3536,7 @@ function paintDisplayContents(node, context, resources) {
                         fillPath.addPath(shape, gradientMatrix.inverse());
                         brush = radial ? context.createRadialGradient(axis.fx, axis.fy, 0, axis.cx, axis.cy, axis.r) :
                             context.createLinearGradient(axis.x1, axis.y1, axis.x2, axis.y2);
-                        for (const [offset, value, opacity] of stops)
-                            brush.addColorStop(offset, value + Math.round(opacity * 255).toString(16).padStart(2, "0"));
+                        colorGradient(brush, stops);
                     } else brush = stops.at(-1)[1];
                 }
                 if (gradientMatrix) { context.save(); context.transform(gradientMatrix.a, gradientMatrix.b, gradientMatrix.c,
@@ -3289,7 +3547,6 @@ function paintDisplayContents(node, context, resources) {
                 if (gradientMatrix) context.restore();
             }
             if (stroke && stroke !== "none") {
-                context.strokeStyle = stroke;
                 context.globalAlpha = alpha * Math.min(1, Number(node.getAttribute("stroke-opacity") ?? 1));
                 const matrix = context.getTransform();
                 const scale = node.hasAttribute("vector-effect") ? Math.hypot(matrix.a, matrix.b) || 1 : 1;
@@ -3297,7 +3554,14 @@ function paintDisplayContents(node, context, resources) {
                 context.lineCap = node.getAttribute("stroke-linecap") ?? "butt";
                 context.lineJoin = node.getAttribute("stroke-linejoin") ?? "miter";
                 context.miterLimit = Number(node.getAttribute("stroke-miterlimit") ?? 4);
-                context.stroke(shape);
+                const definition = graphicsPaintDefinition(node, stroke);
+                const gradient = definition && scriptGradients.get(definition);
+                const pattern = definition && bitmapPatterns.get(definition);
+                if (gradient) paintGradientStroke(node, context, shape, gradient);
+                else {
+                    context.strokeStyle = pattern ? bitmapPaintBrush(context, pattern) : definition ? "transparent" : stroke;
+                    context.stroke(shape);
+                }
             }
             break;
         }
@@ -4658,6 +4922,15 @@ function makeNativeObject(name, ...args) {
     case "Sprite": case "MovieClip": case "Shape": return scriptSprite(name);
     case "FrameLabel": return frameLabel(args[0] == null ? null : String(args[0]), args[1] | 0);
     case "Scene": return timelineScene(args[0] ?? "", args[1] ?? [], args[2] | 0);
+    case "GraphicsPath": return new GraphicsPath(...args);
+    case "GraphicsSolidFill": return { color: (args[0] ?? 0) >>> 0, alpha: Number(args[1] ?? 1) };
+    case "GraphicsEndFill": return {};
+    case "GraphicsGradientFill": return graphicsGradientFill(...args);
+    case "GraphicsStroke": return graphicsStroke(...args);
+    case "GraphicsBitmapFill": {
+        const [bitmapData = null, matrix = null, repeat = true, smooth = false] = args;
+        return {bitmapData, matrix, repeat: Boolean(repeat), smooth: Boolean(smooth)};
+    }
     case "SimpleButton": return scriptButton(...args);
     case "Video": return scriptVideo(...args);
     case "Camera": return scriptCamera();
@@ -5072,7 +5345,7 @@ const flashText = textEngine({
     },
 });
 const platformGroups = {
-    display: "Sprite MovieClip Scene FrameLabel Shape SimpleButton Bitmap BitmapData Loader LoaderInfo Graphics Stage Stage3D DisplayObject InteractiveObject DisplayObjectContainer IBitmapDrawable",
+    display: "Sprite MovieClip Scene FrameLabel Shape SimpleButton Bitmap BitmapData Loader LoaderInfo Graphics GraphicsPath GraphicsSolidFill GraphicsEndFill GraphicsBitmapFill GraphicsGradientFill GraphicsStroke IGraphicsData IGraphicsFill IGraphicsPath IGraphicsStroke Stage Stage3D DisplayObject InteractiveObject DisplayObjectContainer IBitmapDrawable",
     display3D: "Context3D VertexBuffer3D IndexBuffer3D Program3D",
     errors: "IOError EOFError",
     events: ["EventDispatcher", "IEventDispatcher", "UncaughtErrorEvents", ...flashEventNames].join(" "),
@@ -5093,6 +5366,10 @@ const platformContracts = new Map(Object.entries({
     InteractiveObject: ["Sprite", "accessibilityImplementation contextMenu doubleClickEnabled focusRect mouseEnabled needsSoftKeyboard requestSoftKeyboard softKeyboardInputAreaOfInterest tabEnabled tabIndex"],
     DisplayObjectContainer: ["Sprite", "addChild addChildAt areInaccessibleObjectsUnderPoint contains getChildAt getChildByName getChildIndex getObjectsUnderPoint mouseChildren numChildren removeChild removeChildAt removeChildren setChildIndex stopAllMovieClips swapChildren swapChildrenAt tabChildren textSnapshot"],
     IBitmapDrawable: ["Shape", ""],
+    IGraphicsData: ["GraphicsPath", ""],
+    IGraphicsFill: ["GraphicsSolidFill", ""],
+    IGraphicsPath: ["GraphicsPath", ""],
+    IGraphicsStroke: ["GraphicsStroke", ""],
     BitmapFilter: ["BlurFilter", "clone"],
     IEventDispatcher: ["EventDispatcher", "addEventListener dispatchEvent hasEventListener removeEventListener willTrigger"],
     IDataInput: ["ByteArray", "bytesAvailable endian objectEncoding readBoolean readByte readBytes readDouble readFloat readInt readMultiByte readObject readShort readUTF readUTFBytes readUnsignedByte readUnsignedInt readUnsignedShort"],
@@ -5348,6 +5625,10 @@ const classHooks = {
         if (type.endsWith("Event")) return isEvent(value, type);
         if (type === "DisplayObject") return displayNodes.has(value);
         const displayed = displayTypes.get(value);
+        if (type === "IGraphicsData") return graphicsPaintTypes.has(displayed) || displayed === "GraphicsPath" || displayed === "GraphicsStroke";
+        if (type === "IGraphicsFill") return graphicsPaintTypes.has(displayed);
+        if (type === "IGraphicsPath") return displayed === "GraphicsPath";
+        if (type === "IGraphicsStroke") return displayed === "GraphicsStroke";
         if (type === "IBitmapDrawable") return displayNodes.has(value) || bitmapDataViews.has(value);
         if (type === "EventDispatcher" || type === "IEventDispatcher")
             return displayNodes.has(value) || eventDispatchers.has(value) || displayed === "Timer" || displayed === "LoaderInfo";

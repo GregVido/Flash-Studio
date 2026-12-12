@@ -54,7 +54,7 @@ Set language and theme in **Settings**. For connected HTML5 projects, keep `flas
 
 [![AVM2 metadata discrepancies and unavailable members by API family.](docs/media/avm2-roadmap-en.svg)](docs/avm2-snapshot.json)
 
-The charts use `describeType` to measure the **4,827 SDK members**. The functional campaign compares `BitmapData` pixels, `TextField` layout, `MovieClip` scene navigation and frame scripts, and RTMP `SharedObject` synchronization. Flash Player skipped five scenarios that depended on the test environment, covering Stage3D, geolocation, `Stage.RENDER` and two RTMP publishing scenarios.
+The charts use `describeType` to measure the **4,827 SDK members**. The 152 functional scenarios include pixel checks for vector paths, solid, gradient and bitmap strokes, and drawing copies. Flash Player skipped five scenarios that depended on the test environment, covering Stage3D, geolocation, `Stage.RENDER` and two RTMP publishing scenarios.
 
 [Open the benchmark SWF](benchmarks/avm2/FlashStudio-Lab.swf) · [Run the lab](benchmarks/avm2/README.md) · [Dashboard capture](docs/media/avm2-lab.jpg) · [Measurement data](docs/avm2-snapshot.json)
 
