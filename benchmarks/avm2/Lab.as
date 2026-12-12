@@ -21,6 +21,7 @@ package studio.lab
     import flash.net.*;
     import flash.system.*;
     import flash.text.*;
+    import flash.text.engine.*;
     import flash.ui.Keyboard;
     import flash.utils.*;
     import flash.xml.XMLDocument;
@@ -524,6 +525,7 @@ package studio.lab
         include "Probes.as";
         include "Bytecode.as";
         include "Compatibility.as";
+        include "TextEngine.as";
         include "Perlin.as";
         include "Network.as";
         include "Catalogue.as";

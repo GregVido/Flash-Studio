@@ -15,12 +15,14 @@ La mascotte flotte et cligne des yeux dans la barre latérale. Un clic lui fait 
 | Rubrique | Scénarios |
 | --- | --- |
 | Langage et données | Entiers et classes numériques, branches, fusion de pile et ordre d’évaluation, tables de sauts, registres locaux, mémoire du domaine, classes et prototypes, tri et édition des tableaux, erreurs, fermetures, Vector, Dictionary, RegExp, Date, E4X, XML classique et espaces de noms, JSON, ByteArray, compression, AMF0 et AMF3, Timer, SharedObject, internationalisation et constantes du SDK |
-| Rendu 2D et texte | Courbes, dégradés, coins indépendants, lecture et écriture de pixels, bruit de Perlin, filtres, masques, phases des événements, texte riche, CSS, sélection, image chargée depuis un ByteArray et lecture de timeline |
-| 3D et GPU | Composition des matrices, transformations par lot, perspective et triangle Stage3D avec construction des shaders AGAL et vérification d’un pixel |
+| Rendu 2D et texte | Courbes, dégradés, coins indépendants, lecture et écriture de pixels, bruit de Perlin, filtres, masques, phases des événements, texte riche, CSS, sélection, images chargées depuis un ByteArray, lecture de timeline, lignes de texte, tabulations et justification |
+| 3D et GPU | Composition des matrices, transformations par lot, copies transposées, déterminant, décomposition, interpolation de quaternion, perspective et triangle Stage3D avec construction des shaders AGAL et vérification d’un pixel |
 | Audio et médias | Synthèse PCM stéréo muette, spectre, réglage audio et énumération des périphériques proposés par le lecteur |
-| Réseau | URLLoader en GET et POST, URLStream, image externe, Socket TCP, XMLSocket, NetConnection local et LocalConnection |
+| Réseau | URLLoader en GET et POST, URLStream, image externe, Socket TCP, XMLSocket, LocalConnection, appels AMF0 et AMF3 sur HTTP et RTMP, lecture FLV, `appendBytes`, lecture RTMP, publication, enregistrement et ajout au FLV |
 
-Un scénario réussi vérifie ses assertions. Un scénario contextuel identifie une condition d’exécution indisponible, par exemple un contexte GPU, un accès réseau local ou un canal audio. Le SWF contient **93 scénarios**, **126 instructions émises** et **63 instructions ciblées par des cas en P-code**. Le rapport valide une instruction ciblée quand tous ses scénarios réussissent.
+Un scénario réussi vérifie ses assertions. Un scénario contextuel identifie une condition d’exécution indisponible, par exemple un contexte GPU, un accès réseau local ou un périphérique audio. Le SWF contient **114 scénarios**, **127 instructions émises** et **63 instructions ciblées par des cas en P-code**. Le rapport valide une instruction ciblée quand tous ses scénarios réussissent.
+
+Les scénarios du moteur de texte vérifient le verrouillage des formats, la composition de groupes, les indices des caractères, le placement des tabulations, la largeur justifiée et les pixels produits par `BitmapData.draw()`. La composition Web utilise les métriques du navigateur et les polices résolues par l’export. La mise en forme des écritures complexes, la justification est-asiatique et les régions d’événements de `TextLine` restent à compléter. Les tests de `Matrix3D` vérifient des matrices affines avec les angles d’Euler, les représentations axe-angle et les quaternions. [API TextBlock](https://airsdk.dev/reference/actionscript/3.0/flash/text/engine/TextBlock.html) · [API Matrix3D](https://airsdk.dev/reference/actionscript/3.0/flash/geom/Matrix3D.html)
 
 L’inspection des **4 827 membres publics du SDK Flash Player 32** vérifie leur présence dans les métadonnées du lecteur. Un membre est **inaccessible** lorsque sa définition ou les métadonnées de sa portée statique ou d’instance sont indisponibles. Sur le Web, la lecture des métadonnées audio et Stage3D fonctionne avant toute création de canal ou de contexte WebGL. Flash Player omet certaines méthodes E4X utilisables de ses métadonnées. Le test de navigation E4X exerce directement ces méthodes. [Référence de describeType](https://airsdk.dev/reference/actionscript/3.0/flash/utils/package.html#describeType())
 
@@ -31,18 +33,30 @@ Les microbenchmarks numériques font un échauffement puis répètent leur bloc 
 ## Tester le réseau
 
 ```powershell
-python benchmarks/avm2/serve.py
+python benchmarks/avm2/serve.py --rtmp --published artifacts/lab-published.flv
 ```
 
 Le serveur écoute sur `127.0.0.1`. Il sert le SWF et les fixtures HTTP sur `8765`, l’écho binaire sur `8766` et XMLSocket sur `8767`. Ouvrir dans le lecteur `http://127.0.0.1:8765/FlashStudio-Lab.swf`, puis lancer la rubrique **Réseau**.
 
+Le scénario NetStream lit une [vidéo de test MP4](probe.mp4) de deux secondes. Il vérifie la résolution et la durée annoncées, la recherche à 0,75 s, la stabilité de la position pendant la pause et la fin de lecture après reprise. L’export Web utilise les formats décodés par le navigateur. [Référence de NetStream](https://airsdk.dev/reference/actionscript/3.0/flash/net/NetStream.html)
+
+Les scénarios de transport utilisent [un FLV Sorenson Spark et MP3](probe-legacy.flv) de 64 × 48. `appendBytes` reçoit un en-tête coupé sur deux blocs. Le scénario RTMP lit le même échantillon via une connexion RTMP ouverte par FFmpeg. Les deux vérifient les dimensions, les codecs et la lecture effective à l’aide du compteur d’images ou de la cadence affichée. Deux scénarios HTTP vérifient ce même couple de codecs et [Screen Video avec Nellymoser](probe-screen.flv).
+
+Les appels AMF testent un en-tête obligatoire, un aller-retour de valeurs et une faute distante sur une passerelle HTTP locale. Le scénario de publication requiert une caméra et un microphone. Pour un test automatisé, les périphériques simulés d’Edge suffisent. Le fichier transmis au serveur RTMP peut être vérifié avec `ffprobe`.
+
 Flash Studio reprend automatiquement les routes de [flashstudio-network.json](flashstudio-network.json) à l’export. Pour lancer la page exportée, le pont WebSocket et les services de test ensemble, utiliser la commande suivante et ouvrir l’adresse HTML affichée. `--port` change le port de la page HTML.
 
 ```powershell
-python benchmarks/avm2/serve.py --export "chemin/vers/export"
+python benchmarks/avm2/serve.py --export "chemin/vers/export" --rtmp --published artifacts/lab-published-web.flv --recorded artifacts/lab-recorded-web.flv
 ```
 
 Le navigateur accède aux deux services TCP par le pont WebSocket. Quand le serveur de test ou le pont est indisponible, le scénario signale un résultat contextuel avec son diagnostic. [API WebSocket du navigateur](https://developer.mozilla.org/en-US/docs/Web/API/WebSocket/WebSocket)
+
+`--rtmp` ouvre une session de lecture sur le port 19350 et `--published` reçoit une publication sur le port 19351 dans un nouveau fichier. Les deux options requièrent FFmpeg dans le `PATH`. Relancer le serveur avant de comparer un autre lecteur. Dans un projet, `rtmp` et `rtmpPublish` associent l’URL passée à `NetConnection.connect()` à une route de lecture ou de publication. Le relais `serve.py` reçoit la capture du navigateur et publie le flux AVC/AAC vers la destination configurée. Il convertit aussi les codecs FLV historiques reconnus par FFmpeg en AVC/AAC. [Protocoles FFmpeg](https://ffmpeg.org/ffmpeg-protocols.html#rtmp) · [Media Source Extensions](https://www.w3.org/TR/mse-byte-stream-format-isobmff/)
+
+`rtmpSessions` associe l’URL complète passée à `NetConnection.connect()` à un alias unique. Le pont ouvre une session RTMP ou RTMPS bidirectionnelle. Elle prend en charge les appels AMF0 et AMF3, les réponses, les erreurs, les callbacks côté client et la publication `live`, `record` ou `append`, y compris les messages de `NetStream.send()`. Le serveur RTMP doit autoriser les modes d’enregistrement demandés. Les passerelles HTTP AMF et les routes `rtmp` de lecture gardent leur fonctionnement. [Encodage AMF sur RTMP](https://zenomt.github.io/rtmp-errata-addenda/rtmp-errata-addenda.html) · [API NetStream](https://airsdk.dev/reference/actionscript/3.0/flash/net/NetStream.html)
+
+Le service de test RTMP sur le port 19352 vérifie les appels et réponses AMF indépendamment du navigateur. Avec `--recorded`, il enregistre les modes `record` puis `append` dans le même FLV. Son journal JSON vérifie les deux modes, les pistes audio et vidéo, les messages AMF et la continuité des horodatages. Utiliser un nouveau nom de fichier à chaque exécution.
 
 Une copie du SWF hors de ce dossier peut emporter les mêmes routes dans `FlashStudio-Lab.network.json`, placé à côté du film. Pour un export individuel, le fichier `<nom-du-film>.network.json` passe en priorité.
 

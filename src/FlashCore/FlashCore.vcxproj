@@ -63,9 +63,12 @@
     <None Include="WebWasmKernels.inc" />
     <ClInclude Include="WebClassRuntime.hpp" />
     <ClInclude Include="WebText.hpp" />
+    <ClInclude Include="WebTextEngine.hpp" />
     <ClInclude Include="WebGlobalization.hpp" />
     <ClInclude Include="WebBuiltins.hpp" />
     <ClInclude Include="WebMedia.hpp" />
+    <ClInclude Include="WebFlv.hpp" />
+    <ClInclude Include="WebRtmp.hpp" />
     <ClInclude Include="WebCompression.hpp" />
     <ClInclude Include="WebLzma.inc" />
     <ClInclude Include="WebStage3D.hpp" />

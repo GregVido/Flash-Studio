@@ -15,7 +15,9 @@ import lzma
 import os
 import re
 import socket
+import ssl
 import struct
+import subprocess
 import threading
 import zlib
 from functools import lru_cache
@@ -28,6 +30,12 @@ WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_FRAME = 2 ** 20
 MAX_MOVIE = 256 * 1024 * 1024
 SOURCE_PREFIX = "/__flashstudio_source"
+RTMP_PREFIX = "/__flashstudio_rtmp/"
+PUBLISH_PREFIX = "/__flashstudio_publish/"
+FLV_CONVERT_PATH = "/__flashstudio_flv"
+WEBM_CONVERT_PATH = "/__flashstudio_webm"
+RTMP_SESSION_PREFIX = "/__flashstudio_rtmp_session/"
+RTMP_SLOTS = threading.BoundedSemaphore(4)
 NETWORK_FILE = ROOT / "__flashstudio" / "network.json"
 if not NETWORK_FILE.exists():
     NETWORK_FILE = ROOT / "network.json"
@@ -179,6 +187,12 @@ class MediaSlice:
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path in (FLV_CONVERT_PATH, WEBM_CONVERT_PATH) or path.startswith(PUBLISH_PREFIX):
+            return self.serve_media_socket(path)
+        if path.startswith(RTMP_SESSION_PREFIX):
+            return self.serve_rtmp_session(path.removeprefix(RTMP_SESSION_PREFIX))
+        if path.startswith(RTMP_PREFIX):
+            return self.serve_rtmp(unquote(path.removeprefix(RTMP_PREFIX)))
         if path.startswith(SOURCE_PREFIX + "/"):
             return self.serve_movie_source(path.removeprefix(SOURCE_PREFIX))
         if not path.startswith("/__flashstudio_socket/"):
@@ -188,17 +202,9 @@ class MediaSlice:
                 return
             return self.forward_http()
 
-        port = self.server.server_port
-        if self.headers.get("Origin") not in {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}:
-            return self.send_error(403, "Expected a loopback origin")
-        if self.headers.get("Upgrade", "").lower() != "websocket" or self.headers.get("Sec-WebSocket-Version") != "13":
-            return self.send_error(426, "WebSocket required")
-        key = self.headers.get("Sec-WebSocket-Key", "")
-        try:
-            if len(base64.b64decode(key, validate=True)) != 16:
-                raise ValueError()
-        except ValueError:
-            return self.send_error(400, "Invalid WebSocket key")
+        key = self.websocket_key()
+        if key is None:
+            return
 
         name = unquote(path.removeprefix("/__flashstudio_socket/"))
         try:
@@ -214,18 +220,267 @@ class MediaSlice:
             return self.send_error(502, "TCP target unavailable")
 
         with remote:
-            self.close_connection = True
             remote.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             remote.settimeout(None)
-            accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode("ascii")).digest()).decode("ascii")
-            self.send_response(101, "Switching Protocols")
-            self.send_header("Upgrade", "websocket")
-            self.send_header("Connection", "Upgrade")
-            self.send_header("Sec-WebSocket-Accept", accept)
-            self.end_headers()
-            self.wfile.flush()
+            self.upgrade_websocket(key)
             self.relay(remote)
+
+)PY" R"PY(    def websocket_key(self):
+        port = self.server.server_port
+        if self.headers.get("Origin") not in {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}:
+            self.send_error(403, "Expected a loopback origin")
+            return None
+        if self.headers.get("Upgrade", "").lower() != "websocket" or self.headers.get("Sec-WebSocket-Version") != "13":
+            self.send_error(426, "WebSocket required")
+            return None
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        try:
+            if len(base64.b64decode(key, validate=True)) == 16:
+                return key
+        except ValueError:
+            pass
+        self.send_error(400, "Invalid WebSocket key")
+        return None
+
+    def upgrade_websocket(self, key):
+        self.close_connection = True
+        accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode("ascii")).digest()).decode("ascii")
+        self.send_response(101, "Switching Protocols")
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept)
+        self.end_headers()
+        self.wfile.flush()
+
+    def rtmp_application(self, name, group):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+            self.send_error(400, "Invalid RTMP route name")
+            return None
+        try:
+            routes = read_json(NETWORK_FILE).get(group, {})
+            targets = [uri for uri, alias in routes.items() if alias == name]
+            if not targets:
+                self.send_error(404, "RTMP route is not configured")
+                return None
+            if len(targets) != 1:
+                raise ValueError()
+            session = group == "rtmpSessions"
+            target = targets[0] if session else targets[0].rstrip("/")
+            source = urlsplit(target)
+            if (source.scheme not in ("rtmp", "rtmps") or not source.hostname or
+                    (not session and (not source.path.strip("/") or source.query)) or
+                    source.fragment or source.username is not None or
+                    any(c.isspace() or ord(c) < 32 for c in target)):
+                raise ValueError()
+            return source, target
+        except (OSError, ValueError, TypeError, AttributeError):
+            self.send_error(502, "Invalid RTMP route configuration")
+            return None
+
+    def rtmp_route(self, path, group="rtmp"):
+        name, _, stream = path.partition("/")
+        if len(stream) > 512 or any(
+                not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:-]*", part) for part in stream.split("/")):
+            self.send_error(400, "Invalid RTMP stream name")
+            return None
+        route = self.rtmp_application(name, group)
+        if route is None:
+            return None
+        source, target = route
+        return source, target + "/" + stream, stream
+
+    def serve_rtmp_session(self, name):
+        key = self.websocket_key()
+        if key is None:
+            return
+        application = self.rtmp_application(name, "rtmpSessions")
+        if application is None:
+            return
+        source, _ = application
+        try:
+            remote = socket.create_connection((source.hostname, source.port or (443 if source.scheme == "rtmps" else 1935)), timeout=10)
+            if source.scheme == "rtmps":
+                try:
+                    remote = ssl.create_default_context().wrap_socket(remote, server_hostname=source.hostname)
+                except Exception:
+                    remote.close()
+                    raise
+        except (OSError, ValueError):
+            return self.send_error(502, "RTMP application unavailable")
+        with remote:
+            remote.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            remote.settimeout(None)
+            self.upgrade_websocket(key)
+            self.relay(remote)
+
+    def serve_rtmp(self, path):
+        port = self.server.server_port
+        origin = self.headers.get("Origin")
+        allowed = {None, f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+        if origin not in allowed or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
+            return self.send_error(403, "Expected a loopback origin")
+        route = self.rtmp_route(path)
+        if route is None:
+            return
+        source, target, stream = route
+        if not RTMP_SLOTS.acquire(blocking=False):
+            return self.send_error(503, "RTMP relay is busy")
+        try:
+            args = ["ffmpeg", "-nostdin", "-loglevel", "error", "-rw_timeout", "8000000", "-protocol_whitelist",
+                    "rtmp,rtmps,tcp,tls", "-rtmp_app", source.path.lstrip("/"), "-rtmp_playpath", stream]
+            if source.scheme == "rtmps":
+                args += ["-tls_verify", "1"]
+            args += ["-f", "flv", "-analyzeduration", "450000", "-probesize", "65536", "-i", target,
+                     "-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy", "-f", "flv",
+                     "-flvflags", "no_duration_filesize", "-flush_packets", "1", "pipe:1"]
+            try:
+                process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except FileNotFoundError:
+                return self.send_error(503, "FFmpeg is missing from PATH")
+            except OSError:
+                return self.send_error(502, "Unable to start RTMP relay")
+            with process:
+                try:
+                    startup = threading.Timer(12, process.kill)
+                    startup.daemon = True
+                    startup.start()
+                    try:
+                        first = process.stdout.read1(65536)
+                    finally:
+                        startup.cancel()
+                    if not first:
+                        return self.send_error(502, "RTMP stream unavailable")
+                    self.close_connection = True
+                    self.connection.settimeout(10)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "video/x-flv")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(first)
+                    while block := process.stdout.read1(65536):
+                        self.wfile.write(block)
+                except (ConnectionError, TimeoutError):
+                    self.close_connection = True
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+        finally:
+            RTMP_SLOTS.release()
+
+)PY" R"PY(    def serve_media_socket(self, path):
+        key = self.websocket_key()
+        if key is None:
+            return
+        publishing = path.startswith(PUBLISH_PREFIX)
+        args = ["ffmpeg", "-nostdin", "-loglevel", "error", "-max_alloc", "134217728",
+                "-protocol_whitelist", "pipe", "-f", "flv" if path == FLV_CONVERT_PATH else "matroska",
+                "-analyzeduration", "300000", "-probesize", "65536", "-i", "pipe:0",
+                "-map", "0:v:0?", "-map", "0:a:0?", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+                "-force_key_frames", "expr:gte(t,n_forced*2)", "-c:a", "aac", "-ar", "44100",
+                "-f", "flv", "-flvflags", "no_duration_filesize", "-flush_packets", "1"]
+        if publishing:
+            route = self.rtmp_route(unquote(path.removeprefix(PUBLISH_PREFIX)), "rtmpPublish")
+            if route is None:
+                return
+            source, target, stream = route
+            if source.scheme == "rtmps":
+                args += ["-tls_verify", "1"]
+            args += ["-rw_timeout", "8000000", "-rtmp_app", source.path.lstrip("/"), "-rtmp_playpath", stream,
+                     "-progress", "pipe:1", "-stats_period", "0.25", target]
+        else:
+            args += ["pipe:1"]
+        if not RTMP_SLOTS.acquire(blocking=False):
+            return self.send_error(503, "Media relay is busy")
+        try:
+            try:
+                process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                           stderr=subprocess.DEVNULL,
+                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except OSError:
+                return self.send_error(503, "FFmpeg media relay unavailable")
+            with process:
+                try:
+                    self.upgrade_websocket(key)
+                    self.connection.settimeout(20)
+                    self.relay_media(process, publishing)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+        finally:
+            RTMP_SLOTS.release()
+
+    def relay_media(self, process, publishing):
+        lock = threading.Lock()
+
+        def send(opcode, payload):
+            with lock:
+                self.connection.sendall(pack_frame(opcode, payload))
+
+        def output():
+            try:
+                started = False
+                if publishing:
+                    for line in process.stdout:
+                        if not started and line.startswith(b"out_time_us="):
+                            value = line.partition(b"=")[2].strip()
+                            if value.isdigit() and int(value) > 0:
+                                send(1, b'{"event":"start"}')
+                                started = True
+                else:
+                    while block := process.stdout.read1(65536):
+                        send(2, block)
+                        started = True
+                successful = process.wait() == 0 and started
+                send(1, b'{"event":"end"}' if successful else b'{"event":"error"}')
+                send(8, struct.pack("!H", 1000))
+            except (OSError, ValueError):
+                pass
+            finally:
+                try:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+        worker = threading.Thread(target=output, daemon=True)
+        worker.start()
+        try:
+            kind = None
+            control = bytearray()
+            ended = False
+            for final, opcode, data in self.websocket_frames():
+                if opcode == 8:
+                    break
+                if opcode == 9:
+                    send(10, data)
+                if opcode >= 8:
+                    continue
+                if opcode:
+                    kind = opcode
+                if ended:
+                    raise ValueError("Media input already closed")
+                if kind == 2:
+                    process.stdin.write(data)
+                    process.stdin.flush()
+                else:
+                    control.extend(data)
+                    if len(control) > 8:
+                        raise ValueError("Invalid media control")
+                    if final:
+                        if control != b"end":
+                            raise ValueError("Unknown media control")
+                        ended = True
+                        process.stdin.close()
+        except (OSError, ValueError):
+            pass
+        finally:
+            if process.poll() is None:
+                process.kill()
+            worker.join(timeout=1)
 
     def is_static(self, path):
         target = Path(self.translate_path(path))
@@ -356,6 +611,40 @@ class MediaSlice:
         finally:
             remote.close()
 
+)PY" R"PY(    def websocket_frames(self):
+        fragmented = False
+        message_size = 0
+        while True:
+            header = self.rfile.read(2)
+            if len(header) != 2:
+                return
+            first, second = header
+            final, opcode = bool(first & 128), first & 15
+            if not second & 128 or first & 112 or opcode not in (0, 1, 2, 8, 9, 10):
+                raise ValueError("Invalid frame")
+            length = second & 127
+            if length >= 126:
+                width = 2 if length == 126 else 8
+                extended = self.rfile.read(width)
+                if len(extended) != width:
+                    return
+                length = int.from_bytes(extended, "big")
+            if length > MAX_FRAME or (opcode >= 8 and (length > 125 or not final)):
+                raise ValueError("Frame too large")
+            if opcode < 8:
+                if (opcode == 0) != fragmented:
+                    raise ValueError("Invalid continuation")
+                message_size += length
+                if message_size > MAX_FRAME:
+                    raise ValueError("Message too large")
+                fragmented = not final
+                if final:
+                    message_size = 0
+            key, payload = self.rfile.read(4), self.rfile.read(length)
+            if len(key) != 4 or len(payload) != length:
+                return
+            yield final, opcode, bytes(byte ^ key[index % 4] for index, byte in enumerate(payload))
+
     def relay(self, remote):
         write_lock = threading.Lock()
 
@@ -378,42 +667,15 @@ class MediaSlice:
 
         sender = threading.Thread(target=download, daemon=True)
         sender.start()
-        fragmented = False
-        message_size = 0
         try:
-            while True:
-                header = self.rfile.read(2)
-                if len(header) != 2:
-                    break
-                first, second = header
-                final, opcode = bool(first & 128), first & 15
-                if not second & 128 or first & 112 or opcode not in (0, 1, 2, 8, 9, 10):
-                    raise ValueError("Invalid frame")
-                length = second & 127
-                if length >= 126:
-                    width = 2 if length == 126 else 8
-                    length = int.from_bytes(self.rfile.read(width), "big")
-                if length > MAX_FRAME or (opcode >= 8 and (length > 125 or not final)):
-                    raise ValueError("Frame too large")
-                key, payload = self.rfile.read(4), self.rfile.read(length)
-                if len(key) != 4 or len(payload) != length:
-                    break
-                data = bytes(byte ^ key[index % 4] for index, byte in enumerate(payload))
+            for _, opcode, data in self.websocket_frames():
                 if opcode == 8:
                     send(8, data)
                     break
                 if opcode == 9:
                     send(10, data)
                 if opcode < 8:
-                    if (opcode == 0) != fragmented:
-                        raise ValueError("Invalid continuation")
-                    message_size += length
-                    if message_size > MAX_FRAME:
-                        raise ValueError("Message too large")
-                    fragmented = not final
                     remote.sendall(data)
-                    if final:
-                        message_size = 0
         except ValueError:
             try:
                 send(8, struct.pack("!H", 1002))

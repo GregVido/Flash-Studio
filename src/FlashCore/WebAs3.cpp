@@ -25,12 +25,15 @@ bool browser_type(std::string_view name)
     return in(name, {"Sprite", "MovieClip", "Shape", "SimpleButton", "Bitmap", "BitmapData", "GlowFilter", "BlurFilter",
         "DropShadowFilter", "BevelFilter", "DisplacementMapFilter", "ColorMatrixFilter", "Timer", "Point", "Rectangle", "Matrix", "ColorTransform", "EventDispatcher",
         "TextField", "TextFormat", "StyleSheet", "Font", "ByteArray", "LocalConnection", "URLRequest", "URLRequestHeader",
-        "URLVariables", "URLLoader", "URLStream", "NetConnection", "Socket", "XMLSocket", "Sound", "SoundTransform", "SoundLoaderContext",
-        "Loader", "LoaderContext", "ApplicationDomain", "XML", "XMLList", "Dictionary", "FileReference", "Camera", "Video",
+        "URLVariables", "URLLoader", "URLStream", "NetConnection", "NetStream", "NetStreamInfo", "NetStreamPlayOptions", "Responder",
+        "Socket", "XMLSocket", "Sound", "SoundTransform", "SoundLoaderContext",
+        "Loader", "LoaderContext", "ApplicationDomain", "XML", "XMLList", "Dictionary", "FileReference", "Camera", "Microphone", "Video",
         "FileFilter", "JPEGEncoderOptions", "PNGEncoderOptions", "QName", "Namespace", "Matrix3D", "Vector3D", "PerspectiveProjection",
         "Stage3D", "Context3D", "VertexBuffer3D", "IndexBuffer3D", "Program3D", "IOError", "EOFError",
         "XMLNode", "XMLDocument", "LocaleID", "StringTools", "Collator", "NumberFormatter", "NumberParseResult",
-        "CurrencyFormatter", "CurrencyParseResult", "DateTimeFormatter"});
+        "CurrencyFormatter", "CurrencyParseResult", "DateTimeFormatter",
+        "FontDescription", "ElementFormat", "FontMetrics", "TextElement", "GroupElement", "GraphicElement", "TextBlock",
+        "TabStop", "SpaceJustifier"});
 }
 
 bool flash_event(std::string_view name)
@@ -43,7 +46,7 @@ bool flash_event(std::string_view name)
 bool flash_contract(std::string_view name)
 {
     return in(name, {"DisplayObject", "InteractiveObject", "DisplayObjectContainer", "BitmapFilter",
-        "IBitmapDrawable", "IEventDispatcher", "IDataInput", "IDataOutput"});
+        "IBitmapDrawable", "IEventDispatcher", "IDataInput", "IDataOutput", "ContentElement", "TextLine", "TextJustifier"});
 }
 
 bool language_error(std::string_view name)
@@ -515,9 +518,10 @@ class Compiler
             return {"clip.nativeClass(" + json_string(id) + ")[" + json_string(name()) + ']'};
         if (in(id, {"JSON", "ObjectEncoding", "GradientType", "URLRequestMethod", "URLLoaderDataFormat", "Endian", "SoundMixer", "Security", "SecurityDomain",
             "StageScaleMode", "StageAlign", "StageQuality", "TextFieldType", "TextFieldAutoSize", "BlendMode", "Mouse", "Keyboard", "navigateToURL", "getTimer",
+            "setTimeout", "clearTimeout", "setInterval", "clearInterval",
             "BitmapFilterType", "DisplacementMapFilterMode", "CapsStyle", "JointStyle", "LineScaleMode", "TextFormatAlign",
             "ApplicationDomain", "getDefinitionByName", "getQualifiedClassName", "describeType", "Capabilities", "ExternalInterface", "BitmapDataChannel",
-            "Utils3D", "Microphone", "SharedObject", "Context3DRenderMode", "Context3DProfile",
+            "Utils3D", "SharedObject", "Context3DRenderMode", "Context3DProfile",
             "Context3DTriangleFace", "Context3DVertexBufferFormat", "EventPhase"}))
             return {"clip.nativeSymbol(" + json_string(id) + ')'};
         if (id == "Function" && peek() != "(")
@@ -1102,6 +1106,13 @@ class NumericCompiler
             ++operations_;
             return false;
         }
+        if (eat("!"))
+        {
+            if (!operand()) throw Unsupported{};
+            emit(0x45); // i32.eqz
+            ++operations_;
+            return true;
+        }
         if (eat("Number"))
         {
             expect("(");
@@ -1134,14 +1145,14 @@ class NumericCompiler
         return false;
     }
 
-    bool expression(unsigned priority = 1)
+    bool expression(unsigned priority = 0)
     {
         const Nest nest(depth_);
         bool condition = operand();
         for (;;)
         {
             const auto operation = std::ranges::find(operators, peek(), &Operator::text);
-            if (operation == std::end(operators) || operation->priority < priority) return condition;
+            if (operation == std::end(operators) || operation->priority < priority) break;
             require_number(condition);
             ++cursor_;
             require_number(expression(operation->priority + 1));
@@ -1149,6 +1160,19 @@ class NumericCompiler
             ++operations_;
             condition = operation->opcode < 0xa0;
         }
+        if (priority != 0 || !eat("?")) return condition;
+        if (!condition) throw Unsupported{};
+        emit(0x04); // if
+        const auto result_type = function_.code.size();
+        emit(0x7c); // f64, updated below for two Boolean arms
+        const auto yes = expression();
+        expect(":");
+        emit(0x05); // else
+        if (expression() != yes) throw Unsupported{};
+        if (yes) function_.code[result_type] = 0x7f; // i32
+        emit(0x0b); // end
+        ++operations_;
+        return yes;
     }
 
     bool statement(bool nested)

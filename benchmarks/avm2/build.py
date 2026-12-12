@@ -147,8 +147,12 @@ def add_opcode_fixtures(cli, work, abc):
         for opcode in re.findall(r"^L[0-9a-fA-F]+:\s+(\w+)", patch, re.M):
             exercised.setdefault(opcode, set()).add(scenario)
     class_source = checked([cli, "abc-class", editable, "0", "0"]).decode()
-    if "Corps AVM2 non reconstruit." in class_source:
-        raise ValueError("The Lab class contains an unreconstructed method in the Scripts view")
+    current_method = ""
+    for line in class_source.splitlines():
+        if line.startswith("        ") and "function " in line and len(line) - len(line.lstrip()) == 8:
+            current_method = line.strip()
+        if 'throw new Error("Corps AVM2 non reconstruit.")' in line:
+            raise ValueError(f"The Lab class contains an unreconstructed method in the Scripts view: {current_method}")
     for method in sections[2::3]:
         signature = rf"^        private function {re.escape(method)}\([^\n]*\n        \{{\n"
         reconstructed = re.search(signature + r"(.*?)^        \}", class_source, re.M | re.S)

@@ -4,6 +4,7 @@
             addProbe(1, "opcode-sign", "Instructions AVM2 · extension de signe", "Bits de signe sur 1, 8 et 16 bits", exactSignProbe);
             addProbe(1, "opcode-coercion", "Instructions AVM2 · coercions", "Références nulles, chaîne nulle et objet inchangé", exactCoercionProbe);
             addProbe(1, "opcode-branches", "Instructions AVM2 · comparaisons et sauts", "Douze branchements avec égalité faible, stricte et NaN", exactBranchesProbe);
+            addProbe(1, "numeric-choice", "Branches numériques", "Conditions imbriquées, signe de zéro et NaN", numericChoiceProbe);
             addProbe(1, "opcode-stack-merge", "Instructions AVM2 · fusion de pile", "Permutation de deux valeurs au point de convergence", exactStackMergeProbe);
             addProbe(1, "opcode-stack-evaluation", "Instructions AVM2 · ordre d’évaluation", "Appel empilé avant la condition, une fois par passage", exactStackEvaluationProbe);
             addProbe(1, "opcode-dispatch", "Instructions AVM2 · tables de sauts", "Cibles indexées, valeur par défaut et conditions booléennes", exactDispatchProbe);
@@ -62,6 +63,19 @@
                 codeBooleanJump(false, true) === 3 && codeBooleanJump(false, false) === 4,
                 "Table de sauts ou condition booléenne incorrecte");
             return "Trois cibles, deux défauts et les quatre valeurs booléennes";
+        }
+
+        private function numericChoiceProbe():String
+        {
+            check(chooseNumber(2, 5) === 7 && chooseNumber(5, 2) === 3, "Mauvaise branche du calcul");
+            check(1 / chooseNumber(-0.0, 0) === -Infinity, "Le signe de zéro a changé");
+            check(isNaN(chooseNumber(NaN, 2)), "La comparaison avec NaN a choisi la mauvaise branche");
+            return "Conditions imbriquées, NaN et zéro signé";
+        }
+
+        public static function chooseNumber(a:Number, b:Number):Number
+        {
+            return a < b ? a + b : a === b ? a : a - b;
         }
 
         private function exactStackMergeProbe():String

@@ -17,6 +17,18 @@ const color = value => {
 
 const embeddedFonts = new Map(), namedFonts = new Map(), embeddedLineHeights = new Map();
 
+export function resolveTextFont(family, embedded, bold, italic, face = null) {
+    const name = String(family).trim(), key = name.toLowerCase();
+    const familyName = bold || italic ? name.replace(/(?:\s+(?:bold|italic|oblique))+$/i, "") : name;
+    const fallback = ({ _sans: "sans-serif", _serif: "serif", _typewriter: "monospace",
+        "arial bold": "Arial", "arial italic": "Arial", "arial bold italic": "Arial" })[key] ?? familyName;
+    if (!embedded) return fallback;
+    const variant = bold && italic ? "boldItalic" : bold ? "bold" : italic ? "italic" : "regular";
+    const loaded = key === face?.fontName?.toLowerCase() && face.family ? face.family :
+        namedFonts.get(key + ":" + variant) ?? namedFonts.get(key + ":regular");
+    return loaded ? loaded + ", " + fallback : fallback;
+}
+
 function embeddedMetrics(bytes) {
     if (bytes.byteLength < 12) return null;
     const table = new DataView(bytes);
@@ -332,19 +344,8 @@ function textSelectionOffset(runs, node, offset, length) {
     Object.assign(content.style, { lineHeight: "1.12", fontFamily: "Arial, sans-serif", outline: "none", opacity: definition.alpha ?? 1 });
     body.append(content);
     node.append(body);
-    const resolveFont = (family, style) => {
-        const name = String(family).trim(), key = name.toLowerCase();
-        const bold = style.bold || style.fontWeight === "bold";
-        const italic = style.italic || style.fontStyle === "italic";
-        const familyName = bold || italic ? name.replace(/(?:\s+(?:bold|italic|oblique))+$/i, "") : name;
-        const device = ({ _sans: "sans-serif", _serif: "serif", _typewriter: "monospace",
-            "arial bold": "Arial", "arial italic": "Arial", "arial bold italic": "Arial" })[key] ?? familyName;
-        if (!values.embedFonts) return device;
-        const variant = bold && italic ? "boldItalic" : bold ? "bold" : italic ? "italic" : "regular";
-        const embedded = key === face?.fontName?.toLowerCase() && face.family ? face.family :
-            namedFonts.get(key + ":" + variant) ?? namedFonts.get(key + ":regular");
-        return embedded ? embedded + ", " + device : device;
-    };
+    const resolveFont = (family, style) => resolveTextFont(family, values.embedFonts,
+        style.bold || style.fontWeight === "bold", style.italic || style.fontStyle === "italic", face);
 
     function measure() {
         if (measured) return measured;

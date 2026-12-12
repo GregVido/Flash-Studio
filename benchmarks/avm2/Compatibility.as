@@ -38,6 +38,9 @@
             addProbe(3, "api-matrix-composition", "Composition de Matrix 2D", "Ordre des matrices, vecteur sans translation et inverse", matrixCompositionProbe);
             addProbe(3, "api-vector3d", "Opérations Vector3D", "Produits, angle, distance et projection homogène", vector3DProbe);
             addProbe(3, "api-matrix3d-array", "Transformations 3D par lot", "Deux sommets, vecteur direction et inversion de matrice", matrix3DBatchProbe);
+            addProbe(3, "api-matrix3d-copy", "Copie de matrices 3D", "Colonnes, lignes et tampon transposé à un décalage", matrix3DCopyProbe);
+            addProbe(3, "api-matrix3d-decompose", "Décomposition des matrices 3D", "Angles d’Euler, axe-angle, quaternion et déterminant", matrix3DDecomposeProbe);
+            addProbe(3, "api-matrix3d-interpolate", "Interpolation 3D", "Rotation la plus courte et translation au milieu du parcours", matrix3DInterpolateProbe);
             addProbe(3, "api-project-vectors", "Projection 3D par lot", "Deux sommets projetés et profondeur UVT", projectVectorsProbe);
         }
 
@@ -603,4 +606,75 @@
                 inverse.transformVector(new Vector3D(output[0], output[1], output[2])).nearEquals(new Vector3D(1, 2, 3), 0.00001),
                 "Transformations 3D par lot incorrectes");
             return "Deux positions, direction sans translation et retour par l’inverse";
+        }
+
+        private function matrix3DCopyProbe():String
+        {
+            var source:Matrix3D = new Matrix3D();
+            source.copyRowFrom(0, new Vector3D(2, 3, 4, 5));
+            source.copyColumnFrom(2, new Vector3D(9, 8, 7, 6));
+            var row:Vector3D = new Vector3D();
+            var column:Vector3D = new Vector3D();
+            source.copyRowTo(0, row);
+            source.copyColumnTo(2, column);
+            check(row.equals(new Vector3D(2, 3, 9, 5), true) && column.equals(new Vector3D(9, 8, 7, 6), true),
+                "Les lignes, les colonnes ou leur composante w sont incorrectes");
+            var data:Vector.<Number> = new Vector.<Number>(20);
+            data[0] = 99;
+            source.copyRawDataTo(data, 2, true);
+            var copy:Matrix3D = new Matrix3D();
+            copy.copyRawDataFrom(data, 2, true);
+            var last:Matrix3D = new Matrix3D();
+            copy.copyToMatrix3D(last);
+            source.copyFrom(last);
+            copy.identity();
+            check(data[0] == 99 && data[3] == 3 && data[4] == 9 && data[5] == 5 &&
+                source.rawData.join(",") == last.rawData.join(",") && last.rawData[8] == 9,
+                "Copie transposée, décalage ou indépendance des matrices incorrects");
+            return "Ligne (2,3,9,5), colonne (9,8,7,6) et tampon transposé vérifiés";
+        }
+
+        private function matrix3DDecomposeProbe():String
+        {
+            var source:Matrix3D = new Matrix3D();
+            source.appendScale(2, 3, 4);
+            source.prependRotation(39, Vector3D.Y_AXIS);
+            source.appendTranslation(10, -5, 6);
+            check(Math.abs(source.determinant - 24) < 0.0001, "Le déterminant doit rester 24");
+            var simple:Matrix3D = new Matrix3D();
+            simple.appendScale(2, 3, 4);
+            simple.appendRotation(39, Vector3D.Y_AXIS);
+            simple.appendTranslation(10, -5, 6);
+            check(matrix3DRoundTrip(simple, Orientation3D.EULER_ANGLES) &&
+                matrix3DRoundTrip(simple, Orientation3D.AXIS_ANGLE) &&
+                matrix3DRoundTrip(simple, Orientation3D.QUATERNION), "Décomposition ou recomposition incorrecte");
+            return "Déterminant 24 et aller-retour des trois orientations";
+        }
+
+        private function matrix3DRoundTrip(source:Matrix3D, style:String):Boolean
+        {
+            var parts:Vector.<Vector3D> = source.decompose(style);
+            var result:Matrix3D = new Matrix3D();
+            if (!result.recompose(parts, style)) return false;
+            var first:Vector.<Number> = source.rawData;
+            var second:Vector.<Number> = result.rawData;
+            for (var index:int = 0; index < 16; ++index)
+                if (Math.abs(first[index] - second[index]) > 0.0001) return false;
+            return result.position.equals(new Vector3D(10, -5, 6));
+        }
+
+        private function matrix3DInterpolateProbe():String
+        {
+            var start:Matrix3D = new Matrix3D();
+            var end:Matrix3D = new Matrix3D();
+            end.appendRotation(90, Vector3D.Z_AXIS);
+            end.appendTranslation(8, 4, 0);
+            var half:Matrix3D = Matrix3D.interpolate(start, end, 0.5);
+            start.interpolateTo(end, 0.5);
+            var mid:Vector3D = half.deltaTransformVector(Vector3D.X_AXIS);
+            var expected:Vector3D = new Vector3D(Math.SQRT1_2, Math.SQRT1_2, 0);
+            check(mid.nearEquals(expected, 0.0001) && half.position.nearEquals(new Vector3D(4, 2, 0), 0.0001) &&
+                start.deltaTransformVector(Vector3D.X_AXIS).nearEquals(mid, 0.0001) &&
+                start.position.nearEquals(half.position, 0.0001), "Interpolation de rotation ou de translation incorrecte");
+            return "Rotation intermédiaire de 45° et position (4,2,0)";
         }

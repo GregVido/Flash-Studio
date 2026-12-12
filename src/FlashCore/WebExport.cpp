@@ -3,9 +3,12 @@
 #include "WebConstants.hpp"
 #include "WebClassRuntime.hpp"
 #include "WebText.hpp"
+#include "WebTextEngine.hpp"
 #include "WebGlobalization.hpp"
 #include "WebBuiltins.hpp"
 #include "WebMedia.hpp"
+#include "WebFlv.hpp"
+#include "WebRtmp.hpp"
 #include "WebCompression.hpp"
 #include "WebStage3D.hpp"
 #include "WebAvm1.hpp"
@@ -90,7 +93,8 @@ import { ConvertedClasses, convertedClassName, convertedDescription, convertedMe
     as3Array, as3Class, as3Object, registerClass, integerTypes } from "./as3.js";
 import { as3Date, as3RegExp, as3Errors, initializeError } from "./builtins.js";
 import { createTextField, loadFonts, StyleSheet, TextFormat, QName, Namespace, scriptXml, isXml, xmlProperty,
-    xmlMethods, installXmlSettings, XMLNode, XMLDocument } from "./text.js";
+    xmlMethods, installXmlSettings, XMLNode, XMLDocument, resolveTextFont } from "./text.js";
+import { textEngine } from "./text-engine.js";
 import { mediaAdapters, soundChannelView, syncTimelineAudio, ByteArray, createDomainMemory, minDomainMemoryLength,
     URLRequest, URLRequestHeader, URLVariables, SoundTransform, IOError, EOFError } from "./media.js";
 import { createLegacyRuntime } from "./avm1.js";
@@ -140,6 +144,7 @@ const element = (name, attributes = {}) => {
 let data, root, mainBundle, catalog, running = false, previous, accumulated = 0, masks = 0;
 const wasmRoutes = new Map();
 let sockets = Object.create(null), httpRoutes = Object.create(null);
+const rtmpRoutes = new Map(), rtmpPublishRoutes = new Map(), rtmpSessionRoutes = new Map();
 let movieRoutes = Object.create(null);
 let lazyAssetPaths = [];
 let originalMovies = false, requireOriginalMovies = false;
@@ -1912,7 +1917,7 @@ function scriptSprite(kind, offsetX = () => 0, effectChanged) {
     node.append(drawing, children);
     scriptDrawings.set(node, drawing);
     const childList = displayChildren(children, () => visibleView);
-    const access = pointerAccess(node, ["Sprite", "MovieClip", "SimpleButton", "TextField", "Loader"].includes(kind));
+    const access = pointerAccess(node, ["Sprite", "MovieClip", "SimpleButton", "TextField", "TextLine", "Loader"].includes(kind));
     const view = Object.assign(Object.create(null), eventView(node), childList, {
         graphics: graphics(drawing), name: "",
         getBounds: target => displayBounds(node, target), getRect: target => displayBounds(node, target),
@@ -2748,6 +2753,31 @@ const vectorPaths = new WeakMap(), rasterAddresses = new WeakMap();
 function paintDisplayContents(node, context, resources) {
         const value = name => Number(node.getAttribute(name) ?? 0);
         switch (node.localName) {
+        case "text": {
+            const style = node.style;
+            if (!style.fontSize || !style.fontFamily) break;
+            context.font = [style.fontStyle || "normal", style.fontWeight || "normal",
+                style.fontSize, style.fontFamily].join(" ");
+            context.fontKerning = style.fontKerning || "auto";
+            context.textAlign = "left";
+            context.textBaseline = "alphabetic";
+            context.fillStyle = node.getAttribute("fill") || "black";
+            const y = value("y");
+            if (!node.children.length) context.fillText(node.textContent, value("x"), y);
+            for (const span of node.children) {
+                if (span.localName !== "tspan") continue;
+                const x = Number(span.getAttribute("x") ?? value("x"));
+                const angle = Number(span.getAttribute("rotate") ?? 0);
+                if (angle) {
+                    context.save();
+                    context.translate(x, y);
+                    context.rotate(angle * Math.PI / 180);
+                    context.fillText(span.textContent, 0, 0);
+                    context.restore();
+                } else context.fillText(span.textContent, x, y);
+            }
+            break;
+        }
         case "use": {
             const href = node.getAttribute("href");
             const id = href?.startsWith("#") && href.slice(1);
@@ -2779,7 +2809,7 @@ function paintDisplayContents(node, context, resources) {
                 const x = value("x"), y = value("y"), width = value("width"), height = value("height");
                 if (!rasterWithinCanvas(context, x, y, width, height)) break;
                 const smoothing = context.imageSmoothingEnabled;
-                if (video) context.imageSmoothingEnabled = video.style.imageRendering !== "pixelated";
+                if (video) context.imageSmoothingEnabled = node.style.imageRendering !== "pixelated";
                 context.drawImage(surface, x, y, width, height);
                 if (video) context.imageSmoothingEnabled = smoothing;
             }
@@ -3034,11 +3064,77 @@ class Vector3D {
     }
 }
 
+)JS" R"JS(function rawMatrixIndex(index, inverted) {
+    return inverted ? ((index & 3) << 2) + (index >> 2) : index;
+}
+
+function matrixAxis(index, row) {
+    if (!Number.isInteger(index) || index < 0 || index > 3) throw new RangeError("Axe de matrice hors limites.");
+    return component => row ? component * 4 + index : index * 4 + component;
+}
+
+function rotation3D(degrees, axis, pivot) {
+    const rotation = new DOMMatrix();
+    if (pivot) rotation.translateSelf(pivot.x, pivot.y, pivot.z);
+    rotation.rotateAxisAngleSelf(axis.x, axis.y, axis.z, degrees);
+    if (pivot) rotation.translateSelf(-pivot.x, -pivot.y, -pivot.z);
+    return rotation;
+}
+
+function rotationQuaternion(x, y, z) {
+    const trace = x.x + y.y + z.z;
+    if (trace > 0) {
+        const w = Math.sqrt(trace + 1) / 2, k = 1 / (4 * w);
+        return new Vector3D((y.z - z.y) * k, (z.x - x.z) * k, (x.y - y.x) * k, w);
+    }
+    if (x.x > y.y && x.x > z.z) {
+        const a = Math.sqrt(Math.max(0, 1 + x.x - y.y - z.z)) / 2, k = 1 / (4 * a);
+        return new Vector3D(a, (x.y + y.x) * k, (x.z + z.x) * k, (y.z - z.y) * k);
+    }
+    if (y.y > z.z) {
+        const b = Math.sqrt(Math.max(0, 1 + y.y - x.x - z.z)) / 2, k = 1 / (4 * b);
+        return new Vector3D((x.y + y.x) * k, b, (y.z + z.y) * k, (z.x - x.z) * k);
+    }
+    const c = Math.sqrt(Math.max(0, 1 + z.z - x.x - y.y)) / 2, k = 1 / (4 * c);
+    return new Vector3D((x.z + z.x) * k, (y.z + z.y) * k, c, (x.y - y.x) * k);
+}
+
+function quaternionMatrix({x, y, z, w}) {
+    const norm = Math.hypot(x, y, z, w);
+    if (!norm) return new DOMMatrix();
+    x /= norm; y /= norm; z /= norm; w /= norm;
+    const xx = x * x, xy = x * y, xz = x * z, yy = y * y, yz = y * z, zz = z * z;
+    const wx = w * x, wy = w * y, wz = w * z;
+    return new DOMMatrix([
+        1 - 2 * (yy + zz), 2 * (xy + wz), 2 * (xz - wy), 0,
+        2 * (xy - wz), 1 - 2 * (xx + zz), 2 * (yz + wx), 0,
+        2 * (xz + wy), 2 * (yz - wx), 1 - 2 * (xx + yy), 0,
+        0, 0, 0, 1,
+    ]);
+}
+
+function slerp(first, second, factor) {
+    let dot = first.dotProduct(second) + first.w * second.w;
+    const sign = dot < 0 ? -1 : 1;
+    dot = Math.min(1, Math.abs(dot));
+    const angle = Math.acos(dot);
+    const a = angle > 0.0001 ? Math.sin((1 - factor) * angle) / Math.sin(angle) : 1 - factor;
+    const b = sign * (angle > 0.0001 ? Math.sin(factor * angle) / Math.sin(angle) : factor);
+    return new Vector3D(a * first.x + b * second.x, a * first.y + b * second.y,
+        a * first.z + b * second.z, a * first.w + b * second.w);
+}
+
 class Matrix3D {
     constructor(data = null) { this.value = data == null ? new DOMMatrix() : new DOMMatrix(Array.from(data)); }
-    clone() { return new Matrix3D(this.rawData); }
-    get rawData() { return Array.from(this.value.toFloat64Array()); }
+    clone() { const clone = new Matrix3D(); clone.copyFrom(this); return clone; }
+    get rawData() { return typedVector("Number", this.value.toFloat64Array(), false); }
     set rawData(data) { this.value = new DOMMatrix(Array.from(data)); }
+    get determinant() {
+        const [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] = this.value.toFloat64Array();
+        return (a * f - b * e) * (k * p - l * o) - (a * g - c * e) * (j * p - l * n) +
+            (a * h - d * e) * (j * o - k * n) + (b * g - c * f) * (i * p - l * m) -
+            (b * h - d * f) * (i * o - k * m) + (c * h - d * g) * (i * n - j * m);
+    }
     get position() { return new Vector3D(this.value.m41, this.value.m42, this.value.m43); }
     set position(point) { this.value.m41 = point.x; this.value.m42 = point.y; this.value.m43 = point.z; }
     identity() { this.value = new DOMMatrix(); }
@@ -3049,11 +3145,100 @@ class Matrix3D {
     appendScale(x, y, z) { this.value.preMultiplySelf(new DOMMatrix().scaleSelf(x, y, z)); }
     prependScale(x, y, z) { this.value.scaleSelf(x, y, z); }
     appendRotation(degrees, axis, pivot = null) {
-        const rotation = new DOMMatrix();
-        if (pivot) rotation.translateSelf(pivot.x, pivot.y, pivot.z);
-        rotation.rotateAxisAngleSelf(axis.x, axis.y, axis.z, degrees);
-        if (pivot) rotation.translateSelf(-pivot.x, -pivot.y, -pivot.z);
-        this.value.preMultiplySelf(rotation);
+        this.value.preMultiplySelf(rotation3D(degrees, axis, pivot));
+    }
+    prependRotation(degrees, axis, pivot = null) {
+        this.value.multiplySelf(rotation3D(degrees, axis, pivot));
+    }
+    copyFrom(source) { this.value = DOMMatrix.fromMatrix(source.value); }
+    copyToMatrix3D(target) { target.copyFrom(this); }
+    copyRawDataFrom(source, index = 0, transpose = false) {
+        index >>>= 0;
+        const raw = this.value.toFloat64Array();
+        const length = Math.min(16, source.length - index);
+        for (let entry = 0; entry < length; ++entry) raw[rawMatrixIndex(entry, transpose)] = source[index + entry];
+        this.value = new DOMMatrix(raw);
+    }
+    copyRawDataTo(target, index = 0, transpose = false) {
+        index >>>= 0;
+        if (index + 16 > 0xffffffff) throw new RangeError("Indice de matrice hors limites.");
+        const raw = this.value.toFloat64Array();
+        if (index + 16 > target.length) target.length = index + 16;
+        for (let entry = 0; entry < 16; ++entry) target[index + entry] = raw[rawMatrixIndex(entry, transpose)];
+    }
+    #copyAxisFrom(index, point, row) {
+        const at = matrixAxis(index, row), values = this.value.toFloat64Array();
+        [values[at(0)], values[at(1)], values[at(2)], values[at(3)]] = [point.x, point.y, point.z, point.w];
+        this.value = new DOMMatrix(values);
+    }
+    #copyAxisTo(index, point, row) {
+        const at = matrixAxis(index, row), values = this.value.toFloat64Array();
+        Object.assign(point, {x: values[at(0)], y: values[at(1)], z: values[at(2)], w: values[at(3)]});
+    }
+    copyColumnFrom(index, point) { this.#copyAxisFrom(index, point, false); }
+    copyColumnTo(index, point) { this.#copyAxisTo(index, point, false); }
+    copyRowFrom(index, point) { this.#copyAxisFrom(index, point, true); }
+    copyRowTo(index, point) { this.#copyAxisTo(index, point, true); }
+    decompose(style = "eulerAngles") {
+        const m = this.value;
+        const x = new Vector3D(m.m11, m.m12, m.m13), y = new Vector3D(m.m21, m.m22, m.m23);
+        const z = new Vector3D(m.m31, m.m32, m.m33);
+        const scale = new Vector3D(x.normalize(), y.normalize(), z.normalize());
+        if (x.crossProduct(y).dotProduct(z) < 0) { scale.z = -scale.z; z.negate(); }
+        let rotation;
+        switch (style) {
+        case "eulerAngles": {
+            const pitch = Math.asin(Math.max(-1, Math.min(1, -x.z)));
+            rotation = Math.abs(x.z) < 1 - 1e-8 ?
+                new Vector3D(Math.atan2(y.z, z.z), pitch, Math.atan2(x.y, x.x)) :
+                new Vector3D(Math.atan2(-z.y, y.y), pitch, 0);
+            break;
+        }
+        case "axisAngle": {
+            const quaternion = rotationQuaternion(x, y, z);
+            const length = quaternion.normalize();
+            quaternion.w = 2 * Math.atan2(length, quaternion.w);
+            rotation = quaternion;
+            break;
+        }
+        case "quaternion": rotation = rotationQuaternion(x, y, z); break;
+        default: throw new as3Errors.ArgumentError("Orientation 3D invalide.");
+        }
+        return typedVector("flash.geom.Vector3D", [this.position, rotation, scale], false);
+    }
+    recompose(parts, style = "eulerAngles") {
+        if (!parts || parts.length < 3) return false;
+        const [position, direction, scale] = parts;
+        if (!position || !direction || !scale) return false;
+        const {x, y, z, w} = direction, degrees = 180 / Math.PI;
+        let rotation;
+        switch (style) {
+        case "eulerAngles": rotation = new DOMMatrix().rotateSelf(x * degrees, y * degrees, z * degrees); break;
+        case "axisAngle": rotation = rotation3D(w * degrees, direction, null); break;
+        case "quaternion": rotation = quaternionMatrix(direction); break;
+        default: throw new as3Errors.ArgumentError("Orientation 3D invalide.");
+        }
+        this.value = new DOMMatrix().translateSelf(position.x, position.y, position.z)
+            .multiplySelf(rotation).scaleSelf(scale.x, scale.y, scale.z);
+        return scale.x !== 0 && scale.y !== 0 && scale.z !== 0;
+    }
+    static interpolate(first, second, fraction) {
+        const result = first.clone();
+        result.interpolateTo(second, fraction);
+        return result;
+    }
+    interpolateTo(target, fraction) {
+        if (fraction === 0) return;
+        if (fraction === 1) { this.copyFrom(target); return; }
+        const [fromPosition, fromRotation, fromScale] = this.decompose("quaternion");
+        const [toPosition, toRotation, toScale] = target.decompose("quaternion");
+        const mix = (first, last) => {
+            const delta = last.subtract(first);
+            delta.scaleBy(fraction);
+            return first.add(delta);
+        };
+        this.recompose([mix(fromPosition, toPosition), slerp(fromRotation, toRotation, fraction),
+            mix(fromScale, toScale)], "quaternion");
     }
     invert() {
         const inverse = this.value.inverse();
@@ -3081,11 +3266,11 @@ class Matrix3D {
         }
     }
     transpose() {
-        const values = this.rawData;
+        const values = this.value.toFloat64Array();
         for (let row = 0; row < 4; ++row)
             for (let col = row + 1; col < 4; ++col)
                 [values[row * 4 + col], values[col * 4 + row]] = [values[col * 4 + row], values[row * 4 + col]];
-        this.rawData = values;
+        this.value = new DOMMatrix(values);
     }
 }
 
@@ -3338,7 +3523,7 @@ function scriptDispatcher() {
 }
 
 )JS" R"JS(const cameraVideos = new WeakMap(), cameraFeeds = new WeakMap();
-const activeCameraFeeds = new Set();
+const activeCameraFeeds = new Set(), microphones = new WeakMap();
 window.addEventListener("pagehide", () => {
     for (const feed of activeCameraFeeds) feed.stop();
 });
@@ -3401,34 +3586,96 @@ function scriptCamera() {
     return view;
 }
 
+function scriptMicrophone(index = -1) {
+    const mic = scriptDispatcher();
+    let rate = 8;
+    Object.defineProperties(mic, {
+        index: {get: () => index},
+        name: {get: () => mediaNames.get("audioinput")?.[Math.max(0, index)] ?? "Microphone"},
+        rate: {get: () => rate, set: value => {
+            rate = [5, 8, 11, 16, 22, 44].find(item => item >= value) ?? 44;
+        }},
+    });
+    microphones.set(mic, index);
+    return mic;
+}
+
 function scriptVideo(width = 320, height = 240) {
     const view = scriptSprite("Video");
     const node = displayNodes.get(view);
     const surface = element("foreignObject", {width: Math.max(0, width) * 20, height: Math.max(0, height) * 20});
-    const video = document.createElementNS("http://www.w3.org/1999/xhtml", "video");
-    video.autoplay = video.muted = video.playsInline = true;
-    video.style.cssText = "width:100%;height:100%;object-fit:fill;display:block";
-    surface.append(video);
     node.append(surface);
-    cameraVideos.set(surface, video);
-    let camera = null;
+    const cameraVideo = document.createElement("video");
+    cameraVideo.autoplay = cameraVideo.muted = cameraVideo.playsInline = true;
+    cameraVideo.style.cssText = "width:100%;height:100%;object-fit:fill;display:block";
+    surface.style.imageRendering = "pixelated";
+    let camera = null, stream = null, mounted = true, cleared = false, receiving = true, cancelClear = null;
+    const currentVideo = () => stream?.video ?? (camera ? cameraVideo : null);
+    const updateVisibility = () => {
+        surface.style.visibility = cleared || !receiving ? "hidden" : "";
+        const source = currentVideo();
+        if (source && !cleared && receiving) cameraVideos.set(surface, source);
+        else cameraVideos.delete(surface);
+    };
+    const output = (child, visible) => {
+        if (surface.firstChild !== child) surface.replaceChildren(child);
+        receiving = visible;
+        updateVisibility();
+    };
+    const detach = () => {
+        cancelClear?.();
+        cancelClear = null;
+        cleared = false;
+        surface.replaceChildren();
+        cameraVideos.delete(surface);
+        if (camera) camera.detach(cameraVideo);
+        else stream?.detach(output);
+    };
+    const attach = () => {
+        if (!mounted) return;
+        if (camera) {
+            output(cameraVideo, true);
+            camera.attach(cameraVideo);
+        } else stream?.attach(output);
+    };
     view.attachCamera = value => {
         const next = cameraFeeds.get(value);
         if (value != null && !next) throw new TypeError("Caméra ActionScript invalide.");
-        if (next === camera) return;
-        camera?.detach(video);
+        if (!stream && (next ?? null) === camera) return;
+        detach();
+        stream = null;
         camera = next ?? null;
-        camera?.attach(video);
+        attach();
     };
-    view.clear = () => view.attachCamera(null);
+    view.attachNetStream = value => {
+        const next = browserMedia.streamFeed(value);
+        if (value != null && !next) throw new TypeError("Flux vidéo ActionScript invalide.");
+        if (!camera && (next ?? null) === stream) return;
+        detach();
+        camera = null;
+        stream = next ?? null;
+        attach();
+    };
+    view.clear = () => {
+        const source = currentVideo();
+        cancelClear?.();
+        cleared = true;
+        updateVisibility();
+        const reveal = () => { cancelClear = null; cleared = false; updateVisibility(); };
+        if (stream) cancelClear = stream.listenForFrame(reveal);
+        else if (source?.requestVideoFrameCallback) {
+            const id = source.requestVideoFrameCallback(reveal);
+            cancelClear = () => source.cancelVideoFrameCallback(id);
+        }
+    };
     Object.defineProperties(view, {
-        videoWidth: { get: () => video.videoWidth },
-        videoHeight: { get: () => video.videoHeight },
-        smoothing: { get: () => video.style.imageRendering !== "pixelated",
-            set: value => { video.style.imageRendering = value ? "auto" : "pixelated"; } },
+        videoWidth: { get: () => currentVideo()?.videoWidth ?? 0 },
+        videoHeight: { get: () => currentVideo()?.videoHeight ?? 0 },
+        smoothing: { get: () => surface.style.imageRendering !== "pixelated",
+            set: value => { surface.style.imageRendering = value ? "auto" : "pixelated"; } },
     });
-    node.addEventListener("removedFromStage", () => camera?.detach(video));
-    node.addEventListener("addedToStage", () => camera?.attach(video));
+    node.addEventListener("removedFromStage", () => { mounted = false; detach(); });
+    node.addEventListener("addedToStage", () => { mounted = true; attach(); });
     return view;
 }
 
@@ -3491,6 +3738,7 @@ function scriptButton(up, over, down, hit) {
 
 const browserMedia = mediaAdapters({
     dispatcher: scriptDispatcher,
+    tagInfo: value => tagNative(value, "NetStreamInfo"),
     emit: (view, type, detail) => {
         const observed = view.hasEventListener(type);
         view.dispatchEvent(scriptEvent(type, false, false, detail));
@@ -3498,6 +3746,35 @@ const browserMedia = mediaAdapters({
             scriptProblem(new Error(detail.text));
     },
     resolve: httpAddress,
+    rtmpEndpoint: (uri, stream, publishing = false) => {
+        const key = uri.replace(/\/$/, "");
+        const alias = (publishing ? rtmpPublishRoutes : rtmpRoutes).get(key) ??
+            (stream === undefined ? rtmpPublishRoutes.get(key) : undefined);
+        if (!alias || !/^rtmps?:\/\//i.test(uri)) return null;
+        if (stream === undefined) return alias;
+        if (!stream || stream.length > 512 || !stream.split("/").every(part =>
+            /^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/.test(part))) return null;
+        const prefix = publishing ? "__flashstudio_publish/" : "__flashstudio_rtmp/";
+        return new URL(prefix + alias + "/" + stream.split("/").map(encodeURIComponent).join("/"), projectUrl);
+    },
+    rtmpSessionEndpoint: uri => {
+        const alias = rtmpSessionRoutes.get(uri);
+        return alias ? new URL("__flashstudio_rtmp_session/" + alias, projectUrl) : null;
+    },
+    webmEndpoint: new URL("__flashstudio_webm", projectUrl),
+    legacyEndpoint: new URL("__flashstudio_flv", projectUrl),
+    cameraSettings: value => cameraFeeds.has(value) && {
+        width: {ideal: value.width}, height: {ideal: value.height}, frameRate: {ideal: value.fps},
+    },
+    microphoneSettings: value => microphones.has(value) && {
+        sampleRate: {ideal: value.rate * 1000},
+        ...(value.index >= 0 && mediaDeviceIds.get("audioinput")?.[value.index] ?
+            {deviceId: {exact: mediaDeviceIds.get("audioinput")[value.index]}} : {}),
+    },
+    capture: (video, audio) => {
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error("Capture audio/vidéo indisponible.");
+        return navigator.mediaDevices.getUserMedia({video, audio});
+    },
     socketEndpoint: (host, port) => {
         const name = String(host ?? "").trim();
         const key = name.toLowerCase() + ":" + Number(port);
@@ -3909,11 +4186,13 @@ function nativeObject(name, ...args) {
 
 function makeNativeObject(name, ...args) {
     if (Object.hasOwn(globalizationClasses, name)) return new globalizationClasses[name](...args);
+    if (Object.hasOwn(flashText.classes, name)) return new flashText.classes[name](...args);
     switch (name) {
     case "Sprite": case "MovieClip": case "Shape": return scriptSprite(name);
     case "SimpleButton": return scriptButton(...args);
     case "Video": return scriptVideo(...args);
     case "Camera": return scriptCamera();
+    case "Microphone": return scriptMicrophone(...args);
     case "TextField": {
         const field = createTextField({}, (type, detail) => node.dispatchEvent(scriptEvent(type, true, false, detail)));
         const view = scriptSprite("TextField", field.offsetX);
@@ -3966,30 +4245,12 @@ function makeNativeObject(name, ...args) {
     case "URLVariables": return new URLVariables(...args);
     case "URLLoader": return browserMedia.urlLoader(...args);
     case "URLStream": return browserMedia.urlStream(httpAddress);
-    case "NetConnection": {
-        const connection = scriptDispatcher();
-        let generation = 0, connected = false;
-        const status = (code, level = "status") => connection.dispatchEvent(scriptEvent("netStatus", false, false, {info: {code, level}}));
-        Object.defineProperty(connection, "connected", {get: () => connected});
-        connection.connect = command => {
-            const attempt = ++generation;
-            connected = false;
-            queueMicrotask(() => {
-                if (attempt !== generation) return;
-                connected = command == null;
-                if (connected) status("NetConnection.Connect.Success");
-                else status("NetConnection.Connect.Failed", "error");
-            });
-        };
-        connection.close = () => {
-            ++generation;
-            if (connected) {
-                connected = false;
-                queueMicrotask(() => status("NetConnection.Connect.Closed"));
-            }
-        };
-        return connection;
-    }
+    case "NetConnection": return browserMedia.netConnection();
+    case "Responder": return browserMedia.responder(...args);
+    case "NetStream": return browserMedia.netStream(...args);
+    case "NetStreamInfo": return browserMedia.netStreamInfo();
+    case "NetStreamPlayOptions": return Object.assign(scriptDispatcher(),
+        {len: -1, offset: -1, oldStreamName: null, start: -2, streamName: null, transition: null});
     case "Socket": case "XMLSocket": {
         const view = browserMedia.socket(name === "XMLSocket");
         if (args[0]) view.connect(...args);
@@ -4084,7 +4345,7 @@ const nativeSymbols = {
         if (value.w) value.scaleBy(1 / value.w);
         return value;
     }, projectVectors(matrix, vertices, projected, uvts) {
-        const data = matrix.rawData;
+        const data = matrix.value.toFloat64Array();
         const count = Math.floor(vertices.length / 3);
         for (let vertex = 0; vertex < count; ++vertex) {
             const input = vertex * 3, at = vertex * 2;
@@ -4095,7 +4356,6 @@ const nativeSymbols = {
             uvts[input + 2] = depth;
         }
     } },
-    Microphone: { get names() { return mediaNames.get("audioinput") ?? []; } },
     Context3DRenderMode: { AUTO: "auto", SOFTWARE: "software" },
     Context3DProfile: { BASELINE: "baseline", BASELINE_CONSTRAINED: "baselineConstrained" },
     Context3DTriangleFace: { NONE: "none", FRONT: "front", BACK: "back", FRONT_AND_BACK: "frontAndBack" },
@@ -4171,6 +4431,12 @@ const nativeSymbols = {
         computeSpectrum: browserMedia.computeSpectrum,
     },
     getTimer: () => Math.trunc(performance.now() - playbackEpoch),
+    setTimeout: (callback, delay, ...args) => window.setTimeout(
+        () => { try { callback(...args); } catch (error) { scriptProblem(error); } }, delay),
+    setInterval: (callback, delay, ...args) => window.setInterval(
+        () => { try { callback(...args); } catch (error) { scriptProblem(error); } }, delay),
+    clearTimeout: id => window.clearTimeout(id >>> 0),
+    clearInterval: id => window.clearInterval(id >>> 0),
     describeType,
     navigateToURL: browserMedia.navigate,
     getDefinitionByName: name => mainDomain.getDefinition(name),
@@ -4200,6 +4466,18 @@ const nativeSymbols = {
 
 )JS" R"JS(const nativeClasses = new Map();
 const platformNames = new WeakMap(), platformDefinitions = new Map(), platformDescriptions = new WeakMap();
+const flashText = textEngine({
+    tag: tagNative, svg: element, rectangle: (...args) => new Rectangle(...args),
+    vector: (type, items) => typedVector(type, items, false),
+    fontFamily: resolveTextFont, constants: platformConstants,
+    argumentError: message => new as3Errors.ArgumentError(message),
+    lineView() {
+        const view = scriptSprite("TextLine"), node = element("g");
+        const container = displayNodes.get(view);
+        container.insertBefore(node, container.lastChild);
+        return {view, node};
+    },
+});
 const platformGroups = {
     display: "Sprite MovieClip Shape SimpleButton Bitmap BitmapData Loader LoaderInfo Graphics Stage Stage3D DisplayObject InteractiveObject DisplayObjectContainer IBitmapDrawable",
     display3D: "Context3D VertexBuffer3D IndexBuffer3D Program3D",
@@ -4208,10 +4486,11 @@ const platformGroups = {
     filters: "BitmapFilter BlurFilter GlowFilter DropShadowFilter BevelFilter DisplacementMapFilter ColorMatrixFilter",
     geom: "Point Rectangle Matrix Matrix3D Vector3D PerspectiveProjection ColorTransform",
     globalization: Object.keys(globalizationClasses).join(" "),
-    media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Video",
-    net: "URLRequest URLRequestHeader URLVariables URLLoader URLStream NetConnection LocalConnection Socket XMLSocket FileReference FileFilter",
+    media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Microphone Video",
+    net: "URLRequest URLRequestHeader URLVariables URLLoader URLStream NetConnection NetStream NetStreamInfo NetStreamPlayOptions Responder LocalConnection Socket XMLSocket FileReference FileFilter",
     system: "ApplicationDomain LoaderContext",
     text: "TextField TextFormat StyleSheet Font",
+    "text.engine": [...Object.keys(flashText.classes), "TextLine"].join(" "),
     utils: "ByteArray Dictionary Timer IDataInput IDataOutput",
     xml: "XMLNode XMLDocument",
 };
@@ -4233,12 +4512,12 @@ const platformStaticGroups = {
     events: "EventPhase",
     filters: "BitmapFilterType DisplacementMapFilterMode",
     geom: "Utils3D",
-    media: "SoundMixer Microphone",
+    media: "SoundMixer",
     net: "ObjectEncoding URLRequestMethod URLLoaderDataFormat SharedObject navigateToURL",
     system: "Capabilities Security SecurityDomain System",
     text: "TextFieldType TextFieldAutoSize TextFormatAlign",
     ui: "Mouse Keyboard",
-    utils: "Endian getTimer describeType getDefinitionByName getQualifiedClassName",
+    utils: "Endian getTimer setTimeout clearTimeout setInterval clearInterval describeType getDefinitionByName getQualifiedClassName",
 };
 const platformKeys = groups => new Map(Object.entries(groups).flatMap(([group, list]) =>
     list.split(" ").map(short => ["flash." + group + "." + short, short])));
@@ -4337,11 +4616,17 @@ function describePlatform(value) {
         // Event instances are delivered through eventView. Their transferable data fields are native.
         sample = classHooks.event(short, "");
     } else if (short) {
-        if (short === "Stage") sample = stageView;
+        if (short === "TextJustifier") sample = flashText.classes.TextJustifier.prototype;
+        else if (short === "ContentElement") sample = Object.assign(Object.create(flashText.classes.ContentElement.prototype),
+            {eventMirror: null, userData: null});
+        else if (short === "TextLine") sample = flashText.lineSample();
+        else if (short === "Stage") sample = stageView;
         else if (short === "Stage3D") sample = stageView.stage3Ds[0];
         else if (short === "LoaderInfo") sample = loaderInfo;
         else if (short === "Graphics") sample = graphics(element("g"));
         else if (short === "SoundChannel") sample = soundChannelView(scriptDispatcher(), () => 0, () => null, () => {}, () => {});
+        else if (short === "NetStream") sample = nativeObject(short, nativeObject("NetConnection"));
+        else if (short === "Responder") sample = nativeObject(short, () => {});
         else if (name.startsWith("flash.display3D.")) sample = (gpuViews ??= stage3DViews())[short];
         else sample = short === "BitmapData" ? nativeObject(short, 1, 1) : nativeObject(short);
     }
@@ -4355,12 +4640,15 @@ function describePlatform(value) {
     return result;
 }
 
-)JS" R"JS(const mediaNames = new Map();
+)JS" R"JS(const mediaNames = new Map(), mediaDeviceIds = new Map();
 navigator.mediaDevices?.enumerateDevices().then(devices => {
-    for (const {kind, label} of devices) {
+    for (const {kind, label, deviceId} of devices) {
         const names = mediaNames.get(kind) ?? [];
         names.push(label || (kind === "audioinput" ? "Microphone " : "Camera ") + (names.length + 1));
         mediaNames.set(kind, names);
+        const ids = mediaDeviceIds.get(kind) ?? [];
+        ids.push(deviceId);
+        mediaDeviceIds.set(kind, ids);
     }
 }).catch(() => {});
 const registeredFonts = new Map();
@@ -4402,10 +4690,24 @@ const classHooks = {
                 type.getCamera = () => navigator.mediaDevices?.getUserMedia ? nativeObject("Camera") : null;
                 Object.defineProperty(type, "names", {get: () => mediaNames.get("videoinput") ?? []});
             }
+            if (name === "Microphone") {
+                type.getMicrophone = (index = -1) => navigator.mediaDevices?.getUserMedia ?
+                    nativeObject("Microphone", index | 0) : null;
+                Object.defineProperties(type, {
+                    names: {get: () => mediaNames.get("audioinput") ?? []},
+                    isSupported: {get: () => Boolean(navigator.mediaDevices?.getUserMedia)},
+                });
+            }
+            if (name === "NetConnection")
+                Object.defineProperty(type, "defaultObjectEncoding", {
+                    get: () => browserMedia.defaultObjectEncoding,
+                    set: value => { browserMedia.defaultObjectEncoding = value; },
+                });
             if (name === "Vector3D") {
                 for (const key of ["X_AXIS", "Y_AXIS", "Z_AXIS"]) Object.defineProperty(type, key, {get: () => Vector3D[key]});
                 Object.assign(type, {distance: Vector3D.distance, angleBetween: Vector3D.angleBetween});
             }
+            if (name === "Matrix3D") type.interpolate = Matrix3D.interpolate;
             if (name === "Point") {
                 type.distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
                 type.interpolate = (a, b, factor) => new Point(b.x + (a.x - b.x) * factor, b.y + (a.y - b.y) * factor);
@@ -4447,6 +4749,7 @@ const classHooks = {
     isType: (value, type) => {
         type = platformTypes.get(type) ?? type;
         if (Object.hasOwn(globalizationClasses, type)) return value instanceof globalizationClasses[type];
+        if (Object.hasOwn(flashText.classes, type)) return value instanceof flashText.classes[type];
         if (Object.hasOwn(as3Errors, type)) return value instanceof as3Errors[type];
         if (type === "EOFError") return value instanceof EOFError;
         if (type === "IOError") return value instanceof IOError;
@@ -4462,9 +4765,10 @@ const classHooks = {
         if (type === "XMLDocument") return value instanceof XMLDocument;
         if (type === "Sprite") return displayed === "MovieClip" || displayed === "Sprite";
         if (type === "DisplayObjectContainer")
-            return displayed === "MovieClip" || displayed === "Sprite" || displayed === "Loader" || value === stageView;
+            return displayed === "MovieClip" || displayed === "Sprite" || displayed === "Loader" ||
+                displayed === "TextLine" || value === stageView;
         if (type === "InteractiveObject")
-            return ["MovieClip", "Sprite", "Loader", "SimpleButton", "TextField"].includes(displayed) || value === stageView;
+            return ["MovieClip", "Sprite", "Loader", "SimpleButton", "TextField", "TextLine"].includes(displayed) || value === stageView;
         if (type === "BitmapFilter") return ["GlowFilter", "BlurFilter", "DropShadowFilter", "BevelFilter",
             "DisplacementMapFilter", "ColorMatrixFilter"].includes(displayed);
         if (type === "Point") return value instanceof Point;
@@ -4587,6 +4891,8 @@ function bundleNative(bundle, name, args) {
             (request, url) => moviePage(String(request?.url ?? request), url, bundle),
             linkedMovieReference);
     else if (name === "Sound") value = browserMedia.sound(args[0]);
+    else if (name === "NetConnection") value = browserMedia.netConnection(value => httpAddress(value, bundle.source));
+    else if (name === "NetStream") value = browserMedia.netStream(args[0], args[1], value => httpAddress(value, bundle.source));
     else if (name === "FileReference") value = browserMedia.fileReference(value => movieAddress(value, bundle));
     else return nativeObject(name, ...args);
     displayTypes.set(value, name);
@@ -5713,6 +6019,11 @@ try {
         sockets = Object.assign(Object.create(null), Object.fromEntries(
             Object.entries(config.sockets ?? {}).map(([key, endpoint]) => [key.trim().toLowerCase(), endpoint])));
         httpRoutes = config.http ?? httpRoutes;
+        for (const [map, routes] of [[rtmpRoutes, config.rtmp], [rtmpPublishRoutes, config.rtmpPublish],
+            [rtmpSessionRoutes, config.rtmpSessions]])
+            for (const [uri, alias] of Object.entries(routes ?? {}))
+                if (/^rtmps?:\/\//i.test(uri) && /^[A-Za-z0-9_-]{1,64}$/.test(alias))
+                    map.set(map === rtmpSessionRoutes ? uri : uri.replace(/\/$/, ""), alias);
         movieRoutes = Object.assign(Object.create(null), movieRoutes, config.movieRoutes);
         requireOriginalMovies = config.originalMovieBytes === true;
         originalMovies = requireOriginalMovies || (config.originalMovieBytes !== false &&
@@ -6447,8 +6758,11 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     write_text(shared / "as3.js", web::class_runtime);
     write_text(shared / "builtins.js", web::builtins_runtime);
     write_text(shared / "text.js", web::text_runtime);
+    write_text(shared / "text-engine.js", web::text_engine_runtime);
     write_text(shared / "globalization.js", web::globalization_runtime);
     write_text(shared / "media.js", web::media_runtime);
+    write_text(shared / "flv.js", web::flv_runtime);
+    write_text(shared / "rtmp.js", web::rtmp_runtime);
     write_text(shared / "compression.js", web::compression_runtime);
     write_text(shared / "lzma.js", web::lzma_runtime);
     write_text(shared / "stage3d.js", web::stage3d_runtime);

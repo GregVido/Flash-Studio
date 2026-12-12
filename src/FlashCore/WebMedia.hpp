@@ -6,6 +6,8 @@ namespace flash::web
 {
 inline constexpr std::string_view media_runtime = R"JS(import { compressBytes, uncompressBytes, compressLzma, uncompressLzma } from "./compression.js";
 import { as3Date } from "./builtins.js";
+import { flvPlayback, LegacyFlvCodec } from "./flv.js";
+import { flvMessages, openRtmpSession } from "./rtmp.js";
 
 const byteIndex = /^(0|[1-9]\d*)$/;
 const domainSubscription = Symbol("ActionScript domain memory subscription");
@@ -304,8 +306,8 @@ function readU29(input) {
     return (value << 8) | input.readUnsignedByte();
 }
 
-function writeAmf3(output, input) {
-    const strings = new Map(), values = new Map(), encoder = new TextEncoder();
+function writeAmf3(output, input, {strings = new Map(), values = new Map()} = {}) {
+    const encoder = utf8Encoder;
     const header = (length, flag) => {
         if (length > 0xfffffff) throw new RangeError("Valeur AMF3 trop grande.");
         writeU29(output, (length << 1) | flag);
@@ -356,8 +358,7 @@ function writeAmf3(output, input) {
     entry(input, 0);
 }
 
-function readAmf3(input) {
-    const strings = [], objects = [], traits = [];
+function readAmf3(input, {strings = [], objects = [], traits = []} = {}) {
     const reference = (table, index) => {
         if (index >= table.length) throw new RangeError("Référence AMF3 invalide.");
         return table[index];
@@ -419,8 +420,7 @@ function readAmf3(input) {
     return entry(0);
 }
 
-)JS" R"JS(function writeAmf0(output, input) {
-    const references = new Map();
+)JS" R"JS(function writeAmf0(output, input, references = new Map()) {
     const entry = (value, depth) => {
         if (depth > 256) throw new RangeError("Objet AMF0 trop imbriqué.");
         if (value === undefined || value === null) { output.writeByte(value === null ? 5 : 6); return; }
@@ -461,8 +461,9 @@ function readAmf3(input) {
     entry(input, 0);
 }
 
-function readAmf0(input) {
+function readAmf0(input, all = false) {
     const references = [];
+    const amf3 = {strings: [], objects: [], traits: []};
     const entry = (depth, tag = input.readUnsignedByte()) => {
         if (depth > 256) throw new RangeError("Objet AMF0 trop imbriqué.");
         if (tag === 0) return input.readDouble();
@@ -482,7 +483,7 @@ function readAmf0(input) {
             return date;
         }
         if (tag === 12) return input.readUTFBytes(input.readUnsignedInt());
-        if (tag === 17) return readAmf3(input);
+        if (tag === 17) return readAmf3(input, amf3);
         if (![3, 8, 10, 16].includes(tag)) throw new RangeError("Marqueur AMF0 non pris en charge : " + tag);
         const object = tag === 8 || tag === 10 ? [] : {};
         references.push(object);
@@ -502,8 +503,37 @@ function readAmf0(input) {
         }
         return object;
     };
-    return entry(0);
+    if (!all) return entry(0);
+    const values = [];
+    while (input.bytesAvailable) values.push(entry(0));
+    return values;
 }
+
+function encodeRtmpAmf(header, values, version) {
+    const output = new ByteArray(), references = new Map();
+    if (version === 3) output.writeByte(0); // Format selector for extended RTMP messages.
+    for (const value of header) writeAmf0(output, value, references);
+    const amf3 = {strings: new Map(), values: new Map()};
+    for (const value of values) {
+        if (version === 3) {
+            output.writeByte(17);
+            writeAmf3(output, value, amf3);
+        } else writeAmf0(output, value, references);
+    }
+    return output.bytes();
+}
+
+const rtmpCodec = {
+    encode: (method, transaction, object, values, version) =>
+        encodeRtmpAmf([method, transaction, object], values, version),
+    encodeData: (handler, values, version) => encodeRtmpAmf([handler], values, version),
+    decode(data, type) {
+        const input = new ByteArray(data, true);
+        if (type === 17 && input.readUnsignedByte() !== 0) throw new RangeError("Format de commande RTMP inconnu.");
+        return readAmf0(input, true);
+    },
+    metadataPrefix: Uint8Array.of(2, 0, 13, ...utf8Encoder.encode("@setDataFrame")),
+};
 
 export class URLRequest {
     constructor(url = "") {
@@ -533,6 +563,54 @@ export class URLVariables {
             for (const item of [].concat(value)) entries.append(key, String(item));
         return entries.toString();
     }
+}
+
+function amfPacket(version, headers, method, response, args) {
+    const packet = new ByteArray();
+    const value = input => {
+        const body = new ByteArray();
+        if (version === 3) {
+            body.writeByte(17);
+            writeAmf3(body, input);
+        } else writeAmf0(body, input);
+        packet.writeUnsignedInt(body.length);
+        packet.writeBytes(body);
+    };
+    packet.writeShort(version);
+    packet.writeShort(headers.size);
+    for (const [name, header] of headers) {
+        packet.writeUTF(name);
+        packet.writeBoolean(header.required);
+        value(header.value);
+    }
+    packet.writeShort(1);
+    packet.writeUTF(method);
+    packet.writeUTF(response);
+    value(args);
+    return packet.bytes();
+}
+
+function readAmfPacket(bytes) {
+    const packet = new ByteArray(bytes, true);
+    const version = packet.readUnsignedShort();
+    if (version !== 0 && version !== 3) throw new RangeError("Version de paquet AMF inconnue.");
+    const value = () => {
+        const length = packet.readUnsignedInt();
+        if (length === 0xffffffff) return readAmf0(packet);
+        if (!length || length > packet.bytesAvailable) throw new EOFError("Paquet AMF tronqué.", 2030);
+        const body = new ByteArray();
+        packet.readBytes(body, 0, length);
+        return readAmf0(body);
+    };
+    const headers = [], messages = [];
+    for (let count = packet.readUnsignedShort(); count; --count)
+        headers.push({name: packet.readUTF(), required: packet.readBoolean(), data: value()});
+    for (let count = packet.readUnsignedShort(); count; --count) {
+        const target = packet.readUTF();
+        packet.readUTF(); // The response URI belongs to the sender of this message.
+        messages.push({target, data: value()});
+    }
+    return {headers, messages};
 }
 
 export class SoundTransform {
@@ -608,9 +686,68 @@ export function soundChannelView(view, position, transform, setTransform, stop) 
     });
 }
 
-export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, problem }) {
+function mediaPipe(address, {data, status, fail}) {
+    const url = new URL(address);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(url);
+    socket.binaryType = "arraybuffer";
+    let active = true, queue = [], queued = 0;
+    const close = () => {
+        active = false;
+        queue = [];
+        queued = 0;
+        socket.close();
+    };
+    const report = message => {
+        if (!active) return;
+        close();
+        fail(new Error(message));
+    };
+    socket.addEventListener("open", () => {
+        for (const payload of queue) socket.send(payload);
+        queue = [];
+        queued = 0;
+    });
+    socket.addEventListener("message", event => {
+        if (!active) return;
+        if (typeof event.data === "string") {
+            const message = JSON.parse(event.data).event;
+            if (message === "error") report("Le relais FFmpeg a interrompu le flux.");
+            else {
+                if (message === "end") close();
+                status(message);
+            }
+        } else data?.(new Uint8Array(event.data));
+    });
+    socket.addEventListener("error", () => report("Connexion au relais média impossible."));
+    socket.addEventListener("close", () => report("Le relais média a fermé la connexion."));
+    const send = payload => {
+        if (!active) return;
+        const size = typeof payload === "string" ? payload.length : payload.byteLength ?? payload.size;
+        if (queued + socket.bufferedAmount + size > 16 * 1024 * 1024) {
+            report("Le relais média ne suit plus le débit de la source.");
+            return;
+        }
+        if (socket.readyState === WebSocket.OPEN) socket.send(payload);
+        else { queue.push(payload); queued += size; }
+    };
+    return {
+        append(payload) {
+            const size = payload.byteLength ?? payload.size;
+            for (let offset = 0; offset < size; offset += 256 * 1024)
+                send(payload.slice(offset, offset + 256 * 1024));
+        },
+        end: () => send("end"),
+        close,
+    };
+}
+
+export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpEndpoint, rtmpSessionEndpoint, webmEndpoint, legacyEndpoint,
+    capture, cameraSettings, microphoneSettings, problem, tagInfo }) {
     const openConnections = new Map(), channels = new Set();
     const soundChannels = new WeakSet();
+    const netConnections = new WeakMap(), videoStreams = new WeakMap(), responders = new WeakMap();
+    let defaultObjectEncoding = 3;
     const messageId = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16)).join("-");
     const requestOptions = (request, address = resolve) => {
         const url = address(request?.url ?? request);
@@ -628,6 +765,814 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
         }
         return [url, { method, headers, body: body ?? undefined, credentials: "same-origin" }];
     };
+
+)JS" R"JS(    function objectEncoding(value) {
+        value >>>= 0;
+        if (value !== 0 && value !== 3) throw new RangeError("Version AMF invalide.");
+        return value;
+    }
+
+    function responder(result, status = null) {
+        if (typeof result !== "function" || status !== null && typeof status !== "function")
+            throw new TypeError("Callbacks Responder invalides.");
+        const view = {};
+        responders.set(view, {result, status});
+        return view;
+    }
+
+    function netConnection(address = resolve) {
+        const view = dispatcher();
+        const streams = new Set();
+        const transport = {streams, session: null};
+        netConnections.set(view, transport);
+        const headers = new Map(), pending = new Set();
+        let connected = false, uri = null, gateway = null, bridge = null;
+        let encoding = defaultObjectEncoding, generation = 0, sequence = 0, client = view;
+        const status = (code, level = "status", description) =>
+            emit(view, "netStatus", {info: {code: "NetConnection." + code, level, description}});
+        const disconnect = () => {
+            connected = false;
+            bridge = gateway = null;
+            for (const close of streams) close();
+            const session = transport.session;
+            transport.session = null;
+            session?.close();
+            for (const request of pending) request.abort();
+            pending.clear();
+        };
+        const notify = (callbacks, key, value) => {
+            const callback = callbacks?.[key];
+            if (callback) {
+                try { callback(value); }
+                catch (error) { emit(view, "asyncError", {text: String(error), error}); }
+            } else if (key === "status") {
+                status("Call.Failed", "error", value?.description);
+            }
+        };
+        async function exchange(request, url, bytes, response, callbacks) {
+            try {
+                const reply = await fetch(url, {method: "POST", headers: {"Content-Type": "application/x-amf"},
+                    credentials: "same-origin", body: bytes, signal: request.signal});
+                if (!reply.ok) throw new Error("HTTP " + reply.status);
+                const reader = reply.body?.getReader();
+                if (!reader) throw new Error("Réponse AMF vide.");
+                const input = new ByteArray();
+                try {
+                    for (;;) {
+                        const {value, done} = await reader.read();
+                        if (done) break;
+                        if (input.length + value.length > 16 * 1024 * 1024) throw new RangeError("Réponse AMF trop volumineuse.");
+                        input.append(value);
+                    }
+                } finally { await reader.cancel().catch(() => {}); }
+                if (request.signal.aborted) return;
+                const packet = readAmfPacket(input.bytes());
+                for (const header of packet.headers) {
+                    const callback = Object.hasOwn(client, header.name) ? client[header.name] : null;
+                    if (typeof callback === "function") callback.call(client, header.data);
+                    else if (header.required) throw new Error("En-tête AMF obligatoire inconnu : " + header.name);
+                    if (request.signal.aborted) return;
+                }
+                const message = packet.messages.find(item => item.target === response + "/onResult" ||
+                    item.target === response + "/onStatus");
+                if (!message) throw new Error("Réponse AMF sans identifiant correspondant.");
+                notify(callbacks, message.target.endsWith("/onResult") ? "result" : "status", message.data);
+            } catch (error) {
+                if (!request.signal.aborted)
+                    notify(callbacks, "status", {code: "NetConnection.Call.Failed", level: "error", description: error.message});
+            } finally { pending.delete(request); }
+        }
+        Object.defineProperties(view, {
+            connected: {get: () => connected},
+            uri: {get: () => uri},
+            protocol: {get: () => gateway?.protocol.slice(0, -1) ?? (bridge ? new URL(uri).protocol.slice(0, -1) : null)},
+            usingTLS: {get: () => gateway?.protocol === "https:" || Boolean(bridge && /^rtmps:/i.test(uri))},
+            client: {get: () => client, set: value => {
+                if (value == null) throw new TypeError("Client NetConnection invalide.");
+                client = value;
+            }},
+            objectEncoding: {get: () => encoding, set: value => {
+                if (connected) throw new ReferenceError("La connexion est déjà ouverte.");
+                encoding = objectEncoding(value);
+            }},
+        });
+        return Object.assign(view, {
+            connect(command = null, ...args) {
+                const attempt = ++generation;
+                disconnect();
+                uri = command == null ? null : String(command);
+                const endpoint = uri === null ? null : rtmpSessionEndpoint(uri);
+                if (endpoint) {
+                    bridge = endpoint;
+                    const session = openRtmpSession(endpoint, uri, encoding, args, rtmpCodec, {
+                        command(method, parameters) {
+                            const callback = !(method in Object.prototype) && method in Object(client) ? client[method] : null;
+                            if (typeof callback === "function")
+                                return callback.apply(client, parameters);
+                            throw new Error("Méthode RTMP cliente inconnue : " + method);
+                        },
+                        status(info) { emit(view, "netStatus", {info}); },
+                        closed(error) {
+                            if (transport.session !== session || !connected) return;
+                            transport.session = null;
+                            connected = false;
+                            bridge = null;
+                            for (const close of streams) close();
+                            status("Connect.Closed", "status", error.message);
+                        },
+                    });
+                    transport.session = session;
+                    session.ready.then(info => {
+                        if (transport.session !== session) return;
+                        connected = true;
+                        emit(view, "netStatus", {info});
+                    }, error => {
+                        if (transport.session !== session) return;
+                        transport.session = null;
+                        bridge = null;
+                        status("Connect.Failed", "error", error.description ?? error.message);
+                    });
+                    return;
+                }
+                bridge = uri === null ? null : rtmpEndpoint(uri);
+                if (uri !== null && !bridge) {
+                    try { gateway = address(uri); } catch { /* Unsupported transport. */ }
+                }
+                connected = uri === null || Boolean(bridge || gateway);
+                queueMicrotask(() => {
+                    if (attempt === generation)
+                        status(connected ? "Connect.Success" : "Connect.Failed", connected ? "status" : "error");
+                });
+            },
+            addHeader(name, mustUnderstand = false, value) {
+                name = String(name);
+                if (value === undefined) headers.delete(name);
+                else headers.set(name, {required: Boolean(mustUnderstand), value});
+            },
+            call(method, handler, ...args) {
+                const callbacks = responders.get(handler);
+                if (handler != null && !callbacks) throw new TypeError("Responder ActionScript attendu.");
+                if (transport.session) {
+                    const attempt = generation;
+                    transport.session.call(String(method), args, Boolean(callbacks)).then(result => {
+                        if (attempt === generation) notify(callbacks, "result", result);
+                    }, error => {
+                        if (attempt === generation)
+                            notify(callbacks, "status", error?.code ? error :
+                                {code: "NetConnection.Call.Failed", level: "error", description: error?.message ?? String(error)});
+                    });
+                    return;
+                }
+                if (!gateway) {
+                    const attempt = generation;
+                    queueMicrotask(() => {
+                        if (generation === attempt)
+                            notify(callbacks, "status", {code: "NetConnection.Call.Failed", level: "error",
+                                description: "Passerelle AMF HTTP indisponible."});
+                    });
+                    return;
+                }
+                const response = "/" + ++sequence;
+                const bytes = amfPacket(encoding, headers, String(method), response, args);
+                const request = new AbortController();
+                pending.add(request);
+                exchange(request, gateway, bytes, response, callbacks);
+            },
+            close() {
+                const attempt = ++generation, wasConnected = connected;
+                disconnect();
+                uri = null;
+                if (wasConnected) queueMicrotask(() => { if (attempt === generation) status("Connect.Closed"); });
+            },
+        });
+    }
+
+    function netStream(connection, peer, address = resolve) {
+        const transport = netConnections.get(connection);
+        if (!transport) throw new TypeError("Un NetStream nécessite un NetConnection.");
+        const {streams} = transport;
+        const view = dispatcher();
+        const video = document.createElement("video");
+        video.playsInline = true;
+        video.preload = "auto";
+        video.style.cssText = "width:100%;height:100%;object-fit:fill;display:block";
+        const outputs = new Map(), queue = [];
+        let client = view, playback = null, metadata = null, bufferTime = 0.1, policy = false;
+        let backBufferTime = 30;
+        let camera = null, microphone = null, publication = null;
+        let transform = new SoundTransform(), receiveAudio = true, receiveVideo = true;
+        let cancelFrame = null;
+        const status = (code, level = "status", details) =>
+            emit(view, "netStatus", {info: {...details, code: "NetStream." + code, level}});
+        const postStatus = (item, code, message) => queueMicrotask(() => {
+            if (item === playback) finish(item, code, "error", message);
+        });
+        const syncVolume = () => {
+            video.volume = volumeOf(transform) * volumeOf(masterTransform);
+            video.muted = !receiveAudio || video.volume === 0;
+        };
+        const bufferLength = (ranges = video.buffered, behind = false) => {
+            const time = video.currentTime;
+            for (let i = 0; i < ranges.length; ++i)
+                if (ranges.start(i) <= time && time <= ranges.end(i))
+                    return behind ? time - ranges.start(i) : ranges.end(i) - time;
+            return 0;
+        };
+        const listenForFrame = callback => {
+            if (video.requestVideoFrameCallback) {
+                const id = video.requestVideoFrameCallback(callback);
+                return () => video.cancelVideoFrameCallback(id);
+            }
+            video.addEventListener("timeupdate", callback, {once: true});
+            return () => video.removeEventListener("timeupdate", callback);
+        };
+        const mirror = () => {
+            cancelFrame = null;
+            if (!receiveVideo || outputs.size < 2 || !playback) return;
+            if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+                for (const {canvas, context} of outputs.values()) {
+                    if (!context || canvas.parentNode === null) continue;
+                    if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+                        canvas.width = video.videoWidth;
+                        canvas.height = video.videoHeight;
+                    }
+                    context.drawImage(video, 0, 0);
+                }
+            }
+            if (!playback.finished) cancelFrame = listenForFrame(mirror);
+        };
+        const scheduleMirror = () => {
+            cancelFrame?.();
+            mirror();
+        };
+        const stop = () => {
+            if (!playback) return;
+            playback.events?.abort();
+            playback.pipe?.close();
+            playback.flv?.close();
+            playback = metadata = null;
+            streams.delete(close);
+            blockedAudio.delete(view);
+            mediaVolumes.delete(view);
+            cancelFrame?.();
+            cancelFrame = null;
+            video.pause();
+            video.removeAttribute("src");
+            video.load();
+            for (const {canvas, context} of outputs.values()) context?.clearRect(0, 0, canvas.width, canvas.height);
+        };
+        const close = () => {
+            queue.length = 0;
+            stop();
+            stopPublication();
+        };
+        function stopPublication() {
+            const item = publication;
+            if (!item || item.stopping) return;
+            item.stopping = true;
+            if (item.recorder?.state === "recording") item.recorder.stop();
+            else {
+                item.controller?.abort();
+                item.pipe?.close();
+                item.publisher?.close();
+                publication = null;
+                if (!playback) streams.delete(close);
+            }
+            for (const track of item.media?.getTracks() ?? []) track.stop();
+        }
+        async function startPublication(item) {
+            await Promise.resolve();
+            if (publication !== item || item.stopping || item.opening || !camera && !microphone) return;
+            item.opening = true;
+            const fail = error => {
+                item.controller?.abort();
+                item.pipe?.close();
+                item.publisher?.close();
+                for (const track of item.media?.getTracks() ?? []) track.stop();
+                if (publication === item) {
+                    publication = null;
+                    if (!playback) streams.delete(close);
+                    status("Publish.Failed", "error", {description: error?.description ?? error?.message, details: item.name});
+                }
+            };
+            const started = () => {
+                if (publication !== item || item.startedAt != null) return;
+                item.startedAt = performance.now();
+                status("Publish.Start", "status", {details: item.name});
+            };
+            const finished = () => {
+                if (publication !== item) return;
+                publication = null;
+                if (!playback) streams.delete(close);
+                status("Unpublish.Success", "status", {details: item.name});
+            };
+            try {
+                const media = await capture(cameraSettings(camera), microphoneSettings(microphone));
+                if (publication !== item || item.stopping) {
+                    for (const track of media.getTracks()) track.stop();
+                    return;
+                }
+                item.media = media;
+                const format = media.getVideoTracks().length ?
+                    (media.getAudioTracks().length ? "video/webm;codecs=vp8,opus" : "video/webm;codecs=vp8") : "audio/webm;codecs=opus";
+                if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported(format))
+                    throw new Error("Enregistreur WebM indisponible.");
+                if (item.session) {
+                    item.publisher = await item.session.publish(item.name, item.mode, {
+                        signal: item.controller.signal,
+                        fail,
+                        status: info => {
+                            if (publication === item) emit(view, "netStatus", {info});
+                        },
+                    });
+                    if (publication !== item || item.stopping) {
+                        item.publisher.close();
+                        return;
+                    }
+                    const packets = flvMessages((type, timestamp, payload) => {
+                        item.publisher.media(type, timestamp, payload);
+                        if (type === 8 || type === 9) started();
+                    });
+                    item.pipe = mediaPipe(webmEndpoint, {
+                        fail,
+                        data: data => {
+                            try { packets.append(data); } catch (error) { fail(error); }
+                        },
+                        status: message => {
+                            if (message !== "end") return;
+                            try {
+                                packets.end();
+                                item.publisher.stop().then(finished, fail);
+                            } catch (error) { fail(error); }
+                        },
+                    });
+                } else {
+                    item.pipe = mediaPipe(item.url, {
+                        fail,
+                        status: message => {
+                            if (message === "start") started();
+                            if (message === "end") finished();
+                        },
+                    });
+                }
+                item.recorder = new MediaRecorder(media, {mimeType: format, videoBitsPerSecond: camera?.bandwidth > 0 ?
+                    Math.max(32000, camera.bandwidth * 8) : 1200000});
+                item.recorder.addEventListener("dataavailable", event => item.pipe.append(event.data));
+                item.recorder.addEventListener("error", event => fail(event.error));
+                item.recorder.addEventListener("stop", () => {
+                    for (const track of media.getTracks()) track.stop();
+                    item.pipe.end();
+                });
+                item.recorder.start(200);
+            } catch (error) { fail(error); }
+        }
+        const play = item => {
+            if (!item || item !== playback || item.paused || item.pending || item.finished) return;
+            item.pending = true;
+            blockedAudio.delete(view);
+            video.play().catch(error => {
+                if (item !== playback || item.paused || error.name === "AbortError") return;
+                if (error.name === "NotAllowedError") blockedAudio.set(view, () => play(item));
+                else finish(item, "Play.Failed", "error");
+            }).finally(() => {
+                item.pending = false;
+                if (item.retry) {
+                    item.retry = false;
+                    if (video.paused) play(item);
+                }
+            });
+        };
+        const ready = (item, enough = false) => {
+            if (video.readyState >= 3 && (item.started || enough || bufferLength() >= bufferTime)) play(item);
+        };
+        function finish(item, code = "Play.Stop", level = "status", message) {
+            if (item !== playback || item.finished) return;
+            item.finished = true;
+            blockedAudio.delete(view);
+            mediaVolumes.delete(view);
+            video.pause();
+            scheduleMirror();
+            if (level === "error") {
+                item.events?.abort();
+                item.pipe?.close();
+                item.flv?.close();
+                video.removeAttribute("src");
+                video.load();
+            }
+            status(code, level, {details: item.source, description: message});
+            if (item === playback && queue.length) open(queue.shift());
+        }
+
+)JS" R"JS(        function makeFlv(item, converted = false) {
+            video.removeAttribute("crossorigin");
+            return flvPlayback(video, {
+                backBufferTime: () => item.live || item.appendMode ? backBufferTime : Infinity,
+                bufferChanged() {
+                    if (item !== playback || item.finished) return;
+                    if (!item.started && item.seek === null && video.currentTime === 0 && video.readyState >= 1 &&
+                        video.buffered.length && video.buffered.start(0) > 0)
+                        video.currentTime = video.buffered.start(0);
+                    ready(item);
+                },
+                fail: error => {
+                    if (error instanceof LegacyFlvCodec && item.prefix) {
+                        const prefix = item.prefix;
+                        item.prefix = null;
+                        item.originalCodecs = {video: item.fileMetadata?.videocodecid, audio: item.fileMetadata?.audiocodecid};
+                        try {
+                            item.flv = makeFlv(item, true);
+                            item.pipe = mediaPipe(legacyEndpoint, {
+                                data: data => item.flv.append(data),
+                                status: message => { if (message === "end") item.flv.end(); },
+                                fail: failure => finish(item, "Play.Failed", "error", failure.message),
+                            });
+                            for (const block of prefix) item.pipe.append(block);
+                        } catch (failure) { finish(item, "Play.Failed", "error", failure.message); }
+                    } else finish(item, "Play.Failed", "error", error.message);
+                },
+                metadata: info => { item.fileMetadata = info; },
+                seekPoint: item.appendMode && !converted ? (time, byteCount) => {
+                    item.inSeekPoint = true;
+                    try {
+                        const callback = client?.onSeekPoint;
+                        if (typeof callback === "function") callback.call(client, time, byteCount);
+                    } catch (error) {
+                        emit(view, "asyncError", {text: String(error), error});
+                    } finally { item.inSeekPoint = false; }
+                } : null,
+                readMetadata(data) {
+                    try {
+                        const bytes = new ByteArray(data, true);
+                        bytes.objectEncoding = 0;
+                        if (bytes.readObject() === "onMetaData") return bytes.readObject();
+                    } catch { /* A metadata tag is optional for decoding. */ }
+                    return null;
+                },
+            });
+        }
+
+        function appendFlv(item, data) {
+            if (item.pipe) { item.pipe.append(data); return; }
+            if (item.prefix) {
+                item.prefix.push(data);
+                if ((item.prefixSize += data.length) > 4 * 1024 * 1024) item.prefix = null;
+            }
+            item.flv.append(data);
+            if (item.flv.configured()) item.prefix = null;
+        }
+
+        function endFlv(item) {
+            if (item.pipe) item.pipe.end();
+            else item.flv.end();
+        }
+
+        async function relayFlv(item, url) {
+            let reader;
+            try {
+                const response = await fetch(url, {signal: item.events.signal});
+                if (!response.ok || !response.body) {
+                    finish(item, "Play.StreamNotFound", "error", "HTTP " + response.status);
+                    return;
+                }
+                item.total = Number(response.headers.get("content-length")) || 0;
+                reader = response.body.getReader();
+                while (playback === item && !item.finished) {
+                    const {value, done} = await reader.read();
+                    if (done) {
+                        item.total = item.loaded;
+                        endFlv(item);
+                        break;
+                    }
+                    item.loaded += value.length;
+                    appendFlv(item, value);
+                    await item.flv.drain();
+                }
+            } catch (error) {
+                if (!item.events.signal.aborted) finish(item, "Play.Failed", "error", error.message);
+            } finally {
+                if (reader) await reader.cancel().catch(() => {});
+            }
+        }
+
+        function open({source, start, length}) {
+            stopPublication();
+            stop();
+            const item = {source, seek: start > 0 ? start : null, seekNotify: false,
+                end: length >= 0 ? Math.max(start, 0) + length : Infinity, paused: false, pending: false, started: false,
+                loaded: 0, total: 0, prefix: [], prefixSize: 0, appendMode: source === null && connection.uri === null};
+            playback = item;
+            if (!connection.connected || (peer != null && peer !== "connectToFMS")) {
+                postStatus(item, "Play.Failed");
+                return;
+            }
+            let url;
+            try {
+                if (connection.uri !== null) {
+                    url = rtmpEndpoint(connection.uri, source);
+                    if (!url) throw new TypeError();
+                    item.live = start < 0;
+                } else if (!item.appendMode) {
+                    if (!source) throw new TypeError();
+                    url = address(source);
+                }
+            } catch {
+                postStatus(item, "Play.StreamNotFound");
+                return;
+            }
+            item.events = new AbortController();
+            const on = (name, callback) => video.addEventListener(name, callback, {signal: item.events.signal});
+            item.applySeek = () => {
+                if (item.seek === null) return;
+                const seconds = item.seek;
+                item.seek = null;
+                if (seconds < 0 || seconds > video.duration) {
+                    item.seekNotify = false;
+                    status("Seek.InvalidTime", "error", {details: video.duration});
+                } else if (seconds === video.currentTime) {
+                    const notify = item.seekNotify;
+                    item.seekNotify = false;
+                    if (notify) status("Seek.Notify");
+                } else video.currentTime = seconds;
+            };
+            on("loadedmetadata", () => {
+                metadata = {...item.fileMetadata, width: video.videoWidth, height: video.videoHeight,
+                    duration: Number.isFinite(video.duration) ? video.duration : item.fileMetadata?.duration ?? video.duration};
+                item.applySeek();
+                if (item !== playback) return;
+                try {
+                    const callback = client?.onMetaData;
+                    if (typeof callback === "function") callback.call(client, {...metadata});
+                } catch (error) {
+                    emit(view, "asyncError", {text: String(error), error});
+                }
+            });
+            on("canplay", () => ready(item));
+            on("progress", () => { if (!item.started) ready(item); });
+            on("canplaythrough", () => ready(item, true));
+            on("playing", () => {
+                item.frameSample = {time: performance.now(), frames: stats()?.totalVideoFrames ?? 0};
+                if (!item.started) {
+                    item.started = true;
+                    status("Play.Start", "status", {details: source});
+                    if (playback !== item) return;
+                }
+                if (item.waiting) {
+                    item.waiting = false;
+                    status("Buffer.Full");
+                }
+            });
+            on("waiting", () => {
+                if (item.started && !item.waiting && !item.paused && !item.finished) {
+                    item.waiting = true;
+                    status("Buffer.Empty");
+                }
+            });
+            on("seeked", () => {
+                if (item.seekNotify) {
+                    item.seekNotify = false;
+                    if (Math.abs(video.currentTime - item.requestedTime) <= 0.05) status("Seek.Notify");
+                    else status("Seek.Failed", "error", {details: video.currentTime});
+                }
+            });
+            on("timeupdate", () => {
+                if (!video.paused && item.frameSample) {
+                    const time = performance.now(), frames = stats()?.totalVideoFrames ?? 0;
+                    const elapsed = time - item.frameSample.time;
+                    if (elapsed >= 200) {
+                        item.fps = Math.max(0, frames - item.frameSample.frames) * 1000 / elapsed;
+                        item.frameSample = {time, frames};
+                    }
+                }
+                if (video.currentTime >= item.end) finish(item);
+            });
+            on("ended", () => finish(item));
+            on("error", () => finish(item, video.error?.code === 3 ? "Play.Failed" : "Play.StreamNotFound", "error"));
+            streams.add(close);
+            mediaVolumes.set(view, syncVolume);
+            syncVolume();
+            item.url = connection.uri === null ? url?.href : connection.uri;
+            if (item.appendMode || connection.uri !== null || /\.flv$/i.test(url?.pathname ?? "")) {
+                try {
+                    item.flv = makeFlv(item);
+                    if (url) relayFlv(item, url);
+                } catch (error) {
+                    postStatus(item, "Play.Failed", error.message);
+                }
+            } else {
+                if (policy) video.crossOrigin = "anonymous";
+                else video.removeAttribute("crossorigin");
+                video.src = url.href;
+            }
+            scheduleMirror();
+        }
+        videoStreams.set(view, {
+            video, listenForFrame,
+            attach(output) {
+                if (outputs.has(output)) return;
+                outputs.set(output, {});
+                this.refresh();
+            },
+            detach(output) {
+                if (outputs.delete(output)) this.refresh();
+            },
+            refresh() {
+                let primary = true;
+                for (const [output, entry] of outputs) {
+                    if (primary) {
+                        entry.canvas = entry.context = null;
+                    }
+                    if (!primary && !entry.canvas) {
+                        entry.canvas = document.createElement("canvas");
+                        entry.canvas.style.cssText = video.style.cssText;
+                        entry.context = entry.canvas.getContext("2d");
+                    }
+                    output(primary ? video : entry.canvas, receiveVideo);
+                    primary = false;
+                }
+                if (primary) video.remove();
+                scheduleMirror();
+            },
+        });
+        const stats = () => video.getVideoPlaybackQuality?.();
+        Object.defineProperties(view, {
+            client: {get: () => client, set: value => {
+                if (value == null) throw new TypeError("Client NetStream invalide.");
+                client = value;
+            }},
+            checkPolicyFile: {get: () => policy, set: value => { policy = Boolean(value); }},
+            bufferTime: {get: () => bufferTime, set: value => { bufferTime = Math.max(0, Number(value) || 0); }},
+            bufferLength: {get: bufferLength},
+            backBufferTime: {get: () => backBufferTime, set: value => { backBufferTime = Math.max(0, Number(value) || 0); }},
+            backBufferLength: {get: () => bufferLength(video.buffered, true)},
+            bytesLoaded: {get: () => playback?.loaded ?? 0},
+            bytesTotal: {get: () => playback?.total ?? 0},
+            videoCodec: {get: () => Number(playback?.originalCodecs?.video) ||
+                (playback?.flv?.hasTrack("video") ? 7 : Number(metadata?.videocodecid) || 0)},
+            audioCodec: {get: () => Number(playback?.originalCodecs?.audio) ||
+                (playback?.flv?.hasTrack("audio") ? 10 : Number(metadata?.audiocodecid) || 0)},
+            time: {get: () => publication?.startedAt != null ?
+                (performance.now() - publication.startedAt) / 1000 : video.currentTime},
+            currentFPS: {get: () => video.paused ? 0 : playback?.fps ?? 0},
+            decodedFrames: {get: () => {
+                const quality = stats();
+                return quality ? quality.totalVideoFrames - quality.droppedVideoFrames : 0;
+            }},
+            objectEncoding: {get: () => {
+                if (!connection.connected) throw new ReferenceError("La connexion est fermée.");
+                return connection.uri === null ? defaultObjectEncoding : connection.objectEncoding;
+            }},
+            soundTransform: {get: () => new SoundTransform(transform.volume, transform.pan),
+                set: value => { transform = new SoundTransform(value?.volume, value?.pan); syncVolume(); }},
+            info: {get: () => netStreamInfo({
+                droppedFrames: stats()?.droppedVideoFrames ?? 0, metaData: metadata && {...metadata},
+                uri: playback?.url ?? null, resourceName: playback?.source ?? null,
+                videoBufferLength: video.videoWidth ? bufferLength() : 0, isLive: video.duration === Infinity,
+                audioBufferLength: bufferLength(playback?.flv?.buffered("audio") ?? []),
+                byteCount: playback?.loaded ?? 0,
+                trackBytes: playback?.flv?.counts(),
+            })},
+        });
+        return Object.assign(view, {
+            play(source, start = -2, length = -1, reset = true) {
+                const request = {source: source == null ? null : String(source), start: Number(start), length: Number(length)};
+                if (reset) queue.length = 0;
+                if (!reset && playback && !playback.finished) queue.push(request);
+                else open(request);
+            },
+            attachCamera(value, snapshotMilliseconds = -1) {
+                if (value != null && !cameraSettings(value)) throw new TypeError("Caméra ActionScript invalide.");
+                if (snapshotMilliseconds >= 0) throw new RangeError("Capture RTMP ponctuelle indisponible.");
+                camera = value;
+                if (publication) startPublication(publication);
+            },
+            attachAudio(value) {
+                if (value != null && !microphoneSettings(value)) throw new TypeError("Microphone ActionScript invalide.");
+                microphone = value;
+                if (publication) startPublication(publication);
+            },
+            publish(name = null, mode = "live") {
+                stopPublication();
+                if (name == null) return;
+                name = String(name);
+                mode = mode == null ? "live" : String(mode);
+                const session = transport.session;
+                const url = !session && mode === "live" && connection.uri && rtmpEndpoint(connection.uri, name, true);
+                if (!connection.connected || !session && !url || !["live", "record", "append"].includes(mode) ||
+                    !name || name.length > 512 || name.includes("\0")) {
+                    status("Publish.BadName", "error", {description: "Mode ou destination de publication RTMP indisponible.", details: name});
+                    return;
+                }
+                stop();
+                publication = {name, mode, url, session, controller: new AbortController()};
+                streams.add(close);
+                startPublication(publication);
+            },
+            send(handler, ...values) {
+                if (!publication?.publisher || publication.stopping)
+                    throw new Error("NetStream.send nécessite une publication RTMP active.");
+                if (typeof handler !== "string" || !handler || handler.includes("/") || handler.includes("\0"))
+                    throw new TypeError("Nom de gestionnaire NetStream invalide.");
+                publication.publisher.data(handler, values);
+            },
+            appendBytes(value) {
+                if (!(value instanceof ByteArray)) throw new TypeError("ByteArray FLV invalide.");
+                if (!playback?.appendMode || playback.finished) throw new Error("Appeler NetStream.play(null) avant appendBytes.");
+                if (playback.needsReset || playback.inSeekPoint || !playback.flv) return;
+                playback.loaded += value.length;
+                appendFlv(playback, value.bytes());
+            },
+            appendBytesAction(action) {
+                const item = playback;
+                if (!item?.appendMode || !item.flv) throw new Error("Aucune séquence FLV ouverte.");
+                switch (action) {
+                    case "endSequence":
+                        item.total = item.loaded;
+                        endFlv(item);
+                        break;
+                    case "resetBegin": case "resetSeek": {
+                        const configs = item.flv.configs(), origin = item.flv.origin();
+                        item.pipe?.close();
+                        item.pipe = null;
+                        item.flv.close();
+                        item.flv = makeFlv(item);
+                        item.loaded = item.total = 0;
+                        item.needsReset = item.finished = false;
+                        mediaVolumes.set(view, syncVolume);
+                        if (action === "resetSeek") item.flv.resumeAt(configs, origin);
+                        else {
+                            item.fileMetadata = null;
+                            item.originalCodecs = null;
+                            item.prefix = [];
+                            item.prefixSize = 0;
+                        }
+                        break;
+                    }
+                    default: throw new RangeError("Action appendBytes invalide.");
+                }
+            },
+            play2(options) {
+                switch (options.transition) {
+                    case null: case undefined: case "reset": case "append":
+                        this.play(options.streamName, options.start, options.len, options.transition !== "append"); break;
+                    case "stop": close(); break;
+                    case "resume": this.resume(); break;
+                    default: status("Play.Failed", "error", {details: options.streamName});
+                }
+            },
+            pause() {
+                if (!playback || playback.paused) return;
+                playback.paused = true;
+                blockedAudio.delete(view);
+                video.pause();
+                if (playback.started && !playback.finished) status("Pause.Notify");
+            },
+            resume() {
+                if (!playback || !playback.paused) return;
+                playback.paused = false;
+                if (playback.pending) playback.retry = true;
+                else play(playback);
+                if (playback.started && !playback.finished) status("Unpause.Notify");
+            },
+            togglePause() { if (playback?.paused) this.resume(); else this.pause(); },
+            seek(value) {
+                const seconds = Number(value);
+                if (!playback?.events || !Number.isFinite(seconds)) { status("Seek.Failed", "error"); return; }
+                playback.seek = seconds;
+                playback.requestedTime = seconds;
+                playback.seekNotify = true;
+                if (playback.appendMode) {
+                    const item = playback;
+                    item.needsReset = true;
+                    item.seekNotify = false;
+                    video.pause();
+                    queueMicrotask(() => {
+                        if (item === playback && item.needsReset) status("Seek.Notify");
+                    });
+                } else if (video.readyState >= 1) playback.applySeek();
+            },
+            close,
+            dispose: close,
+            receiveAudio(value) { receiveAudio = Boolean(value); syncVolume(); },
+            receiveVideo(value) { receiveVideo = Boolean(value); videoStreams.get(view).refresh(); },
+        });
+    }
+
+    function netStreamInfo(values = {}) {
+        return tagInfo({
+            get droppedFrames() { return values.droppedFrames ?? 0; },
+            get byteCount() { return values.byteCount ?? 0; },
+            get audioByteCount() { return values.trackBytes?.audio ?? 0; },
+            get videoByteCount() { return values.trackBytes?.video ?? 0; },
+            get dataByteCount() { return values.trackBytes?.data ?? 0; },
+            get metaData() { return values.metaData ?? null; },
+            get uri() { return values.uri ?? null; },
+            get resourceName() { return values.resourceName ?? null; },
+            get videoBufferLength() { return values.videoBufferLength ?? 0; },
+            get audioBufferLength() { return values.audioBufferLength ?? 0; },
+            get isLive() { return values.isLive ?? false; },
+            toString() { return JSON.stringify(values); },
+        });
+    }
 
 )JS" R"JS(    function fileReference(address) {
         const view = dispatcher();
@@ -1273,6 +2218,10 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, probl
 
     return {
         urlLoader, urlStream, localConnection, socket, sound, requestOptions, fileReference, computeSpectrum,
+        netConnection, netStream, netStreamInfo, responder,
+        streamFeed: value => videoStreams.get(value),
+        get defaultObjectEncoding() { return defaultObjectEncoding; },
+        set defaultObjectEncoding(value) { defaultObjectEncoding = objectEncoding(value); },
         get masterTransform() { return new SoundTransform(masterTransform.volume, masterTransform.pan); },
         set masterTransform(value) {
             masterTransform = new SoundTransform(value?.volume, value?.pan);

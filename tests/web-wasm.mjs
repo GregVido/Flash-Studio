@@ -97,7 +97,45 @@ for (const [transparent, stitch, fractal, channels, grayscale] of [
 }
 assert.equal(nativeNoiseRuns, 5);
 
-if (process.argv[3]) {
+if (process.argv[3] === "lab") {
+    const {ConvertedClasses} = await load("as3.js");
+    const interpreted = new ConvertedClasses(definitions).definition("studio.lab.Lab");
+    let calls = 0;
+    const tracked = Object.fromEntries(Object.entries(program).map(([name, fn]) => [name, new Proxy(fn, {
+        apply(target, receiver, args) {
+            ++calls;
+            return Reflect.apply(target, receiver, args);
+        },
+    })]));
+    const accelerated = new ConvertedClasses(definitions, {wasm: tracked}).definition("studio.lab.Lab");
+    const values = [[2, 5], [5, 2], [-0, 0], [NaN, 2], [Infinity, Infinity], [-Infinity, 4]];
+    for (const [a, b] of values)
+        assert(Object.is(accelerated.chooseNumber(a, b), interpreted.chooseNumber(a, b)));
+    assert.equal(calls, values.length);
+    const {flvPlayback} = await load("flv.js");
+    const originalMediaSource = globalThis.MediaSource;
+    globalThis.MediaSource = class extends Blob {
+        readyState = "closed";
+        addEventListener() {}
+    };
+    const points = [];
+    const player = flvPlayback({}, {
+        fail: error => { throw error; },
+        metadata() {},
+        readMetadata() {},
+        seekPoint: (...point) => points.push(point),
+    });
+    try {
+        const fixture = readFileSync(new URL("../benchmarks/avm2/probe.flv", import.meta.url));
+        for (let offset = 0; offset < fixture.length; offset += 313)
+            player.append(fixture.subarray(offset, offset + 313));
+        assert.deepEqual(points, [[0.167, 486], [0.417, 2776], [0.917, 7248],
+            [1.417, 11611], [1.917, 16179]]);
+    } finally {
+        player.close();
+        globalThis.MediaSource = originalMediaSource;
+    }
+} else if (process.argv[3]) {
     const {ConvertedClasses, scriptDictionary} = await load("as3.js");
     const legacy = new ConvertedClasses(definitions).definition("demo.WebHelper");
     const object = {marker: 17};
