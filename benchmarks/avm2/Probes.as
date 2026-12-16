@@ -27,6 +27,7 @@
             addProbe(2, "graphics", "Tracés vectoriels", "Courbes, dégradé et lecture d’un pixel rendu", graphicsProbe);
             addVectorGraphicsJobs();
             addAffineGeometryJobs();
+            addSpatialGeometryJobs();
             addProbe(2, "bitmap", "BitmapData", "Copie, ColorTransform, rectangle et pixels", bitmapProbe);
             addProbe(2, "filters", "Filtres", "BlurFilter, ColorMatrixFilter, GlowFilter et clone", filtersProbe);
             addProbe(2, "display", "Hiérarchie d’affichage", "Masque, indices, coordonnées, hitTest et propagation", displayProbe);

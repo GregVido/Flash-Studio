@@ -2507,6 +2507,10 @@ function displayTransform(node, effects = () => [], writeMatrix = value => setDi
             if ([value.a, value.b, value.c, value.d, value.tx * 20, value.ty * 20].every(Number.isFinite)) writeMatrix(value);
         },
         get concatenatedMatrix() { return scriptMatrix(worldDisplayMatrix(node) ?? localDisplayMatrix(node)); },
+        getRelativeMatrix3D(relativeTo) {
+            if (relativeTo == null) throw new as3Errors.TypeError("DisplayObject manquant.", 2007);
+            return relativeDisplayMatrix3D(node, displayNodes.get(relativeTo));
+        },
         get pixelBounds() {
             const box = stageBoundsOf(node);
             if (!box || (!box.width && !box.height)) return new Rectangle();
@@ -2718,7 +2722,7 @@ function dynamicMovieTimeline(node) {
                 else if (key === "visible") node.setAttribute("display", next ? "inline" : "none");
                 else {
                     if (key !== "x" && key !== "y") assignedMatrix = null;
-                    refreshTransform();
+                    refreshTransform(key);
                 }
             },
         });
@@ -4305,6 +4309,7 @@ class Vector3D {
         return new Vector3D(this.y * other.z - this.z * other.y, this.z * other.x - this.x * other.z,
             this.x * other.y - this.y * other.x, 1);
     }
+    toString() { return `Vector3D(${this.x}, ${this.y}, ${this.z})`; }
 }
 
 )JS" R"JS(function rawMatrixIndex(index, inverted) {
@@ -4367,8 +4372,78 @@ function slerp(first, second, factor) {
         a * first.z + b * second.z, a * first.w + b * second.w);
 }
 
+function orientationBasis(forward, up) {
+    if (!forward.normalize()) return null;
+    const right = up.crossProduct(forward);
+    if (!(right.normalize() > 1e-12)) return null;
+    const vertical = forward.crossProduct(right);
+    return new DOMMatrix([
+        right.x, right.y, right.z, 0,
+        vertical.x, vertical.y, vertical.z, 0,
+        forward.x, forward.y, forward.z, 0,
+        0, 0, 0, 1,
+    ]);
+}
+
+function aimedMatrix(origin, position, at, up, scale = null) {
+    if (position == null) throw new as3Errors.TypeError("Position 3D manquante.", 2007);
+    const world = orientationBasis(position.subtract(origin), new Vector3D(0, -1, 0));
+    const local = orientationBasis(at?.clone() ?? Vector3D.Y_AXIS, up ?? Vector3D.Z_AXIS);
+    if (!world || !local) return null;
+    if (scale) world.scaleSelf(scale.x, scale.y, scale.z);
+    world.multiplySelf(local.invertSelf());
+    world.m41 = origin.x; world.m42 = origin.y; world.m43 = origin.z;
+    return world;
+}
+
+function normalizedMatrixRotation({m11, m12, m13, m21, m22, m23, m31, m32, m33}) {
+    const rotation = rotationQuaternion(new Vector3D(m11, m12, m13), new Vector3D(m21, m22, m23),
+        new Vector3D(m31, m32, m33));
+    const {x, y, z, w} = rotation;
+    const length = Math.hypot(x, y, z, w);
+    return length > 0 ? new Vector3D(x / length, y / length, z / length, w / length) : new Vector3D(0, 0, 0, 1);
+}
+
+const matrix3DObservers = new WeakMap();
+const localDepthMatrices = new WeakMap();
+
+function worldDisplayMatrix3D(node) {
+    const result = new DOMMatrix();
+    for (let cursor = node; cursor && cursor !== stage; cursor = cursor.parentElement) {
+        const depth = localDepthMatrices.get(cursor);
+        if (depth) result.preMultiplySelf(depth);
+        else {
+            const matrix = localDisplayMatrix(cursor);
+            if (matrix !== identityDisplayMatrix)
+                result.preMultiplySelf(new DOMMatrix([matrix.a, matrix.b, matrix.c, matrix.d, matrix.e / 20, matrix.f / 20]));
+        }
+    }
+    return result;
+}
+
+function relativeDisplayMatrix3D(node, target) {
+    if (!target || !localDepthMatrices.has(node)) return null;
+    const matrix = new Matrix3D();
+    if (!node.isConnected || !target.isConnected || target === node) return matrix;
+    const inverse = worldDisplayMatrix3D(target).invertSelf();
+    if (!Number.isFinite(inverse.m11)) return null;
+    matrix.value = inverse.multiplySelf(worldDisplayMatrix3D(node));
+    if (target === stage) {
+        const {a, b, c, d, e, f} = stage.getScreenCTM();
+        const viewport = new DOMMatrix([20 * a, 20 * b, 20 * c, 20 * d, e, f]);
+        // The Stage target applies the viewport transform twice before the native XY conversion.
+        viewport.multiplySelf(viewport);
+        matrix.value.preMultiplySelf(viewport).preMultiplySelf(new DOMMatrix([0.2, 0, 0, 0.2, 0, 0]));
+    }
+    return matrix;
+}
+
 class Matrix3D {
+    #value;
     constructor(data = null) { this.value = data == null ? new DOMMatrix() : new DOMMatrix(Array.from(data)); }
+    get value() { return this.#value; }
+    set value(value) { this.#value = value; this.#changed(); }
+    #changed() { matrix3DObservers.get(this)?.deref()?.(); }
     clone() { const clone = new Matrix3D(); clone.copyFrom(this); return clone; }
     get rawData() { return typedVector("Number", this.value.toFloat64Array(), false); }
     set rawData(data) { this.value = new DOMMatrix(Array.from(data)); }
@@ -4379,19 +4454,24 @@ class Matrix3D {
             (b * h - d * f) * (i * o - k * m) + (c * h - d * g) * (i * n - j * m);
     }
     get position() { return new Vector3D(this.value.m41, this.value.m42, this.value.m43); }
-    set position(point) { this.value.m41 = point.x; this.value.m42 = point.y; this.value.m43 = point.z; }
+    set position(point) {
+        this.value.m41 = point.x; this.value.m42 = point.y; this.value.m43 = point.z;
+        this.#changed();
+    }
     identity() { this.value = new DOMMatrix(); }
-    append(other) { this.value.preMultiplySelf(other.value); }
-    prepend(other) { this.value.multiplySelf(other.value); }
-    appendTranslation(x, y, z) { this.value.preMultiplySelf(new DOMMatrix().translateSelf(x, y, z)); }
-    prependTranslation(x, y, z) { this.value.translateSelf(x, y, z); }
-    appendScale(x, y, z) { this.value.preMultiplySelf(new DOMMatrix().scaleSelf(x, y, z)); }
-    prependScale(x, y, z) { this.value.scaleSelf(x, y, z); }
+    append(other) { this.value.preMultiplySelf(other.value); this.#changed(); }
+    prepend(other) { this.value.multiplySelf(other.value); this.#changed(); }
+    appendTranslation(x, y, z) { this.value.preMultiplySelf(new DOMMatrix().translateSelf(x, y, z)); this.#changed(); }
+    prependTranslation(x, y, z) { this.value.translateSelf(x, y, z); this.#changed(); }
+    appendScale(x, y, z) { this.value.preMultiplySelf(new DOMMatrix().scaleSelf(x, y, z)); this.#changed(); }
+    prependScale(x, y, z) { this.value.scaleSelf(x, y, z); this.#changed(); }
     appendRotation(degrees, axis, pivot = null) {
         this.value.preMultiplySelf(rotation3D(degrees, axis, pivot));
+        this.#changed();
     }
     prependRotation(degrees, axis, pivot = null) {
         this.value.multiplySelf(rotation3D(degrees, axis, pivot));
+        this.#changed();
     }
     copyFrom(source) { this.value = DOMMatrix.fromMatrix(source.value); }
     copyToMatrix3D(target) { target.copyFrom(this); }
@@ -4470,18 +4550,20 @@ class Matrix3D {
         result.interpolateTo(second, fraction);
         return result;
     }
+    pointAt(position, at = null, up = null) {
+        const [, , scale] = this.decompose("quaternion");
+        const oriented = aimedMatrix(this.position, position, at, up, scale);
+        if (oriented) this.value = oriented;
+    }
     interpolateTo(target, fraction) {
-        if (fraction === 0) return;
-        if (fraction === 1) { this.copyFrom(target); return; }
-        const [fromPosition, fromRotation, fromScale] = this.decompose("quaternion");
-        const [toPosition, toRotation, toScale] = target.decompose("quaternion");
-        const mix = (first, last) => {
-            const delta = last.subtract(first);
-            delta.scaleBy(fraction);
-            return first.add(delta);
-        };
-        this.recompose([mix(fromPosition, toPosition), slerp(fromRotation, toRotation, fraction),
-            mix(fromScale, toScale)], "quaternion");
+        const amount = Math.max(0, Math.min(1, fraction));
+        const from = this.position, to = target.position;
+        const rotation = slerp(normalizedMatrixRotation(this.value), normalizedMatrixRotation(target.value), amount);
+        const result = quaternionMatrix(rotation);
+        result.m41 = from.x + (to.x - from.x) * amount;
+        result.m42 = from.y + (to.y - from.y) * amount;
+        result.m43 = from.z + (to.z - from.z) * amount;
+        this.value = result;
     }
     invert() {
         const inverse = this.value.inverse();
@@ -4537,8 +4619,9 @@ class PerspectiveProjection {
 function installSpriteDepth(view, appearance, node, transform, repaint2D) {
     const depth = {z: 0, rotationX: 0, rotationY: 0, scaleZ: 1};
     let active = false, perspective = null, explicit = null;
+    let observe;
     const matrix = () => {
-        if (explicit) return explicit.clone();
+        if (explicit) return explicit;
         const value = new Matrix3D();
         value.value.translateSelf(transform.x, transform.y, depth.z);
         value.value.rotateSelf(depth.rotationX, depth.rotationY, transform.rotation);
@@ -4548,6 +4631,7 @@ function installSpriteDepth(view, appearance, node, transform, repaint2D) {
     const refresh = () => {
         if (!active) return repaint2D();
         const m = matrix().value;
+        localDepthMatrices.set(node, m);
         const center = perspective?.projectionCenter;
         const focal = perspective?.focalLength ?? stageView.stageWidth * 0.96;
         const cx = center?.x ?? stageView.stageWidth / 2, cy = center?.y ?? stageView.stageHeight / 2;
@@ -4557,26 +4641,60 @@ function installSpriteDepth(view, appearance, node, transform, repaint2D) {
         const sx = m.m13 / Math.max(1, focal), sy = m.m23 / Math.max(1, focal);
         node.setAttribute("transform", `matrix(${(m.a - (x - cx) * sx) / w} ${(m.b - (y - cy) * sx) / w} ${(m.c - (x - cx) * sy) / w} ${(m.d - (y - cy) * sy) / w} ${x * 20} ${y * 20})`);
     };
+    const changed = () => {
+        const {m41, m42, m43} = explicit.value;
+        transform.x = m41;
+        transform.y = m42;
+        depth.z = m43;
+        refresh();
+    };
+    const attach = value => {
+        const existing = value && matrix3DObservers.get(value)?.deref();
+        if (existing && existing !== changed)
+            throw new as3Errors.ArgumentError("Cette matrice 3D est déjà affectée à un objet d’affichage.", 2189);
+        if (explicit && matrix3DObservers.get(explicit) === observe) matrix3DObservers.delete(explicit);
+        explicit = value;
+        if (explicit) matrix3DObservers.set(explicit, observe ??= new WeakRef(changed));
+    };
     for (const key of Object.keys(depth))
         Object.defineProperty(view, key, {
             get: () => key === "z" && explicit ? explicit.position.z : depth[key],
             set: value => {
                 if (!Number.isFinite(Number(value))) return;
                 depth[key] = Number(value);
-                explicit = null; active = true;
+                if (explicit && key === "z") {
+                    explicit.value.m43 = depth.z;
+                    refresh();
+                    return;
+                }
+                attach(null); active = true;
                 refresh();
             },
         });
     Object.defineProperties(appearance, {
         perspectiveProjection: { get: () => perspective, set: value => { perspective = value; refresh(); } },
-        matrix3D: { get: () => active ? matrix() : null, set: value => {
-            explicit = value?.clone() ?? null;
+        matrix3D: { get: () => {
+            if (!active) return null;
+            if (!explicit) attach(matrix());
+            return explicit;
+        }, set: value => {
+            attach(value ?? null);
             active = explicit !== null;
-            if (!active) Object.assign(depth, {z: 0, rotationX: 0, rotationY: 0, scaleZ: 1});
-            refresh();
+            if (active) changed();
+            else {
+                localDepthMatrices.delete(node);
+                Object.assign(depth, {z: 0, rotationX: 0, rotationY: 0, scaleZ: 1});
+                refresh();
+            }
         } },
     });
-    return refresh;
+    return key => {
+        if (explicit && (key === "x" || key === "y")) {
+            explicit.value.m41 = transform.x;
+            explicit.value.m42 = transform.y;
+        }
+        refresh();
+    };
 }
 
 class Rectangle {
@@ -5784,7 +5902,17 @@ function describeType(value) {
 const nativeSymbols = {
     JSON,
     EventPhase: { CAPTURING_PHASE: 1, AT_TARGET: 2, BUBBLING_PHASE: 3 },
-    Utils3D: { projectVector(matrix, point) {
+    Utils3D: { pointTowards(percent, matrix, position, at = null, up = null) {
+        if (matrix == null) throw new as3Errors.TypeError("Matrix3D manquante.", 2007);
+        const result = matrix.clone();
+        const aim = aimedMatrix(matrix.position, position, at, up);
+        if (aim) {
+            const target = new Matrix3D();
+            target.value = aim;
+            result.interpolateTo(target, percent);
+        }
+        return result;
+    }, projectVector(matrix, point) {
         const value = matrix.transformVector(point);
         if (value.w) value.scaleBy(1 / value.w);
         return value;

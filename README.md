@@ -54,7 +54,7 @@ Set language and theme in **Settings**. For connected HTML5 projects, keep `flas
 
 [![AVM2 metadata discrepancies and unavailable members by API family.](docs/media/avm2-roadmap-en.svg)](docs/avm2-snapshot.json)
 
-The charts use `describeType` to measure the **4,827 SDK members**. The 173 functional scenarios include pixel checks for textured triangles, vector drawing, gradient filters and nested affine transformations. Flash Player skipped four scenarios that depended on the test environment, covering Stage3D, geolocation and two RTMP publishing scenarios.
+The charts use `describeType` to measure the **4,827 SDK members**. The 178 functional scenarios include pixel checks for textured triangles, vector drawing, gradient filters and matrices attached to display objects. The 3D tests also check orientation, interpolation and transformations between coordinate spaces. The charts report environment-dependent skips for each engine.
 
 [Open the benchmark SWF](benchmarks/avm2/FlashStudio-Lab.swf) · [Run the lab](benchmarks/avm2/README.md) · [Dashboard capture](docs/media/avm2-lab.jpg) · [Measurement data](docs/avm2-snapshot.json)
 

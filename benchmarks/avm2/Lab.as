@@ -535,6 +535,7 @@ package studio.lab
         include "Bitmap.as";
         include "GradientFilters.as";
         include "AffineGeometry.as";
+        include "SpatialGeometry.as";
         include "TextField.as";
         include "TextEngine.as";
         include "Perlin.as";
