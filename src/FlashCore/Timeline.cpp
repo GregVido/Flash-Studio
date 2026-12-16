@@ -168,7 +168,7 @@ std::string read_filters(Reader& input, bool* omitted)
                     *omitted = true;
                 continue;
             }
-            case 4:
+            case 4: case 7:
             {
                 const auto stop_count = input.u8();
                 std::vector<std::array<unsigned, 4>> colors(stop_count);
@@ -188,7 +188,7 @@ std::string read_filters(Reader& input, bool* omitted)
                 if (!stop_count || x < 0 || y < 0 || x > 255 || y > 255 || std::abs(distance) > 255)
                     *omitted = true;
                 else
-                    emit(std::format("[4,{:g},{:g},{:g},{:g},[{}],{:g},{},{}]", x, y,
+                    emit(std::format("[{},{:g},{:g},{:g},{:g},[{}],{:g},{},{}]", kind, x, y,
                         distance * std::cos(angle), distance * std::sin(angle), stops, strength, flags & 0xf0, flags & 15));
                 continue;
             }

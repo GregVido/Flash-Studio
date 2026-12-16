@@ -53,6 +53,15 @@ def authored_shape(character, width, height, color):
     return tag(32, struct.pack("<H", character) + rect(w, h) + bytes([1, 0, *color, 255, 0]) + bits(*records))
 
 
+def place_gradient(character, depth, x, y, kind, stops, distance, flags):
+    placement = struct.pack("<BBHH", 6, 1, depth, character) + translation(x * 20, y * 20)
+    colors = bytes(channel for stop in stops for channel in stop[1:])
+    ratios = bytes(stop[0] for stop in stops)
+    effect = bytes([1, kind, len(stops)]) + colors + ratios
+    effect += struct.pack("<iiiiHB", 0, 0, 0, distance * 65536, 256, flags)
+    return tag(70, placement + effect)
+
+
 def authored_animation():
     # This native timeline also moves in the inspector's script-free preview.
     shapes = [(224, 120, (14, 30, 48)), (116, 10, (66, 232, 198)), (72, 10, (115, 145, 242)),
@@ -69,6 +78,10 @@ def authored_animation():
             frames.extend(place(5, 5, x, 99))
         else:
             frames.extend(tag(26, struct.pack("<BH", 5, 5) + translation(x * 20, 1980)))
+        if index == 119:
+            frames.extend(place_gradient(5, 6, 44, 150, 4, [(0, 0, 0, 0, 0), (255, 57, 176, 240, 255)], 5, 0x21))
+            frames.extend(place_gradient(5, 7, 70, 150, 7,
+                          [(0, 24, 201, 96, 255), (128, 0, 0, 0, 0), (255, 222, 49, 76, 255)], 2, 0xE1))
         frames.extend(tag(1))
     return definitions + tag(39, struct.pack("<HH", 6, 120) + frames + tag(0))
 

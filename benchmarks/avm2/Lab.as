@@ -531,7 +531,9 @@ package studio.lab
         include "RemoteStorage.as";
         include "Timeline.as";
         include "VectorGraphics.as";
+        include "VectorReadback.as";
         include "Bitmap.as";
+        include "GradientFilters.as";
         include "TextField.as";
         include "TextEngine.as";
         include "Perlin.as";

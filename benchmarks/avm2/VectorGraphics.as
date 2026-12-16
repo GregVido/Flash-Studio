@@ -6,6 +6,12 @@
             addProbe(2, "graphics-data-paints", "Pinceaux par objet", "Dégradé, motif bitmap et transformation du motif", graphicsDataPaints);
             addProbe(2, "graphics-line-paints", "Pinceaux de contour", "Dégradés linéaire et radial, contour bitmap", graphicsLinePaints);
             addProbe(2, "graphics-data-copy", "Copie d’un dessin", "Rendu indépendant et poursuite d’un style après copie", graphicsDataCopy);
+            addProbe(2, "graphics-mesh-culling", "Triangles indexés", "Orientation, contour, assemblage des faces", graphicsMeshCulling);
+            addProbe(2, "graphics-mesh-bitmap", "Triangles texturés", "Coordonnées UV, orientations, copie du dessin", graphicsMeshBitmap);
+            addProbe(2, "graphics-mesh-perspective", "Perspective UVT", "Projection et mesure des texels", graphicsMeshPerspective);
+            addProbe(2, "graphics-mesh-sampling", "Échantillonnage du maillage", "Coordonnées hors plage, lissage et matrice sans UV", graphicsMeshSampling);
+            addProbe(2, "graphics-mesh-validation", "Validation du maillage", "Indices hors limites, culling invalide et longueurs des vecteurs", graphicsMeshValidation);
+            addGraphicsReadbackJobs();
         }
 
         private function graphicsBoxPath(x:Number, y:Number, endX:Number, endY:Number):GraphicsPath
@@ -173,4 +179,173 @@
             check((first >>> 24) == 255 && (first & 255) > 150 && first == second, "Copie · " + first.toString(16) + "," + second.toString(16));
             pixels.dispose();
             return "Dégradé indépendant de la source et utilisable pour poursuivre le dessin";
+        }
+
+        private function graphicsMeshCulling():String
+        {
+            var vertices:Vector.<Number> = new Vector.<Number>();
+            vertices.push(2, 2, 14, 2, 2, 14, 18, 2, 30, 2, 18, 14);
+            var indices:Vector.<int> = new Vector.<int>();
+            indices.push(0, 1, 2, 3, 5, 4);
+            var shape:Shape = new Shape();
+            shape.graphics.beginFill(0x06400A);
+            shape.graphics.lineStyle(2, 0xD33A00);
+            shape.graphics.drawTriangles(vertices, indices, null, TriangleCulling.POSITIVE);
+            var bitmap:BitmapData = new BitmapData(34, 20, true, 0);
+            bitmap.draw(shape);
+            var culled:uint = bitmap.getPixel32(5, 5);
+            var visible:uint = bitmap.getPixel32(21, 5);
+            var edge:uint = bitmap.getPixel32(22, 2);
+            bitmap.dispose();
+            check(culled == 0 && visible == 0xFF06400A && edge == 0xFFD33A00,
+                "Triangles et contour · " + [culled.toString(16), visible.toString(16), edge.toString(16)].join(","));
+            return "Face positive masquée, face négative et contour visibles";
+        }
+
+        private function graphicsMeshTexture():BitmapData
+        {
+            var bitmap:BitmapData = new BitmapData(8, 8, true, 0);
+            for (var y:int = 0; y < 8; ++y)
+            {
+                for (var x:int = 0; x < 8; ++x)
+                    bitmap.setPixel32(x, y, 0xFF000000 | ((x + 1) << 16) | ((y + 1) << 8) | 0x7B);
+            }
+            return bitmap;
+        }
+
+        private function graphicsMeshBitmap():String
+        {
+            var shape:Shape = new Shape();
+            var texture:BitmapData = graphicsMeshTexture();
+            var vertices:Vector.<Number> = new Vector.<Number>();
+            vertices.push(2, 2, 34, 2, 34, 34, 2, 34);
+            var indices:Vector.<int> = new Vector.<int>();
+            indices.push(0, 1, 2, 0, 2, 3);
+            var uv:Vector.<Number> = new Vector.<Number>();
+            uv.push(1, 0, 1, 1, 0, 1, 0, 0);
+            var triangles:GraphicsTrianglePath = new GraphicsTrianglePath(vertices, indices, uv, TriangleCulling.NONE);
+            check(triangles is IGraphicsPath && triangles is IGraphicsData && triangles.vertices === vertices &&
+                triangles.indices === indices && triangles.uvtData === uv && triangles.culling == TriangleCulling.NONE,
+                "Propriétés et interfaces du maillage");
+            var data:Vector.<IGraphicsData> = new Vector.<IGraphicsData>();
+            data.push(new GraphicsBitmapFill(texture, new Matrix(3, 0, 0, 2, 27, 24), false, false), triangles, new GraphicsEndFill());
+            shape.graphics.drawGraphicsData(data);
+            var duplicate:Shape = new Shape();
+            duplicate.graphics.copyFrom(shape.graphics);
+            shape.graphics.clear();
+            var bitmap:BitmapData = new BitmapData(36, 36, true, 0);
+            bitmap.draw(duplicate);
+            var topLeft:uint = bitmap.getPixel32(7, 7);
+            var topRight:uint = bitmap.getPixel32(28, 7);
+            var bottomLeft:uint = bitmap.getPixel32(7, 28);
+            var diagonal:uint = bitmap.getPixel32(16, 16);
+            check(topLeft == 0xFF07027B && topRight == 0xFF07077B && bottomLeft == 0xFF02027B &&
+                diagonal == 0xFF05047B && bitmap.getPixel32(0, 0) == 0,
+                "Maillage UV · " + [topLeft.toString(16), topRight.toString(16), bottomLeft.toString(16), diagonal.toString(16)].join(","));
+            bitmap.dispose();
+            texture.dispose();
+            return "La texture tournée conserve ses quatre échantillons et la diagonale reste opaque";
+        }
+
+        private function graphicsMeshPerspective():String
+        {
+            var shape:Shape = new Shape();
+            var texture:BitmapData = graphicsMeshTexture();
+            var vertices:Vector.<Number> = new Vector.<Number>();
+            vertices.push(0, 0, 32, 0, 0, 32);
+            var uvt:Vector.<Number> = new Vector.<Number>();
+            uvt.push(0, 0, 1, 1, 0, 4, 0, 1, 1);
+            shape.graphics.beginBitmapFill(texture, null, false, false);
+            shape.graphics.drawTriangles(vertices, null, uvt);
+            var bitmap:BitmapData = new BitmapData(36, 36, true, 0);
+            bitmap.draw(shape);
+            var near:uint = bitmap.getPixel32(8, 8);
+            var far:uint = bitmap.getPixel32(17, 12);
+            var outside:uint = bitmap.getPixel32(24, 24);
+            check(near == 0xFF05027B && far == 0xFF07027B && outside == 0,
+                "Maillage UVT · " + [near.toString(16), far.toString(16), outside.toString(16)].join(","));
+            bitmap.dispose();
+            texture.dispose();
+            return "Le coefficient T décale le texel échantillonné dans les deux points de contrôle";
+        }
+
+        private function graphicsMeshValidation():String
+        {
+            var shape:Shape = new Shape();
+            var vertices:Vector.<Number> = new Vector.<Number>();
+            vertices.push(0, 0, 12, 0, 0, 12);
+            var indices:Vector.<int> = new Vector.<int>();
+            indices.push(0, 1, 2, 0, 1, 9);
+            var uv:Vector.<Number> = new Vector.<Number>();
+            uv.push(0, 0);
+            var range:int = 0;
+            var badCulling:int = 0;
+            var shortTexture:int = 0;
+            var setterError:int = 0;
+            var mesh:GraphicsTrianglePath = new GraphicsTrianglePath();
+            mesh.culling = TriangleCulling.NEGATIVE;
+            try { mesh.culling = "wrong"; }
+            catch (propertyError:Error) { setterError = propertyError.errorID; }
+            shape.graphics.beginFill(0x362498);
+            try { shape.graphics.drawTriangles(vertices, indices); }
+            catch (indexError:Error) { range = indexError.errorID; }
+            try { shape.graphics.drawTriangles(vertices, null, null, "wrong"); }
+            catch (cullingError:Error) { badCulling = cullingError.errorID; }
+            try { shape.graphics.drawTriangles(vertices, null, uv); }
+            catch (textureError:Error) { shortTexture = textureError.errorID; }
+            var bitmap:BitmapData = new BitmapData(16, 16, true, 0);
+            bitmap.draw(shape);
+            var valid:uint = bitmap.getPixel32(3, 3);
+            bitmap.dispose();
+            check(range == 0 && badCulling == 2008 && shortTexture == 2004 && valid == 0xFF362498 &&
+                    setterError == 2008 && mesh.culling == TriangleCulling.NEGATIVE,
+                "Validation Flash · " + [range, badCulling, shortTexture, valid.toString(16), setterError, mesh.culling].join(","));
+            return "Face invalide ignorée, erreurs 2008 et 2004 vérifiées";
+        }
+
+        private function graphicsMeshSampling():String
+        {
+            var texture:BitmapData = new BitmapData(4, 4, false, 0x112233);
+            texture.fillRect(new Rectangle(2, 0, 2, 4), 0xFFDDEEFF);
+            var vertices:Vector.<Number> = new Vector.<Number>();
+            vertices.push(0, 0, 12, 0, 0, 12);
+            var outside:Vector.<Number> = new Vector.<Number>();
+            outside.push(1.2, 0, 1.5, 0, 1.2, 1);
+            var middle:Vector.<Number> = new Vector.<Number>();
+            middle.push(0, 0, 1, 0, 0, 1);
+            var shape:Shape = new Shape();
+            shape.graphics.beginBitmapFill(texture, null, true, false);
+            shape.graphics.drawTriangles(vertices, null, outside);
+            var bitmap:BitmapData = new BitmapData(16, 16, true, 0);
+            bitmap.draw(shape);
+            var tiled:uint = bitmap.getPixel32(2, 2);
+            shape.graphics.clear();
+            shape.graphics.beginBitmapFill(texture, null, false, false);
+            shape.graphics.drawTriangles(vertices, null, outside);
+            bitmap.fillRect(bitmap.rect, 0);
+            bitmap.draw(shape);
+            var clamped:uint = bitmap.getPixel32(2, 2);
+            shape.graphics.clear();
+            shape.graphics.beginBitmapFill(texture, null, false, true);
+            shape.graphics.drawTriangles(vertices, null, middle);
+            bitmap.fillRect(bitmap.rect, 0);
+            bitmap.draw(shape);
+            var filtered:Array = [bitmap.getPixel32(2, 2), bitmap.getPixel32(5, 2), bitmap.getPixel32(8, 2)];
+            bitmap.fillRect(bitmap.rect, 0);
+            bitmap.draw(shape, null, null, null, null, true);
+            var smoothed:Array = [bitmap.getPixel32(2, 2), bitmap.getPixel32(5, 2), bitmap.getPixel32(8, 2)];
+            shape.graphics.clear();
+            shape.graphics.beginBitmapFill(texture, new Matrix(3, 0, 0, 3), true, false);
+            shape.graphics.drawTriangles(vertices);
+            bitmap.fillRect(bitmap.rect, 0);
+            bitmap.draw(shape);
+            var local:uint = bitmap.getPixel32(2, 2);
+            bitmap.dispose();
+            texture.dispose();
+            var mix:uint = (uint(filtered[1]) >>> 16) & 255;
+            var end:uint = (uint(filtered[2]) >>> 16) & 255;
+            check(tiled == 0xFF112233 && clamped == 0xFFDDEEFF && filtered.join(",") == smoothed.join(",") &&
+                filtered[0] == 0xFF112233 && mix >= 62 && mix <= 88 && end >= 219 && end <= 222 && local == 0xFF112233,
+                "Échantillonnage · " + [tiled.toString(16), clamped.toString(16), filtered.join("/"), smoothed.join("/"), local.toString(16)].join(","));
+            return "Répétition UV, clamp, interpolation bilinéaire et matrice sans UV vérifiés";
         }

@@ -331,10 +331,12 @@ function appendFilterEffects(filter, transform, effects, units = 20) {
     for (const [index, effect] of effects.entries()) {
         const result = "effect" + index;
         const [kind, x, y, a, b, color, alpha, flags, passes] = effect;
-        if (kind === 3) {
+        if ((kind === 4 || kind === 7) && !(effect[6] > 0)) {
+            filter.append(element("feOffset", {in: input, dx: 0, dy: 0, result}));
+        } else if (kind === 3) {
             bevelPrimitives(filter, input, result, effect, units);
-        } else if (kind === 4) {
-            gradientGlowPrimitives(filter, input, result, effect, units);
+        } else if (kind === 4 || kind === 7) {
+            gradientFilterPrimitives(filter, input, result, effect, units);
         } else if (kind === 6) {
             filter.append(element("feColorMatrix", { in: input, type: "matrix", values: effect.slice(1).join(" "), result }));
         } else if (kind === 5) {
@@ -397,9 +399,11 @@ function preserveCoverage(filter, input) {
     return "covered";
 }
 
-)JS" R"JS(function gradientGlowPrimitives(filter, input, result, effect, units) {
-    const [, x, y, dx, dy, stops, strength, flags, passes] = effect;
-    const inner = Boolean(flags & 128), onTop = Boolean(flags & 16), knockout = Boolean(flags & 64);
+)JS" R"JS(const gradientFilterTables = new Map();
+function gradientFilterTable(stops, transparentEdge) {
+    const key = JSON.stringify([stops, transparentEdge]);
+    const cached = gradientFilterTables.get(key);
+    if (cached) return cached;
     const ordered = stops.slice().sort((left, right) => left[0] - right[0]);
     const channels = [[], [], [], []];
     for (let position = 0, upper = 0; position < 256; ++position) {
@@ -407,35 +411,57 @@ function preserveCoverage(filter, input) {
         const from = ordered[Math.max(0, upper - 1)], to = ordered[upper];
         const span = to[0] - from[0];
         const ratio = span ? Math.max(0, Math.min(1, (position - from[0]) / span)) : 1;
-        for (let channel = 0; channel < channels.length; ++channel)
-            channels[channel].push(((from[channel + 1] + (to[channel + 1] - from[channel + 1]) * ratio) / 255).toFixed(4));
+        for (let channel = 0; channel < channels.length; ++channel) {
+            const value = from[channel + 1] + (to[channel + 1] - from[channel + 1]) * ratio;
+            // Round the decimal representation upward so SVG's byte conversion keeps exact stops.
+            channels[channel].push(Math.ceil(value * 100000 / 255) / 100000);
+        }
     }
+    if (transparentEdge) channels[3][0] = 0;
+    const tables = channels.map(channel => channel.join(" "));
+    if (gradientFilterTables.size >= 64) gradientFilterTables.delete(gradientFilterTables.keys().next().value);
+    gradientFilterTables.set(key, tables);
+    return tables;
+}
 
+function gradientFilterPrimitives(filter, input, result, effect, units) {
+    const [kind, x, y, dx, dy, stops, strength, flags, passes] = effect;
+    const bevel = kind === 7;
+    const inner = Boolean(flags & 128), onTop = Boolean(flags & 16), knockout = Boolean(flags & 64);
+    const channels = gradientFilterTable(stops, !bevel);
     const inverted = result + "-inverse", blur = result + "-blur", offset = result + "-offset";
     const coverage = result + "-coverage", mask = result + "-alpha", rgb = result + "-rgb", tint = result + "-tint";
     const deviation = units * Math.sqrt(Math.max(1, passes) / 12);
-    if (inner) {
+    if (inner && !bevel) {
         const inverse = element("feComponentTransfer", { in: input, result: inverted });
         inverse.append(element("feFuncA", { type: "linear", slope: -1, intercept: 1 }));
         filter.append(inverse);
     }
-    filter.append(element("feGaussianBlur", { in: inner ? inverted : input, stdDeviation: [x * deviation, y * deviation].join(" "),
+    filter.append(element("feGaussianBlur", { in: inner && !bevel ? inverted : input,
+        stdDeviation: [(x > 1 ? x : 0) * deviation, (y > 1 ? y : 0) * deviation].join(" "),
         edgeMode: "none", result: blur }),
         element("feOffset", { in: blur, dx: units * dx, dy: units * dy, result: offset }));
-    const gain = element("feComponentTransfer", { in: offset, result: coverage });
-    gain.append(element("feFuncA", { type: "linear", slope: strength }));
+    if (bevel) {
+        const opposite = result + "-opposite";
+        const gain = strength * (128 / 255);
+        filter.append(element("feOffset", { in: blur, dx: -units * dx, dy: -units * dy, result: opposite }),
+            element("feComposite", { in: offset, in2: opposite, operator: "arithmetic",
+                k2: -gain, k3: gain, k4: 128 / 255, result: coverage }));
+    } else {
+        const gain = element("feComponentTransfer", { in: offset, result: coverage });
+        gain.append(element("feFuncA", { type: "linear", slope: strength }));
+        filter.append(gain);
+    }
     const alpha = element("feComponentTransfer", { in: coverage, result: mask });
-    // Zero blur coverage is transparent even when a gradient has an opaque first stop.
-    channels[3][0] = "0";
-    alpha.append(element("feFuncA", { type: "table", tableValues: channels[3].join(" ") }));
+    alpha.append(element("feFuncA", { type: "table", tableValues: channels[3] }));
     const ramp = element("feComponentTransfer", { in: rgb, result: tint });
     for (const [index, channel] of [..."RGB"].entries())
-        ramp.append(element("feFunc" + channel, { type: "table", tableValues: channels[index].join(" ") }));
-    filter.append(gain, alpha, element("feColorMatrix", { in: coverage, type: "matrix",
+        ramp.append(element("feFunc" + channel, { type: "table", tableValues: channels[index] }));
+    filter.append(alpha, element("feColorMatrix", { in: coverage, type: "matrix",
         values: "0 0 0 1 0  0 0 0 1 0  0 0 0 1 0  0 0 0 0 1", result: rgb }), ramp,
         element("feComposite", { in: tint, in2: mask, operator: "in", result: result + "-paint" }));
     let glow = result + "-paint";
-    if (inner || (!onTop && knockout)) {
+    if (inner || (!onTop && (bevel || knockout))) {
         const clipped = result + "-clipped";
         filter.append(element("feComposite", { in: glow, in2: input, operator: inner ? "in" : "out", result: clipped }));
         glow = clipped;
@@ -1421,6 +1447,8 @@ function displayChildren(container, owner, repaint) {
 
 )JS" R"JS(const graphicsContexts = new WeakMap();
 const graphicsPaintTypes = new Set(["GraphicsSolidFill", "GraphicsGradientFill", "GraphicsBitmapFill", "GraphicsEndFill"]);
+const texturedMeshes = new WeakMap();
+const texturedMeshRedraws = new WeakMap();
 
 function graphicsChoice(value, choices, property) {
     value = String(value);
@@ -1497,6 +1525,14 @@ function copyGraphicsContents(source, destination) {
         }
         const color = solidAssetColors.get(original);
         if (color !== undefined) solidAssetColors.set(copy, color);
+        const source = original.firstElementChild;
+        const mesh = source && texturedMeshes.get(source);
+        if (mesh) {
+            const target = copy.firstElementChild;
+            const surface = source.firstElementChild, duplicate = target.firstElementChild;
+            duplicate.getContext("2d").drawImage(surface, 0, 0);
+            watchTexturedMesh(target, mesh);
+        }
     }
     const remap = paint => {
         const id = ids.get(graphicsPaintId(paint));
@@ -1512,6 +1548,81 @@ function copyGraphicsContents(source, destination) {
     }
     destination.replaceChildren(fragment);
     return {nodes, remap};
+}
+
+)JS" R"JS(function triangleCulling(value) {
+    return graphicsChoice(value, ["none", "positive", "negative"], "culling");
+}
+
+function graphicsTriangles(vertices, indices, uvtData, culling) {
+    if (vertices == null) throw new as3Errors.TypeError("Sommets du maillage manquants.", 2007);
+    culling = triangleCulling(culling);
+    const count = Math.floor(vertices.length / 2);
+    const stride = uvtData?.length === count * 3 ? 3 : 2;
+    if (uvtData && uvtData.length !== count * stride)
+        throw new as3Errors.ArgumentError("Taille du vecteur UVT invalide.", 2004);
+    const points = Array.from({length: count}, (_, i) => {
+        const x = vertices[i * 2] * 20, y = vertices[i * 2 + 1] * 20;
+        const t = stride === 3 ? uvtData[i * stride + 2] : 1;
+        return {x, y, u: uvtData ? uvtData[i * stride] * t : 0, v: uvtData ? uvtData[i * stride + 1] * t : 0, t};
+    });
+    const triangles = [];
+    for (let i = 0, length = indices?.length ?? count; i + 2 < length; i += 3) {
+        const a = points[indices ? indices[i] : i], b = points[indices ? indices[i + 1] : i + 1], c = points[indices ? indices[i + 2] : i + 2];
+        if (!a || !b || !c) continue;
+        const area = triangleArea(a, b, c);
+        if (!area || !Number.isFinite(area) || (area > 0 ? culling === "positive" : culling === "negative")) continue;
+        triangles.push(area > 0 ? [a, b, c] : [a, c, b]);
+    }
+    return triangles;
+}
+
+function triangleArea(a, b, c) {
+    return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+function meshExtent(triangles) {
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const triangle of triangles) for (const {x, y} of triangle) {
+        left = Math.min(left, x); top = Math.min(top, y);
+        right = Math.max(right, x); bottom = Math.max(bottom, y);
+    }
+    return new Rectangle(left, top, right - left, bottom - top);
+}
+
+function showTexturedMesh(parent, mesh) {
+    const {left, top, right, bottom} = mesh.bounds;
+    const surface = element("foreignObject", {x: left, y: top, width: right - left, height: bottom - top,
+        "pointer-events": "none"});
+    const canvas = document.createElement("canvas");
+    const scale = Math.min(1 / 20, 2048 / (right - left), 2048 / (bottom - top));
+    canvas.width = Math.ceil((right - left) * scale);
+    canvas.height = Math.ceil((bottom - top) * scale);
+    if (!canvas.width || !canvas.height) return;
+    canvas.style.cssText = "display:block;width:100%;height:100%";
+    canvas.style.imageRendering = mesh.smooth ? "auto" : "pixelated";
+    surface.append(canvas);
+    parent.append(surface);
+    watchTexturedMesh(surface, mesh)();
+}
+
+function watchTexturedMesh(surface, mesh) {
+    const canvas = surface.firstElementChild;
+    const context = canvas.getContext("2d");
+    const {x, y, width, height} = mesh.bounds;
+    const sx = canvas.width / width, sy = canvas.height / height;
+    const redraw = () => {
+        context.resetTransform();
+        context.clearRect(0, 0, canvas.width, canvas.height);
+        context.setTransform(sx, 0, 0, sy, -x * sx, -y * sy);
+        paintTexturedMesh(context, mesh);
+    };
+    const observer = () => pendingBitmapDraws.add(redraw);
+    mesh.bitmap.listeners.add(new WeakRef(observer));
+    texturedMeshRedraws.set(surface, observer);
+    texturedMeshes.set(surface, mesh);
+    rasterAssetBounds.set(surface, mesh.bounds);
+    return redraw;
 }
 
 )JS" R"JS(function graphics(container) {
@@ -1557,7 +1668,7 @@ function copyGraphicsContents(source, destination) {
         for (const [offset, value, opacity] of stops)
             gradient.append(element("stop", { offset, "stop-color": value, "stop-opacity": opacity }));
         container.append(gradient);
-        scriptGradients.set(gradient, { radial, axis, m, stops });
+        scriptGradients.set(gradient, { radial, axis, m, stops, spread, interpolation });
         return "url(#" + id + ")";
     }
     function bitmapPaint(bitmap, matrix = null, repeat = true, smooth = false) {
@@ -1646,13 +1757,27 @@ function copyGraphicsContents(source, destination) {
             x = nextX; y = nextY;
             add("path", {d: segments.join(" "), "fill-rule": rule === "evenOdd" ? "evenodd" : "nonzero"});
         },
+        drawTriangles(vertices, indices = null, uvtData = null, culling = "none") {
+            const triangles = graphicsTriangles(vertices, indices, uvtData, culling);
+            if (!triangles.length || (fill === "none" && stroke === "none")) return;
+            const d = triangles.map(triangle => "M " + triangle.map(({x, y}) => x + " " + y).join(" L ") + " Z").join(" ");
+            const definition = graphicsPaintDefinition(container, fill);
+            const pattern = definition && bitmapPatterns.get(definition);
+            path = null;
+            if (uvtData && pattern) {
+                const group = element("g");
+                container.append(group);
+                showTexturedMesh(group, {...pattern, triangles, bounds: meshExtent(triangles)});
+                group.append(element("path", {...attributes(), d, fill: "transparent"}));
+            } else add("path", {d});
+        },
         drawGraphicsData(items) {
             if (items == null) throw new as3Errors.TypeError("Vector.<IGraphicsData> attendu.", 2007);
             for (const item of items) {
                 const type = displayTypes.get(item);
                 if (type === "GraphicsPath") {
                     if (item.commands?.length) view.drawPath(item.commands, item.data, item.winding);
-                }
+                } else if (type === "GraphicsTrianglePath") view.drawTriangles(item.vertices, item.indices, item.uvtData, item.culling);
                 else if (graphicsPaintTypes.has(type)) applyPaint(item, false);
                 else if (type === "GraphicsStroke") {
                     const width = Number(item.thickness);
@@ -1674,6 +1799,7 @@ function copyGraphicsContents(source, destination) {
             fill = remap(state.fill); stroke = remap(state.stroke);
             path = nodes.get(state.path) ?? null;
         },
+        readGraphicsData(recurse = true) { return readVectorGraphics(container, recurse); },
         drawRect(left, top, width, height) { add("rect", { x: left * 20, y: top * 20, width: width * 20, height: height * 20 }); },
         drawRoundRect(left, top, width, height, ellipseWidth, ellipseHeight = ellipseWidth) {
             if (![left, top, width, height, ellipseWidth, ellipseHeight].every(value => Number.isFinite(Number(value)))) return;
@@ -1704,7 +1830,152 @@ function copyGraphicsContents(source, destination) {
     return view;
 }
 
-function glowFilter(color = 0xff0000, alpha = 1, blurX = 6, blurY = 6, strength = 2, quality = 1, inner = false, knockout = false) {
+)JS" R"JS(function readCubicCurve(path, start, first, second, end, depth = 0) {
+    // The returned Flash path uses quadratic segments. Subdivide until the third-degree term is subpixel.
+    const dx = start.x - 3 * first.x + 3 * second.x - end.x;
+    const dy = start.y - 3 * first.y + 3 * second.y - end.y;
+    if (depth >= 10 || Math.hypot(dx, dy) < 0.3) {
+        path.curveTo((3 * (first.x + second.x) - start.x - end.x) / 4,
+            (3 * (first.y + second.y) - start.y - end.y) / 4, end.x, end.y);
+        return;
+    }
+    const mid = (a, b) => ({x: (a.x + b.x) / 2, y: (a.y + b.y) / 2});
+    const a = mid(start, first), b = mid(first, second), c = mid(second, end);
+    const d = mid(a, b), e = mid(b, c), center = mid(d, e);
+    readCubicCurve(path, start, a, d, center, depth + 1);
+    readCubicCurve(path, center, e, c, end, depth + 1);
+}
+
+function readPathGeometry(node, matrix) {
+    const path = nativeObject("GraphicsPath", null, null, node.getAttribute("fill-rule") === "nonzero" ? "nonZero" : "evenOdd");
+    const at = (x, y) => ({x: (matrix.a * x + matrix.c * y + matrix.e) / 20, y: (matrix.b * x + matrix.d * y + matrix.f) / 20});
+    const move = (x, y) => { const p = at(x, y); path.moveTo(p.x, p.y); };
+    const line = (x, y) => { const p = at(x, y); path.lineTo(p.x, p.y); };
+    const quad = (x, y, endX, endY) => {
+        const c = at(x, y), end = at(endX, endY);
+        path.curveTo(c.x, c.y, end.x, end.y);
+    };
+    const arc = (cx, cy, rx, ry, from, count) => {
+        const step = Math.PI / 4;
+        for (let i = 0; i < count; ++i) {
+            const middle = from + (i + 0.5) * step, end = from + (i + 1) * step;
+            const factor = 1 / Math.cos(step / 2);
+            quad(cx + rx * Math.cos(middle) * factor, cy + ry * Math.sin(middle) * factor,
+                cx + rx * Math.cos(end), cy + ry * Math.sin(end));
+        }
+    };
+    const attr = name => Number(node.getAttribute(name) ?? 0);
+    if (node.localName === "circle" || node.localName === "ellipse") {
+        const cx = attr("cx"), cy = attr("cy"), rx = attr("r") || attr("rx"), ry = attr("r") || attr("ry");
+        if (!(rx > 0 && ry > 0)) return null;
+        move(cx + rx, cy);
+        arc(cx, cy, rx, ry, 0, 8);
+    } else if (node.localName === "rect") {
+        const left = attr("x"), top = attr("y"), width = attr("width"), height = attr("height");
+        if (!(width > 0 && height > 0)) return null;
+        const right = left + width, bottom = top + height;
+        const rx = Math.min(width / 2, attr("rx")), ry = Math.min(height / 2, attr("ry"));
+        if (rx && ry) {
+            move(left + rx, top); line(right - rx, top); arc(right - rx, top + ry, rx, ry, -Math.PI / 2, 2);
+            line(right, bottom - ry); arc(right - rx, bottom - ry, rx, ry, 0, 2);
+            line(left + rx, bottom); arc(left + rx, bottom - ry, rx, ry, Math.PI / 2, 2);
+            line(left, top + ry); arc(left + rx, top + ry, rx, ry, Math.PI, 2);
+        } else {
+            move(left, top); line(right, top); line(right, bottom); line(left, bottom); line(left, top);
+        }
+    } else {
+        // All internal SVG producers write absolute commands. Refuse an unrecognised sequence instead of dropping geometry.
+        const input = node.getAttribute("d") ?? "";
+        const tokens = input.match(/[A-Za-z]|[+-]?(?:\d*\.\d+|\d+\.?)(?:e[+-]?\d+)?/gi) ?? [];
+        const arity = {M:2, L:2, H:1, V:1, Q:4, C:6};
+        let x = 0, y = 0, firstX = 0, firstY = 0, command;
+        for (let i = 0; i < tokens.length;) {
+            if (/^[A-Za-z]$/.test(tokens[i])) command = tokens[i++];
+            if (command === "Z" || command === "z") {
+                if (x !== firstX || y !== firstY) line(firstX, firstY);
+                x = firstX; y = firstY; command = null;
+                continue;
+            }
+            const count = arity[command];
+            if (!count || i + count > tokens.length) return null;
+            const coords = tokens.slice(i, i + count).map(Number);
+            if (coords.some(value => !Number.isFinite(value))) return null;
+            i += count;
+            const nextX = command === "V" ? x : coords[count === 1 ? 0 : count - 2];
+            const nextY = command === "H" ? y : coords[count - 1];
+            if (command === "M") { move(nextX, nextY); firstX = nextX; firstY = nextY; command = "L"; }
+            else if (command === "Q") quad(coords[0], coords[1], nextX, nextY);
+            else if (command === "C") readCubicCurve(path, at(x, y), at(coords[0], coords[1]), at(coords[2], coords[3]), at(nextX, nextY));
+            else line(nextX, nextY);
+            x = nextX; y = nextY;
+        }
+    }
+    return path.commands?.length > 1 ? path : null;
+}
+
+)JS" R"JS(function readGraphicsPaint(node, property, transform) {
+    const paint = node.getAttribute(property);
+    if (!paint || paint === "none") return null;
+    if (paint[0] === "#")
+        return nativeObject("GraphicsSolidFill", Number.parseInt(paint.slice(1), 16),
+            Number(node.getAttribute(property + "-opacity") ?? 1));
+    const definition = graphicsPaintDefinition(node.parentElement, paint);
+    const gradient = scriptGradients.get(definition);
+    const pattern = bitmapPatterns.get(definition);
+    if (!gradient && !pattern) return null;
+    const matrix = (gradient?.m ?? pattern?.matrix)?.clone() ?? new Matrix();
+    matrix.concat(new Matrix(transform.a, transform.b, transform.c, transform.d, transform.e / 20, transform.f / 20));
+    if (pattern) return nativeObject("GraphicsBitmapFill", pattern.bitmap, matrix, true, false);
+    const {radial, axis, stops, spread, interpolation} = gradient;
+    return nativeObject("GraphicsGradientFill", radial ? "radial" : "linear",
+        stops.map(([, color]) => Number.parseInt(color.slice(1), 16)), stops.map(([, , alpha]) => alpha),
+        stops.map(([ratio]) => Math.round(ratio * 255)), matrix, spread, interpolation, radial ? axis.fx / axis.r : 0);
+}
+
+function readVectorGraphics(drawing, recurse) {
+    const result = [];
+    const visit = (node, parent) => {
+        if (texturedMeshes.has(node.firstElementChild) || node.hasAttribute("data-flash-hit") ||
+            node.getAttribute("display") === "none" || node.getAttribute("visibility") === "hidden") return;
+        const local = localDisplayMatrix(node);
+        const matrix = local === identityDisplayMatrix ? parent : parent.multiply(local);
+        if (node.localName === "g") {
+            for (const child of node.children) visit(child, matrix);
+            return;
+        }
+        if (node.localName === "use") {
+            const href = node.getAttribute("href");
+            const asset = href?.startsWith("#") && assetsById.get(href.slice(1));
+            if (asset) visit(asset.node, matrix.translate(Number(node.getAttribute("x") ?? 0), Number(node.getAttribute("y") ?? 0)));
+            return;
+        }
+        if (!["path", "circle", "ellipse", "rect"].includes(node.localName)) return;
+        const fill = readGraphicsPaint(node, "fill", matrix), stroke = readGraphicsPaint(node, "stroke", matrix);
+        if (!fill && !stroke) return;
+        const path = readPathGeometry(node, matrix);
+        if (!path) return;
+        if (fill) result.push(fill, path, nativeObject("GraphicsEndFill"));
+        if (stroke) {
+            const width = Number(node.getAttribute("stroke-width") ?? 1);
+            const scale = (Math.hypot(matrix.a, matrix.b) + Math.hypot(matrix.c, matrix.d)) / 2;
+            const thickness = node.hasAttribute("vector-effect") ? (width === 1 ? 0 : width) : width * scale / 20;
+            const contour = fill ? nativeObject("GraphicsPath", typedVector("int", path.commands, false),
+                typedVector("Number", path.data, false), "nonZero") : path;
+            contour.winding = "nonZero";
+            result.push(nativeObject("GraphicsStroke", thickness, false, "normal", "none", "round", 3, stroke),
+                contour, nativeObject("GraphicsStroke"), nativeObject("GraphicsEndFill"));
+        }
+    };
+    const owner = drawing.parentElement;
+    if (owner?.getAttribute("display") !== "none") {
+        // Flash Player keeps the queried clip's origin and composes only the transforms of its descendants.
+        if (owner && recurse) for (const child of owner.children) visit(child, identityDisplayMatrix);
+        else visit(drawing, identityDisplayMatrix);
+    }
+    return typedVector("flash.display.IGraphicsData", result, false);
+}
+
+)JS" R"JS(function glowFilter(color = 0xff0000, alpha = 1, blurX = 6, blurY = 6, strength = 2, quality = 1, inner = false, knockout = false) {
     return { color, alpha, blurX, blurY, strength, quality, inner, knockout };
 }
 
@@ -1716,6 +1987,71 @@ function dropShadowFilter(distance = 4, angle = 45, color = 0, alpha = 1, blurX 
 function bevelFilter(distance = 4, angle = 45, highlightColor = 0xffffff, highlightAlpha = 1, shadowColor = 0,
     shadowAlpha = 1, blurX = 4, blurY = 4, strength = 1, quality = 1, type = "inner", knockout = false) {
     return { distance, angle, highlightColor, highlightAlpha, shadowColor, shadowAlpha, blurX, blurY, strength, quality, type, knockout };
+}
+
+function gradientBitmapFilter(name, distance = 4, angle = 45, colors = null, alphas = null, ratios = null,
+    blurX = 4, blurY = 4, strength = 1, quality = 1, type = "inner", knockout = false) {
+    const limit = (value, max) => Math.max(0, Math.min(max, Number(value) || 0));
+    const scalars = {distance: Number, angle: value => (Number(value) || 0) % 360, blurX: value => limit(value, 255),
+        blurY: value => limit(value, 255), strength: value => limit(value, 255),
+        quality: value => limit(value | 0, 15), type: value => {
+            if (value == null) throw new as3Errors.TypeError("Type de filtre manquant.", 2007);
+            return graphicsChoice(value, ["inner", "outer", "full"], "type");
+        }, knockout: Boolean};
+    const channels = {colors: value => value & 0xffffff, alphas: value => Math.round(limit(value, 1) * 255) / 255,
+        ratios: value => limit(value, 255) | 0};
+    const filter = {clone() { return nativeObject(name, this.distance, this.angle, this.colors, this.alphas, this.ratios,
+        this.blurX, this.blurY, this.strength, this.quality, this.type, this.knockout); }};
+    for (const [property, coerce] of Object.entries(scalars)) {
+        let value;
+        Object.defineProperty(filter, property, {enumerable: true, get: () => value, set: next => { value = coerce(next); }});
+    }
+    for (const [property, coerce] of Object.entries(channels)) {
+        let values = [];
+        Object.defineProperty(filter, property, {enumerable: true, get: () => values.slice(), set: next => {
+            if (!Array.isArray(next)) throw new as3Errors.TypeError("Composantes du dégradé invalides.", 2007);
+            values = next.slice(0, 15).map(coerce);
+        }});
+    }
+    return Object.assign(filter, {distance, angle, colors: colors ?? [], alphas: alphas ?? [], ratios: ratios ?? [],
+        blurX, blurY, strength, quality, type, knockout});
+}
+
+function copyBitmapFilters(values) {
+    return Array.isArray(values) ? values.map(filter => filter?.clone?.() ?? filter) : [];
+}
+
+function gradientFilterBounds(rect, effect) {
+    const [kind, x, y, dx, dy, , , flags, passes] = effect;
+    if (flags & 128) return rect.clone();
+    const padX = Math.floor(x * passes / 2) + 1, padY = Math.floor(y * passes / 2) + 1;
+    const left = Math.floor(Math.min(rect.left, rect.left + (kind === 7 ? -Math.abs(dx) : dx) - padX));
+    const top = Math.floor(Math.min(rect.top, rect.top + (kind === 7 ? -Math.abs(dy) : dy) - padY));
+    const right = Math.ceil(Math.max(rect.right, rect.right + (kind === 7 ? Math.abs(dx) : dx) + padX));
+    const bottom = Math.ceil(Math.max(rect.bottom, rect.bottom + (kind === 7 ? Math.abs(dy) : dy) + padY));
+    return new Rectangle(left, top, right - left, bottom - top);
+}
+
+let gradientBitmapSurface;
+function applyBitmapGradient(destination, source, rect, target, effect) {
+    const bounds = gradientFilterBounds(rect, effect);
+    const originX = Math.trunc(target.x) - Math.trunc(rect.x), originY = Math.trunc(target.y) - Math.trunc(rect.y);
+    const x = Math.max(0, Math.floor(originX + bounds.left)), y = Math.max(0, Math.floor(originY + bounds.top));
+    const width = Math.min(destination.width, Math.ceil(originX + bounds.right)) - x;
+    const height = Math.min(destination.height, Math.ceil(originY + bounds.bottom)) - y;
+    if (!(width > 0 && height > 0)) return;
+    const surface = gradientBitmapSurface ??= document.createElement("canvas");
+    if (surface.width !== width) surface.width = width;
+    if (surface.height !== height) surface.height = height;
+    const context = surface.getContext("2d");
+    context.clearRect(0, 0, width, height);
+    context.filter = svgFilter(null, [effect], 1);
+    // The filter reads the original bitmap around sourceRect. Only its output is clipped to the expanded rectangle.
+    context.drawImage(source.canvas, originX - x, originY - y);
+    destination.context.clearRect(x, y, width, height);
+    destination.context.drawImage(surface, x, y);
+    if (width * height > 262144) gradientBitmapSurface = null;
+    destination.update();
 }
 
 function displacementFilter(mapBitmap = null, mapPoint = null, componentX = 0, componentY = 0, scaleX = 0, scaleY = 0,
@@ -1760,10 +2096,20 @@ function filterEffect(effect) {
     const x = Math.max(0, Number(effect?.blurX) || 0), y = Math.max(0, Number(effect?.blurY) || 0);
     const quality = Math.max(1, Math.min(15, effect?.quality | 0));
     if (type === "BlurFilter") return [1, x, y, quality];
-    if (type !== "GlowFilter" && type !== "DropShadowFilter" && type !== "BevelFilter") return null;
+    const gradient = type === "GradientGlowFilter" || type === "GradientBevelFilter";
+    if (!gradient && type !== "GlowFilter" && type !== "DropShadowFilter" && type !== "BevelFilter") return null;
     const radius = (Number(effect.angle) || 0) * Math.PI / 180;
     const distance = Number(effect.distance) || 0;
     const dx = distance * Math.cos(radius), dy = distance * Math.sin(radius);
+    if (gradient) {
+        const {colors, alphas, ratios, strength} = effect;
+        const count = Math.min(colors.length, alphas.length, ratios.length);
+        if (!count || !strength || !Number.isFinite(distance)) return null;
+        const stops = colors.slice(0, count).map((color, i) => [ratios[i], color >>> 16, color >>> 8 & 255,
+            color & 255, Math.round(alphas[i] * 255)]);
+        const flags = 32 | (effect.type === "inner" ? 128 : effect.type === "full" ? 16 : 0) | (effect.knockout ? 64 : 0);
+        return [type === "GradientGlowFilter" ? 4 : 7, x, y, dx, dy, stops, strength, flags, quality];
+    }
     const hex = color => "#" + (color & 0xffffff).toString(16).padStart(6, "0");
     if (type === "BevelFilter") return [3, x, y, dx, dy, hex(effect.highlightColor), hex(effect.shadowColor),
         Math.max(0, Number(effect.highlightAlpha * effect.strength) || 0), Math.max(0, Number(effect.shadowAlpha * effect.strength) || 0),
@@ -2316,9 +2662,9 @@ function dynamicMovieTimeline(node) {
             get: () => access.mouseChildren, set: value => { access.mouseChildren = value; },
         },
         filters: {
-            get: () => effects.slice(),
+            get: () => copyBitmapFilters(effects),
             set: value => {
-                effects = Array.isArray(value) ? value.slice() : [];
+                effects = copyBitmapFilters(value);
                 appearance.update();
                 effectChanged?.();
             },
@@ -3003,6 +3349,7 @@ function convolvePixels(source, area, filter, destination) {
 )JS" R"JS(    generateFilterRect(rect, filter) {
         const bounds = rect.clone();
         const effect = filterEffect(filter);
+        if (effect?.[0] === 4 || effect?.[0] === 7) return gradientFilterBounds(rect, effect);
         if (!effect || effect[0] >= 5 || (effect[0] === 2 && (effect[7] & 128)) || (effect[0] === 3 && effect[10] === "inner"))
             return bounds;
         const x = Math.ceil(effect[1] / 2), y = Math.ceil(effect[2] / 2);
@@ -3044,11 +3391,15 @@ function convolvePixels(source, area, filter, destination) {
             this.update();
             return;
         }
+        const effect = filterEffect(filter);
+        if (effect?.[0] === 4 || effect?.[0] === 7) {
+            applyBitmapGradient(this, source, rect, target, effect);
+            return;
+        }
         const pixels = document.createElement("canvas");
         pixels.width = Math.ceil(rect.width);
         pixels.height = Math.ceil(rect.height);
         const context = pixels.getContext("2d");
-        const effect = filterEffect(filter);
         if (effect) context.filter = svgFilter(null, [effect], 1);
         context.drawImage(source.canvas, rect.x, rect.y, rect.width, rect.height, 0, 0, rect.width, rect.height);
         this.context.clearRect(target.x, target.y, rect.width, rect.height);
@@ -3310,6 +3661,11 @@ function cloneBitmapDisplay(node) {
         const gradient = scriptGradients.get(source), pattern = bitmapPatterns.get(source);
         if (gradient) scriptGradients.set(destination, gradient);
         if (pattern) bitmapPatterns.set(destination, pattern);
+        const mesh = texturedMeshes.get(source);
+        if (mesh) {
+            texturedMeshes.set(destination, mesh);
+            rasterAssetBounds.set(destination, mesh.bounds);
+        }
         for (let i = 0; i < source.children.length; ++i) transfer(source.children[i], destination.children[i]);
     };
     transfer(node, copy);
@@ -3352,9 +3708,9 @@ const vectorPaths = new WeakMap(), rasterAddresses = new WeakMap();
         top + Math.abs(b * width) + Math.abs(d * height) > -1;
 }
 
-function graphicsPaintDefinition(node, paint) {
+function graphicsPaintDefinition(container, paint) {
     const id = graphicsPaintId(paint);
-    return id && (node.parentElement?.querySelector("#" + CSS.escape(id)) ?? document.getElementById(id));
+    return id && (document.getElementById(id) ?? container?.querySelector("#" + CSS.escape(id)));
 }
 
 function bitmapPaintBrush(context, pattern) {
@@ -3428,6 +3784,101 @@ function paintGradientStroke(node, context, shape, gradient) {
     }
 }
 
+)JS" R"JS(let meshRasterSurface;
+
+function meshTexel(texel, size, repeat) {
+    if (texel >= 0 && texel < size) return texel;
+    if (!repeat) return Math.max(0, Math.min(size - 1, texel));
+    const remainder = texel % size;
+    return remainder < 0 ? remainder + size : remainder;
+}
+
+function blendMeshPixel(output, offset, red, green, blue, alpha) {
+    if (!alpha) return;
+    const previous = output[offset + 3] * (1 - alpha / 255);
+    const total = alpha + previous;
+    output[offset] = previous ? (red * alpha + output[offset] * previous) / total : red;
+    output[offset + 1] = previous ? (green * alpha + output[offset + 1] * previous) / total : green;
+    output[offset + 2] = previous ? (blue * alpha + output[offset + 2] * previous) / total : blue;
+    output[offset + 3] = total;
+}
+
+function sampleMeshTexture(output, offset, source, width, height, u, v, repeat, smooth) {
+    if (!smooth) {
+        const x = meshTexel(Math.floor(u), width, repeat), y = meshTexel(Math.floor(v), height, repeat);
+        const at = (y * width + x) * 4;
+        blendMeshPixel(output, offset, source[at], source[at + 1], source[at + 2], source[at + 3]);
+        return;
+    }
+    const x = Math.floor(u - 0.5), y = Math.floor(v - 0.5);
+    const dx = u - 0.5 - x, dy = v - 0.5 - y;
+    const x0 = meshTexel(x, width, repeat), x1 = meshTexel(x + 1, width, repeat);
+    const y0 = meshTexel(y, height, repeat) * width, y1 = meshTexel(y + 1, height, repeat) * width;
+    const a = (x0 + y0) * 4, b = (x1 + y0) * 4, c = (x0 + y1) * 4, d = (x1 + y1) * 4;
+    // Interpolate premultiplied samples so the RGB of transparent texels cannot bleed into a face.
+    const wa = (1 - dx) * (1 - dy) * source[a + 3], wb = dx * (1 - dy) * source[b + 3];
+    const wc = (1 - dx) * dy * source[c + 3], wd = dx * dy * source[d + 3];
+    const alpha = wa + wb + wc + wd;
+    if (!alpha) return;
+    blendMeshPixel(output, offset,
+        (source[a] * wa + source[b] * wb + source[c] * wc + source[d] * wd) / alpha,
+        (source[a + 1] * wa + source[b + 1] * wb + source[c + 1] * wc + source[d + 1] * wd) / alpha,
+        (source[a + 2] * wa + source[b + 2] * wb + source[c + 2] * wc + source[d + 2] * wd) / alpha, alpha);
+}
+
+function meshEdge(a, b) {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    return {dx, dy, x: a.x, y: a.y, inclusive: dy < 0 || dy === 0 && dx > 0};
+}
+
+function paintTexturedMesh(context, {bitmap, repeat, smooth, triangles, bounds}) {
+    const {width: tw, height: th} = bitmap;
+    if (!tw || !th) return;
+    const matrix = context.getTransform(), box = transformedBounds(bounds, matrix);
+    const left = Math.max(0, Math.floor(box.left)), top = Math.max(0, Math.floor(box.top));
+    const width = Math.min(context.canvas.width, Math.ceil(box.right)) - left;
+    const height = Math.min(context.canvas.height, Math.ceil(box.bottom)) - top;
+    if (!(width > 0 && height > 0)) return;
+    const surface = meshRasterSurface ??= document.createElement("canvas");
+    if (surface.width !== width) surface.width = width;
+    if (surface.height !== height) surface.height = height;
+    const raster = surface.getContext("2d");
+    const image = raster.createImageData(width, height), output = image.data;
+    const source = bitmap.sample ??= bitmap.context.getImageData(0, 0, tw, th).data;
+    const project = ({x, y, u, v, t}) => ({x: x * matrix.a + y * matrix.c + matrix.e - left,
+        y: x * matrix.b + y * matrix.d + matrix.f - top, u, v, t});
+    for (const triangle of triangles) {
+        let [a, b, c] = triangle.map(project);
+        const area = triangleArea(a, b, c);
+        if (!area || !Number.isFinite(area)) continue;
+        if (area < 0) [b, c] = [c, b];
+        const firstX = Math.max(0, Math.ceil(Math.min(a.x, b.x, c.x) - 0.5));
+        const lastX = Math.min(width - 1, Math.floor(Math.max(a.x, b.x, c.x) - 0.5));
+        const firstY = Math.max(0, Math.ceil(Math.min(a.y, b.y, c.y) - 0.5));
+        const lastY = Math.min(height - 1, Math.floor(Math.max(a.y, b.y, c.y) - 0.5));
+        const ab = meshEdge(a, b), bc = meshEdge(b, c), ca = meshEdge(c, a);
+        for (let y = firstY; y <= lastY; ++y) {
+            let wa = bc.dx * (y + 0.5 - bc.y) - bc.dy * (firstX + 0.5 - bc.x);
+            let wb = ca.dx * (y + 0.5 - ca.y) - ca.dy * (firstX + 0.5 - ca.x);
+            let wc = ab.dx * (y + 0.5 - ab.y) - ab.dy * (firstX + 0.5 - ab.x);
+            for (let x = firstX, i = (y * width + x) * 4; x <= lastX; ++x, i += 4, wa -= bc.dy, wb -= ca.dy, wc -= ab.dy) {
+                if (wa < 0 || wb < 0 || wc < 0 || wa === 0 && !bc.inclusive || wb === 0 && !ca.inclusive || wc === 0 && !ab.inclusive) continue;
+                const t = wa * a.t + wb * b.t + wc * c.t;
+                if (!t || !Number.isFinite(t)) continue;
+                const u = (wa * a.u + wb * b.u + wc * c.u) * tw / t;
+                const v = (wa * a.v + wb * b.v + wc * c.v) * th / t;
+                sampleMeshTexture(output, i, source, tw, th, u, v, repeat, smooth);
+            }
+        }
+    }
+    raster.putImageData(image, 0, 0);
+    context.save();
+    context.resetTransform();
+    context.drawImage(surface, left, top);
+    context.restore();
+    if (width * height > 262144) meshRasterSurface = null;
+}
+
 )JS" R"JS(function paintDisplayContents(node, context, resources) {
         const value = name => Number(node.getAttribute(name) ?? 0);
         switch (node.localName) {
@@ -3481,6 +3932,8 @@ function paintGradientStroke(node, context, shape, gradient) {
             break;
         }
         case "foreignObject": {
+            const mesh = texturedMeshes.get(node);
+            if (mesh) { paintTexturedMesh(context, mesh); break; }
             const video = cameraVideos.get(node);
             const surface = video?.readyState >= 2 ? video : bitmapSurfaces.get(node)?.()?.canvas;
             if (surface && (video ? video.videoWidth && video.videoHeight : surface.width && surface.height)) {
@@ -3519,7 +3972,7 @@ function paintGradientStroke(node, context, shape, gradient) {
             const fill = node.getAttribute("fill") ?? "black", stroke = node.getAttribute("stroke");
             const alpha = context.globalAlpha;
             if (fill !== "none") {
-                const definition = graphicsPaintDefinition(node, fill);
+                const definition = graphicsPaintDefinition(node.parentElement, fill);
                 const pattern = definition && bitmapPatterns.get(definition);
                 const gradient = definition && scriptGradients.get(definition);
                 let brush = fill;
@@ -3554,7 +4007,7 @@ function paintGradientStroke(node, context, shape, gradient) {
                 context.lineCap = node.getAttribute("stroke-linecap") ?? "butt";
                 context.lineJoin = node.getAttribute("stroke-linejoin") ?? "miter";
                 context.miterLimit = Number(node.getAttribute("stroke-miterlimit") ?? 4);
-                const definition = graphicsPaintDefinition(node, stroke);
+                const definition = graphicsPaintDefinition(node.parentElement, stroke);
                 const gradient = definition && scriptGradients.get(definition);
                 const pattern = definition && bitmapPatterns.get(definition);
                 if (gradient) paintGradientStroke(node, context, shape, gradient);
@@ -4923,6 +5376,14 @@ function makeNativeObject(name, ...args) {
     case "FrameLabel": return frameLabel(args[0] == null ? null : String(args[0]), args[1] | 0);
     case "Scene": return timelineScene(args[0] ?? "", args[1] ?? [], args[2] | 0);
     case "GraphicsPath": return new GraphicsPath(...args);
+    case "GraphicsTrianglePath": {
+        const [vertices = null, indices = null, uvtData = null, culling = "none"] = args;
+        let faces = triangleCulling(culling);
+        return {vertices, indices, uvtData,
+            get culling() { return faces; },
+            set culling(value) { faces = triangleCulling(value); },
+        };
+    }
     case "GraphicsSolidFill": return { color: (args[0] ?? 0) >>> 0, alpha: Number(args[1] ?? 1) };
     case "GraphicsEndFill": return {};
     case "GraphicsGradientFill": return graphicsGradientFill(...args);
@@ -4957,6 +5418,7 @@ function makeNativeObject(name, ...args) {
     }
     case "DropShadowFilter": return dropShadowFilter(...args);
     case "BevelFilter": return bevelFilter(...args);
+    case "GradientGlowFilter": case "GradientBevelFilter": return gradientBitmapFilter(name, ...args);
     case "ConvolutionFilter": return convolutionFilter(...args);
     case "ColorMatrixFilter": {
         const identity = [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0];
@@ -5345,11 +5807,11 @@ const flashText = textEngine({
     },
 });
 const platformGroups = {
-    display: "Sprite MovieClip Scene FrameLabel Shape SimpleButton Bitmap BitmapData Loader LoaderInfo Graphics GraphicsPath GraphicsSolidFill GraphicsEndFill GraphicsBitmapFill GraphicsGradientFill GraphicsStroke IGraphicsData IGraphicsFill IGraphicsPath IGraphicsStroke Stage Stage3D DisplayObject InteractiveObject DisplayObjectContainer IBitmapDrawable",
+    display: "Sprite MovieClip Scene FrameLabel Shape SimpleButton Bitmap BitmapData Loader LoaderInfo Graphics GraphicsPath GraphicsTrianglePath GraphicsSolidFill GraphicsEndFill GraphicsBitmapFill GraphicsGradientFill GraphicsStroke IGraphicsData IGraphicsFill IGraphicsPath IGraphicsStroke Stage Stage3D DisplayObject InteractiveObject DisplayObjectContainer IBitmapDrawable",
     display3D: "Context3D VertexBuffer3D IndexBuffer3D Program3D",
     errors: "IOError EOFError",
     events: ["EventDispatcher", "IEventDispatcher", "UncaughtErrorEvents", ...flashEventNames].join(" "),
-    filters: "BitmapFilter BlurFilter GlowFilter DropShadowFilter BevelFilter DisplacementMapFilter ColorMatrixFilter ConvolutionFilter",
+    filters: "BitmapFilter BlurFilter GlowFilter DropShadowFilter BevelFilter GradientGlowFilter GradientBevelFilter DisplacementMapFilter ColorMatrixFilter ConvolutionFilter",
     geom: "Point Rectangle Matrix Matrix3D Vector3D PerspectiveProjection ColorTransform",
     globalization: Object.keys(globalizationClasses).join(" "),
     media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Microphone Video",
@@ -5625,9 +6087,10 @@ const classHooks = {
         if (type.endsWith("Event")) return isEvent(value, type);
         if (type === "DisplayObject") return displayNodes.has(value);
         const displayed = displayTypes.get(value);
-        if (type === "IGraphicsData") return graphicsPaintTypes.has(displayed) || displayed === "GraphicsPath" || displayed === "GraphicsStroke";
+        const path = displayed === "GraphicsPath" || displayed === "GraphicsTrianglePath";
+        if (type === "IGraphicsData") return graphicsPaintTypes.has(displayed) || path || displayed === "GraphicsStroke";
         if (type === "IGraphicsFill") return graphicsPaintTypes.has(displayed);
-        if (type === "IGraphicsPath") return displayed === "GraphicsPath";
+        if (type === "IGraphicsPath") return path;
         if (type === "IGraphicsStroke") return displayed === "GraphicsStroke";
         if (type === "IBitmapDrawable") return displayNodes.has(value) || bitmapDataViews.has(value);
         if (type === "EventDispatcher" || type === "IEventDispatcher")
@@ -5642,7 +6105,7 @@ const classHooks = {
                 displayed === "TextLine" || value === stageView;
         if (type === "InteractiveObject")
             return ["MovieClip", "Sprite", "Loader", "SimpleButton", "TextField", "TextLine"].includes(displayed) || value === stageView;
-        if (type === "BitmapFilter") return ["GlowFilter", "BlurFilter", "DropShadowFilter", "BevelFilter",
+        if (type === "BitmapFilter") return ["GlowFilter", "BlurFilter", "DropShadowFilter", "BevelFilter", "GradientGlowFilter", "GradientBevelFilter",
             "DisplacementMapFilter", "ColorMatrixFilter", "ConvolutionFilter"].includes(displayed);
         if (type === "Point") return value instanceof Point;
         if (type === "Rectangle") return value instanceof Rectangle;
@@ -6097,7 +6560,7 @@ const legacy = createLegacyRuntime({
             if (name === "mask") return scriptMasks.get(node)?.view ?? null;
             if (name === "cacheAsBitmap") return bitmapCached(node);
             if (name === "transform") return appearance;
-            if (name === "filters") return effects.slice();
+            if (name === "filters") return copyBitmapFilters(effects);
             if (name === "focus") return layer?.field?.focus ?? (() => node.focus({ preventScroll: true }));
             if (name === "getBounds" || name === "getRect") return target => displayBounds(node, target);
             if (name === "mouseX") return positionIn(node).x;
@@ -6128,7 +6591,7 @@ const legacy = createLegacyRuntime({
                 displayOwners.get(node)?.invalidateNames();
                 if (owner) owner.namedLayers = null;
             }
-            else if (name === "filters") { effects = Array.isArray(value) ? value.slice() : []; appearance.update(); }
+            else if (name === "filters") { effects = copyBitmapFilters(value); appearance.update(); }
             else if (Object.hasOwn(access, name)) access[name] = value;
             else if (layer?.field && Object.hasOwn(layer.field, name) && name !== "node") layer.field[name] = value;
             else if (layer?.button && Object.hasOwn(layer.button, name)) layer.button[name] = value;

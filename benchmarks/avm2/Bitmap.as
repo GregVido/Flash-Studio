@@ -1,5 +1,6 @@
         private function addBitmapJobs():void
         {
+            addGradientFilterJobs();
             addProbe(2, "bitmap-bounds-histogram", "Histogramme et limites de couleur", "Canaux RGBA, masque et rectangle englobant", bitmapStatisticsProbe);
             addProbe(2, "bitmap-threshold-palette", "Seuil et palette de couleurs", "Comparaison masquée, copie et remappage des canaux", bitmapThresholdProbe);
             addProbe(2, "bitmap-merge-scroll", "Fusion des canaux et défilement", "Multiplicateurs, décalage et conservation des bords", bitmapMergeScrollProbe);

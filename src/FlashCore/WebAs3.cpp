@@ -24,8 +24,8 @@ bool in(std::string_view value, std::initializer_list<std::string_view> options)
 bool browser_type(std::string_view name)
 {
     return in(name, {"Sprite", "MovieClip", "Scene", "FrameLabel", "Shape", "SimpleButton", "Bitmap", "BitmapData", "GlowFilter", "BlurFilter",
-        "GraphicsPath", "GraphicsSolidFill", "GraphicsEndFill", "GraphicsBitmapFill", "GraphicsGradientFill", "GraphicsStroke",
-        "DropShadowFilter", "BevelFilter", "DisplacementMapFilter", "ColorMatrixFilter", "ConvolutionFilter", "Timer", "Point", "Rectangle", "Matrix", "ColorTransform", "EventDispatcher",
+        "GraphicsPath", "GraphicsTrianglePath", "GraphicsSolidFill", "GraphicsEndFill", "GraphicsBitmapFill", "GraphicsGradientFill", "GraphicsStroke",
+        "DropShadowFilter", "BevelFilter", "GradientGlowFilter", "GradientBevelFilter", "DisplacementMapFilter", "ColorMatrixFilter", "ConvolutionFilter", "Timer", "Point", "Rectangle", "Matrix", "ColorTransform", "EventDispatcher",
         "TextField", "TextFormat", "TextLineMetrics", "StyleSheet", "Font", "ByteArray", "LocalConnection", "URLRequest", "URLRequestHeader",
         "URLVariables", "URLLoader", "URLStream", "NetConnection", "NetStream", "NetStreamInfo", "NetStreamPlayOptions", "Responder",
         "Socket", "XMLSocket", "Sound", "SoundTransform", "SoundLoaderContext",
