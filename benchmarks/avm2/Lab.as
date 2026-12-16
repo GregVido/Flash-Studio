@@ -534,6 +534,7 @@ package studio.lab
         include "VectorReadback.as";
         include "Bitmap.as";
         include "GradientFilters.as";
+        include "AffineGeometry.as";
         include "TextField.as";
         include "TextEngine.as";
         include "Perlin.as";

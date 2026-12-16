@@ -46,7 +46,7 @@ bool flash_event(std::string_view name)
 bool flash_contract(std::string_view name)
 {
     return in(name, {"DisplayObject", "InteractiveObject", "DisplayObjectContainer", "BitmapFilter",
-        "IBitmapDrawable", "Graphics", "IGraphicsData", "IGraphicsFill", "IGraphicsPath", "IGraphicsStroke",
+        "IBitmapDrawable", "Graphics", "IGraphicsData", "IGraphicsFill", "IGraphicsPath", "IGraphicsStroke", "Transform",
         "IEventDispatcher", "IDataInput", "IDataOutput", "ContentElement", "TextLine", "TextJustifier",
         "UncaughtErrorEvents", "LoaderInfo"});
 }

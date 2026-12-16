@@ -1122,7 +1122,7 @@ function cloneMaskGraphic(node, alpha = true) {
 
 function property(layer, name) {
     if (Object.hasOwn(layer.overrides, name)) return layer.overrides[name];
-    const [a, b, c, d, x, y] = layer.row[2];
+    const [a, b, c, d, x, y] = layer.overrides.matrix ?? layer.row[2];
     switch (name) {
     case "x": return x / 20;
     case "y": return y / 20;
@@ -2354,8 +2354,29 @@ function refreshColorScopes() {
 }
 
 )JS" R"JS(
-function displayTransform(node, effects = () => []) {
-    let color, reusable, live, applied, directionReference, direction, filterTint, filterEffects;
+const scriptColors = new WeakMap();
+
+function localDisplayColor(node) {
+    const color = scriptColors.get(node);
+    if (color) return new ColorTransform(...colorChannels.map(channel => color[channel + "Multiplier"]),
+        ...colorChannels.map(channel => color[channel + "Offset"]));
+    const opacity = Number(node.getAttribute("opacity") ?? 1);
+    const authored = authoredTints.get(node);
+    return authored ? new ColorTransform(authored[0] / 256, authored[1] / 256, authored[2] / 256, opacity * authored[3] / 256,
+        authored[4], authored[5], authored[6], authored[7]) : new ColorTransform(1, 1, 1, opacity);
+}
+
+function setDisplayMatrix(node, matrix) {
+    const {a, b, c, d, tx, ty} = matrix;
+    node.setAttribute("transform", `matrix(${a} ${b} ${c} ${d} ${tx * 20} ${ty * 20})`);
+}
+
+function scriptMatrix(matrix) {
+    return new Matrix(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e / 20, matrix.f / 20);
+}
+
+function displayTransform(node, effects = () => [], writeMatrix = value => setDisplayMatrix(node, value), colorChanged) {
+    let reusable, live, applied, directionReference, direction, filterTint, filterEffects;
     const put = url => {
         if (applied === url) return;
         applied = url;
@@ -2424,6 +2445,7 @@ function displayTransform(node, effects = () => []) {
         trackRgbScope(node, filterTint, url);
     };
     const update = () => {
+        const color = scriptColors.get(node);
         const rendered = effects().map(filterEffect).filter(Boolean);
         let transform = color ? [color.redMultiplier * 256, color.greenMultiplier * 256, color.blueMultiplier * 256,
             color.alphaMultiplier * 256, color.redOffset, color.greenOffset, color.blueOffset, color.alphaOffset] : null;
@@ -2478,11 +2500,41 @@ function displayTransform(node, effects = () => []) {
             trackRgbScope(node, url ? transform : authoredTints.get(node), url || authored);
         }
     };
-    return {
-        get colorTransform() { return color ?? new ColorTransform(); },
-        set colorTransform(value) { color = value; update(); },
-        update,
+    const view = {
+        get matrix() { return this.matrix3D ? null : scriptMatrix(localDisplayMatrix(node)); },
+        set matrix(value) {
+            if (value == null) throw new as3Errors.TypeError("Matrix manquante.", 2007);
+            if ([value.a, value.b, value.c, value.d, value.tx * 20, value.ty * 20].every(Number.isFinite)) writeMatrix(value);
+        },
+        get concatenatedMatrix() { return scriptMatrix(worldDisplayMatrix(node) ?? localDisplayMatrix(node)); },
+        get pixelBounds() {
+            const box = stageBoundsOf(node);
+            if (!box || (!box.width && !box.height)) return new Rectangle();
+            const left = Math.floor(box.left / 20), top = Math.floor(box.top / 20);
+            return new Rectangle(left, top, Math.ceil(box.right / 20) - left, Math.ceil(box.bottom / 20) - top);
+        },
+        get colorTransform() { return localDisplayColor(node); },
+        set colorTransform(value) {
+            if (value == null) throw new as3Errors.TypeError("ColorTransform manquante.", 2007);
+            scriptColors.set(node, new ColorTransform(...colorChannels.map(channel => value[channel + "Multiplier"]),
+                ...colorChannels.map(channel => value[channel + "Offset"])));
+            node.removeAttribute("opacity");
+            colorChanged?.();
+            update();
+        },
+        get concatenatedColorTransform() {
+            let result = localDisplayColor(node);
+            if (!node.isConnected) return result;
+            for (let parent = node.parentElement; parent && parent !== stage; parent = parent.parentElement) {
+                const color = localDisplayColor(parent);
+                color.concat(result);
+                result = color;
+            }
+            return result;
+        },
     };
+    Object.defineProperty(view, "update", {value: update});
+    return tagNative(view, "Transform");
 }
 
 function spriteCursor(node) {
@@ -2621,25 +2673,53 @@ function dynamicMovieTimeline(node) {
         },
     });
     const transform = { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, alpha: 1, visible: true };
-    let effects = [], blend = "normal";
-    const appearance = displayTransform(node, () => effects);
+    let effects = [], blend = "normal", skew = 0, assignedMatrix;
+    const appearance = displayTransform(node, () => effects, value => {
+        const {a, b, c, d, tx, ty} = value;
+        transform.x = tx; transform.y = ty;
+        const angle = (a || b) ? Math.atan2(b, a) : Math.atan2(-c, d);
+        transform.rotation = angle * 180 / Math.PI;
+        transform.scaleX = Math.hypot(a, b);
+        transform.scaleY = Math.hypot(c, d);
+        skew = Math.atan2(-c, d) - angle;
+        assignedMatrix = new Matrix(a, b, c, d, tx, ty);
+        appearance.matrix3D = null;
+    });
     view.transform = appearance;
     const refreshTransform = installSpriteDepth(view, appearance, node, transform, () => {
         const { x, y, scaleX, scaleY, rotation } = transform;
+        if (assignedMatrix) {
+            assignedMatrix.tx = x;
+            assignedMatrix.ty = y;
+            setDisplayMatrix(node, assignedMatrix);
+            return;
+        }
+        if (skew) {
+            const angle = rotation * Math.PI / 180;
+            setDisplayMatrix(node, new Matrix(Math.cos(angle) * scaleX, Math.sin(angle) * scaleX,
+                -Math.sin(angle + skew) * scaleY, Math.cos(angle + skew) * scaleY, x, y));
+            return;
+        }
         node.setAttribute("transform", "translate(" + x * 20 + " " + y * 20 + ") rotate(" + rotation +
             ") scale(" + scaleX + " " + scaleY + ")");
     });
     for (const key of Object.keys(transform))
         Object.defineProperty(view, key, {
-            get: () => key === "x" ? transform.x + offsetX() * transform.scaleX : transform[key],
+            get: () => key === "x" ? transform.x + offsetX() * transform.scaleX :
+                key === "alpha" ? scriptColors.get(node)?.alphaMultiplier ?? transform.alpha : transform[key],
             set: value => {
                 const next = key === "visible" ? Boolean(value) :
                     key === "x" ? Number(value) - offsetX() * transform.scaleX : Number(value);
-                if (transform[key] === next || (typeof next === "number" && !Number.isFinite(next * 20))) return;
+                const color = key === "alpha" && scriptColors.get(node);
+                if ((color ? color.alphaMultiplier : transform[key]) === next || (typeof next === "number" && !Number.isFinite(next * 20))) return;
                 transform[key] = next;
-                if (key === "alpha") node.setAttribute("opacity", next);
+                if (color) { color.alphaMultiplier = next; appearance.update(); }
+                else if (key === "alpha") node.setAttribute("opacity", next);
                 else if (key === "visible") node.setAttribute("display", next ? "inline" : "none");
-                else refreshTransform();
+                else {
+                    if (key !== "x" && key !== "y") assignedMatrix = null;
+                    refreshTransform();
+                }
             },
         });
     Object.defineProperties(view, {
@@ -4105,6 +4185,8 @@ class Point {
     toString() { return "(x=" + this.x + ", y=" + this.y + ")"; }
 }
 
+const colorChannels = ["red", "green", "blue", "alpha"];
+
 class ColorTransform {
     constructor(redMultiplier = 1, greenMultiplier = 1, blueMultiplier = 1, alphaMultiplier = 1,
         redOffset = 0, greenOffset = 0, blueOffset = 0, alphaOffset = 0) {
@@ -4119,13 +4201,20 @@ class ColorTransform {
         this.blueOffset = value & 255;
     }
     concat(other) {
-        for (const channel of ["red", "green", "blue", "alpha"]) {
+        for (const channel of colorChannels) {
             const multiplier = channel + "Multiplier", offset = channel + "Offset";
             this[offset] += this[multiplier] * other[offset];
             this[multiplier] *= other[multiplier];
         }
     }
+    toString() {
+        const properties = ["Multiplier", "Offset"].flatMap(suffix => colorChannels.map(channel => channel + suffix));
+        return "(" + properties.map(property => property + "=" + this[property]).join(", ") + ")";
+    }
 }
+
+const affineRows = [["a", "c", "tx"], ["b", "d", "ty"], [null, null, null]];
+const affineColumns = [["a", "b", null], ["c", "d", null], ["tx", "ty", null]];
 
 class Matrix {
     constructor(a = 1, b = 0, c = 0, d = 1, tx = 0, ty = 0) {
@@ -4134,6 +4223,26 @@ class Matrix {
     clone() { return new Matrix(this.a, this.b, this.c, this.d, this.tx, this.ty); }
     setTo(a, b, c, d, tx, ty) { Object.assign(this, {a, b, c, d, tx, ty}); }
     copyFrom(other) { this.setTo(other.a, other.b, other.c, other.d, other.tx, other.ty); }
+    #copyTo(index, vector, axes) {
+        const fields = axes[index >>> 0];
+        if (!fields) return;
+        if (vector == null) throw new as3Errors.TypeError("Vector3D manquant.", 2007);
+        const [x, y, z] = fields;
+        vector.x = x ? this[x] : 0;
+        vector.y = y ? this[y] : 0;
+        vector.z = z ? this[z] : (index >>> 0) === 2 ? 1 : 0;
+    }
+    #copyFrom(index, vector, axes) {
+        const fields = axes[index >>> 0];
+        if (!fields) return;
+        if (vector == null) throw new as3Errors.TypeError("Vector3D manquant.", 2007);
+        fields.forEach((field, component) => { if (field) this[field] = vector["xyz"[component]]; });
+    }
+    copyRowFrom(row, vector) { this.#copyFrom(row, vector, affineRows); }
+    // Flash Player's 2D column writer uses the same component mapping as the row writer.
+    copyColumnFrom(column, vector) { this.#copyFrom(column, vector, affineRows); }
+    copyRowTo(row, vector) { this.#copyTo(row, vector, affineRows); }
+    copyColumnTo(column, vector) { this.#copyTo(column, vector, affineColumns); }
     identity() { this.setTo(1, 0, 0, 1, 0, 0); }
     concat(after) {
         const {a, b, c, d, tx, ty} = this;
@@ -4163,6 +4272,7 @@ class Matrix {
     }
     deltaTransformPoint(point) { return new Point(this.a * point.x + this.c * point.y, this.b * point.x + this.d * point.y); }
     transformPoint(point) { return new Point(this.a * point.x + this.c * point.y + this.tx, this.b * point.x + this.d * point.y + this.ty); }
+    toString() { return `(a=${this.a}, b=${this.b}, c=${this.c}, d=${this.d}, tx=${this.tx}, ty=${this.ty})`; }
 }
 
 class Vector3D {
@@ -4475,9 +4585,16 @@ class Rectangle {
     get right() { return this.x + this.width; } set right(value) { this.width = value - this.x; }
     get top() { return this.y; } set top(value) { this.height = this.bottom - value; this.y = value; }
     get bottom() { return this.y + this.height; } set bottom(value) { this.height = value - this.y; }
+    get topLeft() { return new Point(this.left, this.top); }
+    set topLeft(value) { this.left = value.x; this.top = value.y; }
+    get bottomRight() { return new Point(this.right, this.bottom); }
+    set bottomRight(value) { this.right = value.x; this.bottom = value.y; }
+    get size() { return new Point(this.width, this.height); }
+    set size(value) { this.width = value.x; this.height = value.y; }
     clone() { return new Rectangle(this.x, this.y, this.width, this.height); }
     setTo(x, y, width, height) { Object.assign(this, {x, y, width, height}); }
     copyFrom(rectangle) { this.setTo(rectangle.x, rectangle.y, rectangle.width, rectangle.height); }
+    toString() { return `(x=${this.x}, y=${this.y}, w=${this.width}, h=${this.height})`; }
     setEmpty() { this.setTo(0, 0, 0, 0); }
     isEmpty() { return this.width <= 0 || this.height <= 0; }
     equals(rectangle) { return this.x === rectangle.x && this.y === rectangle.y && this.width === rectangle.width && this.height === rectangle.height; }
@@ -5812,7 +5929,7 @@ const platformGroups = {
     errors: "IOError EOFError",
     events: ["EventDispatcher", "IEventDispatcher", "UncaughtErrorEvents", ...flashEventNames].join(" "),
     filters: "BitmapFilter BlurFilter GlowFilter DropShadowFilter BevelFilter GradientGlowFilter GradientBevelFilter DisplacementMapFilter ColorMatrixFilter ConvolutionFilter",
-    geom: "Point Rectangle Matrix Matrix3D Vector3D PerspectiveProjection ColorTransform",
+    geom: "Point Rectangle Matrix Matrix3D Vector3D PerspectiveProjection ColorTransform Transform",
     globalization: Object.keys(globalizationClasses).join(" "),
     media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Microphone Video",
     net: "URLRequest URLRequestHeader URLVariables URLLoader URLStream NetConnection NetStream NetStreamInfo NetStreamPlayOptions Responder LocalConnection Socket XMLSocket FileReference FileFilter SharedObject",
@@ -5957,6 +6074,7 @@ function describePlatform(value) {
         else if (short === "Stage3D") sample = stageView.stage3Ds[0];
         else if (short === "LoaderInfo") sample = loaderInfo;
         else if (short === "Graphics") sample = graphics(element("g"));
+        else if (short === "Transform") sample = scriptSprite("Sprite").transform;
         else if (short === "SoundChannel") sample = soundChannelView(scriptDispatcher(), () => 0, () => null, () => {}, () => {});
         else if (short === "NetStream") sample = nativeObject(short, nativeObject("NetConnection"));
         else if (short === "SharedObject") sample = browserMedia.remoteSharedObject("", null, false, null);
@@ -6540,7 +6658,12 @@ const legacy = createLegacyRuntime({
     let timeline;
     if (clip) Object.defineProperties(state, spriteCursor(node));
     let effects = [];
-    const appearance = displayTransform(node, () => effects);
+    const appearance = displayTransform(node, () => effects, matrix => {
+        if (!layer) { setDisplayMatrix(node, matrix); return; }
+        layer.overrides.matrix = [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx * 20, matrix.ty * 20];
+        for (const key of ["x", "y", "scaleX", "scaleY", "rotation"]) delete layer.overrides[key];
+        (owner ?? clip).update(layer, true);
+    }, () => { if (layer) (owner ?? clip).update(layer); });
     const access = pointerAccess(node, Boolean(clip || layer?.field || layer?.button));
     const points = {
         localToGlobal: point => transformPoint(point, node, stage),
@@ -6560,6 +6683,7 @@ const legacy = createLegacyRuntime({
             if (name === "mask") return scriptMasks.get(node)?.view ?? null;
             if (name === "cacheAsBitmap") return bitmapCached(node);
             if (name === "transform") return appearance;
+            if (name === "alpha" && scriptColors.has(node)) return scriptColors.get(node).alphaMultiplier;
             if (name === "filters") return copyBitmapFilters(effects);
             if (name === "focus") return layer?.field?.focus ?? (() => node.focus({ preventScroll: true }));
             if (name === "getBounds" || name === "getRect") return target => displayBounds(node, target);
@@ -6592,6 +6716,10 @@ const legacy = createLegacyRuntime({
                 if (owner) owner.namedLayers = null;
             }
             else if (name === "filters") { effects = copyBitmapFilters(value); appearance.update(); }
+            else if (name === "alpha" && scriptColors.has(node)) {
+                scriptColors.get(node).alphaMultiplier = Number(value);
+                appearance.update();
+            }
             else if (Object.hasOwn(access, name)) access[name] = value;
             else if (layer?.field && Object.hasOwn(layer.field, name) && name !== "node") layer.field[name] = value;
             else if (layer?.button && Object.hasOwn(layer.button, name)) layer.button[name] = value;
@@ -6975,7 +7103,7 @@ class Clip {
 
     update(layer, geometryOnly = false) {
         const { row, node, overrides } = layer;
-        let [a, b, c, d, x, y] = row[2];
+        let [a, b, c, d, x, y] = overrides.matrix ?? row[2];
         if (overrides.x !== undefined) x = Number(overrides.x) * 20;
         if (overrides.y !== undefined) y = Number(overrides.y) * 20;
         if (overrides.scaleX !== undefined) {
@@ -7012,7 +7140,8 @@ class Clip {
         const color = row[8], effects = row[9];
         const needsColor = color && (color[0] !== 256 || color[1] !== 256 || color[2] !== 256 ||
             color[4] || color[5] || color[6] || color[7]);
-        const transform = !needsColor ? null : overrides.alpha === undefined ? color :
+        const explicitColor = scriptColors.has(node);
+        const transform = !needsColor || explicitColor ? null : overrides.alpha === undefined ? color :
             [...color.slice(0, 3), Math.round(overrides.alpha * 256), ...color.slice(4, 7), 0];
         if (transform) authoredTints.set(node, transform);
         else authoredTints.delete(node);
@@ -7024,7 +7153,7 @@ class Clip {
             if (!node.style.filter) trackRgbScope(node, transform, filter);
             if (rgbScopeRefs.size) colorScopesDirty = true;
         }
-        layer.opacity = transform ? 1 : overrides.alpha ?? row[3];
+        layer.opacity = transform || explicitColor ? 1 : overrides.alpha ?? row[3];
         put("opacity", layer.opacity);
         this.updateLayerBlend(layer);
         put("display", (overrides.visible ?? row[6]) ? "inline" : "none");
