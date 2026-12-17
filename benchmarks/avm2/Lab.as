@@ -23,6 +23,10 @@ package studio.lab
     import flash.text.*;
     import flash.text.engine.*;
     import flash.ui.Keyboard;
+    import flash.ui.ContextMenu;
+    import flash.ui.ContextMenuBuiltInItems;
+    import flash.ui.ContextMenuClipboardItems;
+    import flash.ui.ContextMenuItem;
     import flash.utils.*;
     import flash.xml.XMLDocument;
     import flash.xml.XMLNode;
@@ -527,6 +531,7 @@ package studio.lab
         include "Bytecode.as";
         include "Compatibility.as";
         include "Events.as";
+        include "ContextMenus.as";
         include "Storage.as";
         include "RemoteStorage.as";
         include "Timeline.as";

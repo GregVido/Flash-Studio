@@ -29,7 +29,7 @@ export const eventParent = name => eventLayouts[name]?.parent ?? "Event";
 const aliases = {id: "errorID", errorCode: "errorID", errorDetail: "text", detail: "text",
     hAccuracy: "horizontalAccuracy", vAccuracy: "verticalAccuracy"};
 const availableFields = new Set(["eventPhase", "target", "currentTarget", "stageX", "stageY", "tapStageX", "tapStageY",
-    "movementX", "movementY", "isRelatedObjectInaccessible", "responseHeaders", "responseURL"]);
+    "movementX", "movementY", "isRelatedObjectInaccessible", "isMouseTargetInaccessible", "responseHeaders", "responseURL"]);
 const baseFields = ["type", "bubbles", "cancelable", "eventPhase"];
 const primitive = {
     String: value => value == null ? null : String(value), Boolean: Boolean, Number: Number,

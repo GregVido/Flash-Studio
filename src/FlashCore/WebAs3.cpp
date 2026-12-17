@@ -35,7 +35,7 @@ bool browser_type(std::string_view name)
         "XMLNode", "XMLDocument", "LocaleID", "StringTools", "Collator", "NumberFormatter", "NumberParseResult",
         "CurrencyFormatter", "CurrencyParseResult", "DateTimeFormatter",
         "FontDescription", "ElementFormat", "FontMetrics", "TextElement", "GroupElement", "GraphicElement", "TextBlock",
-        "TabStop", "SpaceJustifier"});
+        "TabStop", "SpaceJustifier", "ContextMenu", "ContextMenuItem", "ContextMenuBuiltInItems", "ContextMenuClipboardItems"});
 }
 
 bool flash_event(std::string_view name)
@@ -554,7 +554,7 @@ class Compiler
                 "numChildren", "addChild", "addChildAt", "removeChild", "removeChildAt", "getChildAt", "getChildByName", "getChildIndex",
                 "setChildIndex", "swapChildren", "swapChildrenAt", "contains", "graphics", "mouseX", "mouseY",
                 "getBounds", "getRect", "hitTestPoint", "hitTestObject", "localToGlobal", "globalToLocal",
-                "cacheAsBitmap", "mouseEnabled", "mouseChildren", "buttonMode", "useHandCursor", "name", "x", "y", "alpha", "visible",
+                "cacheAsBitmap", "contextMenu", "mouseEnabled", "mouseChildren", "buttonMode", "useHandCursor", "name", "x", "y", "alpha", "visible",
                 "width", "height", "scaleX", "scaleY", "rotation", "filters", "blendMode", "transform",
                 "setSelection", "caretIndex", "selectionBeginIndex", "selectionEndIndex",
                 "connect", "close", "connected", "flush", "bytesAvailable", "bytesPending", "endian", "send"})))

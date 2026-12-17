@@ -54,7 +54,7 @@ La langue et le thème se règlent dans **Paramètres**. Pour un projet HTML5 co
 
 [![Écarts de métadonnées et membres AVM2 inaccessibles, par famille d’API.](docs/media/avm2-roadmap-fr.svg)](docs/avm2-snapshot.json)
 
-Les graphiques mesurent les **4 827 membres** du SDK avec `describeType`. Les 178 scénarios fonctionnels comparent notamment les pixels de triangles texturés, de tracés vectoriels, de filtres dégradés et d’objets liés à une matrice. Les tests 3D vérifient aussi l’orientation, l’interpolation et les changements de repère. Les graphiques indiquent les tests ignorés selon l’environnement de chaque moteur.
+Les graphiques mesurent les **4 827 membres** du SDK avec `describeType`. Les 181 scénarios fonctionnels comparent notamment les pixels de triangles texturés, de filtres dégradés et de transformations 3D. Ils vérifient aussi les options, la copie et les événements des menus contextuels. Les graphiques indiquent les tests ignorés selon l’environnement de chaque moteur.
 
 [Ouvrir le SWF du benchmark](benchmarks/avm2/FlashStudio-Lab.swf) · [Lancer le banc](benchmarks/avm2/README.md) · [Capture du tableau de bord](docs/media/avm2-lab.jpg) · [Données de la mesure](docs/avm2-snapshot.json)
 

@@ -48,6 +48,7 @@
             addBytecodeJobs();
             addCompatibilityJobs();
             addEventJobs();
+            addContextMenuJobs();
             addBitmapJobs();
             addTextFieldJobs();
             addTextEngineJobs();

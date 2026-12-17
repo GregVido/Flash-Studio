@@ -827,12 +827,14 @@ function pointerAccess(node, interactive) {
         node.toggleAttribute("data-flash-no-children", !children);
     };
     if (interactive) update();
-    return {
+    const access = {
         get mouseEnabled() { return enabled; },
         set mouseEnabled(value) { if (enabled !== Boolean(value)) { enabled = Boolean(value); update(); } },
         get mouseChildren() { return children; },
         set mouseChildren(value) { if (children !== Boolean(value)) { children = Boolean(value); update(); } },
     };
+    if (interactive) installContextMenuProperty(access, node);
+    return access;
 }
 
 const pointerEvents = new Set(["click", "dblclick", "mousedown", "mouseup", "mousemove", "mouseover", "mouseout",
@@ -2726,6 +2728,8 @@ function dynamicMovieTimeline(node) {
                 }
             },
         });
+    if (Object.hasOwn(access, "contextMenu"))
+        Object.defineProperty(view, "contextMenu", Object.getOwnPropertyDescriptor(access, "contextMenu"));
     Object.defineProperties(view, {
         numChildren: { get: () => childList.order.length },
         width: { configurable: true, get: () => displayDimension(node, "width"),
@@ -5628,6 +5632,10 @@ function makeNativeObject(name, ...args) {
         return {bitmapData, matrix, repeat: Boolean(repeat), smooth: Boolean(smooth)};
     }
     case "SimpleButton": return scriptButton(...args);
+    case "ContextMenu": return scriptContextMenu();
+    case "ContextMenuBuiltInItems": return contextMenuFlags(name, menuBuiltInFlags, true);
+    case "ContextMenuClipboardItems": return contextMenuFlags(name, menuClipboardFlags, "selectAll");
+    case "ContextMenuItem": return scriptContextMenuItem(...args);
     case "Video": return scriptVideo(...args);
     case "Camera": return scriptCamera();
     case "Microphone": return scriptMicrophone(...args);
@@ -6064,6 +6072,7 @@ const platformGroups = {
     system: "ApplicationDomain LoaderContext",
     text: "TextField TextFormat TextLineMetrics StyleSheet Font",
     "text.engine": [...Object.keys(flashText.classes), "TextLine"].join(" "),
+    ui: "ContextMenu ContextMenuBuiltInItems ContextMenuClipboardItems ContextMenuItem",
     utils: "ByteArray Dictionary Timer IDataInput IDataOutput",
     xml: "XMLNode XMLDocument",
 };
@@ -6252,6 +6261,7 @@ const classHooks = {
                 return event ? classHooks.event(name, ...args) : nativeObject(name, ...args);
             };
             Object.defineProperty(type, Symbol.hasInstance, { value: value => classHooks.isType(value, name) });
+            if (name === "ContextMenu") Object.defineProperty(type, "isSupported", {get: () => true});
             if (Object.hasOwn(globalizationClasses, name)) {
                 const implementation = globalizationClasses[name];
                 for (const member of ["getAvailableLocaleIDNames", "determinePreferredLocales"])
@@ -6485,9 +6495,240 @@ function bundleNative(bundle, name, args) {
 }
 const mainDomain = applicationDomain();
 
+)JS" R"JS(const contextMenus = new WeakMap();
+const menuBuiltInFlags = ["forwardAndBack", "loop", "play", "print", "quality", "rewind", "save", "zoom"];
+const menuClipboardFlags = ["clear", "copy", "cut", "paste", "selectAll"];
+
+function installContextMenuProperty(view, node) {
+    Object.defineProperty(view, "contextMenu", {
+        get: () => contextMenus.get(node) ?? null,
+        set: value => { if (value == null) contextMenus.delete(node); else contextMenus.set(node, value); },
+    });
+}
+
+function contextMenuFlags(name, keys, initial) {
+    const flags = {clone() {
+        const copy = nativeObject(name);
+        for (const key of keys) copy[key] = flags[key];
+        return copy;
+    }};
+    for (const key of keys) {
+        let value = initial === true || initial === key;
+        Object.defineProperty(flags, key, {
+            enumerable: true,
+            get: () => value,
+            set: next => { value = Boolean(next); },
+        });
+    }
+    return flags;
+}
+
+function scriptContextMenuItem(caption = null, separatorBefore = false, enabled = true, visible = true) {
+    const view = scriptDispatcher();
+    const fields = {caption, separatorBefore, enabled, visible};
+    for (const [key, initial] of Object.entries(fields)) {
+        const convert = key === "caption" ? value => value == null ? null : String(value) : Boolean;
+        let value = convert(initial);
+        Object.defineProperty(view, key, {get: () => value, set: next => { value = convert(next); }});
+    }
+    view.clone = () => nativeObject("ContextMenuItem", view.caption, view.separatorBefore, view.enabled, view.visible);
+    return view;
+}
+
+function scriptContextMenu() {
+    const view = Object.assign(scriptDispatcher(), {
+        builtInItems: nativeObject("ContextMenuBuiltInItems"),
+        clipboardItems: nativeObject("ContextMenuClipboardItems"),
+        customItems: [],
+        link: null,
+        hideBuiltInItems() {
+            for (const key of menuBuiltInFlags) if (view.builtInItems) view.builtInItems[key] = false;
+        },
+        clone() {
+            const copy = nativeObject("ContextMenu");
+            copy.builtInItems = view.builtInItems?.clone() ?? null;
+            copy.clipboardItems = view.clipboardItems?.clone() ?? null;
+            copy.clipboardMenu = view.clipboardMenu;
+            copy.customItems = view.customItems?.map(item => item?.clone?.() ?? null) ?? null;
+            copy.link = view.link;
+            return copy;
+        },
+    });
+    let clipboardMenu = false;
+    Object.defineProperty(view, "clipboardMenu", {
+        get: () => clipboardMenu, set: value => { clipboardMenu = Boolean(value); },
+    });
+    return view;
+}
+
+let closeContextMenu, loopFromMenu = true;
+function contextMenuActions(menu, target, owner, event) {
+    const actions = [];
+    const label = (english, french) => document.documentElement.lang === "fr" ? french : english;
+    const add = (caption, run, separator = false, enabled = true) => actions.push({caption, run, separator, enabled});
+    const notify = item => item.dispatchEvent(flashEvents.construct("ContextMenuEvent",
+        ["menuItemSelect", false, false, target, owner]));
+    const normalize = caption => caption.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+    const captions = new Set("Save|Zoom In|Zoom Out|100%|Show All|Quality|Play|Loop|Rewind|Forward|Back|About|Print|Cut|Copy|Paste|Delete|Select All|Open|Open in new window|Copy link".split("|").map(normalize));
+    for (const item of (menu.customItems ?? []).slice(0, 15)) {
+        if (displayTypes.get(item) !== "ContextMenuItem") continue;
+        const caption = item.caption?.replace(/[\p{Cc}]/gu, "").trim() ?? "", key = normalize(caption);
+        if (!key || caption.length > 100 || captions.has(key) || /adobe|macromedia|flashplayer|settings/.test(key)) continue;
+        captions.add(key);
+        if (item.visible) add(caption, () => { if (item.enabled) notify(item); }, item.separatorBefore, item.enabled);
+    }
+    const input = event.target.closest?.('[contenteditable]:not([contenteditable="false"]),input,textarea');
+    const field = displayTypes.get(target) === "TextField";
+    const selectable = field && (target.selectable || target.type === "input");
+    const clipboard = menu.clipboardItems;
+    if (menu.link) {
+        let url;
+        try { url = mainBundle ? movieAddress(menu.link.url, mainBundle) : httpAddress(menu.link.url); }
+        catch { /* Invalid links do not remove the custom commands. */ }
+        if (url) {
+            add(label("Open link", "Ouvrir le lien"), () => window.open(url.href, "_blank", "noopener"), true);
+            if (navigator.clipboard?.writeText)
+                add(label("Copy link", "Copier le lien"), () => navigator.clipboard.writeText(url.href));
+        }
+    } else if (selectable || menu.clipboardMenu) {
+        const editable = Boolean(input && target.type === "input");
+        const choices = [
+            ["cut", label("Cut", "Couper"), editable], ["copy", label("Copy", "Copier"), selectable],
+            ["paste", label("Paste", "Coller"), editable && Boolean(navigator.clipboard?.readText)],
+            ["clear", label("Delete", "Supprimer"), editable], ["selectAll", label("Select all", "Tout sélectionner"), selectable],
+        ];
+        let first = true;
+        for (const [key, caption, available] of choices) {
+            if (!(field ? available : clipboard?.[key])) continue;
+            const run = () => {
+                if (field && key === "selectAll") { target.setSelection(0, target.length); return; }
+                input?.focus({preventScroll: true});
+                if (key === "paste") {
+                    if (input && navigator.clipboard?.readText)
+                        return navigator.clipboard.readText().then(text => {
+                            if (document.activeElement === input) document.execCommand("insertText", false, text);
+                        });
+                    return;
+                }
+                document.execCommand(key === "clear" ? "delete" : key);
+            };
+            add(caption, run, first);
+            first = false;
+        }
+    } else if (stageView.showDefaultContextMenu && menu.builtInItems && root) {
+        const flags = menu.builtInItems;
+        if (root.data.frames.length > 1) {
+            if (flags.play) add(root.playing ? label("Pause", "Pause") : label("Play", "Lire"),
+                () => root.playing ? root.stop() : root.play(), true);
+            if (flags.loop) add(label("Loop", "Boucle") + (loopFromMenu ? " ✓" : ""), () => { loopFromMenu = !loopFromMenu; });
+            if (flags.rewind) add(label("Rewind", "Revenir au début"), () => root.jump(1, root.playing));
+            if (flags.forwardAndBack) {
+                add(label("Previous frame", "Image précédente"), () => root.jump(root.frame - 1, false));
+                add(label("Next frame", "Image suivante"), () => root.jump(root.frame + 1, false));
+            }
+        }
+        if (flags.zoom) {
+            add(label("Zoom in", "Agrandir"), () => {
+                const {x, y, width, height} = stage.viewBox.baseVal;
+                if (width > data.viewBox[2] / 16)
+                    stage.setAttribute("viewBox", [x + width / 4, y + height / 4, width / 2, height / 2].join(" "));
+            }, true);
+            add(label("Show all", "Tout afficher"), () => stage.setAttribute("viewBox", data.viewBox.join(" ")));
+        }
+        if (flags.quality) {
+            add(label("Quality", "Qualité") + " · " + stageView.quality, () => {
+                const modes = ["low", "medium", "high"];
+                stageView.quality = modes[(modes.indexOf(stageView.quality) + 1) % modes.length];
+            }, !flags.zoom);
+        }
+        if (flags.print) add(label("Print", "Imprimer"), () => window.print(), true);
+    }
+    return actions;
+}
+
+stage.addEventListener("contextmenu", event => {
+    closeContextMenu?.(false);
+    let target, owner, menu;
+    for (let node = event.target; node; node = node.parentElement) {
+        const view = displayViews.get(node);
+        if (!target && classHooks.isType(view, "InteractiveObject") && view.mouseEnabled !== false) target = view;
+        menu = contextMenus.get(node);
+        if (menu) { owner = view; break; }
+        if (node === stage) break;
+    }
+    if (!menu) {
+        if (!stageView.showDefaultContextMenu && !event.target.closest?.("foreignObject")) event.preventDefault();
+        return;
+    }
+    event.preventDefault();
+    target ??= owner;
+    menu.dispatchEvent(flashEvents.construct("ContextMenuEvent", ["menuSelect", false, false, target, owner]));
+    const actions = contextMenuActions(menu, target, owner, event);
+    if (!actions.length) return;
+    const panel = document.createElement("div");
+    const focused = document.activeElement;
+    const events = new AbortController(), options = {signal: events.signal};
+    closeContextMenu = (restore = true) => {
+        events.abort();
+        panel.remove();
+        closeContextMenu = null;
+        if (restore) focused?.focus({preventScroll: true});
+    };
+    panel.setAttribute("role", "menu");
+    panel.tabIndex = -1;
+    Object.assign(panel.style, {
+        position: "fixed", zIndex: "2147483647", minWidth: "min(12rem, 95vw)", maxWidth: "95vw",
+        maxHeight: "95vh", overflow: "auto", padding: "4px", boxSizing: "border-box", borderRadius: "8px",
+        background: "Canvas", color: "CanvasText", border: "1px solid GrayText", boxShadow: "0 6px 24px #0005",
+    });
+    const buttons = [];
+    for (const {caption, run, separator, enabled} of actions) {
+        if (separator && panel.childElementCount) {
+            const line = document.createElement("hr");
+            line.setAttribute("role", "separator");
+            panel.append(line);
+        }
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = caption;
+        button.setAttribute("role", "menuitem");
+        button.disabled = !enabled;
+        Object.assign(button.style, {display: "block", width: "100%", textAlign: "left", padding: "6px 10px"});
+        button.addEventListener("click", () => {
+            closeContextMenu();
+            try { Promise.resolve(run()).catch(scriptProblem); } catch (error) { scriptProblem(error); }
+        });
+        if (enabled) buttons.push(button);
+        panel.append(button);
+    }
+    document.body.append(panel);
+    panel.style.left = Math.max(0, Math.min(event.clientX, innerWidth - panel.offsetWidth)) + "px";
+    panel.style.top = Math.max(0, Math.min(event.clientY, innerHeight - panel.offsetHeight)) + "px";
+    (buttons[0] ?? panel).focus({preventScroll: true});
+    panel.addEventListener("keydown", key => {
+        if (key.key === "Escape" || key.key === "Tab") { key.preventDefault(); closeContextMenu(); return; }
+        if (!buttons.length || !["ArrowDown", "ArrowUp", "Home", "End"].includes(key.key)) return;
+        const index = buttons.indexOf(document.activeElement);
+        const next = key.key === "Home" ? 0 : key.key === "End" ? buttons.length - 1 :
+            (index + (key.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+        key.preventDefault();
+        buttons[next].focus();
+    });
+    document.addEventListener("pointerdown", pointer => { if (!panel.contains(pointer.target)) closeContextMenu(false); }, options);
+    window.addEventListener("resize", () => closeContextMenu(), options);
+});
+
 const loaderInfo = scriptLoaderInfo(null, location.href, Object.fromEntries(new URLSearchParams(location.search)));
 const stageView = Object.assign(Object.create(null), eventView(stage));
 stageView.loaderInfo = loaderInfo;
+let showDefaultContextMenu = true;
+Object.defineProperty(stageView, "showDefaultContextMenu", {
+    get: () => showDefaultContextMenu, set: value => { showDefaultContextMenu = Boolean(value); },
+});
+Object.defineProperty(stageView, "contextMenu", {
+    get: () => null,
+    set: () => { throw new as3Errors.Error("Le menu contextuel doit être affecté à un objet de la scène.", 2071); },
+});
 let stage3DSurfaces;
 function stage3DSurface() {
     const surface = scriptDispatcher();
@@ -7443,8 +7684,10 @@ class Clip {
 
     tick() {
         const children = this.timelineChildren;
-        if (this.playing && this.data.frames.length > 1)
-            this.seek(this.frame % this.data.frames.length + 1);
+        if (this.playing && this.data.frames.length > 1) {
+            if (this === root && !loopFromMenu && this.frame === this.data.frames.length) this.stop();
+            else this.seek(this.frame % this.data.frames.length + 1);
+        }
         for (const child of children) if (child.node.isConnected) child.tick();
     }
 }
