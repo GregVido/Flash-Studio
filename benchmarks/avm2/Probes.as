@@ -51,6 +51,7 @@
             addContextMenuJobs();
             addDisplayListJobs();
             addInputFocusJobs();
+            addMouseCursorJobs();
             addStageControlJobs();
             addBitmapJobs();
             addTextFieldJobs();

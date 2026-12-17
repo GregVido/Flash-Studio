@@ -109,6 +109,7 @@ import { flashEventNames, eventParent, formatEvent, flashEventObjects } from "./
 const style = document.createElement("style");
 style.textContent = `
 #stage [role=button] { cursor: pointer; outline-offset: 2px; }
+#stage[data-flash-native-cursor], #stage[data-flash-native-cursor] * { cursor: var(--flash-cursor) !important; }
 #stage[data-flash-hide-cursor], #stage[data-flash-hide-cursor] * { cursor: none !important; }
 #stage [data-flash-mouse="on"] { pointer-events: visiblePainted; }
 #stage [data-flash-mouse="on"][data-flash-pointer-listener] { pointer-events: bounding-box; }
@@ -5773,6 +5774,7 @@ function makeNativeObject(name, ...args) {
         return {bitmapData, matrix, repeat: Boolean(repeat), smooth: Boolean(smooth)};
     }
     case "SimpleButton": return scriptButton(...args);
+    case "MouseCursorData": return new MouseCursorData();
     case "ContextMenu": return scriptContextMenu();
     case "ContextMenuBuiltInItems": return contextMenuFlags(name, menuBuiltInFlags, true);
     case "ContextMenuClipboardItems": return contextMenuFlags(name, menuClipboardFlags, "selectAll");
@@ -6049,6 +6051,90 @@ function describeType(value) {
     return scriptXml("<type" + flags + ">" + members(type) + factory + "</type>");
 }
 
+)JS" R"JS(class MouseCursorData {
+    #data = null;
+    #frameRate = 0;
+    #hotSpot = new Point();
+    get data() { return this.#data; }
+    set data(value) { this.#data = value ?? null; }
+    get frameRate() { return this.#frameRate; }
+    set frameRate(value) { this.#frameRate = Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0; }
+    get hotSpot() { return this.#hotSpot.clone(); }
+    set hotSpot(value) {
+        if (value == null) throw new as3Errors.TypeError("Point chaud manquant.", 2007);
+        this.#hotSpot = new Point(value.x, value.y);
+    }
+}
+
+const systemCursors = new Map([["auto", null], ["arrow", "default"], ["button", "pointer"], ["hand", "grab"], ["ibeam", "text"]]);
+const registeredCursors = new Map(), cursorImages = new WeakMap();
+let activeCursor = "auto", cursorTimer = 0;
+function refreshCursor() {
+    if (cursorTimer) { clearTimeout(cursorTimer); cursorTimer = 0; }
+    const active = registeredCursors.get(activeCursor);
+    const builtin = systemCursors.get(activeCursor);
+    const set = value => {
+        stage.toggleAttribute("data-flash-native-cursor", value != null);
+        if (value == null) stage.style.removeProperty("--flash-cursor");
+        else stage.style.setProperty("--flash-cursor", value);
+    };
+    if (!active || systemCursors.has(activeCursor)) { set(builtin); return; }
+    const {frames, x, y, fps} = active;
+    const renderFrame = index => set("url(" + frames[index] + ") " + x + " " + y + ", default");
+    renderFrame(0);
+    if (!fps || frames.length < 2 || stage.hasAttribute("data-flash-hide-cursor") || document.hidden) return;
+    const start = performance.now(), step = 1000 / Math.min(120, fps);
+    const tick = () => {
+        const index = Math.floor((performance.now() - start) / step);
+        renderFrame(index % frames.length);
+        cursorTimer = setTimeout(tick, Math.max(1, start + (index + 1) * step - performance.now()));
+    };
+    cursorTimer = setTimeout(tick, step);
+}
+
+const scriptMouse = {
+    show() { stage.removeAttribute("data-flash-hide-cursor"); refreshCursor(); },
+    hide() { stage.setAttribute("data-flash-hide-cursor", ""); refreshCursor(); },
+    get supportsCursor() { return matchMedia("(any-pointer: fine)").matches; },
+    get supportsNativeCursor() { return CSS.supports("cursor", 'url("data:image/png;base64,") 0 0, default'); },
+    get cursor() { return activeCursor; },
+    set cursor(value) {
+        const cursor = String(value);
+        if (!systemCursors.has(cursor) && !registeredCursors.has(cursor))
+            throw new as3Errors.ArgumentError("Curseur inconnu.", 2008);
+        if (activeCursor === cursor) return;
+        activeCursor = cursor;
+        refreshCursor();
+    },
+    registerCursor(name, definition) {
+        if (definition == null) throw new as3Errors.TypeError("Données de curseur manquantes.", 2007);
+        const cursor = String(name);
+        const bitmaps = Array.from(definition.data ?? [], value => bitmapDataViews.get(value));
+        if (!bitmaps.length) return;
+        const hotspot = definition.hotSpot;
+        const x = Math.trunc(hotspot.x), y = Math.trunc(hotspot.y);
+        if (bitmaps.some(bitmap => !bitmap || bitmap.width < 1 || bitmap.height < 1 || bitmap.width > 32 || bitmap.height > 32))
+            throw new as3Errors.ArgumentError("Dimensions de trame de curseur invalides.", 2004);
+        if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 ||
+            bitmaps.some(bitmap => x >= bitmap.width || y >= bitmap.height))
+            throw new as3Errors.ArgumentError("Point chaud de curseur invalide.", 2008);
+        const frames = bitmaps.map(bitmap => {
+            const existing = cursorImages.get(bitmap);
+            if (existing?.revision === bitmap.revision) return existing.url;
+            const url = bitmap.canvas.toDataURL("image/png");
+            cursorImages.set(bitmap, {revision: bitmap.revision, url});
+            return url;
+        });
+        registeredCursors.set(cursor, {frames, x, y, fps: definition.frameRate});
+        if (cursor === activeCursor) refreshCursor();
+    },
+    unregisterCursor(name) {
+        const cursor = String(name);
+        if (registeredCursors.delete(cursor) && cursor === activeCursor) { activeCursor = "auto"; refreshCursor(); }
+    },
+};
+document.addEventListener("visibilitychange", () => { if (!systemCursors.has(activeCursor)) refreshCursor(); });
+
 const nativeSymbols = {
     JSON,
     EventPhase: { CAPTURING_PHASE: 1, AT_TARGET: 2, BUBBLING_PHASE: 3 },
@@ -6100,7 +6186,7 @@ const nativeSymbols = {
         HIGH_16X16: "16x16", HIGH_16X16_LINEAR: "16x16linear" },
     BlendMode: { NORMAL: "normal", LAYER: "layer", MULTIPLY: "multiply", SCREEN: "screen", LIGHTEN: "lighten", DARKEN: "darken",
         DIFFERENCE: "difference", ADD: "add", SUBTRACT: "subtract", INVERT: "invert", ALPHA: "alpha", ERASE: "erase", OVERLAY: "overlay", HARDLIGHT: "hardlight" },
-    Mouse: { show: () => stage.removeAttribute("data-flash-hide-cursor"), hide: () => stage.setAttribute("data-flash-hide-cursor", "") },
+    Mouse: scriptMouse,
     Keyboard: {
         get numLock() { return numLock; },
         get capsLock() { return capsLock; },
@@ -6231,7 +6317,7 @@ const platformGroups = {
     system: "ApplicationDomain LoaderContext",
     text: "TextField TextFormat TextRun TextLineMetrics StyleSheet Font",
     "text.engine": [...Object.keys(flashText.classes), "TextLine"].join(" "),
-    ui: "ContextMenu ContextMenuBuiltInItems ContextMenuClipboardItems ContextMenuItem",
+    ui: "ContextMenu ContextMenuBuiltInItems ContextMenuClipboardItems ContextMenuItem MouseCursorData",
     utils: "ByteArray Dictionary Timer IDataInput IDataOutput",
     xml: "XMLNode XMLDocument",
 };

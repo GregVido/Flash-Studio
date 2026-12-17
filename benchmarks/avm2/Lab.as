@@ -27,6 +27,9 @@ package studio.lab
     import flash.ui.ContextMenuBuiltInItems;
     import flash.ui.ContextMenuClipboardItems;
     import flash.ui.ContextMenuItem;
+    import flash.ui.Mouse;
+    import flash.ui.MouseCursor;
+    import flash.ui.MouseCursorData;
     import flash.utils.*;
     import flash.xml.XMLDocument;
     import flash.xml.XMLNode;
@@ -534,6 +537,7 @@ package studio.lab
         include "ContextMenus.as";
         include "DisplayList.as";
         include "InputFocus.as";
+        include "MouseCursors.as";
         include "StageControls.as";
         include "Storage.as";
         include "RemoteStorage.as";
