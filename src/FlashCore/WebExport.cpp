@@ -650,6 +650,7 @@ const displayTypes = new WeakMap();
 const displayNodes = new WeakMap();
 const displayParents = new WeakMap();
 const displayOwners = new WeakMap();
+const displayLists = new WeakMap();
 const scriptedNodes = new Set();
 const scriptedReferences = new WeakMap();
 function trackScriptedNode(node) {
@@ -1302,7 +1303,7 @@ function eventView(node) {
 
 function displayChildren(container, owner, repaint) {
     const order = [], suppressed = new Set(), removing = new Set();
-    let timeline = new Set(), names;
+    let timeline = new Set(), names, removalBatch = 0;
     const render = repaint ?? (() => reconcileChildren(container, order.map(view => displayNodes.get(view))));
     const updateBlend = () => {
         if (blendMasks.has(container) || container.lastElementChild?.hasAttribute("data-flash-composite"))
@@ -1310,7 +1311,8 @@ function displayChildren(container, owner, repaint) {
     };
     const checkedIndex = (index, end) => {
         index = Number(index);
-        if (!Number.isInteger(index) || index < 0 || index >= end) throw new RangeError("Index d’enfant hors limites.");
+        if (!Number.isInteger(index) || index < 0 || index >= end)
+            throw new as3Errors.RangeError("Index d’enfant hors limites.", 2006);
         return index;
     };
     const list = {
@@ -1370,11 +1372,37 @@ function displayChildren(container, owner, repaint) {
                 displayParents.delete(node);
                 displayOwners.delete(node);
             }
-            if (repaint) render();
-            else updateBlend();
+            if (!removalBatch) {
+                if (repaint) render();
+                else updateBlend();
+            }
             return view;
         },
         removeChildAt(index) { return list.removeChild(list.getChildAt(index)); },
+        removeChildren(beginIndex = 0, endIndex = 0x7fffffff) {
+            const begin = beginIndex | 0, end = endIndex | 0;
+            if (begin < 0 || end < begin || (end !== 0x7fffffff && end >= order.length) ||
+                (order.length ? begin >= order.length : begin !== 0))
+                throw new as3Errors.RangeError("Plage d’enfants hors limites.", 2006);
+            const snapshot = order.slice(begin, end + 1);
+            removalBatch++;
+            try {
+                for (const view of snapshot)
+                    if (displayOwners.get(displayNodes.get(view)) === list) list.removeChild(view);
+            } finally {
+                if (--removalBatch === 0 && snapshot.length) {
+                    if (repaint) render();
+                    else updateBlend();
+                }
+            }
+        },
+        getObjectsUnderPoint(point) { return objectsUnderPoint(order, point); },
+        areInaccessibleObjectsUnderPoint(point) {
+            if (point == null) throw new as3Errors.TypeError("Point manquant.", 2007);
+            // Only converted display objects sharing the host origin enter the display list.
+            return false;
+        },
+        stopAllMovieClips() { stopDisplayTimelines(owner()); },
         getChildAt(index) { return order[checkedIndex(index, order.length)]; },
         getChildIndex(view) {
             const index = order.indexOf(displayViews.get(displayNodes.get(view)) ?? view);
@@ -1398,7 +1426,7 @@ function displayChildren(container, owner, repaint) {
         swapChildren(first, second) { list.swapChildrenAt(list.getChildIndex(first), list.getChildIndex(second)); },
         contains(view) {
             const node = displayNodes.get(view);
-            return Boolean(node && (order.includes(view) || container.contains(node)));
+            return Boolean(node && (node === displayNodes.get(owner()) || container.contains(node) || order.includes(view)));
         },
         getChildByName(name) {
             if (!names) {
@@ -2660,6 +2688,7 @@ function dynamicMovieTimeline(node) {
     node.append(drawing, children);
     scriptDrawings.set(node, drawing);
     const childList = displayChildren(children, () => visibleView);
+    displayLists.set(node, childList);
     const access = pointerAccess(node, ["Sprite", "MovieClip", "SimpleButton", "TextField", "TextLine", "Loader"].includes(kind));
     const view = Object.assign(Object.create(null), eventView(node), childList, {
         graphics: graphics(drawing), name: "",
@@ -4766,10 +4795,9 @@ function stageBoundsOf(node) {
 }
 
 let pointProbe;
-function displayHitPoint(node, x, y, shapeFlag = false) {
+function displayHitPoint(node, x, y, shapeFlag = false, matrix = worldDisplayMatrix(node)) {
     x = Number(x); y = Number(y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
-    const matrix = worldDisplayMatrix(node);
     if (!matrix) return false;
     const bounds = transformedBounds(localDisplayBounds(node), matrix);
     if (!bounds.contains(x * 20, y * 20)) return false;
@@ -4785,6 +4813,56 @@ function displayHitPoint(node, x, y, shapeFlag = false) {
         matrix.e / 20 - x + 0.5, matrix.f / 20 - y + 0.5);
     paintDisplay(node, pointProbe, true);
     return pointProbe.getImageData(0, 0, 1, 1).data[3] !== 0;
+}
+
+function displayChildrenOf(view, node) {
+    const list = displayLists.get(node);
+    const loaded = displayTypes.get(view) === "Loader" ? view.content : null;
+    if (loaded && !list?.order.includes(loaded)) return [loaded, ...(list?.order ?? [])];
+    return list?.order ?? [];
+}
+
+function stopDisplayTimelines(rootView) {
+    const pending = [rootView];
+    while (pending.length) {
+        const view = pending.pop(), node = displayNodes.get(view);
+        if (!node) continue;
+        if (displayTypes.get(view) === "MovieClip") view.stop();
+        for (const child of displayChildrenOf(view, node)) pending.push(child);
+    }
+}
+
+function pointWithinDisplayMasks(node, x, y) {
+    for (let cursor = node; cursor && cursor !== stage; cursor = cursor.parentElement) {
+        const mask = scriptMasks.get(cursor);
+        if (mask && !displayHitPoint(mask.node, x, y, true)) return false;
+        if (displayViews.has(cursor) || cursor.localName !== "g") continue;
+        const reference = /^url\(#(mask-[0-9]+)\)$/.exec(cursor.getAttribute("mask") ?? "");
+        const source = reference && document.getElementById(reference[1])?.firstElementChild;
+        if (source) {
+            const local = localDisplayMatrix(source), parent = worldDisplayMatrix(cursor);
+            if (!parent || !displayHitPoint(source, x, y, true, parent.multiply(local))) return false;
+        }
+    }
+    return true;
+}
+
+function objectsUnderPoint(children, point) {
+    if (point == null) throw new as3Errors.TypeError("Point manquant.", 2007);
+    const x = Number(point.x), y = Number(point.y), result = [];
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return result;
+    const visit = view => {
+        const node = displayNodes.get(view);
+        if (!node || node.getAttribute("display") === "none" || node.getAttribute("visibility") === "hidden" ||
+            maskSources.has(node) || node.parentElement?.localName === "mask" || !pointWithinDisplayMasks(node, x, y)) return;
+        const kind = displayTypes.get(view);
+        const container = ["Sprite", "MovieClip", "Loader"].includes(kind);
+        const drawing = container ? scriptDrawings.get(node) : node;
+        if (drawing?.childElementCount && displayHitPoint(drawing, x, y, true)) result.push(view);
+        if (container) for (const child of displayChildrenOf(view, node)) visit(child);
+    };
+    for (const child of children) visit(child);
+    return result;
 }
 
 function displayHitObject(node, target) {
@@ -6721,6 +6799,14 @@ stage.addEventListener("contextmenu", event => {
 const loaderInfo = scriptLoaderInfo(null, location.href, Object.fromEntries(new URLSearchParams(location.search)));
 const stageView = Object.assign(Object.create(null), eventView(stage));
 stageView.loaderInfo = loaderInfo;
+const stageContent = element("g");
+art.before(stageContent);
+stageContent.append(art);
+const stageChildren = displayChildren(stageContent, () => stageView);
+displayLists.set(stage, stageChildren);
+for (const name of ["addChild", "addChildAt", "getChildAt", "getChildByName", "getChildIndex", "getObjectsUnderPoint",
+    "areInaccessibleObjectsUnderPoint", "removeChild", "removeChildAt", "removeChildren", "setChildIndex",
+    "stopAllMovieClips", "swapChildren", "swapChildrenAt"]) stageView[name] = stageChildren[name];
 let showDefaultContextMenu = true;
 Object.defineProperty(stageView, "showDefaultContextMenu", {
     get: () => showDefaultContextMenu, set: value => { showDefaultContextMenu = Boolean(value); },
@@ -6767,7 +6853,7 @@ function stage3DSurface() {
                 layer.setAttribute("height", canvas.height * 20);
             };
             layer.replaceChildren(canvas);
-            art.before(layer);
+            stageContent.before(layer);
             update();
             surface.dispatchEvent(scriptEvent("context3DCreate"));
         } catch (error) {
@@ -6787,6 +6873,7 @@ stageView.contains = view => {
 };
 stageView.invalidate = () => { renderRequested = true; };
 Object.defineProperties(stageView, {
+    numChildren: {get: () => stageChildren.order.length},
     stage3Ds: {get: () => stage3DSurfaces ??= Object.freeze([stage3DSurface()])},
     quality: { get: () => stageQuality, set: value => {
         const mode = String(value).toLowerCase();
@@ -6819,6 +6906,7 @@ Object.defineProperties(stageView, {
 });
 displayViews.set(stage, stageView);
 displayNodes.set(stageView, stage);
+displayTypes.set(stageView, "Stage");
 
 )JS" R"JS(const legacyOwners = new WeakMap(), legacyFields = new WeakMap();
 const legacyLoads = new WeakMap();
@@ -7169,6 +7257,7 @@ class Clip {
         this.animated = this.data.frames.length > 1;
         this.frameScripts = new Map();
         this.childList = displayChildren(node, () => this.view, () => this.refreshMasks());
+        displayLists.set(node, this.childList);
         const { view } = displayView(parent, this, layer, node);
         this.view = view;
         if (this.data.type && bindType) {
@@ -7777,7 +7866,7 @@ function animate(time) {
             legacy.tick();
             if (legacyFrameActions.size)
                 for (const clip of [...legacyFrameActions]) if (clip.node.isConnected) clip.runLegacyClipEvent(legacyClipEvent.enterFrame);
-            root.tick();
+            if (root.node.isConnected) root.tick();
             for (const reference of scriptedNodes) {
                 const node = reference.deref();
                 if (!node) { scriptedNodes.delete(reference); continue; }
@@ -7890,6 +7979,7 @@ try {
     }
     background.setAttribute("fill", "#fff");
     root = new Clip(0, art);
+    stageChildren.synchronize([root.view]);
     root.info = loaderInfo;
     loaderInfo.content = root.view;
     root.seek(1, false);

@@ -49,6 +49,7 @@
             addCompatibilityJobs();
             addEventJobs();
             addContextMenuJobs();
+            addDisplayListJobs();
             addBitmapJobs();
             addTextFieldJobs();
             addTextEngineJobs();

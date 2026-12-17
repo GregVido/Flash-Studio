@@ -532,6 +532,7 @@ package studio.lab
         include "Compatibility.as";
         include "Events.as";
         include "ContextMenus.as";
+        include "DisplayList.as";
         include "Storage.as";
         include "RemoteStorage.as";
         include "Timeline.as";
