@@ -5,7 +5,7 @@
 namespace flash::web
 {
 inline constexpr std::string_view text_engine_runtime = R"JS(
-export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, constants, argumentError}) {
+export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, constants, argumentError, typeError}) {
     const graphicCharacter = "\ufdef", maxWidth = 1000000;
     const formats = new WeakMap(), ownership = new WeakMap(), lines = new WeakMap();
     const elementChanged = Symbol(), detachLine = Symbol();
@@ -125,8 +125,8 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
     class ContentElement {
         #format = null;
         #rotation = "rotate0";
+        #mirror = null;
         userData = null;
-        eventMirror = null;
         constructor(format = null, mirror = null, rotation = "rotate0") {
             if (new.target === ContentElement) throw argumentError("ContentElement est abstrait.");
             ownership.set(this, {group: null, block: null});
@@ -147,6 +147,8 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
         }
         get textRotation() { return this.#rotation; }
         set textRotation(value) { this.#rotation = textRotation(value); changed(this); }
+        get eventMirror() { return this.#mirror; }
+        set eventMirror(value) { this.#mirror = value ?? null; changed(this); }
         get groupElement() { return ownership.get(this).group; }
         get textBlock() {
             const state = ownership.get(this);
@@ -324,7 +326,7 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
         let offset = 0;
         for (const [member, rotation] of leaves(content)) {
             if (member instanceof GraphicElement) {
-                atoms.push({begin: offset, end: ++offset, graphic: member, rotation});
+                atoms.push({begin: offset, end: ++offset, graphic: member, element: member, rotation});
                 continue;
             }
             const format = member.elementFormat, text = member.rawText;
@@ -339,7 +341,7 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
                 const canBreak = format.breakOpportunity === "any" || format.breakOpportunity === "all" ||
                     format.breakOpportunity === "auto" && (space || word.index + word.segment.length === end &&
                         (end < text.length || atoms.length > 0) || /[\u3000-\u9fff]/u.test(segment));
-                atoms.push({begin: offset + index, end: offset + end, text: segment, format,
+                atoms.push({begin: offset + index, end: offset + end, text: segment, format, element: member,
                     rotation: rotation + rotations[format.textRotation], mandatory, space, canBreak});
             }
             offset += text.length;
@@ -538,12 +540,12 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
                 if (!graphic.graphic) continue;
                 view.addChild(graphic.graphic);
                 graphic.graphic.x = x / 20;
-                graphic.graphic.y = -glyph.ascent;
+                graphic.graphic.y = settings.baselineOffset - glyph.ascent;
                 settings.graphics.push(graphic.graphic);
             } else if (glyph.text && glyph.text !== "\t" && !glyph.mandatory) {
                 if (!run || run.format !== format || run.rotation !== glyph.rotation) {
                     const {family, weight, posture} = styleOf(format);
-                    const text = svg("text", {y: -format.baselineShift * 20, fill: "#" +
+                    const text = svg("text", {y: (settings.baselineOffset - format.baselineShift) * 20, fill: "#" +
                         (format.color & 0xffffff).toString(16).padStart(6, "0"), opacity: format.alpha});
                     Object.assign(text.style, {fontFamily: family, fontWeight: weight, fontStyle: posture,
                         fontSize: format.fontSize * 20 + "px", whiteSpace: "pre",
@@ -557,6 +559,85 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
                 run.text.append(span);
             }
         }
+    }
+
+)JS" R"JS(    const glyphLeft = (line, glyph) => line.bidi & 1 ? line.width - glyph.x - glyph.width : glyph.x;
+    const baselineAt = (metrics, name) => {
+        switch (name) {
+        case "ascent": case "ideographicTop": return -metrics.ascent;
+        case "descent": case "ideographicBottom": return metrics.descent;
+        case "ideographicCenter": return (metrics.descent - metrics.ascent) / 2;
+        default: return 0;
+        }
+    };
+
+    const regionsByInstance = new WeakMap(), regionToken = Symbol();
+    class TextLineMirrorRegion {
+        constructor(token, data) {
+            if (token !== regionToken) throw argumentError("Les régions sont créées par TextLine.");
+            regionsByInstance.set(this, data);
+            tag(this, "TextLineMirrorRegion");
+        }
+        get element() { return regionsByInstance.get(this).element; }
+        get mirror() { return regionsByInstance.get(this).mirror; }
+        get textLine() { return regionsByInstance.get(this).view; }
+        get bounds() {
+            const {left, top, width, height} = regionsByInstance.get(this);
+            return rectangle(left, top, width, height);
+        }
+        get nextRegion() { return linkedRegion(this, true); }
+        get previousRegion() { return linkedRegion(this, false); }
+    }
+
+    function linkedRegion(region, forward) {
+        const {line, element} = regionsByInstance.get(region);
+        let current = line, index = line.regions.indexOf(region);
+        while (current) {
+            while (forward ? ++index < current.regions.length : --index >= 0)
+                if (current.regions[index].element === element) return current.regions[index];
+            current = lines.get(forward ? current.next : current.previous);
+            if (current) index = forward ? -1 : current.regions.length;
+        }
+        return null;
+    }
+
+    function mirrorRegions(view, line) {
+        const regions = [];
+        const last = line.glyphs.findLastIndex(glyph => !glyph.space && !glyph.mandatory);
+        for (let begin = 0; begin <= last;) {
+            const first = line.glyphs[begin], element = first.element;
+            let end = begin + 1;
+            while (end <= last && line.glyphs[end].element === element) end++;
+            const mirrors = [];
+            for (let member = element; member; member = member.groupElement)
+                if (member.eventMirror) mirrors.unshift(member);
+            if (mirrors.length) {
+                const firstLeft = glyphLeft(line, first), lastGlyph = line.glyphs[end - 1], lastLeft = glyphLeft(line, lastGlyph);
+                const left = Math.min(firstLeft, lastLeft), right = Math.max(firstLeft + first.width, lastLeft + lastGlyph.width);
+                const top = line.baselineOffset - line.baselineMetrics.ascent;
+                const height = line.baselineMetrics.ascent + line.baselineMetrics.descent;
+                for (const member of mirrors) regions.push(new TextLineMirrorRegion(regionToken,
+                    {line, view, element: member, mirror: member.eventMirror, left, top, width: right - left, height}));
+            }
+            begin = end;
+        }
+        return regions;
+    }
+
+    function mirrorsAt(view, x, y) {
+        const line = lines.get(view);
+        if (line?.validity !== "valid" || !line.regions.length) return [];
+        const point = view.globalToLocal({x, y});
+        const angle = -line.rotation * Math.PI / 180;
+        const localX = point.x * Math.cos(angle) - point.y * Math.sin(angle);
+        const localY = point.x * Math.sin(angle) + point.y * Math.cos(angle);
+        const dispatchers = new Set();
+        for (const region of line.regions) {
+            const data = regionsByInstance.get(region);
+            if (localX >= data.left && localX < data.left + data.width &&
+                localY >= data.top && localY < data.top + data.height) dispatchers.add(data.mirror);
+        }
+        return [...dispatchers];
     }
 
     function buildLine(data, reused) {
@@ -574,6 +655,11 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
                 settings.descent = Math.max(settings.descent, glyph.descent);
             }
         }
+        const font = settings.block?.baselineFontDescription;
+        const metrics = font ? measure(new ElementFormat(font, settings.block.baselineFontSize), "M") : settings;
+        settings.baselineMetrics = {ascent: metrics.ascent, descent: metrics.descent};
+        settings.baselineOffset = -baselineAt(settings.baselineMetrics, settings.block?.baselineZero ?? "roman");
+        settings.regions = mirrorRegions(view, settings);
         lines.set(view, settings);
         paint(node, view, settings);
         if (reused) return view;
@@ -584,7 +670,7 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
             replaceRange(line.glyphs.length, index, index + 1);
             return line.glyphs[index];
         };
-        const left = glyph => state().bidi & 1 ? state().width - glyph.x - glyph.width : glyph.x;
+        const left = glyph => glyphLeft(state(), glyph);
         const readers = {
             ascent: () => state().ascent, descent: () => state().descent,
             textWidth: () => state().width, unjustifiedTextWidth: () => state().unjustifiedWidth ?? state().width,
@@ -597,6 +683,7 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
             atomCount: () => state().glyphs.length, hasGraphicElement: () => state().glyphs.some(glyph => !!glyph.graphic),
             hasTabs: () => state().glyphs.some(glyph => glyph.text === "\t"),
             textBlock: () => state().block, previousLine: () => state().previous, nextLine: () => state().next,
+            mirrorRegions: () => state().regions.length ? vector("flash.text.engine.TextLineMirrorRegion", state().regions) : null,
         };
         Object.defineProperties(view, Object.fromEntries(Object.entries(readers).map(([key, get]) => [key, {get}])));
         Object.defineProperty(view, "validity", {
@@ -610,8 +697,9 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
         return Object.assign(view, {
             userData: null,
             getAtomBounds(index) {
-                const glyph = atom(index);
-                return rectangle(left(glyph), -state().ascent, glyph.width, state().ascent + state().descent);
+                const glyph = atom(index), {baselineMetrics, baselineOffset} = state();
+                return rectangle(left(glyph), baselineOffset - baselineMetrics.ascent, glyph.width,
+                    baselineMetrics.ascent + baselineMetrics.descent);
             },
             getAtomCenter(index) { const glyph = atom(index); return left(glyph) + glyph.width / 2; },
             getAtomBidiLevel(index) { atom(index); return state().bidi; },
@@ -619,10 +707,29 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
             getAtomTextBlockEndIndex(index) { return atom(index).end; },
             getAtomGraphic(index) { return atom(index).graphic?.graphic ?? null; },
             getAtomTextRotation(index) { return "rotate" + (atom(index).rotation + state().rotation) % 360; },
+            getAtomWordBoundaryOnLeft(index) {
+                const glyph = atom(index), line = state();
+                if (!line.wordStarts) {
+                    const text = line.block?.content?.rawText ?? "";
+                    line.wordStarts = new Set(Array.from(segmenter(glyph.format?.locale ?? "en", "word").segment(text), part => part.index));
+                }
+                return line.wordStarts.has(glyph.begin);
+            },
+            getBaselinePosition(name) {
+                const line = state();
+                return baselineAt(line.baselineMetrics, textBaseline(name)) + line.baselineOffset;
+            },
+            getMirrorRegion(mirror) {
+                const {regions} = state();
+                if (!regions.length) throw typeError("Aucune région miroir.", 1009);
+                return regions.find(region => region.mirror === mirror) ?? null;
+            },
+            flushAtomData() { state().wordStarts = undefined; },
             getAtomIndexAtCharIndex(index) { return state().glyphs.findIndex(glyph => glyph.begin <= index && index < glyph.end); },
             getAtomIndexAtPoint(x, y) {
                 const point = view.globalToLocal({x, y}), line = state();
-                if (point.y < -line.ascent || point.y > line.descent) return -1;
+                if (point.y < line.baselineOffset - line.baselineMetrics.ascent ||
+                    point.y > line.baselineOffset + line.baselineMetrics.descent) return -1;
                 return line.glyphs.findIndex(glyph => left(glyph) <= point.x && point.x < left(glyph) + glyph.width);
             },
         });
@@ -638,13 +745,20 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
         #bidi = 0;
         #tabs = null;
         #justifier;
+        #baselineZero = "roman";
+        #baselineFontDescription = null;
+        #baselineFontSize = 12;
         userData = null;
-        constructor(content = null, tabs = null, justifier = null, rotation = "rotate0", _baseline = "roman", bidi = 0) {
+        constructor(content = null, tabs = null, justifier = null, rotation = "rotate0", baseline = "roman", bidi = 0,
+            _nonLinearScaling = true, baselineFont = null, baselineSize = 12) {
             this.content = content;
             this.tabStops = tabs;
             this.textJustifier = justifier ?? new SpaceJustifier();
             this.lineRotation = rotation;
             this.bidiLevel = bidi;
+            this.baselineZero = baseline;
+            this.baselineFontDescription = baselineFont;
+            this.baselineFontSize = baselineSize;
             tag(this, "TextBlock");
         }
         get content() { return this.#content; }
@@ -671,6 +785,16 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
             this.#bidi = value;
             this[elementChanged]();
         }
+        get baselineZero() { return this.#baselineZero; }
+        set baselineZero(value) { this.#baselineZero = textBaseline(value); this[elementChanged](); }
+        get baselineFontDescription() { return this.#baselineFontDescription; }
+        set baselineFontDescription(value) {
+            if (value != null && !(value instanceof FontDescription)) throw argumentError("Police de référence invalide.");
+            this.#baselineFontDescription = value ?? null;
+            this[elementChanged]();
+        }
+        get baselineFontSize() { return this.#baselineFontSize; }
+        set baselineFontSize(value) { this.#baselineFontSize = positive(value); this[elementChanged](); }
         get firstLine() { return this.#first; }
         get lastLine() { return this.#last; }
         get tabStops() {
@@ -774,9 +898,15 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
     }
 
     const classes = {ContentElement, TextElement, GroupElement, GraphicElement, FontDescription, ElementFormat,
-        FontMetrics, TextBlock, TabStop, TextJustifier, SpaceJustifier};
+        FontMetrics, TextBlock, TabStop, TextJustifier, SpaceJustifier, TextLineMirrorRegion};
     return {
-        classes,
+        classes, mirrorsAt,
+        contentSample() {
+            const sample = new TextElement("");
+            return Object.setPrototypeOf(sample, ContentElement.prototype);
+        },
+        mirrorSample: () => new TextLineMirrorRegion(regionToken,
+            {line: {regions: []}, view: null, element: null, mirror: null, left: 0, top: 0, width: 0, height: 0}),
         lineSample: () => buildLine({glyphs: [], specifiedWidth: 0, begin: 0, end: 0, rotation: 0, bidi: 0}),
     };
 }

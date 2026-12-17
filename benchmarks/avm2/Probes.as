@@ -51,10 +51,12 @@
             addContextMenuJobs();
             addDisplayListJobs();
             addInputFocusJobs();
+            addStageControlJobs();
             addBitmapJobs();
             addTextFieldJobs();
             addRichTextEditingJobs();
             addTextEngineJobs();
+            addTextLineJobs();
             addPerlinJobs();
             addNetworkJobs();
         }

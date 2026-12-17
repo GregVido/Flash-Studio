@@ -114,6 +114,7 @@ style.textContent = `
 #stage [data-flash-mouse="on"][data-flash-pointer-listener] { pointer-events: bounding-box; }
 #stage [data-flash-mouse="self"] { pointer-events: bounding-box; }
 #stage [data-flash-mouse="off"] { pointer-events: none; }
+#stage[data-flash-no-children] [data-flash-stage-content] * { pointer-events: none !important; }
 #stage foreignObject[data-flash-passive-text] { pointer-events: none; }
 #stage [data-flash-pointer-listener]:not([data-flash-mouse="off"]) > foreignObject[data-flash-passive-text],
 #stage [data-flash-mouse="on"] > foreignObject[data-flash-passive-text] a[href] { pointer-events: auto; }
@@ -6193,6 +6194,7 @@ const flashText = textEngine({
     vector: (type, items) => typedVector(type, items, false),
     fontFamily: resolveTextFont, constants: platformConstants,
     argumentError: message => new as3Errors.ArgumentError(message),
+    typeError: (message, code) => new as3Errors.TypeError(message, code),
     lineView() {
         const view = scriptSprite("TextLine"), node = element("g");
         const container = displayNodes.get(view);
@@ -6200,6 +6202,22 @@ const flashText = textEngine({
         return {view, node};
     },
 });
+for (const name of ["mouseDown", "mouseUp", "mouseMove", "click", "doubleClick", "mouseWheel"]) {
+    document.addEventListener(domEvent(name), event => {
+        if (!(event instanceof MouseEvent) || event.defaultPrevented || !stage.contains(event.target)) return;
+        for (let node = event.target; node && node !== stage; node = node.parentElement) {
+            const view = displayViews.get(node);
+            if (displayTypes.get(view) !== "TextLine") continue;
+            const point = positionIn(stage, event.clientX, event.clientY);
+            const mirrors = flashText.mirrorsAt(view, point.x, point.y);
+            if (mirrors.length) {
+                const original = adaptEvent(event, name, node);
+                for (const mirror of mirrors) mirror.dispatchEvent(original.clone());
+            }
+            break;
+        }
+    });
+}
 const platformGroups = {
     display: "Sprite MovieClip Scene FrameLabel Shape SimpleButton Bitmap BitmapData Loader LoaderInfo Graphics GraphicsPath GraphicsTrianglePath GraphicsSolidFill GraphicsEndFill GraphicsBitmapFill GraphicsGradientFill GraphicsStroke IGraphicsData IGraphicsFill IGraphicsPath IGraphicsStroke Stage Stage3D DisplayObject InteractiveObject DisplayObjectContainer IBitmapDrawable",
     display3D: "Context3D VertexBuffer3D IndexBuffer3D Program3D",
@@ -6345,9 +6363,9 @@ function describePlatform(value) {
         sample = classHooks.event(short, "");
     } else if (short) {
         if (short === "TextJustifier") sample = flashText.classes.TextJustifier.prototype;
-        else if (short === "ContentElement") sample = Object.assign(Object.create(flashText.classes.ContentElement.prototype),
-            {eventMirror: null, userData: null});
+        else if (short === "ContentElement") sample = flashText.contentSample();
         else if (short === "TextLine") sample = flashText.lineSample();
+        else if (short === "TextLineMirrorRegion") sample = flashText.mirrorSample();
         else if (short === "Stage") sample = stageView;
         else if (short === "Stage3D") sample = stageView.stage3Ds[0];
         else if (short === "LoaderInfo") sample = loaderInfo;
@@ -6873,6 +6891,7 @@ const loaderInfo = scriptLoaderInfo(null, location.href, Object.fromEntries(new 
 const stageView = Object.assign(Object.create(null), eventView(stage));
 stageView.loaderInfo = loaderInfo;
 const stageContent = element("g");
+stageContent.setAttribute("data-flash-stage-content", "");
 art.before(stageContent);
 stageContent.append(art);
 const stageChildren = displayChildren(stageContent, () => stageView);
@@ -6888,12 +6907,125 @@ Object.defineProperty(stageView, "contextMenu", {
     get: () => null,
     set: () => { throw new as3Errors.Error("Le menu contextuel doit être affecté à un objet de la scène.", 2071); },
 });
-for (const [name, value] of Object.entries({focusRect: null, tabIndex: -1, tabEnabled: false, mouseEnabled: true}))
-    Object.defineProperty(stageView, name, {
-        get: () => value,
-        set: () => { throw new as3Errors.Error("La propriété " + name + " ne peut pas être modifiée sur Stage.", 2071); },
-    });
 Object.defineProperty(stageView, "tabChildren", {get: () => true, set() {}});
+
+)JS" R"JS(function installStageDisplayControls(view, content) {
+    const restricted = name => { throw new as3Errors.Error("La propriété " + name + " ne peut pas être modifiée sur Stage.", 2071); };
+    const inherited = {
+        accessibilityImplementation: null, accessibilityProperties: null, alpha: 1, blendMode: "normal",
+        cacheAsBitmap: false, focusRect: null, mask: null, mouseEnabled: true, name: null, opaqueBackground: null,
+        rotation: 0, rotationX: 0, rotationY: 0, rotationZ: 0, scale9Grid: null,
+        scaleX: 1, scaleY: 1, scaleZ: 1, scrollRect: null, tabEnabled: false, tabIndex: -1,
+        visible: true, x: 0, y: 0, z: 0,
+    };
+    const transform = displayTransform(stage, undefined, () => restricted("transform"));
+    const readers = Object.fromEntries(Object.entries(inherited).map(([name, value]) => [name, () => value]));
+    Object.assign(readers, {
+        filters: () => [],
+        width: () => localDisplayBounds(content).width / 20,
+        height: () => localDisplayBounds(content).height / 20,
+        textSnapshot: () => restricted("textSnapshot"),
+        transform: () => transform,
+    });
+    for (const [name, read] of Object.entries(readers))
+        Object.defineProperty(view, name, {get: read, set: () => restricted(name)});
+
+    const initialScale = devicePixelRatio;
+    const isFullScreen = () => document.fullscreenElement === stage;
+    const canFullScreen = () => Boolean(document.fullscreenEnabled && stage.requestFullscreen);
+    let requestMode = "fullScreen", sourceRect = null, savedViewport = null, mouseChildren = true;
+    function updateFullscreen() {
+        const active = isFullScreen(), interactive = active && requestMode === "fullScreenInteractive";
+        if (active && sourceRect) {
+            savedViewport ??= stage.getAttribute("viewBox");
+            stage.setAttribute("viewBox", [sourceRect.x, sourceRect.y, sourceRect.width, sourceRect.height]
+                .map(value => value * 20).join(" "));
+        } else if (savedViewport !== null) {
+            stage.setAttribute("viewBox", savedViewport);
+            savedViewport = null;
+        }
+        invalidateViewport();
+        view.dispatchEvent(flashEvents.construct("FullScreenEvent", ["fullScreen", false, false, active, interactive]));
+        if (interactive) view.dispatchEvent(flashEvents.construct("FullScreenEvent",
+            ["fullScreenInteractiveAccepted", false, false, true, true]));
+    }
+
+    document.addEventListener("fullscreenchange", updateFullscreen);
+    Object.defineProperties(view, {
+        allowsFullScreen: {get: canFullScreen},
+        allowsFullScreenInteractive: {get: canFullScreen},
+        fullScreenWidth: {get: () => screen.width},
+        fullScreenHeight: {get: () => screen.height},
+        browserZoomFactor: {get: () => devicePixelRatio / initialScale * (window.visualViewport?.scale ?? 1)},
+        contentsScaleFactor: {get: () => devicePixelRatio},
+        displayState: {
+            get: () => isFullScreen() ? requestMode : "normal",
+            set(value) {
+                if (!["normal", "fullScreen", "fullScreenInteractive"].includes(value))
+                    throw new as3Errors.ArgumentError("État d’affichage de la scène invalide.", 2008);
+                if (value === "normal") {
+                    if (isFullScreen()) document.exitFullscreen().catch(scriptProblem);
+                    return;
+                }
+                if (isFullScreen()) { requestMode = value; return; }
+                if (!canFullScreen() || (navigator.userActivation && !navigator.userActivation.isActive))
+                    throw new as3Errors.SecurityError("Le plein écran exige une action de l’utilisateur.", 2152);
+                requestMode = value;
+                stage.requestFullscreen().catch(scriptProblem);
+            },
+        },
+        fullScreenSourceRect: {
+            get: () => sourceRect?.clone() ?? null,
+            set(value) {
+                if (isFullScreen()) return;
+                if (value != null && (!(value.width > 0) || !(value.height > 0) ||
+                    ![value.x, value.y, value.width, value.height].every(Number.isFinite)))
+                    throw new as3Errors.ArgumentError("Rectangle de plein écran invalide.", 2008);
+                sourceRect = value == null ? null : new Rectangle(value.x, value.y, value.width, value.height);
+            },
+        },
+        softKeyboardRect: {get() {
+            const box = navigator.virtualKeyboard?.boundingRect;
+            if (!box?.width || !box.height) return new Rectangle();
+            const from = positionIn(stage, box.left, box.top), to = positionIn(stage, box.right, box.bottom);
+            return new Rectangle(from.x, from.y, to.x - from.x, to.y - from.y);
+        }},
+        mouseLock: {
+            get: () => document.pointerLockElement === stage,
+            set(value) {
+                if (!value) {
+                    if (document.pointerLockElement === stage) document.exitPointerLock();
+                    return;
+                }
+                if (!isFullScreen() || !stage.requestPointerLock)
+                    throw new as3Errors.Error("Le verrouillage de la souris exige le plein écran.", 3707);
+                Promise.resolve(stage.requestPointerLock()).catch(scriptProblem);
+            },
+        },
+        mouseChildren: {
+            get: () => mouseChildren,
+            set(value) {
+                mouseChildren = Boolean(value);
+                stage.toggleAttribute("data-flash-no-children", !mouseChildren);
+            },
+        },
+        isFocusInaccessible: {value: () => false},
+        colorCorrectionSupport: {get: () => "unsupported"},
+        colorCorrection: {get: () => "default", set(value) {
+            if (!["default", "on", "off"].includes(value))
+                throw new as3Errors.ArgumentError("Correction des couleurs invalide.", 2008);
+        }},
+        color: {
+            get() {
+                const fill = background.getAttribute("fill") ?? "#fff";
+                const hex = fill.length === 4 ? fill.slice(1).replace(/./g, digit => digit + digit) : fill.slice(1);
+                return (0xff000000 | parseInt(hex, 16)) >>> 0;
+            },
+            set(value) { background.setAttribute("fill", "#" + (value & 0xffffff).toString(16).padStart(6, "0")); },
+        },
+    });
+}
+installStageDisplayControls(stageView, stageContent);
 let stage3DSurfaces;
 function stage3DSurface() {
     const surface = scriptDispatcher();

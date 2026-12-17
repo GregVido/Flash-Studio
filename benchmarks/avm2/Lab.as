@@ -534,6 +534,7 @@ package studio.lab
         include "ContextMenus.as";
         include "DisplayList.as";
         include "InputFocus.as";
+        include "StageControls.as";
         include "Storage.as";
         include "RemoteStorage.as";
         include "Timeline.as";
@@ -546,6 +547,7 @@ package studio.lab
         include "TextField.as";
         include "RichTextEditing.as";
         include "TextEngine.as";
+        include "TextLines.as";
         include "Perlin.as";
         include "Network.as";
         include "Catalogue.as";
