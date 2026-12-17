@@ -26,7 +26,7 @@ bool browser_type(std::string_view name)
     return in(name, {"Sprite", "MovieClip", "Scene", "FrameLabel", "Shape", "SimpleButton", "Bitmap", "BitmapData", "GlowFilter", "BlurFilter",
         "GraphicsPath", "GraphicsTrianglePath", "GraphicsSolidFill", "GraphicsEndFill", "GraphicsBitmapFill", "GraphicsGradientFill", "GraphicsStroke",
         "DropShadowFilter", "BevelFilter", "GradientGlowFilter", "GradientBevelFilter", "DisplacementMapFilter", "ColorMatrixFilter", "ConvolutionFilter", "Timer", "Point", "Rectangle", "Matrix", "ColorTransform", "EventDispatcher",
-        "TextField", "TextFormat", "TextLineMetrics", "StyleSheet", "Font", "ByteArray", "LocalConnection", "URLRequest", "URLRequestHeader",
+        "TextField", "TextFormat", "TextRun", "TextLineMetrics", "StyleSheet", "Font", "ByteArray", "LocalConnection", "URLRequest", "URLRequestHeader",
         "URLVariables", "URLLoader", "URLStream", "NetConnection", "NetStream", "NetStreamInfo", "NetStreamPlayOptions", "Responder",
         "Socket", "XMLSocket", "Sound", "SoundTransform", "SoundLoaderContext",
         "Loader", "LoaderContext", "ApplicationDomain", "XML", "XMLList", "Dictionary", "FileReference", "Camera", "Microphone", "Video",
@@ -556,8 +556,12 @@ class Compiler
                 "setChildIndex", "swapChildren", "swapChildrenAt", "contains", "graphics", "mouseX", "mouseY",
                 "getBounds", "getRect", "hitTestPoint", "hitTestObject", "localToGlobal", "globalToLocal",
                 "cacheAsBitmap", "contextMenu", "mouseEnabled", "mouseChildren", "buttonMode", "useHandCursor", "name", "x", "y", "alpha", "visible",
+                "tabEnabled", "tabIndex", "focusRect", "doubleClickEnabled", "needsSoftKeyboard",
+                "softKeyboardInputAreaOfInterest", "requestSoftKeyboard",
                 "width", "height", "scaleX", "scaleY", "rotation", "filters", "blendMode", "transform",
                 "setSelection", "caretIndex", "selectionBeginIndex", "selectionEndIndex",
+                "appendText", "replaceText", "replaceSelectedText", "setTextFormat", "getTextFormat", "getTextRuns", "getRawText",
+                "getXMLText", "insertXMLText", "defaultTextFormat", "restrict", "scrollH", "scrollV", "maxScrollH", "maxScrollV", "bottomScrollV",
                 "connect", "close", "connected", "flush", "bytesAvailable", "bytesPending", "endian", "send"})))
             return {"clip.view[" + json_string(id) + ']', {}, true};
         if (scope_.statics.contains(id))

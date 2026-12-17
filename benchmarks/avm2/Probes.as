@@ -50,8 +50,10 @@
             addEventJobs();
             addContextMenuJobs();
             addDisplayListJobs();
+            addInputFocusJobs();
             addBitmapJobs();
             addTextFieldJobs();
+            addRichTextEditingJobs();
             addTextEngineJobs();
             addPerlinJobs();
             addNetworkJobs();

@@ -533,6 +533,7 @@ package studio.lab
         include "Events.as";
         include "ContextMenus.as";
         include "DisplayList.as";
+        include "InputFocus.as";
         include "Storage.as";
         include "RemoteStorage.as";
         include "Timeline.as";
@@ -543,6 +544,7 @@ package studio.lab
         include "AffineGeometry.as";
         include "SpatialGeometry.as";
         include "TextField.as";
+        include "RichTextEditing.as";
         include "TextEngine.as";
         include "Perlin.as";
         include "Network.as";

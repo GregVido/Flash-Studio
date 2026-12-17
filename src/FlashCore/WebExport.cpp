@@ -94,7 +94,7 @@ constexpr std::string_view stage_script = R"JS(
 import { ConvertedClasses, convertedClassName, convertedDescription, convertedMethodReceiver, scriptDictionary, typedVector,
     as3Array, as3Class, as3Object, registerClass, integerTypes } from "./as3.js";
 import { as3Date, as3RegExp, as3Errors, initializeError } from "./builtins.js";
-import { createTextField, loadFonts, StyleSheet, TextFormat, TextLineMetrics, QName, Namespace, scriptXml, isXml, xmlProperty,
+import { createTextField, loadFonts, StyleSheet, TextFormat, TextRun, TextLineMetrics, isEmbeddedTextFont, QName, Namespace, scriptXml, isXml, xmlProperty,
     xmlMethods, installXmlSettings, XMLNode, XMLDocument, resolveTextFont } from "./text.js";
 import { textEngine } from "./text-engine.js";
 import { mediaAdapters, soundChannelView, syncTimelineAudio, ByteArray, createDomainMemory, minDomainMemoryLength,
@@ -117,6 +117,9 @@ style.textContent = `
 #stage foreignObject[data-flash-passive-text] { pointer-events: none; }
 #stage [data-flash-pointer-listener]:not([data-flash-mouse="off"]) > foreignObject[data-flash-passive-text],
 #stage [data-flash-mouse="on"] > foreignObject[data-flash-passive-text] a[href] { pointer-events: auto; }
+#stage:not([data-flash-no-focus-ring]) [data-flash-mouse]:focus-visible:not([data-flash-focus-rect="false"]),
+#stage [data-flash-focus-rect="true"]:focus-visible { outline: 1px solid Highlight; }
+#stage [data-flash-focus-rect="false"]:focus { outline: none; }
 #stage [data-flash-static] { pointer-events: none; }
 #stage [data-flash-blend-hoisted] { mix-blend-mode: normal !important; }
 #stage [data-flash-composite] { opacity: 0 !important; }
@@ -834,9 +837,75 @@ function pointerAccess(node, interactive) {
         get mouseChildren() { return children; },
         set mouseChildren(value) { if (children !== Boolean(value)) { children = Boolean(value); update(); } },
     };
-    if (interactive) installContextMenuProperty(access, node);
+    if (interactive) {
+        installContextMenuProperty(access, node);
+        installInputProperties(access, node);
+    }
     return access;
 }
+
+function installInputProperties(access, node) {
+    let doubleClickEnabled = false, focusRect = null, tabEnabled, tabIndex = -1, tabChildren = true;
+    let needsSoftKeyboard = false, softKeyboardArea = null;
+    const automaticTab = () => {
+        const view = displayViews.get(node), kind = displayTypes.get(view);
+        return kind === "SimpleButton" || (kind === "TextField" && view.type === "input") || Boolean(view?.buttonMode);
+    };
+    const notify = name => node.dispatchEvent(scriptEvent(name, true));
+    Object.defineProperties(access, {
+        doubleClickEnabled: {get: () => doubleClickEnabled, set: value => { doubleClickEnabled = Boolean(value); }},
+        focusRect: {get: () => focusRect, set(value) {
+            focusRect = value == null ? null : value === true;
+            if (focusRect == null) node.removeAttribute("data-flash-focus-rect");
+            else node.setAttribute("data-flash-focus-rect", String(focusRect));
+        }},
+        tabEnabled: {get: () => tabEnabled ?? automaticTab(), set(value) {
+            const previous = tabEnabled ?? automaticTab();
+            tabEnabled = Boolean(value);
+            if (previous !== tabEnabled) notify("tabEnabledChange");
+        }},
+        tabIndex: {get: () => tabIndex, set(value) {
+            const next = value | 0;
+            if (next < -1) throw new as3Errors.RangeError("Indice de tabulation invalide.", 2027);
+            if (next === tabIndex) return;
+            tabIndex = next;
+            notify("tabIndexChange");
+        }},
+        tabChildren: {get: () => tabChildren, set(value) {
+            const next = Boolean(value);
+            if (next === tabChildren) return;
+            tabChildren = next;
+            notify("tabChildrenChange");
+        }},
+        needsSoftKeyboard: {get: () => needsSoftKeyboard, set: value => { needsSoftKeyboard = Boolean(value); }},
+        softKeyboardInputAreaOfInterest: {get: () => softKeyboardArea, set: value => { softKeyboardArea = value ?? null; }},
+        requestSoftKeyboard: {value() {
+            const keyboard = navigator.virtualKeyboard, view = displayViews.get(node);
+            const editable = displayTypes.get(view) === "TextField" && view.type === "input";
+            if ((!editable && !needsSoftKeyboard) || !keyboard?.show || !node.isConnected ||
+                !matchMedia("(any-pointer: coarse)").matches) return false;
+            focusDisplayObject(view);
+            const element = document.activeElement;
+            if (!node.contains(element) || !element.matches("input,textarea,[contenteditable=true],[contenteditable=plaintext-only]"))
+                return false;
+            try { keyboard.show(); return true; } catch { return false; }
+        }},
+    });
+}
+
+function interactiveTarget(node) {
+    for (let cursor = node; cursor; cursor = cursor.parentElement) {
+        const view = displayViews.get(cursor);
+        if (classHooks.isType(view, "InteractiveObject")) return view;
+        if (cursor === stage) break;
+    }
+    return null;
+}
+
+stage.addEventListener("dblclick", event => {
+    if (event instanceof MouseEvent && !interactiveTarget(event.target)?.doubleClickEnabled)
+        event.stopImmediatePropagation();
+}, true);
 
 const pointerEvents = new Set(["click", "dblclick", "mousedown", "mouseup", "mousemove", "mouseover", "mouseout",
     "pointerenter", "pointerleave", "wheel"]);
@@ -2757,8 +2826,7 @@ function dynamicMovieTimeline(node) {
                 }
             },
         });
-    if (Object.hasOwn(access, "contextMenu"))
-        Object.defineProperty(view, "contextMenu", Object.getOwnPropertyDescriptor(access, "contextMenu"));
+    Object.defineProperties(view, Object.getOwnPropertyDescriptors(access));
     Object.defineProperties(view, {
         numChildren: { get: () => childList.order.length },
         width: { configurable: true, get: () => displayDimension(node, "width"),
@@ -2772,12 +2840,6 @@ function dynamicMovieTimeline(node) {
         cacheAsBitmap: { get: () => bitmapCached(node), set: value => setBitmapCache(node, value) },
         mouseX: { get: () => positionIn(node).x },
         mouseY: { get: () => positionIn(node).y },
-        mouseEnabled: {
-            get: () => access.mouseEnabled, set: value => { access.mouseEnabled = value; },
-        },
-        mouseChildren: {
-            get: () => access.mouseChildren, set: value => { access.mouseChildren = value; },
-        },
         filters: {
             get: () => copyBitmapFilters(effects),
             set: value => {
@@ -5728,6 +5790,7 @@ function makeNativeObject(name, ...args) {
         return view;
     }
     case "TextFormat": return new TextFormat(...args);
+    case "TextRun": return new TextRun(...args);
     case "TextLineMetrics": return new TextLineMetrics(...args);
     case "StyleSheet": return new StyleSheet();
     case "BitmapData": return new BitmapData(...args);
@@ -6148,7 +6211,7 @@ const platformGroups = {
     media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Microphone Video",
     net: "URLRequest URLRequestHeader URLVariables URLLoader URLStream NetConnection NetStream NetStreamInfo NetStreamPlayOptions Responder LocalConnection Socket XMLSocket FileReference FileFilter SharedObject",
     system: "ApplicationDomain LoaderContext",
-    text: "TextField TextFormat TextLineMetrics StyleSheet Font",
+    text: "TextField TextFormat TextRun TextLineMetrics StyleSheet Font",
     "text.engine": [...Object.keys(flashText.classes), "TextLine"].join(" "),
     ui: "ContextMenu ContextMenuBuiltInItems ContextMenuClipboardItems ContextMenuItem",
     utils: "ByteArray Dictionary Timer IDataInput IDataOutput",
@@ -6354,6 +6417,15 @@ const classHooks = {
                 };
                 type.enumerateFonts = () => [...registeredFonts.values()];
             }
+            if (name === "TextField") {
+                type.isFontCompatible = (fontName, style) => {
+                    if (!["regular", "bold", "italic", "boldItalic"].includes(style))
+                        throw new as3Errors.ArgumentError("Style de police invalide.", 2008);
+                    return isEmbeddedTextFont(fontName, style) ||
+                        [...registeredFonts.values()].some(font => font.fontType === "embedded" && font.fontStyle === style &&
+                            font.fontName.toLowerCase() === String(fontName).toLowerCase());
+                };
+            }
             if (name === "Camera") {
                 type.getCamera = () => navigator.mediaDevices?.getUserMedia ? nativeObject("Camera") : null;
                 Object.defineProperty(type, "names", {get: () => mediaNames.get("videoinput") ?? []});
@@ -6449,6 +6521,7 @@ const classHooks = {
         if (type === "Namespace") return value instanceof Namespace;
         if (type === "QName") return value instanceof QName;
         if (type === "TextFormat") return value instanceof TextFormat;
+        if (type === "TextRun") return value instanceof TextRun;
         if (type === "TextLineMetrics") return value instanceof TextLineMetrics;
         if (type === "ColorTransform") return value instanceof ColorTransform;
         if (type === "BitmapData") return bitmapDataViews.has(value);
@@ -6815,6 +6888,12 @@ Object.defineProperty(stageView, "contextMenu", {
     get: () => null,
     set: () => { throw new as3Errors.Error("Le menu contextuel doit être affecté à un objet de la scène.", 2071); },
 });
+for (const [name, value] of Object.entries({focusRect: null, tabIndex: -1, tabEnabled: false, mouseEnabled: true}))
+    Object.defineProperty(stageView, name, {
+        get: () => value,
+        set: () => { throw new as3Errors.Error("La propriété " + name + " ne peut pas être modifiée sur Stage.", 2071); },
+    });
+Object.defineProperty(stageView, "tabChildren", {get: () => true, set() {}});
 let stage3DSurfaces;
 function stage3DSurface() {
     const surface = scriptDispatcher();
@@ -6866,7 +6945,47 @@ function stage3DSurface() {
     displayTypes.set(surface, "Stage3D");
     return surface;
 }
-let stageQuality = "high", stageFrameRate, focusRequest;
+let stageQuality = "high", stageFrameRate, focusRequest, stageFocusRect = true;
+function focusDisplayObject(view) {
+    if (typeof view.focus === "function" && view.focus() !== false) return true;
+    const node = displayNodes.get(view);
+    if (!node?.isConnected || (displayTypes.get(view) === "TextField" && view.type === "input")) return false;
+    if (!node.hasAttribute("tabindex")) node.tabIndex = -1;
+    node.focus({preventScroll: true});
+    return document.activeElement === node;
+}
+
+function moveKeyboardFocus(event) {
+    const candidates = [];
+    const visit = view => {
+        const node = displayNodes.get(view);
+        if (!node?.isConnected || node.getAttribute("display") === "none" || maskSources.has(node) ||
+            node.parentElement?.localName === "mask") return;
+        if (view.tabEnabled && view.enabled !== false && view.mouseEnabled !== false) candidates.push(view);
+        if (view.tabChildren !== false) for (const child of displayChildrenOf(view, node)) visit(child);
+    };
+    for (const view of stageChildren.order) visit(view);
+    const indexed = candidates.filter(view => view.tabIndex >= 0);
+    let order;
+    if (indexed.length) order = indexed.sort((left, right) => left.tabIndex - right.tabIndex);
+    else {
+        order = candidates.map(view => ({view, position: displayNodes.get(view).getBoundingClientRect()}))
+            .sort((left, right) => left.position.top - right.position.top || left.position.left - right.position.left)
+            .map(entry => entry.view);
+    }
+    if (!order.length) return;
+    const previous = stageView.focus, index = order.indexOf(previous);
+    const next = index < 0 ? order[event.shiftKey ? order.length - 1 : 0] :
+        order[(index + (event.shiftKey ? -1 : 1) + order.length) % order.length];
+    event.preventDefault();
+    const change = flashEvents.construct("FocusEvent", ["keyFocusChange", true, true, next, event.shiftKey, 9]);
+    if ((previous ?? stageView).dispatchEvent(change)) stageView.focus = next;
+}
+
+stage.addEventListener("keydown", event => {
+    if (event.key === "Tab" && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey)
+        moveKeyboardFocus(event);
+});
 stageView.contains = view => {
     const node = displayNodes.get(view);
     return Boolean(node && stage.contains(node));
@@ -6874,6 +6993,10 @@ stageView.contains = view => {
 stageView.invalidate = () => { renderRequested = true; };
 Object.defineProperties(stageView, {
     numChildren: {get: () => stageChildren.order.length},
+    stageFocusRect: {get: () => stageFocusRect, set(value) {
+        stageFocusRect = Boolean(value);
+        stage.toggleAttribute("data-flash-no-focus-ring", !stageFocusRect);
+    }},
     stage3Ds: {get: () => stage3DSurfaces ??= Object.freeze([stage3DSurface()])},
     quality: { get: () => stageQuality, set: value => {
         const mode = String(value).toLowerCase();
@@ -6888,8 +7011,8 @@ Object.defineProperties(stageView, {
             const request = {};
             focusRequest = request;
             if (!view) stage.focus({ preventScroll: true });
-            else if (view.focus?.() === false) requestAnimationFrame(() => {
-                if (focusRequest === request) view.focus?.();
+            else if (!focusDisplayObject(view)) requestAnimationFrame(() => {
+                if (focusRequest === request) focusDisplayObject(view);
             });
         } },
     mouseX: { get: () => positionIn(stage).x },
@@ -7142,7 +7265,11 @@ const legacy = createLegacyRuntime({
             if (name === "transform") return appearance;
             if (name === "alpha" && scriptColors.has(node)) return scriptColors.get(node).alphaMultiplier;
             if (name === "filters") return copyBitmapFilters(effects);
-            if (name === "focus") return layer?.field?.focus ?? (() => node.focus({ preventScroll: true }));
+            if (name === "focus") return layer?.field?.focus ?? (() => {
+                if (!node.hasAttribute("tabindex")) node.tabIndex = -1;
+                node.focus({preventScroll: true});
+                return document.activeElement === node;
+            });
             if (name === "getBounds" || name === "getRect") return target => displayBounds(node, target);
             if (name === "mouseX") return positionIn(node).x;
             if (name === "mouseY") return positionIn(node).y;
