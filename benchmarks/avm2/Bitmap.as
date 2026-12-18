@@ -6,8 +6,107 @@
             addProbe(2, "bitmap-merge-scroll", "Fusion des canaux et défilement", "Multiplicateurs, décalage et conservation des bords", bitmapMergeScrollProbe);
             addProbe(2, "bitmap-compare-bytearray", "Comparaison et copie de pixels", "Différences ARGB, dimensions et position dans un ByteArray", bitmapCompareProbe);
             addProbe(2, "bitmap-flood-hit", "Remplissage et collision de pixels", "Régions connexes et tests de point, rectangle et bitmap", bitmapFloodHitProbe);
+            addProbe(2, "bitmap-dissolve-sequence", "Fondu de pixels", "Graines et positions du fondu progressif", bitmapDissolveSequenceProbe);
+            addProbe(2, "bitmap-dissolve-clipping", "Fondu entre deux bitmaps", "Découpage, nombre de pixels et erreurs Flash", bitmapDissolveClippingProbe);
+            addProbe(2, "bitmap-jpeg-options", "Options JPEG", "Qualité, limites et écriture à la position du ByteArray", bitmapJpegOptionsProbe);
+            addProbe(2, "bitmap-png-options", "Options PNG", "Flux rapide, rectangle, transparence et décodage", bitmapPngOptionsProbe, true);
             addProbe(2, "bitmap-convolution", "Filtre de convolution", "Sens du noyau, biais, diviseur et copie indépendante", convolutionProbe);
             addProbe(2, "bitmap-convolution-edge", "Bords du filtre", "Couleur de substitution et conservation de l’alpha", convolutionEdgeProbe);
+        }
+
+        private function bitmapJpegOptionsProbe():String
+        {
+            var jpeg:JPEGEncoderOptions = new JPEGEncoderOptions();
+            var picture:BitmapData = new BitmapData(9, 7, false, 0xFF226688);
+            var output:ByteArray = new ByteArray();
+            output.writeUnsignedInt(0x13572468);
+            output.position = 2;
+            check(jpeg.quality == 80, "Qualité JPEG initiale");
+            jpeg.quality = 130;
+            var rejected:int = 0;
+            try { picture.encode(picture.rect, jpeg, output); } catch (error:Error) { rejected = error.errorID; }
+            check(jpeg.quality == 130 && rejected == 2006 && output.position == 2, "Qualité JPEG hors limites");
+            jpeg.quality = 35;
+            var encoded:ByteArray = picture.encode(new Rectangle(1, 2, 6, 3), jpeg, output);
+            check(encoded === output && encoded.position == encoded.length, "Position après encodage");
+            encoded.position = 0;
+            check(encoded.readUnsignedInt() == uint(0x1357FFD8), "Le JPEG n’est pas écrit à la position demandée");
+            picture.dispose();
+            return "Qualité 80 par défaut, erreur 2006 et marqueur JPEG au bon décalage";
+        }
+
+        private function bitmapPngOptionsProbe():void
+        {
+            var png:PNGEncoderOptions = new PNGEncoderOptions();
+            var picture:BitmapData = new BitmapData(132, 131, true, 0x80FF0000);
+            var loader:Loader = new Loader();
+            cleanup = function():void { loader.unload(); picture.dispose(); };
+            check(!png.fastCompression, "Valeur initiale de fastCompression");
+            png.fastCompression = true;
+            picture.setPixel32(5, 5, 0xFF00FF00);
+            var bytes:ByteArray = picture.encode(new Rectangle(1, 1, 128, 129), png);
+            check(png.fastCompression && bytes.position == bytes.length, "Option de rapidité et position du ByteArray");
+            bytes.position = 0;
+            check(bytes.readUnsignedInt() == uint(0x89504E47), "Signature du PNG rapide");
+            bytes.position = 0;
+            loader.contentLoaderInfo.addEventListener(Event.COMPLETE, function(event:Event):void
+            {
+                var decoded:BitmapData = Bitmap(loader.content).bitmapData;
+                var ok:Boolean = decoded.width == 128 && decoded.height == 129 &&
+                    decoded.getPixel32(4, 4) == uint(0xFF00FF00) && pngRedPixel(decoded.getPixel32(0, 0)) &&
+                    pngRedPixel(decoded.getPixel32(127, 128));
+                finish(ok ? "pass" : "fail",
+                    ok ? "PNG 128 × 129 relu avec ses deux couleurs et son alpha" : "Pixels du PNG rapide différents");
+            });
+            loader.contentLoaderInfo.addEventListener(IOErrorEvent.IO_ERROR, function(event:IOErrorEvent):void
+            {
+                finish("fail", event.text);
+            });
+            loader.loadBytes(bytes);
+        }
+
+        private function pngRedPixel(argb:uint):Boolean
+        {
+            return (argb >>> 24) == 128 && ((argb >>> 16) & 255) >= 253 && (argb & 0xffff) == 0;
+        }
+
+        private function bitmapDissolveSequenceProbe():String
+        {
+            var image:BitmapData = new BitmapData(5, 3, false, 0);
+            var seed:int = image.pixelDissolve(image, image.rect, new Point(), 0, 1, 0xFF000001);
+            check(seed == 10 && image.getPixel(0, 0) == 1 && image.getPixel(4, 2) == 1 &&
+                image.histogram()[2][1] == 2, "Premiers pixels du fondu et graine suivante");
+            seed = image.pixelDissolve(image, image.rect, new Point(), seed, 1, 0xFF000002);
+            check(seed == 5 && image.getPixel(2, 1) == 2 && image.getPixel(4, 2) == 1 &&
+                image.histogram()[2][2] == 2, "Continuation du fondu avec la graine précédente");
+            seed = image.pixelDissolve(image, image.rect, new Point(), -1, 1, 0xFF000004);
+            check(seed == 8 && image.getPixel(0, 2) == 4 && image.histogram()[2][4] == 2,
+                "La graine négative a changé la séquence");
+            image.dispose();
+            return "Graines 10, 5 et 8 et positions exactes des pixels sur une surface 5 × 3";
+        }
+
+        private function bitmapDissolveClippingProbe():String
+        {
+            var source:BitmapData = new BitmapData(6, 5, false, 0);
+            var destination:BitmapData = new BitmapData(6, 5, false, 0);
+            for (var y:int = 0; y < 5; y++)
+                for (var x:int = 0; x < 6; x++)
+                    source.setPixel(x, y, y * 6 + x + 1);
+            var seed:int = destination.pixelDissolve(source, new Rectangle(1, 1, 4, 3), new Point(-1, -1), 2, 3);
+            check(seed == 3 && destination.getPixel(0, 0) == 15 && destination.getPixel(1, 0) == 16 &&
+                destination.getPixel(2, 0) == 17 && destination.getPixel(2, 1) == 23 && destination.getPixel(1, 1) == 0,
+                "Pixels hors cadre ou graine incorrecte");
+            seed = destination.pixelDissolve(source, new Rectangle(1, 1, 2, 2), new Point(1, 2), 0, 5);
+            check(seed == 1 && destination.getPixel(1, 2) == 8 && destination.getPixel(2, 2) == 9 &&
+                destination.getPixel(1, 3) == 14 && destination.getPixel(2, 3) == 15, "Boucle de la séquence");
+            var errorId:int = 0;
+            try { destination.pixelDissolve(source, source.rect, new Point(), 0, -1); }
+            catch (error:Error) { errorId = error.errorID; }
+            source.dispose();
+            destination.dispose();
+            check(errorId == 2027, "Le fondu a accepté un nombre de pixels négatif");
+            return "Copie découpée, cycle complet et erreur 2027 vérifiés";
         }
 
         private function bitmapStatisticsProbe():String

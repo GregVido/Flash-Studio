@@ -3405,6 +3405,11 @@ const pixelComparisons = new Map([
     [">=", (a, b) => a >= b], ["==", (a, b) => a === b], ["!=", (a, b) => a !== b],
 ]);
 
+// Feedback masks for the right-shifting LFSR used by Flash's rectangular dissolve.
+const dissolveFeedback = [0, 1, 3, 6, 12, 20, 48, 96, 184, 272, 576, 1280, 3232, 6912,
+    13568, 24576, 46080, 73728, 132096, 466944, 589824, 1310720, 3145728, 4325376,
+    14155776, 18874368, 59244544];
+
 function bitmapImage(value) {
     const pixels = bitmapDataViews.get(value);
     if (!pixels) throw new TypeError("BitmapData attendu.");
@@ -3459,7 +3464,55 @@ function convolvePixels(source, area, filter, destination) {
     return output;
 }
 
-)JS" R"JS(class BitmapData {
+)JS" R"JS(let pngCrcTable;
+function pngChunk(bytes, view, offset, type, length) {
+    view.setUint32(offset, length);
+    view.setUint32(offset + 4, type);
+    pngCrcTable ??= Uint32Array.from({length: 256}, (_, value) => {
+        for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0);
+        return value;
+    });
+    const end = offset + 8 + length;
+    let crc = 0xffffffff;
+    for (let i = offset + 4; i < end; i++) crc = (crc >>> 8) ^ pngCrcTable[(crc ^ bytes[i]) & 255];
+    view.setUint32(end, crc ^ 0xffffffff);
+    return end + 4;
+}
+
+function encodeFastPng(context, x, y, width, height) {
+    const rgba = context.getImageData(x, y, width, height).data;
+    const stride = width * 4 + 1, rawLength = stride * height, blockSize = 65535;
+    const streamLength = 6 + rawLength + 5 * Math.ceil(rawLength / blockSize);
+    const bytes = new Uint8Array(8 + 25 + 12 + streamLength + 12), view = new DataView(bytes.buffer);
+    bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+    view.setUint32(16, width); view.setUint32(20, height);
+    bytes.set([8, 6, 0, 0, 0], 24);
+    const dataChunk = pngChunk(bytes, view, 8, 0x49484452, 13);
+    let offset = dataChunk + 8, row = 0, pixel = 0, a = 1, b = 0;
+    bytes.set([0x78, 0x01], offset);
+    offset += 2;
+    for (let remaining = rawLength; remaining > 0;) {
+        const length = Math.min(remaining, blockSize);
+        remaining -= length;
+        bytes[offset++] = remaining === 0 ? 1 : 0;
+        view.setUint16(offset, length, true);
+        view.setUint16(offset + 2, ~length & 0xffff, true);
+        offset += 4;
+        for (let i = 0; i < length; i++) {
+            const value = row ? rgba[pixel++] : 0;
+            bytes[offset++] = value;
+            if (++row === stride) row = 0;
+            a += value; if (a >= 65521) a -= 65521;
+            b += a; if (b >= 65521) b -= 65521;
+        }
+    }
+    view.setUint32(offset, b << 16 | a);
+    const end = pngChunk(bytes, view, dataChunk, 0x49444154, streamLength);
+    pngChunk(bytes, view, end, 0x49454e44, 0);
+    return bytes;
+}
+
+class BitmapData {
     constructor(width, height, transparent = true, color = 0xffffffff, image) {
         bitmapDataViews.set(this, this);
         this.canvas = document.createElement("canvas");
@@ -3494,13 +3547,21 @@ function convolvePixels(source, area, filter, destination) {
     get rect() { return new Rectangle(0, 0, this.width, this.height); }
     imageUrl() { return this.linkedUrl || (this.maskImage ??= this.canvas.toDataURL()); }
     encode(rect, compressor, output = null) {
+        if (rect == null || compressor == null) throw new as3Errors.TypeError("Rectangle ou encodeur manquant.", 2007);
         const format = displayTypes.get(compressor);
         const mime = format === "JPEGEncoderOptions" ? "image/jpeg" : format === "PNGEncoderOptions" ? "image/png" : null;
         if (!mime) throw new TypeError("Encodeur BitmapData non pris en charge.");
+        const quality = Number(compressor.quality);
+        if (mime === "image/jpeg" && quality > 100) throw new as3Errors.RangeError("Qualité JPEG hors limites.", 2006);
         const left = Math.max(0, Math.floor(rect.x)), top = Math.max(0, Math.floor(rect.y));
         const width = Math.min(this.width, Math.ceil(rect.x + rect.width)) - left;
         const height = Math.min(this.height, Math.ceil(rect.y + rect.height)) - top;
         if (!(width > 0 && height > 0)) return null;
+        if (mime === "image/png" && compressor.fastCompression) {
+            const bytes = encodeFastPng(this.context, left, top, width, height);
+            (output ??= new ByteArray()).writeBytes(new ByteArray(bytes, true));
+            return output;
+        }
         let canvas = this.canvas;
         if (left || top || width !== this.width || height !== this.height) {
             canvas = document.createElement("canvas");
@@ -3508,9 +3569,9 @@ function convolvePixels(source, area, filter, destination) {
             canvas.height = height;
             canvas.getContext("2d").drawImage(this.canvas, left, top, width, height, 0, 0, width, height);
         }
-        const uri = canvas.toDataURL(mime, Math.max(0, Math.min(1, Number(compressor.quality) / 100)));
+        const uri = canvas.toDataURL(mime, quality / 100);
         const bytes = Uint8Array.from(atob(uri.slice(uri.indexOf(",") + 1)), char => char.charCodeAt(0));
-        (output ??= new ByteArray()).append(bytes);
+        (output ??= new ByteArray()).writeBytes(new ByteArray(bytes, true));
         return output;
     }
     lock() { this.locked = true; }
@@ -3631,6 +3692,41 @@ function convolvePixels(source, area, filter, destination) {
             return color;
         });
         return matches;
+    }
+    pixelDissolve(source, rect, target, seed = 0, count = 0, color = 0) {
+        if (source == null || rect == null || target == null)
+            throw new as3Errors.TypeError("Bitmap, rectangle ou position manquants.", 2007);
+        seed |= 0;
+        count |= 0;
+        if (count < 0) throw new as3Errors.RangeError("Nombre de pixels négatif.", 2027);
+        source = bitmapImage(source);
+        const area = bitmapTransfer(source, this, rect, target);
+        if (!area || area.width < 2 || area.height < 2) return seed;
+        const {sx, sy, width, height} = area;
+        count ||= Math.floor(width * height / 30);
+        if (!count) return seed;
+
+        const fill = source === this, dx = fill ? sx : area.dx, dy = fill ? sy : area.dy;
+        const input = fill ? null : source.context.getImageData(sx, sy, width, height).data;
+        const output = this.context.getImageData(dx, dy, width, height);
+        const paint = offset => storeArgb(output.data, offset, fill ? color : argbPixel(input, offset), this.transparent);
+        const xBits = 32 - Math.clz32(width - 1), yBits = 32 - Math.clz32(height - 1);
+        const mask = dissolveFeedback[xBits + yBits], xMask = (1 << xBits) - 1;
+        const period = width * height - 1;
+        // Every complete cycle paints the same nonzero positions and returns to the same phase.
+        if (count > period) count = period + count % period;
+        let state = (seed >>> 0) || mask;
+        paint(0);
+        while (count > 0) {
+            const x = state & xMask, y = state >>> xBits;
+            state = (state >>> 1) ^ ((state & 1) ? mask : 0);
+            if (x >= width || y >= height) continue;
+            paint(4 * (y * width + x));
+            --count;
+        }
+        this.context.putImageData(output, dx, dy);
+        this.update();
+        return state | 0;
     }
     paletteMap(source, rect, target, red = null, green = null, blue = null, alpha = null) {
         this.#mapPixels(source, rect, target, pixel => {
@@ -6612,8 +6708,14 @@ function makeNativeObject(name, ...args) {
     case "Dictionary": return scriptDictionary(Boolean(args[0]));
     case "FileReference": return browserMedia.fileReference();
     case "FileFilter": return { description: args[0], extension: args[1], macType: args[2] ?? null };
-    case "JPEGEncoderOptions": return { quality: args[0] ?? 80 };
-    case "PNGEncoderOptions": return { fastCompression: Boolean(args[0]) };
+    case "JPEGEncoderOptions": {
+        let quality = args.length ? args[0] >>> 0 : 80;
+        return {get quality() { return quality; }, set quality(value) { quality = value >>> 0; }};
+    }
+    case "PNGEncoderOptions": {
+        let fast = Boolean(args[0]);
+        return {get fastCompression() { return fast; }, set fastCompression(value) { fast = Boolean(value); }};
+    }
     case "URLRequest": return new URLRequest(...args);
     case "URLRequestHeader": return new URLRequestHeader(...args);
     case "URLVariables": return new URLVariables(...args);
@@ -7088,7 +7190,7 @@ for (const name of ["mouseDown", "mouseUp", "mouseMove", "click", "doubleClick",
 }
 const platformGroups = {
     accessibility: "AccessibilityProperties AccessibilityImplementation",
-    display: "Sprite MovieClip Scene FrameLabel Shape SimpleButton Bitmap BitmapData Loader LoaderInfo Graphics GraphicsPath GraphicsTrianglePath GraphicsSolidFill GraphicsEndFill GraphicsBitmapFill GraphicsGradientFill GraphicsStroke IGraphicsData IGraphicsFill IGraphicsPath IGraphicsStroke Stage Stage3D DisplayObject InteractiveObject DisplayObjectContainer IBitmapDrawable",
+    display: "Sprite MovieClip Scene FrameLabel Shape SimpleButton Bitmap BitmapData JPEGEncoderOptions PNGEncoderOptions Loader LoaderInfo Graphics GraphicsPath GraphicsTrianglePath GraphicsSolidFill GraphicsEndFill GraphicsBitmapFill GraphicsGradientFill GraphicsStroke IGraphicsData IGraphicsFill IGraphicsPath IGraphicsStroke Stage Stage3D DisplayObject InteractiveObject DisplayObjectContainer IBitmapDrawable",
     display3D: "Context3D VertexBuffer3D IndexBuffer3D Program3D",
     errors: "IOError EOFError",
     events: ["EventDispatcher", "IEventDispatcher", "UncaughtErrorEvents", ...flashEventNames].join(" "),
