@@ -1,31 +1,31 @@
 {
   "measuredOn": "2026-12-18",
-  "benchmarkSwfSha256": "5ef58f5bd4c879e7b5ea2ffa19f6ce91a8e5b961d1e8688eb62e2f50ec55c9dd",
+  "benchmarkSwfSha256": "fe2a9972f78bc10ce69019d8efa15b3379fda38f5ebaeed5d25ead57d00dd9f2",
   "sdk": "Flash Player 32",
   "types": 595,
   "members": 4827,
-  "functionalScenarios": 201,
+  "functionalScenarios": 204,
   "results": {
     "JavaScript": {
-      "announced": 3338,
-      "gaps": 283,
-      "unavailable": 1206,
-      "passed": 201,
+      "announced": 3362,
+      "gaps": 284,
+      "unavailable": 1181,
+      "passed": 204,
       "contextual": 0
     },
     "WebAssembly": {
-      "announced": 3338,
-      "gaps": 283,
-      "unavailable": 1206,
-      "passed": 201,
+      "announced": 3362,
+      "gaps": 284,
+      "unavailable": 1181,
+      "passed": 204,
       "contextual": 0
     },
     "Flash Player": {
       "announced": 4523,
       "gaps": 274,
       "unavailable": 30,
-      "passed": 196,
-      "contextual": 5
+      "passed": 200,
+      "contextual": 4
     }
   },
   "opcodes": {
@@ -40,9 +40,9 @@
       "unavailable": 829
     },
     "display": {
-      "announced": 1574,
-      "gaps": 69,
-      "unavailable": 101
+      "announced": 1598,
+      "gaps": 70,
+      "unavailable": 76
     },
     "network": {
       "announced": 279,

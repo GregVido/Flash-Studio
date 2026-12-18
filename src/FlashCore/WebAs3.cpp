@@ -36,7 +36,7 @@ bool browser_type(std::string_view name)
         "CurrencyFormatter", "CurrencyParseResult", "DateTimeFormatter",
         "FontDescription", "ElementFormat", "FontMetrics", "TextElement", "GroupElement", "GraphicElement", "TextBlock",
         "TabStop", "SpaceJustifier", "ContextMenu", "ContextMenuItem", "ContextMenuBuiltInItems", "ContextMenuClipboardItems",
-        "MouseCursorData", "GameInput", "GameInputDevice", "GameInputControl"});
+        "MouseCursorData", "GameInput", "GameInputDevice", "GameInputControl", "AccessibilityProperties", "AccessibilityImplementation"});
 }
 
 bool flash_event(std::string_view name)
@@ -512,7 +512,7 @@ class Compiler
         {
             expect(".");
             const auto package = name();
-            if (!in(package, {"events", "errors", "external", "net", "utils", "display", "display3D", "filters", "system", "media", "text", "geom", "ui", "xml", "globalization"}))
+            if (!in(package, {"events", "errors", "external", "net", "utils", "display", "display3D", "filters", "system", "media", "text", "geom", "ui", "xml", "globalization", "accessibility"}))
                 fail("Paquet Flash à porter");
             expect(".");
             id = name();
@@ -525,7 +525,7 @@ class Compiler
             "BitmapFilterType", "DisplacementMapFilterMode", "CapsStyle", "JointStyle", "LineScaleMode", "TextFormatAlign",
             "ApplicationDomain", "getDefinitionByName", "getQualifiedClassName", "describeType", "Capabilities", "ExternalInterface", "BitmapDataChannel",
             "Utils3D", "SharedObject", "Context3DRenderMode", "Context3DProfile",
-            "Context3DTriangleFace", "Context3DVertexBufferFormat", "EventPhase"}))
+            "Context3DTriangleFace", "Context3DVertexBufferFormat", "EventPhase", "Accessibility"}))
             return {"clip.nativeSymbol(" + json_string(id) + ')'};
         if (id == "Function" && peek() != "(")
             return {"Function"};

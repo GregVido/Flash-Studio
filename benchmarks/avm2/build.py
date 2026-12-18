@@ -38,9 +38,12 @@ def translation(x, y):
     return bits((0, 1), (0, 1), (width, 5), (x, width), (y, width))
 
 
-def place(character, depth, x, y, name=b""):
-    placement = struct.pack("<BHH", 38 if name else 6, depth, character) + translation(x * 20, y * 20)
-    return tag(26, placement + (name + b"\0" if name else b""))
+def place(character, depth, x, y, name=b"", metadata=b""):
+    flags = bytes([38 if name else 6])
+    if metadata:
+        flags += b"\0"
+    placement = flags + struct.pack("<HH", depth, character) + translation(x * 20, y * 20)
+    return tag(94 if metadata else 26, placement + (name + b"\0" if name else b"") + metadata)
 
 
 def authored_shape(character, width, height, color):
@@ -100,7 +103,10 @@ def make_swf(abc, catalog):
     records += abc_tag(abc)
     scenes = scene_table([(0, "Ouverture"), (3, "Suite"), (6, "Conclusion")])
     labels = {0: "départ", 2: "repère", 3: "repère", 5: "pause", 7: "fin"}
-    records += tag(76, symbols) + tag(86, scenes + scene_table(list(labels.items()))) + place(6, 1, 448, 290, b"nativeTimeline")
+    # AMF3 anonymous dynamic object with a string and an integer.
+    metadata = b"\x0A\x0B\x01\x0Fcaption\x06\x11Timeline\x0Fversion\x04\x01\x01"
+    records += tag(76, symbols) + tag(86, scenes + scene_table(list(labels.items())))
+    records += place(6, 1, 448, 290, b"nativeTimeline", metadata)
     for frame in range(8):
         if frame in labels:
             records += tag(43, labels[frame].encode("utf-8") + b"\0")

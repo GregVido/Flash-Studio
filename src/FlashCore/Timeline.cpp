@@ -83,6 +83,7 @@ struct Instance
     bool unsupported = false, visible = true;
     std::string name;
     std::string filters;
+    std::string metadata;
     unsigned blend{};
     std::vector<std::array<unsigned, 3>> clip_actions;
     bool operator==(const Instance&) const = default;
@@ -285,7 +286,10 @@ void place_object(Display& display, unsigned code, ByteView payload, unsigned fr
     {
         const auto id = input.u16();
         if (id != item.id)
+        {
             item.ratio = 0;
+            item.metadata.clear();
+        }
         item.id = id;
         item.placed = frame;
     }
@@ -304,7 +308,7 @@ void place_object(Display& display, unsigned code, ByteView payload, unsigned fr
         item.clip_end = input.u16();
     if (!item.id && !actions)
         return;
-    if ((extra & 32) || omitted)
+    if ((extra & 32) || omitted || code == 94)
     {
         if (extra & 1)
             item.filters = read_filters(input, omitted);
@@ -321,7 +325,23 @@ void place_object(Display& display, unsigned code, ByteView payload, unsigned fr
         item.visible = input.u8() != 0;
     if (omitted && (extra & 64))
         *omitted = true;
-    if (actions && (flags & 128))
+    if (code == 94)
+    {
+        if (extra & 64)
+            input.skip(4);
+        if (flags & 128)
+        {
+            const auto start = input.position();
+            input.skip(6); // Reserved UI16 and aggregate 32-bit clip event flags.
+            while (input.u32())
+                input.skip(input.u32());
+            if (actions)
+                *actions = payload.subspan(start, input.position() - start);
+        }
+        if (input.remaining())
+            item.metadata = encode_base64(input.take(input.remaining()));
+    }
+    else if (actions && (flags & 128))
     {
         if (extra & 64)
             input.skip(4);
@@ -1752,11 +1772,11 @@ void item_json(std::string& text, unsigned depth, const Instance& item)
         text += std::format(",[{},{},{},{},{},{},{},{}]",
             item.color.multiplier[0], item.color.multiplier[1], item.color.multiplier[2], item.color.multiplier[3],
             item.color.addition[0], item.color.addition[1], item.color.addition[2], item.color.addition[3]);
-    else if (!item.filters.empty() || item.blend > 1 || item.ratio || !item.clip_actions.empty())
+    else if (!item.filters.empty() || item.blend > 1 || item.ratio || !item.clip_actions.empty() || !item.metadata.empty())
         text += ",null";
-    if (!item.filters.empty() || item.blend > 1 || item.ratio || !item.clip_actions.empty())
+    if (!item.filters.empty() || item.blend > 1 || item.ratio || !item.clip_actions.empty() || !item.metadata.empty())
         text += ",[" + item.filters + "]," + json_string(blend_name(item.blend));
-    if (item.ratio || !item.clip_actions.empty())
+    if (item.ratio || !item.clip_actions.empty() || !item.metadata.empty())
         text += ',' + std::to_string(item.ratio);
     if (!item.clip_actions.empty())
     {
@@ -1769,6 +1789,12 @@ void item_json(std::string& text, unsigned depth, const Instance& item)
             text += std::format("[{},{},{}]", flags, key, action);
         }
         text += ']';
+    }
+    if (!item.metadata.empty())
+    {
+        if (item.clip_actions.empty())
+            text += ",null";
+        text += ',' + json_string(item.metadata);
     }
     text += ']';
 }

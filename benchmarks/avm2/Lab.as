@@ -1,5 +1,7 @@
 package studio.lab
 {
+    import flash.accessibility.AccessibilityImplementation;
+    import flash.accessibility.AccessibilityProperties;
     import flash.display.*;
     import flash.display3D.*;
     import flash.events.*;
@@ -544,6 +546,7 @@ package studio.lab
         include "InputFocus.as";
         include "MouseCursors.as";
         include "GameControllers.as";
+        include "Accessibility.as";
         include "SpriteDragging.as";
         include "StageControls.as";
         include "Storage.as";

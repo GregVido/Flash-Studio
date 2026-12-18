@@ -826,7 +826,7 @@ function updateAfterEvent() {
     invalidateViewport();
 }
 
-function pointerAccess(node, interactive) {
+function pointerAccess(node, interactive, metadataSource) {
     let enabled = true, children = true;
     const update = () => {
         if (interactive || !enabled) node.dataset.flashMouse = !enabled ? "off" : children ? "on" : "self";
@@ -844,6 +844,7 @@ function pointerAccess(node, interactive) {
         installContextMenuProperty(access, node);
         installInputProperties(access, node);
     }
+    installDisplayAccessibility(access, node, interactive, metadataSource);
     return access;
 }
 
@@ -2651,6 +2652,223 @@ function spriteCursor(node) {
         useHandCursor: { get: () => useHandCursor, set: value => { useHandCursor = Boolean(value); update(); } },
     };
 }
+
+)JS" R"JS(class AccessibilityProperties {
+    name = "";
+    description = "";
+    shortcut = "";
+    silent = false;
+    forceSimple = false;
+    noAutoLabeling = false;
+}
+
+class AccessibilityImplementation {
+    errno = 0;
+    stub = false;
+    accDoDefaultAction() {}
+    accLocation() { return null; }
+    accSelect() {}
+    getChildIDArray() { return null; }
+    get_accDefaultAction() { return null; }
+    get_accFocus() { return 0; }
+    get_accName() { return null; }
+    get_accRole() { throw new as3Errors.Error("get_accRole doit être redéfini.", 2143); }
+    get_accSelection() { return null; }
+    get_accState() { throw new as3Errors.Error("get_accState doit être redéfini.", 2144); }
+    get_accValue() { return null; }
+    isLabeledBy() { return false; }
+}
+
+const accessibilityRoles = new Map([
+    [0x08, "alert"], [0x0C, "menuitem"], [0x0F, "document"], [0x12, "dialog"], [0x14, "group"],
+    [0x15, "separator"], [0x16, "toolbar"], [0x17, "status"], [0x18, "table"], [0x19, "columnheader"],
+    [0x1A, "rowheader"], [0x1C, "row"], [0x1D, "cell"], [0x1E, "link"], [0x21, "list"], [0x22, "listitem"],
+    [0x23, "tree"], [0x24, "treeitem"], [0x25, "tab"], [0x28, "img"], [0x2A, "textbox"], [0x2B, "button"],
+    [0x2C, "checkbox"], [0x2D, "radio"], [0x2E, "combobox"], [0x30, "progressbar"], [0x33, "slider"], [0x34, "spinbutton"], [0x3B, "tablist"],
+]);
+const accessibilityEntries = new WeakMap(), accessibilityReferences = new Set(), accessibilityAttributes = new WeakMap();
+const accessibilityCollapsedBy = new WeakMap();
+const accessibilityCleanup = new FinalizationRegistry(reference => accessibilityReferences.delete(reference));
+
+function syncAccessibilityAttributes(node, requested = {}) {
+    if (accessibilityCollapsedBy.has(node)) requested = {...requested, "aria-hidden": "true"};
+    let replaced = accessibilityAttributes.get(node);
+    if (!replaced) { replaced = new Map(); accessibilityAttributes.set(node, replaced); }
+    for (const [attribute, previous] of replaced) {
+        if (requested[attribute] != null && requested[attribute] !== "") continue;
+        if (previous == null) node.removeAttribute(attribute);
+        else node.setAttribute(attribute, previous);
+        replaced.delete(attribute);
+    }
+    for (const [attribute, value] of Object.entries(requested)) {
+        if (value == null || value === "") continue;
+        if (!replaced.has(attribute)) replaced.set(attribute, node.getAttribute(attribute));
+        if (node.getAttribute(attribute) !== String(value)) node.setAttribute(attribute, value);
+    }
+}
+
+function syncAccessibleChildren(node, entry, collapsed) {
+    if (collapsed && !entry.observer) {
+        entry.observer = new MutationObserver(() => refreshAccessibleNode(node, entry));
+        entry.observer.observe(node, {childList: true});
+    } else if (!collapsed && entry.observer) {
+        entry.observer.disconnect();
+        entry.observer = null;
+    }
+    if (!collapsed && !entry.hiddenChildren) return;
+    const children = collapsed ? new Set(node.children) : new Set();
+    for (const child of entry.hiddenChildren ?? []) {
+        if (children.has(child) || accessibilityCollapsedBy.get(child) !== node) continue;
+        accessibilityCollapsedBy.delete(child);
+        const childEntry = accessibilityEntries.get(child);
+        if (childEntry) refreshAccessibleNode(child, childEntry);
+        else syncAccessibilityAttributes(child);
+    }
+    for (const child of children) {
+        if (accessibilityCollapsedBy.get(child) === node) continue;
+        accessibilityCollapsedBy.set(child, node);
+        const childEntry = accessibilityEntries.get(child);
+        if (childEntry) refreshAccessibleNode(child, childEntry);
+        else syncAccessibilityAttributes(child);
+    }
+    entry.hiddenChildren = collapsed ? children : null;
+}
+
+function readAccessibility(implementation, method) {
+    if (!implementation || implementation.stub) return null;
+    try {
+        implementation.errno = 0;
+        const value = implementation[method](0);
+        return implementation.errno === 0 ? value : null;
+    } catch (error) {
+        if (![2143, 2144].includes(error.errorID)) scriptProblem(error);
+        return null;
+    }
+}
+
+function refreshAccessibleNode(node, entry) {
+    const {properties, implementation} = entry;
+    const name = readAccessibility(implementation, "get_accName") ?? properties?.name;
+    const description = properties?.description;
+    const role = accessibilityRoles.get(readAccessibility(implementation, "get_accRole"));
+    const state = readAccessibility(implementation, "get_accState");
+    const value = readAccessibility(implementation, "get_accValue");
+    const leaf = properties?.forceSimple || implementation?.stub;
+    const attributes = {
+        "aria-label": name,
+        "aria-description": description,
+        "aria-keyshortcuts": properties?.shortcut?.replace(/\bCtrl(?=\+)/gi, "Control"),
+        "aria-hidden": properties?.silent || (state & 0x8000) ? "true" : null,
+        "aria-disabled": state & 1 ? "true" : null,
+        "aria-expanded": state & 0x600 ? Boolean(state & 0x200) : null,
+    };
+    if (role === "checkbox" || role === "radio")
+        attributes["aria-checked"] = role === "checkbox" && (state & 0x20) ? "mixed" : Boolean(state & 0x10);
+    if (["slider", "spinbutton", "progressbar"].includes(role) && value !== null)
+        attributes["aria-valuetext"] = value;
+    const editor = node.querySelector(":scope > foreignObject :is(input,textarea,[contenteditable=plaintext-only])");
+    if (entry.editor && entry.editor !== editor) syncAccessibilityAttributes(entry.editor);
+    entry.editor = editor;
+    if (editor) {
+        syncAccessibilityAttributes(editor, {...attributes, role: role ?? (editor.localName === "div" ? "textbox" : null)});
+        syncAccessibilityAttributes(node, {"aria-hidden": attributes["aria-hidden"]});
+    } else {
+        const named = Boolean(name || description || attributes["aria-keyshortcuts"]);
+        const initialRole = accessibilityAttributes.get(node)?.has("role")
+            ? accessibilityAttributes.get(node).get("role") : node.getAttribute("role");
+        syncAccessibilityAttributes(node, {...attributes, role: role ?? initialRole ?? (leaf ? "img" : named ? "group" : null)});
+    }
+    syncAccessibleChildren(node, entry, Boolean(leaf && !editor));
+    if (node === root?.node) {
+        // Flash treats auto-labeling as a movie setting. Suppress the visual button labels only.
+        const suppressed = new Set();
+        if (properties?.noAutoLabeling) {
+            for (const button of node.querySelectorAll('[role="button"]')) {
+                if (button.hasAttribute("aria-label") || button.hasAttribute("aria-labelledby")) continue;
+                for (const child of button.children) {
+                    if (accessibilityEntries.has(child) || child.hasAttribute("tabindex") ||
+                        child.querySelector("input,textarea,[tabindex],[contenteditable=true],[contenteditable=plaintext-only]")) continue;
+                    if (!child.hasAttribute("aria-hidden") || entry.suppressed?.has(child)) {
+                        child.setAttribute("aria-hidden", "true");
+                        suppressed.add(child);
+                    }
+                }
+            }
+        }
+        for (const child of entry.suppressed ?? []) if (!suppressed.has(child) && !accessibilityEntries.has(child))
+            child.removeAttribute("aria-hidden");
+        entry.suppressed = suppressed;
+    }
+}
+
+function displayMetadata(readSource = () => undefined) {
+    let value = null, source, overridden = false;
+    return {
+        get() {
+            if (overridden) return value;
+            const encoded = readSource();
+            if (encoded !== source) {
+                source = encoded;
+                value = null;
+                if (encoded) {
+                    try {
+                        const bytes = Uint8Array.from(atob(encoded), byte => byte.charCodeAt(0));
+                        value = new ByteArray(bytes).readObject();
+                    } catch (error) { scriptProblem(error); }
+                }
+            }
+            return value;
+        },
+        set(metadata) {
+            if (metadata == null || (typeof metadata !== "object" && typeof metadata !== "function"))
+                throw new as3Errors.ArgumentError("Objet de métadonnées invalide.", 2004);
+            value = metadata;
+            overridden = true;
+        },
+    };
+}
+
+function installDisplayAccessibility(view, node, interactive, metadataSource) {
+    const get = key => accessibilityEntries.get(node)?.[key] ?? null;
+    const put = (key, value) => {
+        let entry = accessibilityEntries.get(node);
+        if (!entry) {
+            if (value == null) return;
+            const reference = new WeakRef(node);
+            entry = {reference, properties: null, implementation: null};
+            accessibilityReferences.add(reference);
+            accessibilityCleanup.register(node, reference);
+            accessibilityEntries.set(node, entry);
+        }
+        entry[key] = value ?? null;
+        refreshAccessibleNode(node, entry);
+        if (!entry.properties && !entry.implementation) {
+            accessibilityReferences.delete(entry.reference);
+            accessibilityEntries.delete(node);
+        }
+    };
+    Object.defineProperties(view, {
+        metaData: displayMetadata(metadataSource),
+        accessibilityProperties: {get: () => get("properties"), set: value => put("properties", value)},
+    });
+    if (interactive) Object.defineProperty(view, "accessibilityImplementation",
+        {get: () => get("implementation"), set: value => put("implementation", value)});
+}
+
+function refreshAccessibleView(node) {
+    const entry = accessibilityEntries.get(node);
+    if (entry) refreshAccessibleNode(node, entry);
+}
+
+const scriptAccessibility = {
+    updateProperties() {
+        for (const reference of accessibilityReferences) {
+            const node = reference.deref();
+            if (!node) { accessibilityReferences.delete(reference); continue; }
+            refreshAccessibleView(node);
+        }
+    },
+};
 
 )JS" R"JS(const spriteDrops = new WeakMap(), touchContacts = new Map();
 let activeSpriteDrag, touchMode = "none";
@@ -6138,6 +6356,8 @@ function makeNativeObject(name, ...args) {
     }
     case "SimpleButton": return scriptButton(...args);
     case "MouseCursorData": return new MouseCursorData();
+    case "AccessibilityProperties": return new AccessibilityProperties();
+    case "AccessibilityImplementation": return new AccessibilityImplementation();
     case "GameInput": return scriptGameInput();
     case "GameInputDevice": case "GameInputControl": throw new as3Errors.ArgumentError("Objet de manette non constructible.", 2012);
     case "ContextMenu": return scriptContextMenu();
@@ -6153,8 +6373,14 @@ function makeNativeObject(name, ...args) {
         const view = scriptSprite("TextField", field.offsetX);
         const node = displayNodes.get(view);
         node.append(field.node);
-        for (const [key, property] of Object.entries(Object.getOwnPropertyDescriptors(field)))
-            if (key !== "node" && key !== "offsetX") Object.defineProperty(view, key, property);
+        for (const [key, property] of Object.entries(Object.getOwnPropertyDescriptors(field))) {
+            if (key === "node" || key === "offsetX") continue;
+            if (key === "type" || key === "displayAsPassword") {
+                const set = property.set;
+                property.set = value => { set(value); refreshAccessibleView(node); };
+            }
+            Object.defineProperty(view, key, property);
+        }
         return view;
     }
     case "TextFormat": return new TextFormat(...args);
@@ -6553,6 +6779,7 @@ const nativeSymbols = {
         DIFFERENCE: "difference", ADD: "add", SUBTRACT: "subtract", INVERT: "invert", ALPHA: "alpha", ERASE: "erase", OVERLAY: "overlay", HARDLIGHT: "hardlight" },
     Mouse: scriptMouse,
     Multitouch: scriptMultitouch,
+    Accessibility: scriptAccessibility,
     Keyboard: {
         get numLock() { return numLock; },
         get capsLock() { return capsLock; },
@@ -6671,6 +6898,7 @@ for (const name of ["mouseDown", "mouseUp", "mouseMove", "click", "doubleClick",
     });
 }
 const platformGroups = {
+    accessibility: "AccessibilityProperties AccessibilityImplementation",
     display: "Sprite MovieClip Scene FrameLabel Shape SimpleButton Bitmap BitmapData Loader LoaderInfo Graphics GraphicsPath GraphicsTrianglePath GraphicsSolidFill GraphicsEndFill GraphicsBitmapFill GraphicsGradientFill GraphicsStroke IGraphicsData IGraphicsFill IGraphicsPath IGraphicsStroke Stage Stage3D DisplayObject InteractiveObject DisplayObjectContainer IBitmapDrawable",
     display3D: "Context3D VertexBuffer3D IndexBuffer3D Program3D",
     errors: "IOError EOFError",
@@ -6689,7 +6917,7 @@ const platformGroups = {
 };
 // Views share implementations, but a base class or interface only declares its own API.
 const platformContracts = new Map(Object.entries({
-    DisplayObject: ["Shape", "alpha blendMode cacheAsBitmap filters getBounds getRect globalToLocal height hitTestObject hitTestPoint loaderInfo localToGlobal mask mouseX mouseY name parent root rotation rotationX rotationY scaleX scaleY scaleZ stage transform visible width x y z"],
+    DisplayObject: ["Shape", "accessibilityProperties alpha blendMode cacheAsBitmap filters getBounds getRect globalToLocal height hitTestObject hitTestPoint loaderInfo localToGlobal mask metaData mouseX mouseY name parent root rotation rotationX rotationY scaleX scaleY scaleZ stage transform visible width x y z"],
     InteractiveObject: ["Sprite", "accessibilityImplementation contextMenu doubleClickEnabled focusRect mouseEnabled needsSoftKeyboard requestSoftKeyboard softKeyboardInputAreaOfInterest tabEnabled tabIndex"],
     DisplayObjectContainer: ["Sprite", "addChild addChildAt areInaccessibleObjectsUnderPoint contains getChildAt getChildByName getChildIndex getObjectsUnderPoint mouseChildren numChildren removeChild removeChildAt removeChildren setChildIndex stopAllMovieClips swapChildren swapChildrenAt tabChildren textSnapshot"],
     IBitmapDrawable: ["Shape", ""],
@@ -6704,6 +6932,7 @@ const platformContracts = new Map(Object.entries({
     UncaughtErrorEvents: ["EventDispatcher", "addEventListener dispatchEvent hasEventListener removeEventListener willTrigger"],
 }));
 const platformStaticGroups = {
+    accessibility: "Accessibility",
     display: "GradientType BitmapDataChannel StageScaleMode StageAlign StageQuality BlendMode CapsStyle JointStyle LineScaleMode",
     display3D: "Context3DRenderMode Context3DProfile Context3DTriangleFace Context3DVertexBufferFormat",
     external: "ExternalInterface",
@@ -7041,6 +7270,7 @@ const classHooks = {
         if (native === "Loader") return scriptLoader(bundle);
         if (native === "Timer") return nativeObject("Timer", 0);
         if (native === "Font") return nativeObject(native, bundle?.scene.fontClasses?.[chain[0]]);
+        if (native === "AccessibilityImplementation") return nativeObject(native);
         if (["Shape", "Bitmap", "TextField", "Socket", "XMLSocket", "URLLoader", "LocalConnection", "Sound", "ByteArray"].includes(native))
             return nativeObject(native);
         return null;
@@ -7366,6 +7596,7 @@ Object.defineProperty(stageView, "tabChildren", {get: () => true, set() {}});
 
 )JS" R"JS(function installStageDisplayControls(view, content) {
     const restricted = name => { throw new as3Errors.Error("La propriété " + name + " ne peut pas être modifiée sur Stage.", 2071); };
+    Object.defineProperty(view, "metaData", displayMetadata());
     const inherited = {
         accessibilityImplementation: null, accessibilityProperties: null, alpha: 1, blendMode: "normal",
         cacheAsBitmap: false, focusRect: null, mask: null, mouseEnabled: true, name: null, opaqueBackground: null,
@@ -7831,7 +8062,7 @@ const legacy = createLegacyRuntime({
         for (const key of ["x", "y", "scaleX", "scaleY", "rotation"]) delete layer.overrides[key];
         (owner ?? clip).update(layer, true);
     }, () => { if (layer) (owner ?? clip).update(layer); });
-    const access = pointerAccess(node, Boolean(clip || layer?.field || layer?.button));
+    const access = pointerAccess(node, Boolean(clip || layer?.field || layer?.button), layer && (() => layer.row[13]));
     const points = {
         localToGlobal: point => transformPoint(point, node, stage),
         globalToLocal: point => transformPoint(point, stage, node),
@@ -7892,7 +8123,10 @@ const legacy = createLegacyRuntime({
                 appearance.update();
             }
             else if (Object.hasOwn(access, name)) access[name] = value;
-            else if (layer?.field && Object.hasOwn(layer.field, name) && name !== "node") layer.field[name] = value;
+            else if (layer?.field && Object.hasOwn(layer.field, name) && name !== "node") {
+                layer.field[name] = value;
+                if (name === "type" || name === "displayAsPassword") refreshAccessibleView(node);
+            }
             else if (layer?.button && Object.hasOwn(layer.button, name)) layer.button[name] = value;
             else if (layer && (name === "width" || name === "height")) resizeDisplay(node, view, name, value);
             else if (name === "x" && layer?.field)
