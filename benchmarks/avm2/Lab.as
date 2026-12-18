@@ -30,6 +30,8 @@ package studio.lab
     import flash.ui.Mouse;
     import flash.ui.MouseCursor;
     import flash.ui.MouseCursorData;
+    import flash.ui.Multitouch;
+    import flash.ui.MultitouchInputMode;
     import flash.utils.*;
     import flash.xml.XMLDocument;
     import flash.xml.XMLNode;
@@ -538,6 +540,7 @@ package studio.lab
         include "DisplayList.as";
         include "InputFocus.as";
         include "MouseCursors.as";
+        include "SpriteDragging.as";
         include "StageControls.as";
         include "Storage.as";
         include "RemoteStorage.as";

@@ -111,6 +111,7 @@ style.textContent = `
 #stage [role=button] { cursor: pointer; outline-offset: 2px; }
 #stage[data-flash-native-cursor], #stage[data-flash-native-cursor] * { cursor: var(--flash-cursor) !important; }
 #stage[data-flash-hide-cursor], #stage[data-flash-hide-cursor] * { cursor: none !important; }
+#stage[data-flash-touch-points] { touch-action: none; }
 #stage [data-flash-mouse="on"] { pointer-events: visiblePainted; }
 #stage [data-flash-mouse="on"][data-flash-pointer-listener] { pointer-events: bounding-box; }
 #stage [data-flash-mouse="self"] { pointer-events: bounding-box; }
@@ -2651,6 +2652,137 @@ function spriteCursor(node) {
     };
 }
 
+)JS" R"JS(const spriteDrops = new WeakMap(), touchContacts = new Map();
+let activeSpriteDrag, touchMode = "none";
+
+const scriptMultitouch = {
+    get inputMode() { return touchMode; },
+    set inputMode(value) {
+        value = String(value);
+        if (!["none", "gesture", "touchPoint"].includes(value))
+            throw new as3Errors.ArgumentError("Mode de saisie tactile invalide.", 2008);
+        touchMode = value;
+        stage.toggleAttribute("data-flash-touch-points", touchMode === "touchPoint");
+        if (touchMode !== "touchPoint") {
+            touchContacts.clear();
+            if (activeSpriteDrag?.id != null) finishSpriteDrag();
+        }
+    },
+    get maxTouchPoints() { return navigator.maxTouchPoints || 0; },
+    get supportsTouchEvents() { return navigator.maxTouchPoints > 0; },
+    // Pointer Events provide individual contacts without a native gesture recognizer.
+    get supportsGestureEvents() { return false; },
+    get supportedGestures() { return null; },
+};
+
+function finishSpriteDrag() {
+    const drag = activeSpriteDrag;
+    activeSpriteDrag = null;
+    const view = displayViews.get(drag.node), parent = displayNodes.get(view?.parent);
+    if (!drag.node.isConnected || !parent) return;
+    const point = transformPoint(new Point(view.x, view.y), parent, stage);
+    spriteDrops.set(drag.node, topDisplayAt(point, drag.node));
+}
+
+function advanceSpriteDrag(clientX, clientY) {
+    const drag = activeSpriteDrag;
+    const view = displayViews.get(drag.node), parent = displayNodes.get(view?.parent);
+    if (!drag.node.isConnected || !parent) { activeSpriteDrag = null; return; }
+    const cursor = positionIn(parent, clientX, clientY);
+    const x = cursor.x + drag.dx, y = cursor.y + drag.dy, bounds = drag.bounds;
+    view.x = bounds ? Math.max(bounds.left, Math.min(bounds.right, x)) : x;
+    view.y = bounds ? Math.max(bounds.top, Math.min(bounds.bottom, y)) : y;
+    drag.point = positionIn(stage, clientX, clientY);
+}
+
+function spriteDragging(node) {
+    const start = (id, center, bounds) => {
+        const view = displayViews.get(node), parent = displayNodes.get(view?.parent);
+        const contact = id == null ? {clientX: pointerX, clientY: pointerY} : touchContacts.get(id);
+        if (!parent || !contact || !node.isConnected) return;
+        const cursor = positionIn(parent, contact.clientX, contact.clientY);
+        if (activeSpriteDrag) finishSpriteDrag();
+        activeSpriteDrag = {node, id, dx: center ? 0 : view.x - cursor.x, dy: center ? 0 : view.y - cursor.y,
+            bounds: bounds == null ? null : new Rectangle(bounds.x, bounds.y, bounds.width, bounds.height)};
+    };
+    const stop = id => {
+        if (activeSpriteDrag?.node === node && activeSpriteDrag.id === id) finishSpriteDrag();
+    };
+    return {
+        dropTarget: {get: () => activeSpriteDrag?.node === node && activeSpriteDrag.point
+            ? topDisplayAt(activeSpriteDrag.point, node) : spriteDrops.get(node) ?? null},
+        startDrag: {value: (center = false, bounds = null) => start(null, center, bounds)},
+        stopDrag: {value: () => stop(null)},
+        startTouchDrag: {value: (id, center = false, bounds = null) => start(id | 0, center, bounds)},
+        stopTouchDrag: {value: id => stop(id | 0)},
+    };
+}
+
+function touchTarget(event) {
+    for (let node = document.elementFromPoint(event.clientX, event.clientY); node && node !== stage && stage.contains(node);
+        node = node.parentElement) {
+        if (displayViews.has(node) && node.dataset.flashMouse && node.dataset.flashMouse !== "off") return node;
+    }
+    return stage;
+}
+
+function dispatchTouch(node, type, event, relatedObject = null, bubbles = true) {
+    if (!node.isConnected) return;
+    const point = positionIn(node, event.clientX, event.clientY), matrix = node.getScreenCTM();
+    const scaleX = Math.hypot(matrix?.a ?? 0, matrix?.b ?? 0) * 20 || 1;
+    const scaleY = Math.hypot(matrix?.c ?? 0, matrix?.d ?? 0) * 20 || 1;
+    node.dispatchEvent(scriptEvent(type, bubbles, false, {
+        localX: point.x, localY: point.y, touchPointID: event.pointerId, isPrimaryTouchPoint: event.isPrimary,
+        pressure: event.pressure, sizeX: event.width / scaleX, sizeY: event.height / scaleY, relatedObject,
+        ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey,
+    }, "TouchEvent"));
+}
+
+function receiveTouch(event) {
+    if (touchMode !== "touchPoint" || event.pointerType !== "touch") return;
+    const id = event.pointerId, type = event.type;
+    if (type === "pointerdown") {
+        if (!stage.contains(event.target)) return;
+        const target = touchTarget(event);
+        touchContacts.set(id, {start: target, target, clientX: event.clientX, clientY: event.clientY,
+            startX: event.clientX, startY: event.clientY, moved: false});
+        dispatchTouch(target, "touchBegin", event);
+        return;
+    }
+    const contact = touchContacts.get(id);
+    if (!contact) return;
+    contact.clientX = event.clientX;
+    contact.clientY = event.clientY;
+    if (type === "pointermove") {
+        contact.moved ||= Math.hypot(event.clientX - contact.startX, event.clientY - contact.startY) > 5;
+        if (activeSpriteDrag?.id === id) advanceSpriteDrag(event.clientX, event.clientY);
+        const target = touchTarget(event);
+        if (target !== contact.target) {
+            const previous = displayViews.get(contact.target) ?? null, next = displayViews.get(target) ?? null;
+            dispatchTouch(contact.target, "touchOut", event, next);
+            dispatchTouch(contact.target, "touchRollOut", event, next, false);
+            dispatchTouch(target, "touchOver", event, previous);
+            dispatchTouch(target, "touchRollOver", event, previous, false);
+            contact.target = target;
+        }
+        dispatchTouch(target, "touchMove", event);
+        return;
+    }
+    const target = touchTarget(event);
+    dispatchTouch(contact.start.isConnected ? contact.start : target, "touchEnd", event);
+    if (type === "pointerup" && target === contact.start && !contact.moved)
+        dispatchTouch(target, "touchTap", event);
+    if (activeSpriteDrag?.id === id) finishSpriteDrag();
+    touchContacts.delete(id);
+}
+
+document.addEventListener("pointermove", event => {
+    if (activeSpriteDrag?.id === null && event.isPrimary)
+        advanceSpriteDrag(event.clientX, event.clientY);
+}, {capture: true, passive: true});
+for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"])
+    document.addEventListener(type, receiveTouch, {capture: true, passive: true});
+
 )JS" R"JS(function frameLabel(name, frame) {
     const view = scriptDispatcher();
     Object.defineProperties(view, {
@@ -2855,7 +2987,8 @@ function dynamicMovieTimeline(node) {
             displayBlend(node, blendModes[blend] ?? blend);
         } },
     });
-    if (kind === "Sprite" || kind === "MovieClip") Object.defineProperties(view, spriteCursor(node));
+    if (kind === "Sprite" || kind === "MovieClip")
+        Object.defineProperties(view, {...spriteCursor(node), ...spriteDragging(node)});
     if (kind === "MovieClip") Object.defineProperties(view, Object.getOwnPropertyDescriptors(dynamicMovieTimeline(node)));
     view.bindView = instance => {
         visibleView = instance;
@@ -4911,22 +5044,32 @@ function pointWithinDisplayMasks(node, x, y) {
     return true;
 }
 
+function visitDisplayAt(children, x, y, found, exclude = null, frontFirst = false) {
+    for (let index = 0; index < children.length; index++) {
+        const view = children[frontFirst ? children.length - 1 - index : index], node = displayNodes.get(view);
+        if (!node || node === exclude || node.getAttribute("display") === "none" || node.getAttribute("visibility") === "hidden" ||
+            maskSources.has(node) || node.parentElement?.localName === "mask" || !pointWithinDisplayMasks(node, x, y)) continue;
+        const kind = displayTypes.get(view);
+        const container = kind === "Sprite" || kind === "MovieClip" || kind === "Loader";
+        const drawing = container ? scriptDrawings.get(node) : node;
+        if (frontFirst && container && visitDisplayAt(displayChildrenOf(view, node), x, y, found, exclude, true)) return true;
+        if (drawing?.childElementCount && displayHitPoint(drawing, x, y, true) && found(view)) return true;
+        if (!frontFirst && container) visitDisplayAt(displayChildrenOf(view, node), x, y, found);
+    }
+    return false;
+}
+
 function objectsUnderPoint(children, point) {
     if (point == null) throw new as3Errors.TypeError("Point manquant.", 2007);
     const x = Number(point.x), y = Number(point.y), result = [];
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return result;
-    const visit = view => {
-        const node = displayNodes.get(view);
-        if (!node || node.getAttribute("display") === "none" || node.getAttribute("visibility") === "hidden" ||
-            maskSources.has(node) || node.parentElement?.localName === "mask" || !pointWithinDisplayMasks(node, x, y)) return;
-        const kind = displayTypes.get(view);
-        const container = ["Sprite", "MovieClip", "Loader"].includes(kind);
-        const drawing = container ? scriptDrawings.get(node) : node;
-        if (drawing?.childElementCount && displayHitPoint(drawing, x, y, true)) result.push(view);
-        if (container) for (const child of displayChildrenOf(view, node)) visit(child);
-    };
-    for (const child of children) visit(child);
+    if (Number.isFinite(x) && Number.isFinite(y)) visitDisplayAt(children, x, y, view => { result.push(view); });
     return result;
+}
+
+function topDisplayAt(point, exclude) {
+    let hit = null;
+    visitDisplayAt(stageChildren.order, point.x, point.y, view => { hit = view; return true; }, exclude, true);
+    return hit;
 }
 
 function displayHitObject(node, target) {
@@ -6187,6 +6330,7 @@ const nativeSymbols = {
     BlendMode: { NORMAL: "normal", LAYER: "layer", MULTIPLY: "multiply", SCREEN: "screen", LIGHTEN: "lighten", DARKEN: "darken",
         DIFFERENCE: "difference", ADD: "add", SUBTRACT: "subtract", INVERT: "invert", ALPHA: "alpha", ERASE: "erase", OVERLAY: "overlay", HARDLIGHT: "hardlight" },
     Mouse: scriptMouse,
+    Multitouch: scriptMultitouch,
     Keyboard: {
         get numLock() { return numLock; },
         get capsLock() { return capsLock; },
@@ -6348,7 +6492,7 @@ const platformStaticGroups = {
     net: "ObjectEncoding URLRequestMethod URLLoaderDataFormat navigateToURL",
     system: "Capabilities Security SecurityDomain System",
     text: "TextFieldType TextFieldAutoSize TextFormatAlign",
-    ui: "Mouse Keyboard",
+    ui: "Mouse Keyboard Multitouch",
     utils: "Endian getTimer setTimeout clearTimeout setInterval clearInterval describeType getDefinitionByName getQualifiedClassName",
 };
 const platformKeys = groups => new Map(Object.entries(groups).flatMap(([group, list]) =>
@@ -7454,7 +7598,7 @@ const legacy = createLegacyRuntime({
 )JS" R"JS(function displayView(owner, clip, layer, node) {
     const state = Object.create(null), handlers = eventView(node);
     let timeline;
-    if (clip) Object.defineProperties(state, spriteCursor(node));
+    if (clip) Object.defineProperties(state, {...spriteCursor(node), ...spriteDragging(node)});
     let effects = [];
     const appearance = displayTransform(node, () => effects, matrix => {
         if (!layer) { setDisplayMatrix(node, matrix); return; }
