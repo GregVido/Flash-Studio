@@ -564,12 +564,21 @@ package studio.lab
         include "RichTextEditing.as";
         include "TextEngine.as";
         include "TextLines.as";
+        include "TextFonts.as";
         include "Perlin.as";
         include "Network.as";
         include "Catalogue.as";
     }
 
     public final class LabData extends ByteArray
+    {
+    }
+
+    public final class LabGlyphFont extends Font
+    {
+    }
+
+    public final class LabCffFont extends Font
     {
     }
 

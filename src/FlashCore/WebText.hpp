@@ -16,23 +16,136 @@ const color = value => {
     return hex ? "#" + hex.padStart(6, "0") : css;
 };
 
-const embeddedFonts = new Map(), namedFonts = new Map(), embeddedLineHeights = new Map();
+const embeddedFonts = new Map(), namedFonts = new Map(), cffFonts = new Map(), embeddedLineHeights = new Map();
+const glyphReaders = new Map(), deviceFonts = new Map();
 
-export function resolveTextFont(family, embedded, bold, italic, face = null) {
+export function resolveTextFont(family, embedded, bold, italic, face = null, kind = null) {
     const name = String(family).trim(), key = name.toLowerCase();
     const familyName = bold || italic ? name.replace(/(?:\s+(?:bold|italic|oblique))+$/i, "") : name;
     const fallback = ({ _sans: "sans-serif", _serif: "serif", _typewriter: "monospace",
         "arial bold": "Arial", "arial italic": "Arial", "arial bold italic": "Arial" })[key] ?? familyName;
     if (!embedded) return fallback;
     const variant = bold && italic ? "boldItalic" : bold ? "bold" : italic ? "italic" : "regular";
+    const fonts = kind === "embeddedCFF" ? cffFonts : namedFonts;
     const loaded = key === face?.fontName?.toLowerCase() && face.family ? face.family :
-        namedFonts.get(key + ":" + variant) ?? namedFonts.get(key + ":regular");
+        fonts.get(key + ":" + variant) ?? fonts.get(key + ":regular");
     return loaded ? loaded + ", " + fallback : fallback;
 }
 
 export function isEmbeddedTextFont(name, style) {
     const key = String(name).toLowerCase() + ":" + String(style);
     return namedFonts.has(key);
+}
+
+export function isCffFont(name, style) {
+    return cffFonts.has(String(name).toLowerCase() + ":" + style);
+}
+
+export function deviceFontCompatible(name, bold, italic) {
+    name = String(name ?? "").trim();
+    if (!name || /^_(?:sans|serif|typewriter)$/i.test(name)) return false;
+    const prefix = (italic ? "italic " : "") + (bold ? "bold " : "") + "48px ";
+    const key = prefix + name.toLowerCase();
+    if (deviceFonts.has(key)) return deviceFonts.get(key);
+    const context = (deviceFontCompatible.context ??= document.createElement("canvas").getContext("2d"));
+    const sample = "AaWwMmIi170+!?Φ字";
+    const compatible = ["monospace", "serif"].some(fallback => {
+        context.font = prefix + fallback;
+        const fallbackWidth = context.measureText(sample).width;
+        context.font = prefix + JSON.stringify(name) + ", " + fallback;
+        return context.measureText(sample).width !== fallbackWidth;
+    });
+    if (deviceFonts.size === 256) deviceFonts.clear();
+    deviceFonts.set(key, compatible);
+    return compatible;
+}
+
+export function embeddedFontHasGlyphs(face, text) {
+    if (text == null) throw new as3Errors.TypeError("Chaîne de caractères manquante.", 2007);
+    const glyphs = glyphReaders.get(face?.family);
+    text = String(text);
+    if (!glyphs || !text) return false;
+    for (const character of text) if (!glyphs(character.codePointAt(0))) return false;
+    return true;
+}
+
+)JS" R"JS(function cmapGlyphs(view, format) {
+    if (format === 4) {
+        if (view.byteLength < 16) return null;
+        const segments = view.getUint16(6) >>> 1, start = 16 + 2 * segments;
+        const deltas = start + 2 * segments, offsets = deltas + 2 * segments;
+        if (!segments || offsets + 2 * segments > view.byteLength) return null;
+        return code => {
+            if (code > 0xffff) return false;
+            let first = 0, last = segments;
+            while (first < last) {
+                const mid = (first + last) >>> 1;
+                if (view.getUint16(14 + 2 * mid) < code) first = mid + 1;
+                else last = mid;
+            }
+            if (first === segments) return false;
+            const begin = view.getUint16(start + 2 * first);
+            if (code < begin) return false;
+            const delta = view.getInt16(deltas + 2 * first), at = offsets + 2 * first;
+            const relative = view.getUint16(at);
+            if (!relative) return Boolean((code + delta) & 0xffff);
+            const index = at + relative + 2 * (code - begin);
+            if (index + 2 > view.byteLength) return false;
+            const glyph = view.getUint16(index);
+            return Boolean(glyph && ((glyph + delta) & 0xffff));
+        };
+    }
+    if (format === 12 || format === 13) {
+        if (view.byteLength < 16) return null;
+        const groups = view.getUint32(12);
+        if (groups > Math.floor((view.byteLength - 16) / 12)) return null;
+        return code => {
+            let first = 0, last = groups;
+            while (first < last) {
+                const mid = (first + last) >>> 1;
+                if (view.getUint32(20 + 12 * mid) < code) first = mid + 1;
+                else last = mid;
+            }
+            if (first === groups) return false;
+            const at = 16 + 12 * first, begin = view.getUint32(at);
+            return code >= begin && Boolean(view.getUint32(at + 8) + (format === 12 ? code - begin : 0));
+        };
+    }
+    if (format === 0 && view.byteLength >= 262)
+        return code => code < 256 && view.getUint8(6 + code) !== 0;
+    if (format === 6 && view.byteLength >= 10) {
+        const first = view.getUint16(6), count = view.getUint16(8);
+        if (10 + 2 * count > view.byteLength) return null;
+        return code => code >= first && code < first + count && view.getUint16(10 + 2 * (code - first)) !== 0;
+    }
+    return null;
+}
+
+function embeddedGlyphs(bytes) {
+    const font = new DataView(bytes);
+    if (font.byteLength < 12) return null;
+    const count = Math.min(font.getUint16(4), Math.floor((font.byteLength - 12) / 16));
+    for (let i = 0; i < count; i++) {
+        const record = 12 + i * 16;
+        if (font.getUint32(record) !== 0x636d6170) continue;
+        const start = font.getUint32(record + 8), length = font.getUint32(record + 12);
+        if (length < 4 || start + length > font.byteLength) return null;
+        const table = new DataView(bytes.slice(start, start + length)), maps = [];
+        const records = Math.min(table.getUint16(2), Math.floor((length - 4) / 8));
+        for (let index = 0; index < records; index++) {
+            const at = 4 + index * 8, platform = table.getUint16(at), encoding = table.getUint16(at + 2);
+            if (platform !== 0 && (platform !== 3 || ![0, 1, 10].includes(encoding))) continue;
+            const offset = table.getUint32(at + 4);
+            if (offset > length - 8) continue;
+            const format = table.getUint16(offset), wide = format === 12 || format === 13;
+            const size = wide ? table.getUint32(offset + 4) : table.getUint16(offset + 2);
+            if (!size || offset + size > length) continue;
+            const read = cmapGlyphs(new DataView(table.buffer, offset, size), format);
+            if (read) maps.push(read);
+        }
+        return maps.length ? code => maps.some(read => read(code)) : null;
+    }
+    return null;
 }
 
 function embeddedMetrics(bytes) {
@@ -76,14 +189,20 @@ export function loadFonts(scene, page) {
                 const font = await new FontFace(family, bytes, descriptors).load();
                 document.fonts.add(font);
                 if (metrics) embeddedLineHeights.set(family, metrics[0] + metrics[1]);
+                const glyphs = embeddedGlyphs(bytes);
+                if (glyphs) glyphReaders.set(family, glyphs);
                 fontHeights.clear();
-            }).catch(() => {});
+                return true;
+            }).catch(() => false);
             entry = { family, ready };
             embeddedFonts.set(url, entry);
         }
-        if (face.fontName) namedFonts.set(face.fontName.toLowerCase() + ":" + face.fontStyle, entry.family);
-        face.family = entry.family;
-        return entry.ready;
+        return entry.ready.then(loaded => {
+            if (!loaded) return;
+            const fonts = face.fontType === "embeddedCFF" ? cffFonts : namedFonts;
+            if (face.fontName) fonts.set(face.fontName.toLowerCase() + ":" + face.fontStyle, entry.family);
+            face.family = entry.family;
+        });
     }));
 }
 

@@ -291,8 +291,9 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
         if (format.locked && fontStyles.has(format)) return fontStyles.get(format);
         const font = format.fontDescription;
         const weight = font?.fontWeight ?? "normal", posture = font?.fontPosture ?? "normal";
-        const family = fontFamily(font?.fontName ?? "_serif", font?.fontLookup === "embeddedCFF",
-            weight === "bold", posture === "italic");
+        const lookup = font?.fontLookup;
+        const family = fontFamily(font?.fontName ?? "_serif", lookup === "embeddedCFF",
+            weight === "bold", posture === "italic", null, lookup);
         const css = posture + " " + weight + " " + format.fontSize + "px " + family;
         const value = {family, weight, posture, css, measurements: new Map()};
         if (format.locked) fontStyles.set(format, value);

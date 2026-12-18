@@ -516,6 +516,10 @@ class Compiler
                 fail("Paquet Flash à porter");
             expect(".");
             id = name();
+            if (package == "text" && in(id, {"engine", "ime"}) && eat("."))
+            {
+                id = name();
+            }
         }
         if (flash_event(id) && eat("."))
             return {"clip.nativeClass(" + json_string(id) + ")[" + json_string(name()) + ']'};

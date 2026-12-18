@@ -95,7 +95,7 @@ import { ConvertedClasses, convertedClassName, convertedDescription, convertedMe
     as3Array, as3Class, as3Object, registerClass, integerTypes } from "./as3.js";
 import { as3Date, as3RegExp, as3Errors, initializeError } from "./builtins.js";
 import { createTextField, loadFonts, StyleSheet, TextFormat, TextRun, TextLineMetrics, isEmbeddedTextFont, QName, Namespace, scriptXml, isXml, xmlProperty,
-    xmlMethods, installXmlSettings, XMLNode, XMLDocument, resolveTextFont } from "./text.js";
+    xmlMethods, installXmlSettings, XMLNode, XMLDocument, resolveTextFont, deviceFontCompatible, isCffFont, embeddedFontHasGlyphs } from "./text.js";
 import { textEngine } from "./text-engine.js";
 import { mediaAdapters, soundChannelView, syncTimelineAudio, ByteArray, createDomainMemory, minDomainMemoryLength,
     URLRequest, URLRequestHeader, URLVariables, SoundTransform, IOError, EOFError, httpStatusFields,
@@ -6703,7 +6703,15 @@ function makeNativeObject(name, ...args) {
     case "Matrix3D": return new Matrix3D(...args);
     case "Vector3D": return new Vector3D(...args);
     case "PerspectiveProjection": return new PerspectiveProjection();
-    case "Font": return Object.assign({ fontName: "sans-serif", fontStyle: "regular", fontType: "device" }, args[0]);
+    case "Font": {
+        const face = args[0];
+        return {
+            get fontName() { return face?.fontName ?? null; },
+            get fontStyle() { return face?.fontStyle ?? null; },
+            get fontType() { return face?.fontType ?? null; },
+            hasGlyphs(value) { return embeddedFontHasGlyphs(face, value); }
+        };
+    }
     case "ByteArray": return new ByteArray();
     case "Dictionary": return scriptDictionary(Boolean(args[0]));
     case "FileReference": return browserMedia.fileReference();
@@ -7419,6 +7427,20 @@ const classHooks = {
                     return isEmbeddedTextFont(fontName, style) ||
                         [...registeredFonts.values()].some(font => font.fontType === "embedded" && font.fontStyle === style &&
                             font.fontName.toLowerCase() === String(fontName).toLowerCase());
+                };
+            }
+            if (name === "FontDescription") {
+                const fontOptions = (weight, posture) => {
+                    if (!["normal", "bold"].includes(weight) || !["normal", "italic"].includes(posture))
+                        throw new as3Errors.ArgumentError("Style de police invalide.", 2008);
+                    return [weight === "bold", posture === "italic"];
+                };
+                type.isDeviceFontCompatible = (font, weight, posture) =>
+                    deviceFontCompatible(font, ...fontOptions(weight, posture));
+                type.isFontCompatible = (font, weight, posture) => {
+                    const [bold, italic] = fontOptions(weight, posture);
+                    const style = bold ? (italic ? "boldItalic" : "bold") : (italic ? "italic" : "regular");
+                    return isCffFont(font, style);
                 };
             }
             if (name === "Camera") {
@@ -9684,23 +9706,24 @@ ExportReport write_package(const Movie& movie, const std::filesystem::path& sour
     for (std::size_t index = 0; index < movie.tags().size(); ++index)
     {
         const auto& tag = movie.tags()[index];
-        if (!tag.character_id || (tag.code != 48 && tag.code != 75)) continue;
+        if (!tag.character_id || (tag.code != 48 && tag.code != 75 && tag.code != 91)) continue;
         const auto id = *tag.character_id;
         try
         {
             const auto face = web::web_font(movie, index);
             if (!face) continue;
             const bool has_glyphs = !face->file.bytes.empty();
+            const auto font_type = has_glyphs ? (tag.code == 91 ? "embeddedCFF" : "embedded") : "device";
             auto metadata = std::format("{{\"fontName\":{},\"fontStyle\":{},\"fontType\":{}",
                 web::json_string(face->name), web::json_string(face->style),
-                web::json_string(has_glyphs ? "embedded" : "device"));
+                web::json_string(font_type));
             if (has_glyphs)
             {
                 std::string path;
                 if (share_visual) path = share_visual(face->file);
                 else
                 {
-                    path = std::format("assets/font-{}.ttf", id);
+                    path = std::format("assets/font-{}{}", id, utf8_path(face->file.extension));
                     write_file(destination / path, face->file.bytes);
                     ++report.files;
                 }

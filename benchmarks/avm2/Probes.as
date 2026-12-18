@@ -59,6 +59,7 @@
             addBitmapJobs();
             addTextFieldJobs();
             addStaticTextJobs();
+            addFontJobs();
             addRichTextEditingJobs();
             addTextEngineJobs();
             addTextLineJobs();

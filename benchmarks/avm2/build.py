@@ -114,9 +114,12 @@ def scene_table(entries):
 
 def make_swf(abc, catalog):
     flags = 0x29  # AS3, GPU hint and network sandbox
-    symbols = struct.pack("<HH", 2, 0) + b"studio.lab.Lab\0" + struct.pack("<H", 7) + b"studio.lab.LabData\0"
+    links = [(0, "Lab"), (7, "LabData"), (8, "LabGlyphFont"), (11, "LabCffFont")]
+    symbols = struct.pack("<H", len(links)) + b"".join(struct.pack("<H", asset_id) +
+        b"studio.lab." + name.encode("ascii") + b"\0" for asset_id, name in links)
     records = tag(69, struct.pack("<I", flags)) + tag(9, bytes((11, 20, 35))) + authored_animation()
     records += authored_static_text()
+    records += tag(91, struct.pack("<HB", 11, 4) + b"Studio Lab CFF\0" + (HERE / "StudioLabCff.otf").read_bytes())
     records += tag(87, struct.pack("<HI", 7, 0) + catalog)
     records += abc_tag(abc)
     scenes = scene_table([(0, "Ouverture"), (3, "Suite"), (6, "Conclusion")])

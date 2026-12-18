@@ -472,15 +472,25 @@ Bytes open_type(const std::map<std::string, Bytes>& tables)
 std::optional<web::FontAsset> web::web_font(const Movie& movie, std::size_t index)
 {
     const auto& tag = movie.tags().at(index);
-    if (!tag.character_id || (tag.code != 48 && tag.code != 75)) return std::nullopt;
+    if (!tag.character_id || (tag.code != 48 && tag.code != 75 && tag.code != 91)) return std::nullopt;
     Reader descriptor(movie.data(index));
     descriptor.skip(2);
     const auto flags = descriptor.u8();
+    const auto style = flags & 1 ? (flags & 2 ? "boldItalic" : "bold") : (flags & 2 ? "italic" : "regular");
+    if (tag.code == 91)
+    {
+        FontAsset font{{}, descriptor.cstring(), style};
+        if (!(flags & 4)) return font;
+        const auto data = descriptor.take(descriptor.remaining());
+        if (data.size() < 12 || std::string_view(reinterpret_cast<const char*>(data.data()), 4) != "OTTO")
+            throw std::runtime_error("Police OpenType CFF invalide.");
+        font.file = {L".otf", Bytes(data.begin(), data.end())};
+        return font;
+    }
     descriptor.skip(1);
     const auto raw = descriptor.take(descriptor.u8());
     const std::string_view name(reinterpret_cast<const char*>(raw.data()), raw.size());
-    FontAsset result{{}, std::string(name.substr(0, name.find('\0'))),
-        flags & 1 ? (flags & 2 ? "boldItalic" : "bold") : (flags & 2 ? "italic" : "regular")};
+    FontAsset result{{}, std::string(name.substr(0, name.find('\0'))), style};
     if (!descriptor.u16())
         return result;
     const auto outlines = font_glyphs(movie, *tag.character_id);
