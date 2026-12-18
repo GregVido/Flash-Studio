@@ -5,6 +5,55 @@
             addProbe(3, "geometry-3d-relative", "Repères 3D relatifs", "Composition d’objets imbriqués et changement de repère", geometryRelative3D);
             addProbe(3, "geometry-3d-bound-matrix", "Matrice 3D d’un objet", "Mutation de la matrice et pixels obtenus", geometryBoundMatrix3D);
             addProbe(3, "geometry-3d-vector-string", "Format des vecteurs", "Conversion d’un Vector3D et comparaison du format", geometryVectorString);
+            addProbe(3, "geometry-display-projection", "Projection des objets d’affichage", "Projection perspective, retour sur le plan local et rotation Z", geometryDisplayProjection);
+        }
+
+        private function geometryDisplayProjection():String
+        {
+            var parentClip:Sprite = new Sprite();
+            var child:Sprite = new Sprite();
+            parentClip.x = 100;
+            parentClip.y = 90;
+            child.x = 50;
+            child.y = 15;
+            child.scaleX = 2;
+            child.scaleY = 3;
+            parentClip.addChild(child);
+            var input:Vector3D = new Vector3D(20, 10, 0);
+            var detached:Point = child.local3DToGlobal(input);
+            check(detached != null && detached.x == 0 && detached.y == 0, "Projection d’un sprite 2D détaché");
+            addChild(parentClip);
+            try
+            {
+                var plane:Point = child.local3DToGlobal(input);
+                var projected:Point = child.local3DToGlobal(new Vector3D(20, 10, 55, 7));
+                check(plane.x == 190 && plane.y == 135 && Math.abs(projected.x - 208) < 0.3 &&
+                    Math.abs(projected.y - 145.5) < 0.3, "Projection du plan et d’un point en profondeur");
+                parentClip.z = 60;
+                child.z = 90;
+                parentClip.rotationY = 30;
+                child.rotationX = 30;
+                plane = child.local3DToGlobal(input);
+                var local:Vector3D = child.globalToLocal3D(plane);
+                check(Math.abs(plane.x - 260) < 0.35 && Math.abs(plane.y - 150.5) < 0.35 &&
+                    Math.abs(local.x - 20) < 0.15 && Math.abs(local.y - 10) < 0.15 &&
+                    local.z == 0 && local.w == 1, "Projection de deux transformations et trajet inverse");
+                child.rotationZ = 450;
+                plane = child.local3DToGlobal(input);
+                local = child.globalToLocal3D(plane);
+                check(child.rotation == 450 && child.rotationZ == 450 &&
+                    Math.abs(local.x - 20) < 0.2 && Math.abs(local.y - 10) < 0.2, "Rotation Z et projection réversible");
+                var refused:Boolean = false;
+                try { child.globalToLocal3D(null); }
+                catch (error:TypeError) { refused = error.errorID == 2007; }
+                check(refused, "Point manquant refusé");
+            }
+            finally { removeChild(parentClip); }
+            var removed:Point = child.local3DToGlobal(input);
+            var origin:Vector3D = child.globalToLocal3D(new Point(120, 160));
+            check(removed != null && removed.x == 0 && removed.y == 0 &&
+                origin.x == 0 && origin.y == 0 && origin.z == 0 && origin.w == 1, "Projection d’un sprite 3D détaché");
+            return "Coordonnées de scène et locales comparées sur des sprites imbriqués";
         }
 
         private function geometryRaw(matrix:Matrix3D):String

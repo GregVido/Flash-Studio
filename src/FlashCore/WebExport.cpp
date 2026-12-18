@@ -3118,6 +3118,8 @@ function dynamicMovieTimeline(node) {
         hitTestObject: target => displayHitObject(node, target),
         localToGlobal: point => transformPoint(point, node, stage),
         globalToLocal: point => transformPoint(point, stage, node),
+        local3DToGlobal: point => projectDisplayPoint(node, point),
+        globalToLocal3D: point => unprojectDisplayPoint(node, point),
     });
     let name = "";
     Object.defineProperty(view, "name", {
@@ -3180,6 +3182,7 @@ function dynamicMovieTimeline(node) {
         });
     Object.defineProperties(view, Object.getOwnPropertyDescriptors(access));
     Object.defineProperties(view, {
+        rotationZ: { get: () => view.rotation, set: value => { view.rotation = value; } },
         numChildren: { get: () => childList.order.length },
         width: { configurable: true, get: () => displayDimension(node, "width"),
             set: value => resizeDisplay(node, view, "width", value) },
@@ -4952,6 +4955,7 @@ function normalizedMatrixRotation({m11, m12, m13, m21, m22, m23, m31, m32, m33})
 
 const matrix3DObservers = new WeakMap();
 const localDepthMatrices = new WeakMap();
+const displayPerspectives = new WeakMap();
 
 function worldDisplayMatrix3D(node) {
     const result = new DOMMatrix();
@@ -4965,6 +4969,52 @@ function worldDisplayMatrix3D(node) {
         }
     }
     return result;
+}
+
+function inheritedDisplayPerspective(node) {
+    for (let cursor = node; cursor; cursor = cursor.parentElement) {
+        const perspective = displayPerspectives.get(cursor);
+        if (perspective) return perspective;
+        if (cursor === stage) break;
+    }
+    return null;
+}
+
+function displayProjection(node) {
+    return inheritedDisplayPerspective(node) ?? {
+        projectionCenter: new Point(stageView.stageWidth / 2, stageView.stageHeight / 2),
+        focalLength: stageView.stageWidth / (2 * Math.tan(55 * Math.PI / 360)),
+    };
+}
+
+function projectDisplayPoint(node, point) {
+    if (point == null) throw new as3Errors.TypeError("Point 3D manquant.", 2007);
+    if (!node.isConnected) return inheritedDisplayPerspective(node) ? null : new Point();
+    const matrix = worldDisplayMatrix3D(node);
+    const {projectionCenter: center, focalLength: focal} = displayProjection(node);
+    const world = matrix.transformPoint({x: point.x, y: point.y, z: point.z, w: 1});
+    const factor = world.w + world.z / focal;
+    const x = center.x + (world.x - center.x * world.w) / factor;
+    const y = center.y + (world.y - center.y * world.w) / factor;
+    return new Point(Math.round(x * 4) / 4, Math.round(y * 4) / 4);
+}
+
+function unprojectDisplayPoint(node, point) {
+    if (point == null) throw new as3Errors.TypeError("Point manquant.", 2007);
+    const m = worldDisplayMatrix3D(node);
+    if (!node.isConnected && !m.is2D) return new Vector3D(0, 0, 0, 1);
+    const global = node.isConnected ? point : new Point();
+    const {projectionCenter: center, focalLength: focal} = displayProjection(node);
+    const x = global.x, y = global.y;
+    // Intersect the viewing ray with the local XY plane without constructing a ray per call.
+    const u = (x - center.x) / focal, v = (y - center.y) / focal;
+    const a = m.m11 - x * m.m14 - u * m.m13, b = m.m21 - x * m.m24 - u * m.m23;
+    const c = m.m12 - y * m.m14 - v * m.m13, d = m.m22 - y * m.m24 - v * m.m23;
+    const tx = x * m.m44 + u * m.m43 - m.m41, ty = y * m.m44 + v * m.m43 - m.m42;
+    const determinant = a * d - b * c;
+    if (!determinant) return new Vector3D(0, 0, 0, 1);
+    return new Vector3D(Math.round((tx * d - b * ty) / determinant * 20) / 20,
+        Math.round((a * ty - tx * c) / determinant * 20) / 20, 0, 1);
 }
 
 function relativeDisplayMatrix3D(node, target) {
@@ -5218,7 +5268,12 @@ function installSpriteDepth(view, appearance, node, transform, repaint2D) {
             },
         });
     Object.defineProperties(appearance, {
-        perspectiveProjection: { get: () => perspective, set: value => { perspective = value; refresh(); } },
+        perspectiveProjection: { get: () => perspective, set: value => {
+            perspective = value ?? null;
+            if (perspective) displayPerspectives.set(node, perspective);
+            else displayPerspectives.delete(node);
+            refresh();
+        } },
         matrix3D: { get: () => {
             if (!active) return null;
             if (!explicit) attach(matrix());
@@ -7216,7 +7271,7 @@ const platformGroups = {
 };
 // Views share implementations, but a base class or interface only declares its own API.
 const platformContracts = new Map(Object.entries({
-    DisplayObject: ["Shape", "accessibilityProperties alpha blendMode cacheAsBitmap filters getBounds getRect globalToLocal height hitTestObject hitTestPoint loaderInfo localToGlobal mask metaData mouseX mouseY name parent root rotation rotationX rotationY scaleX scaleY scaleZ stage transform visible width x y z"],
+    DisplayObject: ["Shape", "accessibilityProperties alpha blendMode cacheAsBitmap filters getBounds getRect globalToLocal globalToLocal3D height hitTestObject hitTestPoint loaderInfo local3DToGlobal localToGlobal mask metaData mouseX mouseY name parent root rotation rotationX rotationY rotationZ scaleX scaleY scaleZ stage transform visible width x y z"],
     InteractiveObject: ["Sprite", "accessibilityImplementation contextMenu doubleClickEnabled focusRect mouseEnabled needsSoftKeyboard requestSoftKeyboard softKeyboardInputAreaOfInterest tabEnabled tabIndex"],
     DisplayObjectContainer: ["Sprite", "addChild addChildAt areInaccessibleObjectsUnderPoint contains getChildAt getChildByName getChildIndex getObjectsUnderPoint mouseChildren numChildren removeChild removeChildAt removeChildren setChildIndex stopAllMovieClips swapChildren swapChildrenAt tabChildren textSnapshot"],
     IBitmapDrawable: ["Shape", ""],
@@ -7954,6 +8009,8 @@ Object.defineProperty(stageView, "tabChildren", {get: () => true, set() {}});
 
     document.addEventListener("fullscreenchange", updateFullscreen);
     Object.defineProperties(view, {
+        local3DToGlobal: {value: point => projectDisplayPoint(stage, point)},
+        globalToLocal3D: {value: point => unprojectDisplayPoint(stage, point)},
         allowsFullScreen: {get: canFullScreen},
         allowsFullScreenInteractive: {get: canFullScreen},
         fullScreenWidth: {get: () => screen.width},
@@ -8382,6 +8439,8 @@ const legacy = createLegacyRuntime({
     const points = {
         localToGlobal: point => transformPoint(point, node, stage),
         globalToLocal: point => transformPoint(point, stage, node),
+        local3DToGlobal: point => projectDisplayPoint(node, point),
+        globalToLocal3D: point => unprojectDisplayPoint(node, point),
         hitTestPoint: (x, y, shapeFlag) => displayHitPoint(node, x, y, shapeFlag),
         hitTestObject: target => displayHitObject(node, target),
     };
@@ -8407,6 +8466,7 @@ const legacy = createLegacyRuntime({
             if (name === "getBounds" || name === "getRect") return target => displayBounds(node, target);
             if (name === "mouseX") return positionIn(node).x;
             if (name === "mouseY") return positionIn(node).y;
+            if (name === "rotationZ") return layer ? property(layer, "rotation") : state.rotation ?? 0;
             if (Object.hasOwn(points, name)) return points[name];
             if (Object.hasOwn(access, name)) return access[name];
             if (name === "text" && layer?.staticText) return staticTextValue(layer.staticText);
@@ -8447,6 +8507,10 @@ const legacy = createLegacyRuntime({
             }
             else if (layer?.button && Object.hasOwn(layer.button, name)) layer.button[name] = value;
             else if (layer && (name === "width" || name === "height")) resizeDisplay(node, view, name, value);
+            else if (name === "rotationZ") {
+                if (layer) (owner ?? clip).updateProperty(layer, "rotation", value);
+                else state.rotation = value;
+            }
             else if (name === "x" && layer?.field)
                 (owner ?? clip).updateProperty(layer, name, Number(value) - layer.field.offsetX() * property(layer, "scaleX"));
             else if (layer && visualProperties.has(name)) (owner ?? clip).updateProperty(layer, name, value);
