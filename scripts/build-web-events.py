@@ -56,6 +56,8 @@ def extract(signatures):
             layout["fields"][name] = [value_type, True]
         elif member == "updateAfterEvent":
             layout["update"] = True
+        elif member == "clone":
+            layout["clone"] = True
     return layouts
 
 

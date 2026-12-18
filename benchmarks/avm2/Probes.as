@@ -52,6 +52,7 @@
             addDisplayListJobs();
             addInputFocusJobs();
             addMouseCursorJobs();
+            addGameControllerJobs();
             addSpriteDraggingJobs();
             addStageControlJobs();
             addBitmapJobs();

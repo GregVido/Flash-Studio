@@ -36,7 +36,7 @@ bool browser_type(std::string_view name)
         "CurrencyFormatter", "CurrencyParseResult", "DateTimeFormatter",
         "FontDescription", "ElementFormat", "FontMetrics", "TextElement", "GroupElement", "GraphicElement", "TextBlock",
         "TabStop", "SpaceJustifier", "ContextMenu", "ContextMenuItem", "ContextMenuBuiltInItems", "ContextMenuClipboardItems",
-        "MouseCursorData"});
+        "MouseCursorData", "GameInput", "GameInputDevice", "GameInputControl"});
 }
 
 bool flash_event(std::string_view name)

@@ -58,6 +58,9 @@ function slotFor(fields, parameter) {
 
 function classLayout(name) {
     const ancestors = [];
+    let cloneType = name;
+    while (eventLayouts[cloneType] && !eventLayouts[cloneType].clone)
+        cloneType = eventLayouts[cloneType].parent;
     for (let layout = eventLayouts[name]; layout; layout = eventLayouts[layout.parent])
         ancestors.unshift(layout);
     const fields = Object.assign(Object.create(null), ...ancestors.map(layout => layout.fields));
@@ -70,6 +73,7 @@ function classLayout(name) {
         Object.hasOwn(shared, key) || Object.values(shared).includes(key) ||
         (key === "errorID" || key === "text") && Object.hasOwn(fields, "error"));
     return {fields, bindings, shared, declared, params: eventLayouts[name].params,
+        cloneType: Object.hasOwn(eventLayouts, cloneType) ? cloneType : "Event",
         update: ancestors.some(layout => layout.update)};
 }
 
@@ -114,8 +118,8 @@ export function flashEventObjects({associate, current, viewOf, toStage, update})
             return formatEvent.call(this, kind, ...fields);
         },
         clone() {
-            const {kind, layout, values} = states.get(this);
-            return create(kind, layout, {...values});
+            const {layout, values} = states.get(this), kind = layout.cloneType;
+            return create(kind, layoutOf(kind), {...values});
         },
         preventDefault() { current(this)?.preventDefault(); },
         isDefaultPrevented() { return current(this)?.defaultPrevented ?? false; },
@@ -151,10 +155,15 @@ export function flashEventObjects({associate, current, viewOf, toStage, update})
         return view;
     }
 
-    function make(kind, args, data = undefined, event = null) {
-        if (!Object.hasOwn(eventLayouts, kind)) kind = "Event";
+    function layoutOf(kind) {
         let layout = layouts.get(kind);
         if (!layout) { layout = classLayout(kind); layouts.set(kind, layout); }
+        return layout;
+    }
+
+    function make(kind, args, data = undefined, event = null) {
+        if (!Object.hasOwn(eventLayouts, kind)) kind = "Event";
+        const layout = layoutOf(kind);
         const values = Object.create(null);
         layout.bindings.forEach((key, index) => {
             if (key) values[layout.shared[key] ?? key] = convert(layout.params[index][1],

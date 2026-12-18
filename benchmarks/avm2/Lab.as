@@ -27,6 +27,9 @@ package studio.lab
     import flash.ui.ContextMenuBuiltInItems;
     import flash.ui.ContextMenuClipboardItems;
     import flash.ui.ContextMenuItem;
+    import flash.ui.GameInput;
+    import flash.ui.GameInputControl;
+    import flash.ui.GameInputDevice;
     import flash.ui.Mouse;
     import flash.ui.MouseCursor;
     import flash.ui.MouseCursorData;
@@ -540,6 +543,7 @@ package studio.lab
         include "DisplayList.as";
         include "InputFocus.as";
         include "MouseCursors.as";
+        include "GameControllers.as";
         include "SpriteDragging.as";
         include "StageControls.as";
         include "Storage.as";

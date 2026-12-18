@@ -5179,6 +5179,226 @@ function scriptDispatcher(target = null) {
     return view;
 }
 
+)JS" R"JS(const gameDevices = new Map(), gameInputListeners = new Set(), gamepadsEnabled = new Set();
+const maxGameInputBuffer = 32000;
+const gameInputCleanup = new FinalizationRegistry(reference => gameInputListeners.delete(reference));
+const gameInputSupported = () => typeof navigator.getGamepads === "function" &&
+    (document.permissionsPolicy?.allowsFeature("gamepad") ?? document.featurePolicy?.allowsFeature("gamepad") ?? true);
+function browserGamepads() {
+    if (!gameInputSupported()) return [];
+    try { return navigator.getGamepads(); }
+    catch { return []; }
+}
+
+class GameInputControl {
+    #device; #id; #minimum; #read;
+    constructor(device, id, minimum, read) {
+        this.#device = device; this.#id = id; this.#minimum = minimum; this.#read = read;
+        Object.assign(this, scriptDispatcher());
+        this.bindView(this);
+        tagNative(this, "GameInputControl");
+    }
+    get device() { return this.#device; }
+    get id() { return this.#id; }
+    get minValue() { return this.#minimum; }
+    get maxValue() { return 1; }
+    get value() {
+        if (!this.#device.enabled) throw new IOError("La manette est désactivée.");
+        return this.#read();
+    }
+}
+
+function connectedGameDevice(pad) {
+    const controls = [], selectedIds = new Map(), values = [], readings = [], previous = [];
+    let connected = true, enabled = false, interval = 0, sampledAt = 0, timer = null, cache = null;
+    const index = pad.index, id = "gamepad:" + index, name = pad.id;
+    const requireEnabled = () => {
+        if (!enabled) throw new IOError("La manette est désactivée.");
+    };
+    const clearTimer = () => { if (timer !== null) clearTimeout(timer); timer = null; };
+    const share = (value, min) => Math.max(min, Math.min(1, Number(value) || 0));
+    const device = tagNative({
+        get id() { return id; },
+        get name() { return name; },
+        get enabled() { return enabled; },
+        set enabled(value) {
+            value = Boolean(value);
+            if (value === enabled) return;
+            if (value && !connected) throw new IOError("La manette est déconnectée.");
+            enabled = value;
+            if (enabled) {
+                gamepadsEnabled.add(entry);
+                sampledAt = 0;
+                updateGamepadFrame();
+                schedule();
+            } else {
+                gamepadsEnabled.delete(entry);
+                cache = null;
+                clearTimer();
+            }
+        },
+        get numControls() { return controls.length; },
+        get sampleInterval() { return interval; },
+        set sampleInterval(value) {
+            requireEnabled();
+            value |= 0;
+            if (value < 0) throw new as3Errors.RangeError("Intervalle d’échantillonnage négatif.");
+            interval = value;
+            clearTimer();
+            schedule();
+        },
+        getControlAt(position) {
+            position |= 0;
+            if (position < 0 || position >= controls.length) throw new as3Errors.RangeError("Indice de commande hors limites.", 1506);
+            return controls[position];
+        },
+        startCachingSamples(count, names) {
+            requireEnabled();
+            count |= 0;
+            if (count < 1) throw new as3Errors.RangeError("Nombre d’échantillons invalide.");
+            if (!names?.length) throw new as3Errors.ArgumentError("Liste de commandes vide.", 2004);
+            const indices = Array.from(names, control => {
+                if (!selectedIds.has(control)) throw new as3Errors.ArgumentError("Commande de manette inconnue.", 2004);
+                return selectedIds.get(control);
+            });
+            if (count * indices.length * Float64Array.BYTES_PER_ELEMENT > maxGameInputBuffer)
+                throw new as3Errors.Error("Le cache d’échantillons dépasse la taille maximale.");
+            cache = {indices, length: count, values: new Float64Array(count * indices.length), first: 0, count: 0, record: true};
+        },
+        stopCachingSamples() {
+            requireEnabled();
+            if (cache) cache.record = false;
+        },
+        getCachedSamples(data, append = false) {
+            requireEnabled();
+            if (data == null) throw new as3Errors.ArgumentError("ByteArray manquant.", 2007);
+            if (append) data.position = data.length;
+            else data.clear();
+            if (!cache) return 0;
+            const {indices, length, first, count, values} = cache;
+            for (let i = 0; i < count; i++) {
+                const at = ((first + i) % length) * indices.length;
+                for (let j = 0; j < indices.length; j++) data.writeDouble(values[at + j]);
+            }
+            cache.first = cache.count = 0;
+            return count;
+        },
+    }, "GameInputDevice");
+    const addControl = (key, minimum, read) => {
+        const slot = controls.length;
+        selectedIds.set(key, slot);
+        readings.push({minimum, read, lastEvent: 0});
+        values.push(0);
+        previous.push(0);
+        controls.push(new GameInputControl(device, key, minimum, () => values[slot]));
+    };
+    for (let slot = 0; slot < pad.axes.length; slot++)
+        addControl("AXIS_" + slot, -1, sample => sample.axes[slot]);
+    for (let slot = 0; slot < pad.buttons.length; slot++)
+        addControl("BUTTON_" + slot, 0, sample => sample.buttons[slot]?.value);
+    const read = sample => {
+        if (!sample) return;
+        const target = cache?.record ? cache : null;
+        for (let slot = 0; slot < readings.length; slot++) {
+            const {minimum, read} = readings[slot];
+            previous[slot] = values[slot];
+            values[slot] = share(read(sample), minimum);
+        }
+        if (!target) return;
+        const writeAt = ((target.first + target.count) % target.length) * target.indices.length;
+        for (let i = 0; i < target.indices.length; i++) {
+            const value = values[target.indices[i]];
+            target.values[writeAt + i] = previous[target.indices[i]] === value ? NaN : value;
+        }
+        if (target.count === target.length) target.first = (target.first + 1) % target.length;
+        else ++target.count;
+    };
+    const schedule = () => {
+        if (!enabled || interval === 0 || timer !== null) return;
+        timer = setTimeout(() => {
+            timer = null;
+            read(browserGamepads()[index]);
+            schedule();
+        }, interval);
+    };
+    const entry = {
+        index, device,
+        frame(sample, now) {
+            // A timer samples sub-frame motion. Change events are delivered only once per display frame.
+            if (interval === 0 || sampledAt === 0) { read(sample); sampledAt = now || 1; }
+            for (let i = 0; i < controls.length && enabled; i++) {
+                if (values[i] === readings[i].lastEvent) continue;
+                readings[i].lastEvent = values[i];
+                controls[i].dispatchEvent(flashEvents.construct("Event", ["change"]));
+            }
+        },
+        disconnect() { device.enabled = false; connected = false; },
+    };
+    return entry;
+}
+
+function emitGameInput(type, device) {
+    for (const reference of gameInputListeners) {
+        const view = reference.deref();
+        if (!view) gameInputListeners.delete(reference);
+        else if (view.hasEventListener(type))
+            view.dispatchEvent(flashEvents.construct("GameInputEvent", [type, false, false, device]));
+    }
+}
+
+function synchronizeGamepads(snapshot = browserGamepads()) {
+    const removed = [], added = [];
+    for (const [index, entry] of gameDevices) {
+        const pad = snapshot[index];
+        if (pad?.connected && pad.id === entry.device.name) continue;
+        gameDevices.delete(index);
+        entry.disconnect();
+        removed.push(entry.device);
+    }
+    for (const pad of snapshot) {
+        if (!pad?.connected || gameDevices.has(pad.index)) continue;
+        const entry = connectedGameDevice(pad);
+        gameDevices.set(pad.index, entry);
+        added.push(entry.device);
+    }
+    for (const device of removed) emitGameInput("deviceRemoved", device);
+    for (const device of added) emitGameInput("deviceAdded", device);
+}
+
+let gamepadFrame = 0;
+function updateGamepadFrame() {
+    if (gamepadFrame || !gamepadsEnabled.size) return;
+    gamepadFrame = requestAnimationFrame(now => {
+        // Keep the frame marked as pending during callbacks so re-enabling a device does not queue a second frame.
+        const snapshot = browserGamepads();
+        synchronizeGamepads(snapshot);
+        for (const entry of [...gamepadsEnabled]) if (entry.device.enabled) entry.frame(snapshot[entry.index], now);
+        gamepadFrame = 0;
+        updateGamepadFrame();
+    });
+}
+
+const gameInputSymbols = {
+    get isSupported() { return gameInputSupported(); },
+    get numDevices() { synchronizeGamepads(); return gameDevices.size; },
+    getDeviceAt(index) {
+        synchronizeGamepads();
+        index |= 0;
+        if (index < 0 || index >= gameDevices.size) throw new as3Errors.RangeError("Indice de manette hors limites.", 1506);
+        return Array.from(gameDevices.values())[index].device;
+    },
+};
+function scriptGameInput() {
+    const view = scriptDispatcher();
+    synchronizeGamepads();
+    const reference = new WeakRef(view);
+    gameInputListeners.add(reference);
+    gameInputCleanup.register(view, reference);
+    return view;
+}
+window.addEventListener("gamepadconnected", () => synchronizeGamepads());
+window.addEventListener("gamepaddisconnected", () => synchronizeGamepads());
+
 )JS" R"JS(const cameraVideos = new WeakMap(), cameraFeeds = new WeakMap();
 const activeCameraFeeds = new Set(), microphones = new WeakMap();
 window.addEventListener("pagehide", () => {
@@ -5918,6 +6138,8 @@ function makeNativeObject(name, ...args) {
     }
     case "SimpleButton": return scriptButton(...args);
     case "MouseCursorData": return new MouseCursorData();
+    case "GameInput": return scriptGameInput();
+    case "GameInputDevice": case "GameInputControl": throw new as3Errors.ArgumentError("Objet de manette non constructible.", 2012);
     case "ContextMenu": return scriptContextMenu();
     case "ContextMenuBuiltInItems": return contextMenuFlags(name, menuBuiltInFlags, true);
     case "ContextMenuClipboardItems": return contextMenuFlags(name, menuClipboardFlags, "selectAll");
@@ -6461,7 +6683,7 @@ const platformGroups = {
     system: "ApplicationDomain LoaderContext",
     text: "TextField TextFormat TextRun TextLineMetrics StyleSheet Font",
     "text.engine": [...Object.keys(flashText.classes), "TextLine"].join(" "),
-    ui: "ContextMenu ContextMenuBuiltInItems ContextMenuClipboardItems ContextMenuItem MouseCursorData",
+    ui: "ContextMenu ContextMenuBuiltInItems ContextMenuClipboardItems ContextMenuItem MouseCursorData GameInput GameInputDevice GameInputControl",
     utils: "ByteArray Dictionary Timer IDataInput IDataOutput",
     xml: "XMLNode XMLDocument",
 };
@@ -6599,6 +6821,8 @@ function describePlatform(value) {
         else if (short === "Stage") sample = stageView;
         else if (short === "Stage3D") sample = stageView.stage3Ds[0];
         else if (short === "LoaderInfo") sample = loaderInfo;
+        else if (short === "GameInputControl") sample = GameInputControl.prototype;
+        else if (short === "GameInputDevice") sample = connectedGameDevice({index: 0, id: "", axes: [], buttons: []}).device;
         else if (short === "Graphics") sample = graphics(element("g"));
         else if (short === "Transform") sample = scriptSprite("Sprite").transform;
         else if (short === "SoundChannel") sample = soundChannelView(scriptDispatcher(), () => 0, () => null, () => {}, () => {});
@@ -6651,6 +6875,7 @@ const classHooks = {
             };
             Object.defineProperty(type, Symbol.hasInstance, { value: value => classHooks.isType(value, name) });
             if (name === "ContextMenu") Object.defineProperty(type, "isSupported", {get: () => true});
+            if (name === "GameInput") Object.defineProperties(type, Object.getOwnPropertyDescriptors(gameInputSymbols));
             if (Object.hasOwn(globalizationClasses, name)) {
                 const implementation = globalizationClasses[name];
                 for (const member of ["getAvailableLocaleIDNames", "determinePreferredLocales"])
