@@ -73,6 +73,7 @@ struct FontAsset
     std::string name, style;
 };
 std::optional<FontAsset> web_font(const Movie& movie, std::size_t index);
+Asset web_static_text(const Movie& movie, std::size_t index, std::map<unsigned, FontPreview>& fonts, std::string& layout);
 struct FontMetrics
 {
     std::vector<wchar_t> codes;

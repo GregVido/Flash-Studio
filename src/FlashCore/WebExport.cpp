@@ -3207,6 +3207,8 @@ function dynamicMovieTimeline(node) {
     });
     if (kind === "Sprite" || kind === "MovieClip")
         Object.defineProperties(view, {...spriteCursor(node), ...spriteDragging(node)});
+    if (["Sprite", "MovieClip", "Loader", "TextLine"].includes(kind))
+        Object.defineProperty(view, "textSnapshot", {get: () => new TextSnapshot(node)});
     if (kind === "MovieClip") Object.defineProperties(view, Object.getOwnPropertyDescriptors(dynamicMovieTimeline(node)));
     view.bindView = instance => {
         visibleView = instance;
@@ -5237,6 +5239,192 @@ function displayChildrenOf(view, node) {
     return list?.order ?? [];
 }
 
+)JS" R"JS(const staticTexts = new WeakMap(), staticStrings = new WeakMap(), activeTextSnapshots = new WeakMap();
+
+function staticTextStrings(layout) {
+    let strings = staticStrings.get(layout);
+    if (!strings) {
+        strings = layout.runs.map(run => String.fromCharCode(...run[7].filter((_, index) => !(index & 1))));
+        staticStrings.set(layout, strings);
+    }
+    return strings;
+}
+
+function staticTextValue(layout) {
+    const strings = staticTextStrings(layout);
+    let text = "", previousY;
+    for (let i = 0; i < strings.length; i++) {
+        const y = layout.runs[i][1];
+        if (i && y !== previousY) text += "\n";
+        text += strings[i];
+        previousY = y;
+    }
+    return text;
+}
+
+function snapshotCorners(matrix, x, y, advance, ascent, descent) {
+    if (ascent == null || descent == null) return null;
+    const corners = [[x, y + descent], [x + advance, y + descent], [x + advance, y - ascent], [x, y - ascent]];
+    return corners.map(([left, top]) => new Point(
+        (matrix.a * left + matrix.c * top + matrix.e) / 20,
+        (matrix.b * left + matrix.d * top + matrix.f) / 20));
+}
+
+function distanceFromGlyph(x, y, corners) {
+    let inside = true, orientation = 0, nearest = Infinity;
+    for (let i = 0; i < 4; i++) {
+        const a = corners[i], b = corners[(i + 1) % 4];
+        const dx = b.x - a.x, dy = b.y - a.y, px = x - a.x, py = y - a.y;
+        const cross = Math.sign(dx * py - dy * px);
+        if (cross && orientation && cross !== orientation) inside = false;
+        if (cross) orientation = cross;
+        const length = dx * dx + dy * dy;
+        const factor = length ? Math.max(0, Math.min(1, (px * dx + py * dy) / length)) : 0;
+        nearest = Math.min(nearest, Math.hypot(px - factor * dx, py - factor * dy));
+    }
+    return inside && orientation ? 0 : nearest;
+}
+
+class TextSnapshot {
+    #fields = [];
+    #text = "";
+    #lineStarts = new Set();
+    #selected;
+    #color = 0xffff00;
+
+    constructor(container) {
+        tagNative(this, "TextSnapshot");
+        if (container) {
+            const previous = activeTextSnapshots.get(container);
+            if (previous) previous.#clear();
+            activeTextSnapshots.set(container, this);
+        }
+        for (const child of displayLists.get(container)?.order ?? []) {
+            const node = displayNodes.get(child), layout = staticTexts.get(node);
+            if (!layout) continue;
+            const first = this.#text.length, strings = staticTextStrings(layout);
+            let lastY;
+            for (let i = 0; i < strings.length; i++) {
+                if (this.#text && layout.runs[i][1] !== lastY) this.#lineStarts.add(this.#text.length);
+                this.#text += strings[i];
+                lastY = layout.runs[i][1];
+            }
+            this.#fields.push({node, layout, first, end: this.#text.length});
+        }
+    }
+    get charCount() { return this.#text.length; }
+    #range(begin, end = this.charCount) {
+        begin = Math.max(0, begin | 0);
+        return [begin, Math.min(this.charCount, Math.max(begin + 1, end | 0))];
+    }
+    #content(first, end, lines, selectedOnly = false) {
+        let text = "";
+        for (let i = first; i < end; i++) {
+            if (selectedOnly && !this.#selected?.[i]) continue;
+            if (lines && text && this.#lineStarts.has(i)) text += "\n";
+            text += this.#text.charAt(i);
+        }
+        return text;
+    }
+    getText(begin, end, lines = false) {
+        const range = this.#range(begin, end);
+        return lines ? this.#content(...range, true) : this.#text.slice(...range);
+    }
+    findText(begin, query, caseSensitive) {
+        if (query == null || String(query).length === 0) return -1;
+        // Keep UTF-16 indices stable for locale-independent case matching.
+        const fold = value => String(value).replace(/[\s\S]/g, character => {
+            const lower = character.toLowerCase();
+            return lower.length === 1 ? lower : character;
+        });
+        const haystack = caseSensitive ? this.#text : fold(this.#text);
+        return haystack.indexOf(caseSensitive ? String(query) : fold(query), Math.max(0, begin | 0));
+    }
+    getSelected(begin, end) {
+        if (!this.#selected) return false;
+        const [first, last] = this.#range(begin, end);
+        for (let i = first; i < last; i++) if (this.#selected[i]) return true;
+        return false;
+    }
+    getSelectedText(lines = false) {
+        return this.#selected ? this.#content(0, this.charCount, lines, true) : "";
+    }
+    *#glyphs(first, end) {
+        for (const field of this.#fields) {
+            if (field.first >= end) break;
+            if (field.end <= first) continue;
+            const matrix = localDisplayMatrix(field.node).multiply(new DOMMatrix(field.layout.matrix));
+            let index = field.first;
+            for (const [left, y, height, color, font, ascent, descent, glyphs] of field.layout.runs) {
+                let x = left;
+                for (let offset = 0; offset < glyphs.length && index < end; offset += 2, index++) {
+                    const advance = glyphs[offset + 1];
+                    if (index >= first) yield {field, index, matrix, x, y, height, color, font,
+                        runIndex: offset / 2, advance, ascent, descent};
+                    x += advance;
+                }
+            }
+        }
+    }
+    getTextRunInfo(begin, end) {
+        const result = [];
+        for (const g of this.#glyphs(Math.max(0, begin | 0), Math.min(this.charCount, (end | 0) + 1))) {
+            const {matrix: m, x, y, advance, ascent, descent} = g;
+            const item = {indexInRun: g.runIndex, selected: Boolean(this.#selected?.[g.index]),
+                font: g.font, color: g.color, height: g.height / 20,
+                matrix_a: m.a, matrix_b: m.b, matrix_c: m.c, matrix_d: m.d,
+                matrix_tx: (m.a * x + m.c * y + m.e) / 20, matrix_ty: (m.b * x + m.d * y + m.f) / 20};
+            const corners = snapshotCorners(m, x, y, advance, ascent, descent);
+            corners?.forEach((corner, i) => { item["corner" + i + "x"] = corner.x; item["corner" + i + "y"] = corner.y; });
+            result.push(item);
+        }
+        return result;
+    }
+    hitTestTextNearPos(x, y, maximum = 0) {
+        x = Number(x); y = Number(y); maximum = Math.max(0, Number(maximum));
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return -1;
+        let hit = -1, closest = Infinity;
+        for (const g of this.#glyphs(0, this.charCount)) {
+            const corners = snapshotCorners(g.matrix, g.x, g.y, g.advance, g.ascent, g.descent);
+            if (!corners) continue;
+            const distance = distanceFromGlyph(x, y, corners);
+            if (distance === 0) return g.index;
+            if (distance <= maximum && distance < closest) {
+                hit = g.index;
+                closest = distance;
+            }
+        }
+        return hit;
+    }
+    #clear() {
+        this.#selected = undefined;
+        for (const field of this.#fields) { field.overlay?.remove(); field.overlay = null; }
+    }
+    #paint() {
+        for (const field of this.#fields) field.overlay?.replaceChildren();
+        if (!this.#selected) return;
+        for (const g of this.#glyphs(0, this.charCount)) {
+            if (!this.#selected[g.index] || g.ascent == null || g.descent == null) continue;
+            const {field, x, y, advance, ascent, descent} = g;
+            if (!field.overlay) {
+                field.overlay = element("g", { transform: "matrix(" + field.layout.matrix.join(" ") + ")",
+                    "data-flash-decoration": "", "aria-hidden": "true", "pointer-events": "none" });
+                field.node.prepend(field.overlay);
+            }
+            field.overlay.append(element("rect", { x: Math.min(x, x + advance), y: y - ascent, width: Math.abs(advance),
+                height: ascent + descent, fill: "#" + this.#color.toString(16).padStart(6, "0") }));
+        }
+    }
+    setSelectColor(color = 0xffff00) { this.#color = Number(color) & 0xffffff; this.#paint(); }
+    setSelected(begin, end, select) {
+        const [first, last] = this.#range(begin, end);
+        if (first >= last || (!select && !this.#selected)) return;
+        this.#selected ??= new Uint8Array(this.charCount);
+        this.#selected.fill(select ? 1 : 0, first, last);
+        this.#paint();
+    }
+}
+
 function stopDisplayTimelines(rootView) {
     const pending = [rootView];
     while (pending.length) {
@@ -6386,6 +6574,7 @@ function makeNativeObject(name, ...args) {
     case "TextFormat": return new TextFormat(...args);
     case "TextRun": return new TextRun(...args);
     case "TextLineMetrics": return new TextLineMetrics(...args);
+    case "TextSnapshot": case "StaticText": throw new as3Errors.ArgumentError("Texte statique non constructible.", 2012);
     case "StyleSheet": return new StyleSheet();
     case "BitmapData": return new BitmapData(...args);
     case "Bitmap": return scriptBitmap(...args);
@@ -6909,7 +7098,7 @@ const platformGroups = {
     media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Microphone Video",
     net: "URLRequest URLRequestHeader URLVariables URLLoader URLStream NetConnection NetStream NetStreamInfo NetStreamPlayOptions Responder LocalConnection Socket XMLSocket FileReference FileFilter SharedObject",
     system: "ApplicationDomain LoaderContext",
-    text: "TextField TextFormat TextRun TextLineMetrics StyleSheet Font",
+    text: "TextField TextFormat TextRun TextLineMetrics StaticText TextSnapshot StyleSheet Font",
     "text.engine": [...Object.keys(flashText.classes), "TextLine"].join(" "),
     ui: "ContextMenu ContextMenuBuiltInItems ContextMenuClipboardItems ContextMenuItem MouseCursorData GameInput GameInputDevice GameInputControl",
     utils: "ByteArray Dictionary Timer IDataInput IDataOutput",
@@ -7050,6 +7239,8 @@ function describePlatform(value) {
         else if (short === "Stage") sample = stageView;
         else if (short === "Stage3D") sample = stageView.stage3Ds[0];
         else if (short === "LoaderInfo") sample = loaderInfo;
+        else if (short === "TextSnapshot") sample = new TextSnapshot(null);
+        else if (short === "StaticText") sample = {get text() { return ""; }};
         else if (short === "GameInputControl") sample = GameInputControl.prototype;
         else if (short === "GameInputDevice") sample = connectedGameDevice({index: 0, id: "", axes: [], buttons: []}).device;
         else if (short === "Graphics") sample = graphics(element("g"));
@@ -8093,8 +8284,10 @@ const legacy = createLegacyRuntime({
             if (name === "mouseY") return positionIn(node).y;
             if (Object.hasOwn(points, name)) return points[name];
             if (Object.hasOwn(access, name)) return access[name];
+            if (name === "text" && layer?.staticText) return staticTextValue(layer.staticText);
             if (clip) {
                 if (name === "graphics") return clip.drawGraphics();
+                if (name === "textSnapshot") return new TextSnapshot(node);
                 if (timelineMembers.has(name)) return (timeline ??= movieTimelineView(clip))[name];
                 if (name === "numChildren") return clip.childList.order.length;
                 if (Object.hasOwn(clip.childList, name)) return clip.childList[name];
@@ -8138,7 +8331,8 @@ const legacy = createLegacyRuntime({
     });
     displayViews.set(node, view);
     displayNodes.set(view, node);
-    displayTypes.set(view, clip ? "MovieClip" : layer.field ? "TextField" : layer.button ? "SimpleButton" : "DisplayObject");
+    displayTypes.set(view, clip ? "MovieClip" : layer.field ? "TextField" : layer.button ? "SimpleButton" :
+        layer.staticText ? "StaticText" : "DisplayObject");
     return { view, state };
 }
 
@@ -8487,6 +8681,10 @@ class Clip {
             } else {
                 const definition = data.assets[id];
                 if (definition?.text === undefined) {
+                    if (definition?.staticText) {
+                        layer.staticText = definition.staticText;
+                        staticTexts.set(node, layer.staticText);
+                    }
                     layer.assetId = timelineAsset(row, data);
                     layer.asset = asset(layer.assetId, this.bundle);
                     node.setAttribute("data-flash-static", "");

@@ -44,8 +44,9 @@ package studio.lab
 
     public final class Lab extends MovieClip
     {
-        // Flash Player binds the named instance placed by build.py to this public slot.
+        // Flash Player binds the named instances placed by build.py to these public slots.
         public var nativeTimeline:MovieClip;
+        public var authoredTextFixture:MovieClip;
 
         private static const INK:uint = 0x0B1423;
         private static const SIDE:uint = 0x101C2D;
@@ -559,6 +560,7 @@ package studio.lab
         include "AffineGeometry.as";
         include "SpatialGeometry.as";
         include "TextField.as";
+        include "StaticText.as";
         include "RichTextEditing.as";
         include "TextEngine.as";
         include "TextLines.as";

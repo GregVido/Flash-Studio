@@ -58,6 +58,7 @@
             addStageControlJobs();
             addBitmapJobs();
             addTextFieldJobs();
+            addStaticTextJobs();
             addRichTextEditingJobs();
             addTextEngineJobs();
             addTextLineJobs();

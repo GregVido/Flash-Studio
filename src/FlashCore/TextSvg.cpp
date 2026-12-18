@@ -94,7 +94,8 @@ std::string glyph_path(const GlyphTable& table, unsigned index)
 }
 }
 
-Asset text_svg(const Movie& movie, std::size_t index)
+static Asset build_text_svg(const Movie& movie, std::size_t index, std::map<unsigned, FontPreview>* previews,
+    std::string* layout)
 {
     const auto code = movie.tags().at(index).code;
     if (code != 11 && code != 33)
@@ -115,6 +116,10 @@ Asset text_svg(const Movie& movie, std::size_t index)
         "viewBox=\"{} {} {:g} {:g}\">\n<g transform=\"matrix({:g} {:g} {:g} {:g} {} {})\">\n",
         bounds_width / 20, bounds_height / 20, left, top, bounds_width, bounds_height,
         matrix.scale_x, matrix.skew_y, matrix.skew_x, matrix.scale_y, matrix.x, matrix.y);
+    if (layout)
+        *layout = std::format("{{\"matrix\":[{:.12g},{:.12g},{:.12g},{:.12g},{},{}],\"runs\":[",
+            matrix.scale_x, matrix.skew_y, matrix.skew_x, matrix.scale_y, matrix.x, matrix.y);
+    bool first_run = true;
     std::unordered_map<unsigned, GlyphTable> fonts;
     std::unordered_map<std::uint64_t, std::string> paths;
     std::array<unsigned, 4> color{0, 0, 0, 255};
@@ -147,12 +152,34 @@ Asset text_svg(const Movie& movie, std::size_t index)
             table->second = font_glyphs(movie, font);
         BitReader entries(input);
         const auto scale = static_cast<double>(height) / table->second.units;
+        const FontPreview* preview = nullptr;
+        if (previews)
+        {
+            auto [entry, inserted] = previews->try_emplace(font);
+            if (inserted)
+                if (const auto font_index = movie.character(font))
+                    try { entry->second = font_preview(movie, *font_index); }
+                    catch (const std::runtime_error&) { /* A damaged font label must not discard the glyph outlines. */ }
+            preview = &entry->second;
+            if (!first_run) *layout += ',';
+            first_run = false;
+            const auto argb = (color[3] << 24) | (color[0] << 16) | (color[1] << 8) | color[2];
+            const auto ascent = preview->metrics ? std::to_string(std::lround((*preview->metrics)[0] * scale)) : "null";
+            const auto descent = preview->metrics ? std::to_string(std::lround((*preview->metrics)[1] * scale)) : "null";
+            *layout += std::format("[{},{},{},{},{},{},{},[", x, y, height, argb, web::json_string(preview->name), ascent, descent);
+        }
         svg += std::format("<g fill=\"#{:02X}{:02X}{:02X}\" fill-opacity=\"{:g}\">\n",
             color[0], color[1], color[2], color[3] / 255.0);
         for (unsigned i = 0; i < count; ++i)
         {
             const auto glyph = entries.unsigned_bits(glyph_bits);
             const auto advance = entries.signed_bits(advance_bits);
+            if (preview)
+            {
+                if (i) *layout += ',';
+                const auto character = glyph < preview->characters.size() ? preview->characters[glyph] : L'\uFFFD';
+                *layout += std::format("{},{}", static_cast<unsigned>(character), advance);
+            }
             const auto key = (std::uint64_t{font} << 32) | glyph;
             auto [path, inserted] = paths.try_emplace(key);
             if (inserted)
@@ -164,10 +191,22 @@ Asset text_svg(const Movie& movie, std::size_t index)
             if (svg.size() > max_text_size)
                 throw std::runtime_error("Le tracé des glyphes dépasse 2 Mio.");
         }
+        if (preview) *layout += "]]";
         svg += "</g>\n";
     }
     svg += "</g>\n</svg>\n";
+    if (layout) *layout += "]}";
     return {L".svg", Bytes(svg.begin(), svg.end())};
+}
+
+Asset text_svg(const Movie& movie, std::size_t index)
+{
+    return build_text_svg(movie, index, nullptr, nullptr);
+}
+
+Asset web::web_static_text(const Movie& movie, std::size_t index, std::map<unsigned, FontPreview>& fonts, std::string& layout)
+{
+    return build_text_svg(movie, index, &fonts, &layout);
 }
 
 Asset font_svg(const Movie& movie, std::size_t index)

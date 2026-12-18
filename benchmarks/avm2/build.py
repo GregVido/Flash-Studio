@@ -89,6 +89,23 @@ def authored_animation():
     return definitions + tag(39, struct.pack("<HH", 6, 120) + frames + tag(0))
 
 
+def authored_static_text():
+    outline = [(1, 4), (0, 4), (2, 6), (1, 1)]
+    for vertical, advance in [(0, 480), (1, -720), (0, -480), (1, 720)]:
+        outline.extend([(1, 1), (1, 1), (9, 4), (0, 1), (vertical, 1), (advance, 11)])
+    glyph = bits(*outline, (0, 6))
+    font = struct.pack("<HBBBcHHHH", 8, 0x84, 0, 1, b"X", 2, 6, 6 + len(glyph), 6 + 2 * len(glyph))
+    font += glyph * 2 + b"A\0B\0" + struct.pack("<hhhhh", 720, 240, 64, 589, 589)
+    glyph_bounds = bits((11, 5), (0, 11), (480, 11), (-720, 11), (0, 11))
+    font += glyph_bounds * 2 + struct.pack("<H", 0)
+    text = struct.pack("<H", 9) + rect(1200, 1100) + translation(0, 0) + bytes([1, 10])
+    text += struct.pack("<BHBBBBhhH", 0x8F, 8, 100, 150, 200, 255, 0, 400, 400)
+    text += bytes([2]) + bits((0, 1), (230, 10), (1, 1), (230, 10))
+    text += struct.pack("<BhhB", 0x83, 0, 850, 2) + bits((1, 1), (230, 10), (0, 1), (230, 10)) + b"\0"
+    clip = struct.pack("<HH", 10, 1) + place(9, 1, 50, 30) + place(9, 2, 70, 100) + tag(1) + tag(0)
+    return tag(48, font) + tag(33, text) + tag(39, clip)
+
+
 def scene_table(entries):
     # All fixture offsets fit in the one-byte form of EncodedU32.
     return bytes([len(entries)]) + b"".join(bytes([position]) + label.encode("utf-8") + b"\0"
@@ -99,6 +116,7 @@ def make_swf(abc, catalog):
     flags = 0x29  # AS3, GPU hint and network sandbox
     symbols = struct.pack("<HH", 2, 0) + b"studio.lab.Lab\0" + struct.pack("<H", 7) + b"studio.lab.LabData\0"
     records = tag(69, struct.pack("<I", flags)) + tag(9, bytes((11, 20, 35))) + authored_animation()
+    records += authored_static_text()
     records += tag(87, struct.pack("<HI", 7, 0) + catalog)
     records += abc_tag(abc)
     scenes = scene_table([(0, "Ouverture"), (3, "Suite"), (6, "Conclusion")])
@@ -107,6 +125,7 @@ def make_swf(abc, catalog):
     metadata = b"\x0A\x0B\x01\x0Fcaption\x06\x11Timeline\x0Fversion\x04\x01\x01"
     records += tag(76, symbols) + tag(86, scenes + scene_table(list(labels.items())))
     records += place(6, 1, 448, 290, b"nativeTimeline", metadata)
+    records += place(10, 2, WIDTH + 10, 0, b"authoredTextFixture")
     for frame in range(8):
         if frame in labels:
             records += tag(43, labels[frame].encode("utf-8") + b"\0")

@@ -2279,6 +2279,7 @@ std::string export_timeline(const Movie& movie, const std::filesystem::path& des
 {
     std::filesystem::create_directories(destination / "assets");
     std::string assets = "{", audios = "{", audio_timing = "{", buttons = "{", clips = "{", binary = "{";
+    std::map<unsigned, FontPreview> static_text_fonts;
     std::set<unsigned> visual;
     std::vector<std::pair<unsigned, std::size_t>> sprites;
     const auto entry = [](std::string& object, unsigned id, std::string value)
@@ -2326,7 +2327,7 @@ std::string export_timeline(const Movie& movie, const std::filesystem::path& des
                 visual.insert(id);
                 continue;
             }
-            std::string solid_color, paths;
+            std::string solid_color, paths, static_text;
             std::optional<Asset> asset;
             if (is_editable_shape(tag.code))
             {
@@ -2334,8 +2335,10 @@ std::string export_timeline(const Movie& movie, const std::filesystem::path& des
                 solid_color = solid_color_property(drawing);
                 asset = shape_svg(drawing, &movie, &paths);
             }
+            else if (tag.code == 11 || tag.code == 33)
+                asset = web_static_text(movie, index, static_text_fonts, static_text);
             else
-                asset = tag.code == 11 || tag.code == 33 ? std::optional{text_svg(movie, index)} : extract(movie, index);
+                asset = extract(movie, index);
             if (!asset && (tag.code == 10 || tag.code == 48 || tag.code == 75))
             {
                 if (tag.code != 10)
@@ -2405,6 +2408,8 @@ std::string export_timeline(const Movie& movie, const std::filesystem::path& des
                 if (tag.category == Category::images)
                     if (const auto found = scripts.find(id); found != scripts.end() && !found->second.type.empty())
                         type = ",\"type\":" + json_string(found->second.type);
+                if (!static_text.empty())
+                    view += ",\"staticText\":" + static_text;
                 entry(assets, id, "{\"url\":" + json_string(path) + view + type + solid_color + paths + '}');
                 visual.insert(id);
             }
