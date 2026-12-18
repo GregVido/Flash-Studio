@@ -2,6 +2,61 @@
         {
             addProbe(2, "text-line-mirrors", "Régions miroir du texte", "Régions imbriquées, liaisons et limites des lignes", textLineMirrors);
             addProbe(2, "text-line-baselines", "Lignes de base du texte", "Police de référence, origine et limites des mots", textLineBaselines);
+            addProbe(2, "text-justifier-locale", "Justifier selon la langue", "Type, options et erreurs Flash Text Engine", textJustifierLocale);
+            addProbe(2, "text-justifier-east-asian", "Justification du japonais", "Largeurs, espaces idéographiques et césures", textJustifierEastAsian);
+        }
+
+        private function textJustifierLocale():String
+        {
+            var japanese:EastAsianJustifier = TextJustifier.getJustifierForLocale("ja-JP") as EastAsianJustifier;
+            check(japanese != null && japanese.locale == "ja-JP" && japanese.lineJustification == "allButLast" &&
+                japanese.justificationStyle == "pushInKinsoku" && !japanese.composeTrailingIdeographicSpaces,
+                "Valeurs par défaut du justificateur japonais");
+            check(TextJustifier.getJustifierForLocale("zh_Hans") is EastAsianJustifier &&
+                TextJustifier.getJustifierForLocale("ko-KR") is EastAsianJustifier &&
+                TextJustifier.getJustifierForLocale("en-US") is SpaceJustifier &&
+                TextJustifier.getJustifierForLocale("JA-jp") is SpaceJustifier, "Sélection selon les préfixes de langue");
+            japanese.justificationStyle = "prioritizeLeastAdjustment";
+            japanese.composeTrailingIdeographicSpaces = true;
+            var copy:EastAsianJustifier = japanese.clone() as EastAsianJustifier;
+            japanese.justificationStyle = "pushOutOnly";
+            check(copy != null && copy !== japanese && copy.locale == japanese.locale &&
+                copy.justificationStyle == "prioritizeLeastAdjustment" && copy.composeTrailingIdeographicSpaces,
+                "Clone indépendant");
+            var invalidLocale:Boolean = false;
+            var invalidStyle:Boolean = false;
+            try { TextJustifier.getJustifierForLocale("j"); }
+            catch (a:ArgumentError) { invalidLocale = a.errorID == 2004; }
+            try { copy.justificationStyle = "unknown"; }
+            catch (b:ArgumentError) { invalidStyle = b.errorID == 2008; }
+            check(invalidLocale && invalidStyle, "Paramètres invalides refusés");
+            return "Choix du justificateur, indépendance du clone et erreurs vérifiés";
+        }
+
+        private function textJustifierEastAsian():String
+        {
+            var format:ElementFormat = new ElementFormat(new FontDescription("_sans"), 20);
+            var justifier:EastAsianJustifier = new EastAsianJustifier("ja", "allIncludingLast");
+            var text:TextElement = new TextElement("\u6f22\u5b57\u6f22\u5b57", format);
+            var block:TextBlock = new TextBlock(text, null, justifier);
+            var line:TextLine = block.createTextLine(null, 120);
+            check(line.rawTextLength == 4 && Math.abs(line.textWidth - 120) < 0.1 &&
+                line.unjustifiedTextWidth < line.textWidth && line.getAtomBounds(3).x > 80,
+                "Répartition de l’espace entre les idéogrammes");
+            text = new TextElement("\u6f22\u5b57\u3000", format);
+            var dropped:TextLine = new TextBlock(text, null, justifier).createTextLine(null, 85);
+            justifier.composeTrailingIdeographicSpaces = true;
+            text = new TextElement("\u6f22\u5b57\u3000", format);
+            var included:TextLine = new TextBlock(text, null, justifier).createTextLine(null, 85);
+            check(dropped.rawTextLength == 3 && included.rawTextLength == 3 &&
+                included.unjustifiedTextWidth > dropped.unjustifiedTextWidth + 18 &&
+                Math.abs(included.textWidth - 85) < 0.1, "Composition de l’espace idéographique de fin");
+            text = new TextElement("\u6f22\u5b57\u3002\u6f22\u5b57", format);
+            block = new TextBlock(text, null, justifier);
+            var narrow:TextLine = block.createTextLine(null, 39);
+            var wide:TextLine = block.createTextLine(null, 55);
+            check(narrow.rawTextLength == 1 && wide.rawTextLength == 3, "Virgule ou point en début de ligne interdit");
+            return "Césures, espacement intercaractère et espace de fin mesurés";
         }
 
         private function textLineMirrors():String

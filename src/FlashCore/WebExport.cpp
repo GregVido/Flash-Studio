@@ -7171,7 +7171,7 @@ const flashText = textEngine({
     tag: tagNative, svg: element, rectangle: (...args) => new Rectangle(...args),
     vector: (type, items) => typedVector(type, items, false),
     fontFamily: resolveTextFont, constants: platformConstants,
-    argumentError: message => new as3Errors.ArgumentError(message),
+    argumentError: (message, code) => new as3Errors.ArgumentError(message, code),
     typeError: (message, code) => new as3Errors.TypeError(message, code),
     lineView() {
         const view = scriptSprite("TextLine"), node = element("g");
@@ -7406,6 +7406,7 @@ const classHooks = {
             Object.defineProperty(type, Symbol.hasInstance, { value: value => classHooks.isType(value, name) });
             if (name === "ContextMenu") Object.defineProperty(type, "isSupported", {get: () => true});
             if (name === "GameInput") Object.defineProperties(type, Object.getOwnPropertyDescriptors(gameInputSymbols));
+            if (name === "TextJustifier") type.getJustifierForLocale = flashText.classes.TextJustifier.getJustifierForLocale;
             if (Object.hasOwn(globalizationClasses, name)) {
                 const implementation = globalizationClasses[name];
                 for (const member of ["getAvailableLocaleIDNames", "determinePreferredLocales"])

@@ -13,7 +13,7 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
     const enumValue = name => {
         const values = new Set(Object.values(constants["flash.text.engine." + name]));
         return value => {
-            if (!values.has(value)) throw argumentError(name + " invalide.");
+            if (!values.has(value)) throw argumentError(name + " invalide.", 2008);
             return value;
         };
     };
@@ -31,6 +31,7 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
     const lineValidity = enumValue("TextLineValidity");
     const tabAlignment = enumValue("TabAlignment");
     const lineJustification = enumValue("LineJustification");
+    const justificationStyle = enumValue("JustificationStyle");
 
     function options(type, fields) {
         const descriptors = Object.fromEntries(fields.map(([key, fallback, convert]) => [key, {
@@ -391,7 +392,7 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
         #alignment;
         constructor(locale, alignment) {
             if (new.target === TextJustifier) throw argumentError("TextJustifier est abstrait.");
-            if (typeof locale !== "string" || locale.length < 2) throw argumentError("Paramètres régionaux invalides.");
+            if (typeof locale !== "string" || locale.length < 2) throw argumentError("Paramètres régionaux invalides.", 2004);
             this.#locale = locale;
             this.lineJustification = alignment;
             tag(this, new.target.name);
@@ -400,6 +401,9 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
         get lineJustification() { return this.#alignment; }
         set lineJustification(value) { this.#alignment = lineJustification(value); }
         clone() { return new this.constructor(this.locale, this.lineJustification); }
+        static getJustifierForLocale(locale) {
+            return /^(ja|zh|ko)/.test(locale) ? new EastAsianJustifier(locale) : new SpaceJustifier(locale ?? null);
+        }
     }
     class SpaceJustifier extends TextJustifier {
         #minimum = 0.5;
@@ -436,6 +440,34 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
         }
     }
 
+    class EastAsianJustifier extends TextJustifier {
+        #style;
+        #trailing = false;
+        constructor(locale = "ja", alignment = "allButLast", style = "pushInKinsoku") {
+            super(locale, alignment);
+            this.justificationStyle = style;
+        }
+        get justificationStyle() { return this.#style; }
+        set justificationStyle(value) { this.#style = justificationStyle(value); }
+        get composeTrailingIdeographicSpaces() { return this.#trailing; }
+        set composeTrailingIdeographicSpaces(value) { this.#trailing = Boolean(value); }
+        clone() {
+            const copy = new EastAsianJustifier(this.locale, this.lineJustification, this.#style);
+            copy.#trailing = this.#trailing;
+            return copy;
+        }
+    }
+
+    const eastAsian = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000\uff01-\uff60]/u;
+    const startsPunctuation = /^[([{（［｛〈《「『【〔〖〘〚‘“«]/u;
+    const endsPunctuation = /^[)\]}）］｝〉》」』】〕〗〙〛’”»、。，．！？：；…‥・ー々ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ]/u;
+    const compactPunctuation = /^[、。，．）］｝〉》」』】〕〗〙〛]/u;
+
+    function asianBreak(atom, next) {
+        return !startsPunctuation.test(atom.text ?? "") && next?.text !== "\u3000" &&
+            !endsPunctuation.test(next?.text ?? "");
+    }
+
     function tabAdvance(tabs, atoms, index, offset) {
         for (const stop of tabs) {
             if (stop.position <= offset) continue;
@@ -458,15 +490,21 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
 
     function compose(atoms, begin, width, lineOffset, force, tabs, justifier) {
         const glyphs = [];
+        const asian = justifier instanceof EastAsianJustifier;
+        const treatIdeographicSpaceAsTrailing = asian && !justifier.composeTrailingIdeographicSpaces;
         let advance = 0, breakAt = 0, result = "success";
         for (let index = begin; index < atoms.length; index++) {
             const atom = atoms[index], metrics = measureAtom(atom);
+            const space = atom.space || (treatIdeographicSpaceAsTrailing && atom.text === "\u3000");
             if (atom.text === "\t") metrics.width = tabAdvance(tabs, atoms, index, lineOffset + advance);
-            else if (atom.space && justifier.lineJustification !== "unjustified") {
+            else if (!asian && space && justifier.lineJustification !== "unjustified") {
                 metrics.minWidth = metrics.width * justifier.minimumSpacing;
                 metrics.width *= justifier.optimumSpacing;
             }
-            if (advance + metrics.width > width && metrics.width <= width && !atom.space) {
+            if (asian && advance + metrics.width > width && compactPunctuation.test(atom.text ?? "") &&
+                advance + metrics.width / 2 <= width)
+                metrics.width /= 2;
+            if (advance + metrics.width > width && metrics.width <= width && !space) {
                 const deficit = advance + metrics.width - width;
                 const compressible = glyphs.reduce((sum, glyph) => sum + glyph.width - (glyph.minWidth ?? glyph.width), 0);
                 if (compressible >= deficit) {
@@ -480,7 +518,7 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
                     advance = width - metrics.width;
                 }
             }
-            if (advance + metrics.width > width && !atom.space) {
+            if (advance + metrics.width > width && !space) {
                 if (breakAt) glyphs.length = breakAt;
                 else if (force) {
                     if (!glyphs.length) glyphs.push({...atom, ...metrics, x: advance});
@@ -488,10 +526,10 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
                 } else return {result: "insufficientWidth"};
                 break;
             }
-            glyphs.push({...atom, ...metrics, x: advance});
+            glyphs.push({...atom, ...metrics, space, x: advance});
             advance += metrics.width;
             if (atom.mandatory) break;
-            if (atom.graphic || atom.canBreak) breakAt = glyphs.length;
+            if ((atom.graphic || atom.canBreak) && (!asian || asianBreak(atom, atoms[index + 1]))) breakAt = glyphs.length;
         }
         if (!glyphs.length) return {result: "complete"};
         const nextAtom = begin + glyphs.length;
@@ -505,6 +543,23 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
         const mode = justifier?.lineJustification;
         if (!mode || mode === "unjustified" || mode === "allButLast" && last ||
             mode === "allButMandatoryBreak" && (last || glyphs.at(-1).mandatory) || specifiedWidth <= width) return width;
+        if (justifier instanceof EastAsianJustifier) {
+            const opportunities = new Set();
+            for (let i = 0; i < visible; i++) {
+                const left = glyphs[i], right = glyphs[i + 1];
+                if (asianBreak(left, right) && (eastAsian.test(left.text ?? "") || eastAsian.test(right.text ?? "") ||
+                    left.text === " ")) opportunities.add(i);
+            }
+            if (opportunities.size) {
+                const extra = (specifiedWidth - width) / opportunities.size;
+                let shift = 0;
+                glyphs.forEach((glyph, index) => {
+                    glyph.x += shift;
+                    if (opportunities.has(index)) { glyph.width += extra; shift += extra; }
+                });
+            }
+            return width;
+        }
         const between = glyphs.slice(0, visible);
         const spaces = between.filter(glyph => glyph.text === " ");
         const slack = specifiedWidth - width;
@@ -899,7 +954,7 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
     }
 
     const classes = {ContentElement, TextElement, GroupElement, GraphicElement, FontDescription, ElementFormat,
-        FontMetrics, TextBlock, TabStop, TextJustifier, SpaceJustifier, TextLineMirrorRegion};
+        FontMetrics, TextBlock, TabStop, TextJustifier, SpaceJustifier, EastAsianJustifier, TextLineMirrorRegion};
     return {
         classes, mirrorsAt,
         contentSample() {

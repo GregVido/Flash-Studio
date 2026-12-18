@@ -35,7 +35,7 @@ bool browser_type(std::string_view name)
         "XMLNode", "XMLDocument", "LocaleID", "StringTools", "Collator", "NumberFormatter", "NumberParseResult",
         "CurrencyFormatter", "CurrencyParseResult", "DateTimeFormatter",
         "FontDescription", "ElementFormat", "FontMetrics", "TextElement", "GroupElement", "GraphicElement", "TextBlock",
-        "TabStop", "SpaceJustifier", "ContextMenu", "ContextMenuItem", "ContextMenuBuiltInItems", "ContextMenuClipboardItems",
+        "TabStop", "SpaceJustifier", "EastAsianJustifier", "ContextMenu", "ContextMenuItem", "ContextMenuBuiltInItems", "ContextMenuClipboardItems",
         "MouseCursorData", "GameInput", "GameInputDevice", "GameInputControl", "AccessibilityProperties", "AccessibilityImplementation"});
 }
 
