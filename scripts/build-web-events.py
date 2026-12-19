@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "flash.events."
 PARAMETER = re.compile(r'([A-Za-z_$][\w$]*):([^\s,]+)(?: = ("(?:[^"\\]|\\.)*"|[^,]+))?(?:, |$)')
 PROPERTY = re.compile(r"\bfunction (get|set) (\w+)\(([^)]*)\):([^\s]+)")
-VARIABLE = re.compile(r"\bvar (\w+):([^\s=]+)")
+VARIABLE = re.compile(r"\b(var|const) (\w+):([^\s=]+)")
 
 
 def parse_parameters(signature):
@@ -52,8 +52,8 @@ def extract(signatures):
             elif name not in layout["fields"]:
                 layout["fields"][name] = [returns, False]
         elif match := VARIABLE.search(declaration):
-            name, value_type = match.groups()
-            layout["fields"][name] = [value_type, True]
+            storage, name, value_type = match.groups()
+            layout["fields"][name] = [value_type, True] if storage == "var" else [value_type, False, "constant"]
         elif member == "updateAfterEvent":
             layout["update"] = True
         elif member == "clone":

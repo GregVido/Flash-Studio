@@ -28,7 +28,9 @@ bool browser_type(std::string_view name)
         "DropShadowFilter", "BevelFilter", "GradientGlowFilter", "GradientBevelFilter", "DisplacementMapFilter", "ColorMatrixFilter", "ConvolutionFilter", "Timer", "Point", "Rectangle", "Matrix", "ColorTransform", "EventDispatcher",
         "TextField", "TextFormat", "TextRun", "TextLineMetrics", "StaticText", "TextSnapshot", "StyleSheet", "Font", "ByteArray", "LocalConnection", "URLRequest", "URLRequestHeader",
         "URLVariables", "URLLoader", "URLStream", "NetConnection", "NetStream", "NetStreamInfo", "NetStreamPlayOptions", "Responder",
-        "Socket", "XMLSocket", "Sound", "SoundTransform", "SoundLoaderContext",
+        "Socket", "XMLSocket", "Sound", "SoundTransform", "SoundLoaderContext", "AVPlayState",
+        "TextExtent", "CSMSettings", "CompositionAttributeRange", "JPEGXREncoderOptions", "AVLoader",
+        "Shader", "ShaderData", "ShaderJob", "ShaderParameter", "ShaderInput", "GraphicsShaderFill",
         "Loader", "LoaderContext", "ApplicationDomain", "XML", "XMLList", "Dictionary", "FileReference", "Camera", "Microphone", "Video",
         "FileFilter", "JPEGEncoderOptions", "PNGEncoderOptions", "QName", "Namespace", "Matrix3D", "Vector3D", "PerspectiveProjection",
         "Stage3D", "Context3D", "VertexBuffer3D", "IndexBuffer3D", "Program3D", "IOError", "EOFError",
@@ -47,9 +49,9 @@ bool flash_event(std::string_view name)
 bool flash_contract(std::string_view name)
 {
     return in(name, {"DisplayObject", "InteractiveObject", "DisplayObjectContainer", "BitmapFilter",
-        "IBitmapDrawable", "Graphics", "IGraphicsData", "IGraphicsFill", "IGraphicsPath", "IGraphicsStroke", "Transform",
+        "IBitmapDrawable", "IDrawCommand", "Graphics", "IGraphicsData", "IGraphicsFill", "IGraphicsPath", "IGraphicsStroke", "Transform",
         "IEventDispatcher", "IDataInput", "IDataOutput", "ContentElement", "TextLine", "TextLineMirrorRegion", "TextJustifier",
-        "UncaughtErrorEvents", "LoaderInfo"});
+        "UncaughtErrorEvents", "LoaderInfo", "ISimpleTextSelection", "ISearchableText", "IIMEClient", "NativeMenuItem", "AVM1Movie"});
 }
 
 bool language_error(std::string_view name)
@@ -529,7 +531,7 @@ class Compiler
             "BitmapFilterType", "DisplacementMapFilterMode", "CapsStyle", "JointStyle", "LineScaleMode", "TextFormatAlign",
             "ApplicationDomain", "getDefinitionByName", "getQualifiedClassName", "describeType", "Capabilities", "ExternalInterface", "BitmapDataChannel",
             "Utils3D", "SharedObject", "Context3DRenderMode", "Context3DProfile",
-            "Context3DTriangleFace", "Context3DVertexBufferFormat", "EventPhase", "Accessibility"}))
+            "Context3DTriangleFace", "Context3DVertexBufferFormat", "EventPhase", "Accessibility", "TextRenderer"}))
             return {"clip.nativeSymbol(" + json_string(id) + ')'};
         if (id == "Function" && peek() != "(")
             return {"Function"};
@@ -562,6 +564,7 @@ class Compiler
                 "getBounds", "getRect", "hitTestPoint", "hitTestObject", "localToGlobal", "globalToLocal", "local3DToGlobal", "globalToLocal3D",
                 "cacheAsBitmap", "contextMenu", "mouseEnabled", "mouseChildren", "buttonMode", "useHandCursor", "name", "x", "y", "alpha", "visible",
                 "tabEnabled", "tabIndex", "focusRect", "doubleClickEnabled", "needsSoftKeyboard",
+                "enabled", "trackAsMenu", "hitArea", "soundTransform", "scrollRect", "scale9Grid", "opaqueBackground",
                 "softKeyboardInputAreaOfInterest", "requestSoftKeyboard",
                 "width", "height", "scaleX", "scaleY", "rotation", "rotationZ", "filters", "blendMode", "transform",
                 "setSelection", "caretIndex", "selectionBeginIndex", "selectionEndIndex",

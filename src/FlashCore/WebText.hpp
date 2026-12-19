@@ -60,6 +60,10 @@ export function deviceFontCompatible(name, bold, italic) {
     return compatible;
 }
 
+export function embeddedGlyphIndex(family, code) {
+    return glyphReaders.get(family.split(",")[0])?.(code) || 0;
+}
+
 export function embeddedFontHasGlyphs(face, text) {
     if (text == null) throw new as3Errors.TypeError("Chaîne de caractères manquante.", 2007);
     const glyphs = glyphReaders.get(face?.family);
@@ -88,11 +92,11 @@ export function embeddedFontHasGlyphs(face, text) {
             if (code < begin) return false;
             const delta = view.getInt16(deltas + 2 * first), at = offsets + 2 * first;
             const relative = view.getUint16(at);
-            if (!relative) return Boolean((code + delta) & 0xffff);
+            if (!relative) return (code + delta) & 0xffff;
             const index = at + relative + 2 * (code - begin);
             if (index + 2 > view.byteLength) return false;
             const glyph = view.getUint16(index);
-            return Boolean(glyph && ((glyph + delta) & 0xffff));
+            return glyph && ((glyph + delta) & 0xffff);
         };
     }
     if (format === 12 || format === 13) {
@@ -108,15 +112,15 @@ export function embeddedFontHasGlyphs(face, text) {
             }
             if (first === groups) return false;
             const at = 16 + 12 * first, begin = view.getUint32(at);
-            return code >= begin && Boolean(view.getUint32(at + 8) + (format === 12 ? code - begin : 0));
+            return code >= begin && (view.getUint32(at + 8) + (format === 12 ? code - begin : 0));
         };
     }
     if (format === 0 && view.byteLength >= 262)
-        return code => code < 256 && view.getUint8(6 + code) !== 0;
+        return code => code < 256 && view.getUint8(6 + code);
     if (format === 6 && view.byteLength >= 10) {
         const first = view.getUint16(6), count = view.getUint16(8);
         if (10 + 2 * count > view.byteLength) return null;
-        return code => code >= first && code < first + count && view.getUint16(10 + 2 * (code - first)) !== 0;
+        return code => code >= first && code < first + count && view.getUint16(10 + 2 * (code - first));
     }
     return null;
 }
@@ -143,7 +147,13 @@ function embeddedGlyphs(bytes) {
             const read = cmapGlyphs(new DataView(table.buffer, offset, size), format);
             if (read) maps.push(read);
         }
-        return maps.length ? code => maps.some(read => read(code)) : null;
+        return maps.length ? code => {
+            for (const read of maps) {
+                const glyph = read(code);
+                if (glyph) return glyph;
+            }
+            return 0;
+        } : null;
     }
     return null;
 }
@@ -436,7 +446,7 @@ function setTextLink(node, href, target, emit) {
     }
 }
 
-function appendHtml(target, html, sheet, emit, multiline, resolveFont, condenseWhite = false) {
+function appendHtml(target, html, sheet, emit, multiline, resolveFont, condenseWhite, inlineImage) {
     const template = document.createElement("template");
     // Flash accepts nested text links, which the HTML parser otherwise moves outside their styled spans.
     template.innerHTML = html.replace(/<(\/?)[aA](?=[\s>])/g, "<$1flash-link");
@@ -447,6 +457,7 @@ function appendHtml(target, html, sheet, emit, multiline, resolveFont, condenseW
         }
         if (item.nodeType !== Node.ELEMENT_NODE || discard.has(item.localName)) return;
         const kind = item.localName === "flash-link" ? "a" : item.localName;
+        if (kind === "img") { inlineImage(parent, item); return; }
         if (kind === "tab" || kind === "br" || kind === "sbr") {
             if (kind === "tab") parent.append(document.createTextNode("\t"));
             else if (multiline) parent.append(document.createElement("br"));
@@ -678,7 +689,50 @@ function measureTextRows(sample, text, paragraphs, left, top, wordWrap, includeC
     return {rows, boxes};
 }
 
-)JS" R"JS(export function createTextField(definition = {}, emit = () => {}, face, rectangle) {
+)JS" R"JS(const cutoffTables = new Map(), renderingObservers = new Set();
+let antiAlias = "default", displayMode = "lcd", maxLevel = 4;
+function invalidateRendering() {
+    for (const reference of renderingObservers) {
+        const update = reference.deref();
+        if (update) update();
+        else renderingObservers.delete(reference);
+    }
+}
+const tableKey = (name, style, colorType) => JSON.stringify([String(name).toLowerCase(), style, colorType]);
+export const TextRenderer = {
+    get antiAliasType() { return antiAlias; },
+    set antiAliasType(value) {
+        antiAlias = ["on", "default"].includes(value) ? value : "off";
+        invalidateRendering();
+    },
+    get displayMode() { return displayMode; },
+    set displayMode(value) { displayMode = value === "crt" ? "crt" : "lcd"; invalidateRendering(); },
+    get maxLevel() { return maxLevel; },
+    set maxLevel(value) { maxLevel = (value | 0) === 3 ? 3 : 4; invalidateRendering(); },
+    setAdvancedAntiAliasingTable(fontName, style, colorType, entries) {
+        if (!entries) throw new as3Errors.TypeError("Table de rendu manquante.", 2007);
+        const key = tableKey(fontName, style, colorType);
+        const rows = entries.map(({fontSize, insideCutoff, outsideCutoff}) =>
+            ({size: Number(fontSize), bias: (Number(insideCutoff) + Number(outsideCutoff)) / 2 - 0.5}));
+        if (rows.length) cutoffTables.set(key, rows.sort((a, b) => a.size - b.size));
+        else cutoffTables.delete(key);
+        invalidateRendering();
+    },
+};
+
+function strokeBias(format) {
+    if (!cutoffTables.size) return 0;
+    const style = format.bold ? format.italic ? "boldItalic" : "bold" : format.italic ? "italic" : "regular";
+    const colorType = Number(format.color) > 0x7fffff ? "light" : "dark";
+    const rows = cutoffTables.get(tableKey(format.font, style, colorType));
+    if (!rows) return 0;
+    const i = rows.findIndex(row => row.size >= format.size);
+    if (i <= 0) return rows.at(i).bias;
+    const a = rows[i - 1], b = rows[i];
+    return a.bias + (b.bias - a.bias) * (format.size - a.size) / (b.size - a.size);
+}
+
+export function createTextField(definition = {}, emit = () => {}, face, rectangle, loadInlineImage) {
     const [x, y, width, height] = (definition.bounds ?? [0, 0, 2000, 2000]).map(value => value / 20);
     const node = document.createElementNS(NS, "foreignObject");
     // Let the browser lay out text at its real font size inside a scene measured in twips.
@@ -702,12 +756,15 @@ function measureTextRows(sample, text, paragraphs, left, top, wordWrap, includeC
         maxChars: definition.maximum ?? 0, styleSheet: null, autoSize: definition.autoSize ?? "none",
         embedFonts: Boolean(definition.embedFonts || definition.fontClass),
         condenseWhite: false, mouseWheelEnabled: false,
+        alwaysShowSelection: false, useRichTextClipboard: false,
+        antiAliasType: "normal", gridFitType: "pixel", sharpness: 0, thickness: 0,
     };
     let html = Boolean(definition.html), source = definition.text ?? "";
     let defaultFormat = initialFormat, baseFormat = initialFormat, storedRuns = null;
     let restrict = null, acceptsInput = textRestriction(null), horizontalScroll = 0, verticalScroll = 1;
     let fieldWidth = width, fieldHeight = height, horizontalShift = 0, measured, unobserve, layout, paragraphCache;
     let anchor = 0, caret = 0, selectionPending = false;
+    let composition, images, renderObserver;
     let beforeEdit;
     Object.assign(body.style, {
         width: "100%", height: "100%", boxSizing: "border-box", overflow: "hidden",
@@ -945,6 +1002,7 @@ function measureTextRows(sample, text, paragraphs, left, top, wordWrap, includeC
     }
 
     function applySelection() {
+        showSelection();
         const text = plainText();
         const begin = boundedIndex(anchor, text.length), end = boundedIndex(caret, text.length);
         const input = passwordInput();
@@ -963,6 +1021,34 @@ function measureTextRows(sample, text, paragraphs, left, top, wordWrap, includeC
         selectionPending = false;
     }
 
+    let selectionOverlay;
+    function showSelection() {
+        selectionOverlay?.remove();
+        selectionOverlay = null;
+        if (!values.alwaysShowSelection || anchor === caret || content.contains(document.activeElement) ||
+            values.displayAsPassword || !content.isConnected) return;
+        const runs = textSelectionRuns(content, plainText());
+        const range = document.createRange();
+        range.setStart(...textSelectionPoint(content, runs, Math.min(anchor, caret)));
+        range.setEnd(...textSelectionPoint(content, runs, Math.max(anchor, caret)));
+        const origin = body.getBoundingClientRect();
+        if (!origin.width || !origin.height) return;
+        const overlay = document.createElement("span");
+        overlay.dataset.flashSelection = "";
+        overlay.style.pointerEvents = "none";
+        const sx = body.offsetWidth / origin.width, sy = body.offsetHeight / origin.height;
+        for (const rect of range.getClientRects()) {
+            const item = document.createElement("span");
+            Object.assign(item.style, {position: "absolute", backgroundColor: "Highlight", opacity: ".35",
+                left: (rect.left - origin.left) * sx + body.scrollLeft + "px", width: rect.width * sx + "px",
+                top: (rect.top - origin.top) * sy + body.scrollTop + "px", height: rect.height * sy + "px"});
+            overlay.append(item);
+        }
+        body.style.position = "relative";
+        selectionOverlay = overlay;
+        body.append(overlay);
+    }
+
     function updateBounds() {
         const mode = values.autoSize;
         const automatic = mode === "left" || mode === "center" || mode === "right";
@@ -975,9 +1061,21 @@ function measureTextRows(sample, text, paragraphs, left, top, wordWrap, includeC
             if (node.getAttribute(key) !== String(value)) node.setAttribute(key, value);
     }
 
+    function inlineImage(parent, item) {
+        const src = item.getAttribute("src");
+        if (!src || !loadInlineImage) return;
+        const image = loadInlineImage(parent, src, pixels(item.getAttribute("width")), pixels(item.getAttribute("height")));
+        if (!image) return;
+        (images ??= new Map()).set(item.id || String(images.size), image);
+    }
+
     function renderContent() {
         measured = undefined;
         layout = undefined;
+        if (images) {
+            for (const image of images.values()) image.close();
+            images.clear();
+        }
         content.replaceChildren();
         if (values.displayAsPassword && values.type === "input") {
             const input = document.createElement("input");
@@ -989,7 +1087,7 @@ function measureTextRows(sample, text, paragraphs, left, top, wordWrap, includeC
             content.append(input);
         } else {
             content.contentEditable = values.type === "input" ? "plaintext-only" : "false";
-            if (html) appendHtml(content, source, values.styleSheet, emit, values.multiline || values.wordWrap, resolveFont, values.condenseWhite);
+            if (html) appendHtml(content, source, values.styleSheet, emit, values.multiline || values.wordWrap, resolveFont, values.condenseWhite, inlineImage);
             else if (storedRuns?.length) renderRuns();
             else content.textContent = visibleText(source, values.displayAsPassword);
         }
@@ -998,7 +1096,24 @@ function measureTextRows(sample, text, paragraphs, left, top, wordWrap, includeC
         if (selectionPending) applySelection();
     }
 
-)JS" R"JS(    function render() {
+)JS" R"JS(    function updateRendering() {
+        const advanced = values.antiAliasType === "advanced";
+        if (advanced && !renderObserver) {
+            renderObserver = new WeakRef(updateRendering);
+            renderingObservers.add(renderObserver);
+        } else if (!advanced && renderObserver) {
+            renderingObservers.delete(renderObserver);
+            renderObserver = null;
+        }
+        content.style.textRendering = !advanced ? "" : values.gridFitType === "pixel" ? "optimizeLegibility" : "geometricPrecision";
+        content.style.webkitFontSmoothing = !advanced ? "" : antiAlias === "off" ? "none" :
+            displayMode === "lcd" && maxLevel === 4 ? "subpixel-antialiased" : "antialiased";
+        const width = advanced ? values.thickness / 200 + strokeBias(baseFormat) : 0;
+        content.style.webkitTextStrokeWidth = width > 0 ? width + "px" : "";
+        content.style.filter = advanced && (values.sharpness || width < 0) ?
+            "contrast(" + (1 + values.sharpness / 800) + ") opacity(" + Math.max(.25, 1 + Math.min(width, 0) / 2) + ")" : "";
+    }
+    function render() {
         node.toggleAttribute("data-flash-passive-text", !values.selectable && values.type !== "input");
         content.style.whiteSpace = html && values.condenseWhite ? (values.multiline || values.wordWrap ? "normal" : "nowrap") :
             (values.multiline || values.wordWrap ? "pre-wrap" : "pre");
@@ -1010,6 +1125,7 @@ function measureTextRows(sample, text, paragraphs, left, top, wordWrap, includeC
         Object.assign(content.style, {fontSize: size + "px", fontFamily: "Arial, sans-serif",
             textIndent: Number(baseFormat.indent) + "px", tabSize: baseFormat.tabStops?.[0] > 0 ? baseFormat.tabStops[0] + "px" : ""});
         formatting(content, baseFormat, resolveFont);
+        updateRendering();
         const leading = Number(baseFormat.leading) || 0;
         const lineHeight = values.multiline || values.wordWrap ? fontHeight(content.style) : parseFloat(content.style.fontSize) * 1.12;
         content.style.lineHeight = Math.max(0.05, lineHeight + leading) + "px";
@@ -1026,7 +1142,15 @@ function measureTextRows(sample, text, paragraphs, left, top, wordWrap, includeC
         if (!event.isComposing && (event.target === content || event.target === password))
             syncInput(password?.value ?? content.innerText.replace(/\n/g, "\r"));
     });
+    content.addEventListener("compositionstart", () => {
+        readSelection();
+        composition = {start: Math.min(anchor, caret), end: Math.max(anchor, caret)};
+    });
+    content.addEventListener("compositionupdate", event => {
+        if (composition) composition.end = composition.start + (event.data?.length ?? 0);
+    });
     content.addEventListener("compositionend", () => {
+        composition = null;
         const text = passwordInput()?.value ?? content.innerText.replace(/\n/g, "\r");
         if (text !== source) syncInput(text);
     });
@@ -1034,9 +1158,23 @@ function measureTextRows(sample, text, paragraphs, left, top, wordWrap, includeC
         if (event.key === "Enter" && !values.multiline && event.target === content) event.preventDefault();
     });
     content.addEventListener("focusin", () => {
+        if (values.alwaysShowSelection) showSelection();
         if (selectionPending) queueMicrotask(() => { if (selectionPending) applySelection(); });
     });
-    content.addEventListener("focusout", readSelection);
+    content.addEventListener("focusout", () => {
+        readSelection();
+        if (values.alwaysShowSelection) showSelection();
+    });
+    content.addEventListener("copy", event => {
+        if (values.displayAsPassword || !values.useRichTextClipboard || !event.clipboardData) return;
+        const selection = document.getSelection();
+        if (!selection?.rangeCount || !content.contains(selection.getRangeAt(0).commonAncestorContainer)) return;
+        const wrapper = document.createElement("div");
+        wrapper.append(selection.getRangeAt(0).cloneContents());
+        event.clipboardData.setData("text/html", wrapper.innerHTML);
+        event.clipboardData.setData("text/plain", selection.toString());
+        event.preventDefault();
+    });
     body.addEventListener("wheel", event => {
         if (!values.mouseWheelEnabled || !event.deltaY) return;
         const previous = verticalScroll;
@@ -1051,7 +1189,45 @@ function measureTextRows(sample, text, paragraphs, left, top, wordWrap, includeC
         if (document.activeElement !== editor) return false;
         if (selectionPending) applySelection();
         return true;
-    }, setSelection(beginIndex, endIndex) {
+    }, getImageReference(id) { return images?.get(String(id)) ?? null; },
+    get searchText() { return values.displayAsPassword ? "" : plainText(); },
+    get textInteractionMode() { return "normal"; },
+    get selectionAnchorIndex() { readSelection(); return anchor; },
+    get selectionActiveIndex() { readSelection(); return caret; },
+    get compositionStartIndex() { return composition?.start ?? -1; },
+    get compositionEndIndex() { return composition?.end ?? -1; },
+    get verticalTextLayout() { return false; },
+    selectRange(begin, end) { field.setSelection(begin, end); },
+    getTextInRange(begin, end) { return plainText().substring(begin, end); },
+    getTextBounds(begin, end) {
+        const length = plainText().length;
+        let bounds;
+        for (let i = boundedIndex(begin, length), limit = boundedIndex(end, length); i < limit; i++) {
+            const box = field.getCharBoundaries(i);
+            if (box) bounds = bounds ? bounds.union(box) : box;
+        }
+        return bounds ?? rectangle(0, 0, 0, 0);
+    },
+    updateComposition(text, attributes, start, end) {
+        const first = composition?.start ?? field.selectionBeginIndex;
+        const last = composition?.end ?? field.selectionEndIndex;
+        text = String(text ?? "");
+        replaceRange(plainText(), first, last, text);
+        composition = {start: first, end: first + text.length};
+        for (const span of attributes ?? []) {
+            if (span.selected) { start = span.relativeStart; end = span.relativeEnd; }
+        }
+        field.setSelection(first + boundedIndex(start, text.length), first + boundedIndex(end, text.length));
+    },
+    confirmComposition(text = null, preserveSelection = false) {
+        if (!composition) return;
+        const {start, end} = composition;
+        composition = null;
+        if (text != null) replaceRange(plainText(), start, end, String(text));
+        const after = text == null ? end : start + String(text).length;
+        if (!preserveSelection) field.setSelection(after, after);
+    },
+    setSelection(beginIndex, endIndex) {
         const length = plainText().length;
         anchor = boundedIndex(beginIndex, length);
         caret = boundedIndex(endIndex, length);
@@ -1214,8 +1390,16 @@ function measureTextRows(sample, text, paragraphs, left, top, wordWrap, includeC
     const refreshStyles = () => { if (html) render(); };
     for (const key of Object.keys(values))
         Object.defineProperty(field, key, { enumerable: true, get: () => values[key], set: value => {
+            if (key === "sharpness" || key === "thickness") {
+                const limit = key === "sharpness" ? 400 : 200;
+                value = Math.max(-limit, Math.min(limit, Number(value) || 0));
+            } else if (key === "gridFitType" && !["pixel", "subpixel"].includes(value)) value = "none";
+            else if (key === "antiAliasType" && value !== "advanced") value = "normal";
+            else if (key === "alwaysShowSelection" || key === "useRichTextClipboard") value = Boolean(value);
             if (values[key] === value) return;
             values[key] = value;
+            if (key === "alwaysShowSelection") { showSelection(); return; }
+            if (key === "useRichTextClipboard") return;
             if (key === "styleSheet") { unobserve?.(); unobserve = value?.observe?.(refreshStyles); }
             render();
         } });

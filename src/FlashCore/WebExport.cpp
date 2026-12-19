@@ -6,6 +6,7 @@
 #include "WebText.hpp"
 #include "WebTextEngine.hpp"
 #include "WebEvents.hpp"
+#include "WebShaders.hpp"
 #include "WebGlobalization.hpp"
 #include "WebBuiltins.hpp"
 #include "WebMedia.hpp"
@@ -94,8 +95,8 @@ constexpr std::string_view stage_script = R"JS(
 import { ConvertedClasses, convertedClassName, convertedDescription, convertedMethodReceiver, scriptDictionary, typedVector,
     as3Array, as3Class, as3Object, registerClass, integerTypes } from "./as3.js";
 import { as3Date, as3RegExp, as3Errors, initializeError } from "./builtins.js";
-import { createTextField, loadFonts, StyleSheet, TextFormat, TextRun, TextLineMetrics, isEmbeddedTextFont, QName, Namespace, scriptXml, isXml, xmlProperty,
-    xmlMethods, installXmlSettings, XMLNode, XMLDocument, resolveTextFont, deviceFontCompatible, isCffFont, embeddedFontHasGlyphs } from "./text.js";
+import { createTextField, loadFonts, StyleSheet, TextFormat, TextRun, TextRenderer, TextLineMetrics, isEmbeddedTextFont, QName, Namespace, scriptXml, isXml, xmlProperty,
+    xmlMethods, installXmlSettings, XMLNode, XMLDocument, resolveTextFont, deviceFontCompatible, isCffFont, embeddedFontHasGlyphs, embeddedGlyphIndex } from "./text.js";
 import { textEngine } from "./text-engine.js";
 import { mediaAdapters, soundChannelView, syncTimelineAudio, ByteArray, createDomainMemory, minDomainMemoryLength,
     URLRequest, URLRequestHeader, URLVariables, SoundTransform, IOError, EOFError, httpStatusFields,
@@ -105,6 +106,7 @@ import { createContext, stage3DViews } from "./stage3d.js";
 import { globalizationClasses, globalizationName } from "./globalization.js";
 import { platformConstants } from "./platform.js";
 import { flashEventNames, eventParent, formatEvent, flashEventObjects } from "./events.js";
+import { shaderRuntime } from "./shaders.js";
 
 const style = document.createElement("style");
 style.textContent = `
@@ -116,6 +118,9 @@ style.textContent = `
 #stage [data-flash-mouse="on"][data-flash-pointer-listener] { pointer-events: bounding-box; }
 #stage [data-flash-mouse="self"] { pointer-events: bounding-box; }
 #stage [data-flash-mouse="off"] { pointer-events: none; }
+#stage [data-flash-disabled], #stage [data-flash-custom-hit] { pointer-events: none !important; }
+#stage [data-flash-custom-hit] > :not([data-flash-hit]) { pointer-events: none; }
+#stage [data-flash-custom-hit]:not([data-flash-mouse="off"]) > [data-flash-hit] use { pointer-events: all; }
 #stage[data-flash-no-children] [data-flash-stage-content] * { pointer-events: none !important; }
 #stage foreignObject[data-flash-passive-text] { pointer-events: none; }
 #stage [data-flash-pointer-listener]:not([data-flash-mouse="off"]) > foreignObject[data-flash-passive-text],
@@ -502,7 +507,31 @@ function bevelPrimitives(filter, input, result, effect, units) {
     filter.append(merge);
 }
 
-const legacySoundMixes = new WeakMap();
+const legacySoundMixes = new WeakMap(), displayMixes = new WeakMap(), timelineSounds = new Map();
+function inheritedSound(node) {
+    let volume = 1, pan = 0;
+    for (let cursor = node; cursor; cursor = cursor.parentElement) {
+        const mix = displayMixes.get(cursor);
+        if (mix) { volume *= mix.volume; pan += mix.pan; }
+    }
+    return new SoundTransform(volume, Math.min(1, Math.max(-1, pan)));
+}
+function streamVolume(node) {
+    return Math.max(0, Math.min(1, browserMedia.masterVolume * inheritedSound(node).volume));
+}
+function displaySound(node) {
+    return {get() {
+        const mix = displayMixes.get(node);
+        return tagNative(new SoundTransform(mix?.volume ?? 1, mix?.pan ?? 0), "SoundTransform");
+    }, set(value) {
+        if (value == null) throw new as3Errors.TypeError("Transformation sonore manquante.", 2007);
+        displayMixes.set(node, new SoundTransform(Number(value.volume), Number(value.pan)));
+        for (const [channel, owner] of timelineSounds)
+            if (node.contains(owner)) channel.soundTransform = inheritedSound(owner);
+        for (const clip of activeStreams)
+            if (node.contains(clip.node)) clip.stream.audio.volume = streamVolume(clip.node);
+    }};
+}
 function clipSoundMix(clip) {
     let mix = legacySoundMixes.get(clip);
     if (!mix) legacySoundMixes.set(clip, mix = {volume: 100, pan: 0, channels: new Set()});
@@ -528,11 +557,13 @@ function playSound([id, from, to, loops, unique, stop, envelope], clip) {
     if (!active) { active = new Set(); sounds.set(key, active); }
     const mix = bundle.actions.length ? clipSoundMix(clip) : null;
     const sound = browserMedia.embeddedSound(new URL(url, bundle.page).href, bundle.scene.audioTiming?.[id]);
-    const channel = sound.play(from / 44.1, Math.max(0, loops - 1), mix ? legacySoundTransform(mix) : undefined, to / 44.1, envelope);
+    const channel = sound.play(from / 44.1, Math.max(0, loops - 1), mix ? legacySoundTransform(mix) : inheritedSound(clip.node), to / 44.1, envelope);
+    if (!mix) timelineSounds.set(channel, clip.node);
     active.add(channel);
     mix?.channels.add(channel);
     const clear = () => {
         active.delete(channel);
+        timelineSounds.delete(channel);
         mix?.channels.delete(channel);
         if (!active.size && sounds.get(key) === active) sounds.delete(key);
     };
@@ -592,8 +623,13 @@ function makeButton(definition, node, parent, ancestry) {
     }
     node.setAttribute("role", "button");
     node.setAttribute("tabindex", "0");
-    node.addEventListener("pointerenter", () => {
+    node.addEventListener("pointerenter", event => {
         inside = true;
+        if (event.buttons & 1 && pointer === null && enabled && displayViews.get(node)?.trackAsMenu) {
+            pointer = event.pointerId;
+            window.addEventListener("pointerup", release);
+            window.addEventListener("pointercancel", release);
+        }
         if (pointer === null) { select(1); fire(2); }
         else { select(2); fire(6); }
     });
@@ -641,6 +677,7 @@ const coordinates = new Set(["x", "y", "alpha", "scaleX", "scaleY", "rotation"])
 const visualProperties = new Set([...coordinates, "visible", "text", "name", "blendMode"]);
 const blendModes = { add: "plus-lighter", layer: "isolate", hardlight: "hard-light" };
 function displayBlend(node, mode) {
+    if (mode !== "shader") blendKernels.delete(node);
     const composite = mode === "alpha" || mode === "erase";
     const previous = node.getAttribute("data-flash-composite");
     if (composite && previous !== mode) node.setAttribute("data-flash-composite", mode);
@@ -696,7 +733,21 @@ const generatedEventKinds = new Map(Object.entries({
     ioError: "IOErrorEvent", securityError: "SecurityErrorEvent", asyncError: "AsyncErrorEvent", netStatus: "NetStatusEvent",
     sampleData: "SampleDataEvent", sync: "SyncEvent",
 }));
+const metadataPayloads = new WeakMap();
 const flashEvents = flashEventObjects({
+    argumentError: as3Errors.ArgumentError,
+    wrap(type, value) {
+        if (type === "flash.media.AVPlayState") return nativeObject("AVPlayState", value);
+        if (type === "flash.net.drm.DRMContentData") {
+            if (!(value instanceof ByteArray)) throw new as3Errors.ArgumentError("Métadonnées manquantes.", 2004);
+            if (!value.length) throw new as3Errors.ArgumentError("Métadonnées vides.", 3314);
+            // Preserve the opaque payload without requesting a license or consuming the caller's buffer.
+            const content = tagNative(Object.create(null), "DRMContentData");
+            metadataPayloads.set(content, value.bytes());
+            return content;
+        }
+        return value;
+    },
     associate(view, kind, event) {
         event ??= scriptEvent(view.type, view.bubbles, view.cancelable, undefined, kind);
         eventKinds.set(view, kind);
@@ -775,12 +826,12 @@ function inverseDisplayMatrix(matrix) {
     return inverse;
 }
 
-function worldDisplayMatrix(node) {
+function worldDisplayMatrix(node, includeScroll = true) {
     if (!node || node === stage) return identityDisplayMatrix;
     if (!(node instanceof SVGGraphicsElement) || node.localName === "svg") return null;
-    const ancestor = worldDisplayMatrix(node.parentElement);
+    const ancestor = worldDisplayMatrix(node.parentElement, includeScroll);
     if (!ancestor) return null;
-    const local = localDisplayMatrix(node);
+    const local = includeScroll ? scrolledMatrix(node) : localDisplayMatrix(node);
     if (local === identityDisplayMatrix) return ancestor;
     if (ancestor === identityDisplayMatrix) return local;
     const existing = worldDisplayMatrices.get(node);
@@ -1354,6 +1405,7 @@ function eventView(node) {
 }
 
 )JS" R"JS(function reconcileChildren(container, nodes) {
+    container = resizeGrids.get(container)?.source ?? container;
     if (container.childNodes.length === nodes.length) {
         let child = container.firstChild;
         for (let index = 0; index < nodes.length && child === nodes[index]; ++index) child = child.nextSibling;
@@ -1549,7 +1601,8 @@ function displayChildren(container, owner, repaint) {
 }
 
 )JS" R"JS(const graphicsContexts = new WeakMap();
-const graphicsPaintTypes = new Set(["GraphicsSolidFill", "GraphicsGradientFill", "GraphicsBitmapFill", "GraphicsEndFill"]);
+const graphicsPaintTypes = new Set(["GraphicsSolidFill", "GraphicsGradientFill", "GraphicsBitmapFill", "GraphicsShaderFill", "GraphicsEndFill"]);
+const blendKernels = new WeakMap();
 const texturedMeshes = new WeakMap();
 const texturedMeshRedraws = new WeakMap();
 
@@ -1787,6 +1840,13 @@ function watchTexturedMesh(surface, mesh) {
         bitmapPatterns.set(pattern, { bitmap, matrix, repeat, smooth });
         return "url(#" + id + ")";
     }
+    function shaderPaint(shader, matrix) {
+        const source = shaders.inputs(shader)[0], bitmap = bitmapDataViews.get(source?.input);
+        const width = bitmap?.width ?? (source?.width || 1), height = bitmap?.height ?? (source?.height || 1);
+        const surface = new BitmapData(width, height, true, 0);
+        shaders.draw(shader, surface);
+        return bitmapPaint(surface, matrix);
+    }
     function applyPaint(paint, line) {
         const type = displayTypes.get(paint);
         let brush, alpha = 1;
@@ -1795,6 +1855,7 @@ function watchTexturedMesh(surface, mesh) {
             brush = gradientPaint(paint.type, paint.colors, paint.alphas, paint.ratios, paint.matrix,
                 paint.spreadMethod, paint.interpolationMethod, paint.focalPointRatio);
         else if (type === "GraphicsBitmapFill") brush = bitmapPaint(paint.bitmapData, paint.matrix, paint.repeat, paint.smooth);
+        else if (type === "GraphicsShaderFill") brush = shaderPaint(paint.shader, paint.matrix);
         else if (type === "GraphicsEndFill" || paint == null) brush = "none";
         else throw new as3Errors.ArgumentError("Pinceau GraphicsData invalide.");
         path = null;
@@ -1818,6 +1879,13 @@ function watchTexturedMesh(surface, mesh) {
         },
         beginBitmapFill(...args) {
             fill = bitmapPaint(...args); path = null; fillAlpha = 1;
+        },
+        beginShaderFill(shader, matrix = null) {
+            fill = shaderPaint(shader, matrix); path = null; fillAlpha = 1;
+        },
+        lineShaderStyle(shader, matrix = null) {
+            if (stroke === "none") return;
+            stroke = shaderPaint(shader, matrix); path = null; strokeAlpha = 1;
         },
         lineGradientStyle(...args) {
             if (stroke === "none") return;
@@ -2609,7 +2677,7 @@ function displayTransform(node, effects = () => [], writeMatrix = value => setDi
             if (value == null) throw new as3Errors.TypeError("Matrix manquante.", 2007);
             if ([value.a, value.b, value.c, value.d, value.tx * 20, value.ty * 20].every(Number.isFinite)) writeMatrix(value);
         },
-        get concatenatedMatrix() { return scriptMatrix(worldDisplayMatrix(node) ?? localDisplayMatrix(node)); },
+        get concatenatedMatrix() { return scriptMatrix(worldDisplayMatrix(node, false) ?? localDisplayMatrix(node)); },
         getRelativeMatrix3D(relativeTo) {
             if (relativeTo == null) throw new as3Errors.TypeError("DisplayObject manquant.", 2007);
             return relativeDisplayMatrix3D(node, displayNodes.get(relativeTo));
@@ -2644,6 +2712,213 @@ function displayTransform(node, effects = () => [], writeMatrix = value => setDi
     return tagNative(view, "Transform");
 }
 
+)JS" R"JS(const viewports = new WeakMap(), resizeGrids = new WeakMap(), hitOverrides = new WeakMap();
+const pendingViewports = new Set(), activeHitAreas = new Set();
+let nextArea = 0;
+function gridSlices(node, state) {
+    const matrix = localDisplayMatrix(node), {grid, source} = state;
+    if (matrix.b || matrix.c || !matrix.a || !matrix.d) return null;
+    const bounds = childDisplayBounds(source, localDisplayBounds);
+    if (!bounds || !bounds.width || !bounds.height) return null;
+    const axis = (start, end, first, last, scale) => {
+        first *= 20;
+        last *= 20;
+        if (first < start || last > end || last <= first) return null;
+        const factor = Math.min(1 / Math.abs(scale), (end - start) / ((first - start) + (end - last)));
+        return {input: [start, first, last, end], output: [start, start + (first - start) * factor,
+            end - (end - last) * factor, end]};
+    };
+    const x = axis(bounds.left, bounds.right, grid.left, grid.right, matrix.a);
+    const y = axis(bounds.top, bounds.bottom, grid.top, grid.bottom, matrix.d);
+    if (!x || !y) return null;
+    const slices = [];
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+        const w = x.input[i+1] - x.input[i], h = y.input[j+1] - y.input[j];
+        const width = x.output[i+1] - x.output[i], height = y.output[j+1] - y.output[j];
+        if (w > 0 && h > 0 && width > 0 && height > 0)
+            slices.push({x: x.output[i], y: y.output[j], width, height, left: x.input[i], top: y.input[j], w, h});
+    }
+    return slices;
+}
+function setResizeGrid(node, grid) {
+    if (grid && !(grid.width > 0 && grid.height > 0)) throw new as3Errors.ArgumentError("Grille invalide.", 2004);
+    const old = resizeGrids.get(node);
+    if (old) {
+        old.observer.disconnect();
+        old.surface.remove();
+        old.holder.replaceWith(...old.source.childNodes);
+        resizeGrids.delete(node);
+    }
+    if (!grid) return;
+    const source = element("g", {id: "grid-source-" + (++nextArea)}), holder = element("g");
+    const surface = element("g", {"pointer-events": "none", "aria-hidden": "true"});
+    source.append(...node.childNodes);
+    holder.append(source);
+    node.append(holder, surface);
+    const state = {grid: grid.clone(), source, holder, surface};
+    resizeGrids.set(node, state);
+    const update = () => {
+        state.observer.disconnect();
+        for (const child of [...node.children])
+            if (child !== holder && child !== surface) source.append(child);
+        const slices = gridSlices(node, state);
+        // The use elements already mirror updates inside the source. Rebuild only on layout changes.
+        const previous = state.slices;
+        if (previous?.length !== slices?.length || slices?.some((slice, i) =>
+            Object.keys(slice).some(key => slice[key] !== previous[i][key]))) {
+            holder.setAttribute("opacity", slices ? "0" : "1");
+            surface.replaceChildren();
+            for (const {x, y, width, height, left, top, w, h} of slices ?? []) {
+                const slice = element("svg", {x, y, width, height, overflow: "hidden", preserveAspectRatio: "none",
+                    viewBox: [left, top, w, h].join(" ")});
+                slice.append(element("use", {href: "#" + source.id}));
+                surface.append(slice);
+            }
+            state.slices = slices;
+        }
+        state.observer.observe(node, {attributes: true, attributeFilter: ["transform"], childList: true});
+        state.observer.observe(source, {attributes: true, childList: true, characterData: true, subtree: true});
+    };
+    state.observer = new MutationObserver(update);
+    update();
+}
+
+function paintResizeGrid(node, context, state, resources) {
+    const slices = gridSlices(node, state);
+    if (!slices) return paintDisplayContents(state.source, context, resources);
+    for (const {x, y, width, height, left, top, w, h} of slices) {
+        context.save();
+        try {
+            context.beginPath();
+            context.rect(x, y, width, height);
+            context.clip();
+            context.translate(x, y);
+            context.scale(width / w, height / h);
+            context.translate(-left, -top);
+            paintDisplayContents(state.source, context, resources);
+        } finally { context.restore(); }
+    }
+}
+
+)JS" R"JS(
+function scrolledMatrix(node) {
+    const matrix = localDisplayMatrix(node), state = viewports.get(node);
+    if (!state?.active) return matrix;
+    if (state.matrix !== matrix) {
+        state.matrix = matrix;
+        state.translated = matrix.translate(-state.active.x, -state.active.y);
+    }
+    return state.translated;
+}
+function updateViewport(node) {
+    const state = viewports.get(node);
+    if (!state) return;
+    const rect = state.active = state.pending;
+    state.matrix = null;
+    if (!rect) {
+        state.observer.disconnect();
+        viewports.delete(node);
+        node.style.translate = node.style.clipPath = "";
+        return;
+    }
+    const matrix = localDisplayMatrix(node);
+    node.style.translate = -(matrix.a * rect.x + matrix.c * rect.y) + "px " +
+        -(matrix.b * rect.x + matrix.d * rect.y) + "px";
+    node.style.clipPath = "path('M" + rect.x + " " + rect.y + "h" + rect.width + "v" + rect.height + "h-" + rect.width + "Z')";
+}
+function setViewport(node, value) {
+    let state = viewports.get(node);
+    if (!state) {
+        if (value == null) return;
+        const observer = new MutationObserver(() => updateViewport(node));
+        observer.observe(node, {attributeFilter: ["transform"]});
+        state = {observer};
+        viewports.set(node, state);
+    }
+    const x = Math.round(value?.x), y = Math.round(value?.y);
+    state.pending = value == null ? null : new Rectangle(x * 20, y * 20,
+        Math.max(0, Math.round(value.right) - x) * 20, Math.max(0, Math.round(value.bottom) - y) * 20);
+    pendingViewports.add(node);
+}
+function updateHitArea(node) {
+    const area = hitOverrides.get(node);
+    if (!area) return;
+    const matrix = relativeDisplayMatrix(area.source, node);
+    if (!matrix) return;
+    const transform = "matrix(" + [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f].join(" ") + ")";
+    if (area.element.getAttribute("transform") !== transform) area.element.setAttribute("transform", transform);
+}
+function changeHitArea(node, view) {
+    const old = hitOverrides.get(node), source = displayNodes.get(view);
+    if (old?.view === view) return;
+    if (source && source.contains(node))
+        throw new as3Errors.ArgumentError("Zone de clic circulaire.", 2004);
+    if (old) {
+        activeHitAreas.delete(old.reference);
+        old.element.remove();
+        hitOverrides.delete(node);
+        node.removeAttribute("data-flash-custom-hit");
+    }
+    if (!source) return;
+    if (!source.id) source.id = "hit-source-" + (++nextArea);
+    const region = element("g", {"data-flash-hit": "", opacity: 0});
+    const proxy = element("use", {href: "#" + source.id, "pointer-events": "all"});
+    region.append(proxy);
+    node.append(region);
+    node.setAttribute("data-flash-custom-hit", "");
+    const reference = new WeakRef(node);
+    hitOverrides.set(node, {view, source, element: region, reference});
+    activeHitAreas.add(reference);
+    updateHitArea(node);
+}
+function installDisplayControls(view, node, kind) {
+    let enabled = true, menu = false, backdrop;
+    Object.defineProperties(view, {
+        blendShader: {set(shader) {
+            if (!shader?.data) throw new as3Errors.TypeError("Données de shader manquantes.", 2007);
+            const inputs = shaders.inputs(shader);
+            if (inputs.length < 2 || inputs[0]?.channels !== 4 || inputs[1]?.channels !== 4)
+                throw new as3Errors.ArgumentError("Deux textures RGBA sont nécessaires.", 2004);
+            displayViews.get(node).blendMode = "shader";
+            blendKernels.set(node, shader);
+        }},
+        scrollRect: {get() {
+            const rect = viewports.get(node)?.pending;
+            return rect ? new Rectangle(rect.x / 20, rect.y / 20, rect.width / 20, rect.height / 20) : null;
+        }, set(value) { setViewport(node, value); }},
+        scale9Grid: {get: () => resizeGrids.get(node)?.grid.clone() ?? null, set: value => setResizeGrid(node, value)},
+        opaqueBackground: {get: () => backdrop?.color ?? null, set(value) {
+            backdrop?.observer.disconnect();
+            backdrop?.rect.remove();
+            backdrop = null;
+            if (value == null) return;
+            const color = Number(value) & 0xffffff;
+            const rect = element("rect", {fill: "#" + color.toString(16).padStart(6, "0"), "pointer-events": "none"});
+            const update = () => {
+                observer.disconnect();
+                rect.remove();
+                const parent = resizeGrids.get(node)?.source ?? node;
+                const bounds = localDisplayBounds(parent);
+                for (const key of ["x", "y", "width", "height"]) rect.setAttribute(key, bounds[key]);
+                parent.prepend(rect);
+                observer.observe(node, {attributes: true, subtree: true, childList: true, characterData: true});
+            };
+            const observer = new MutationObserver(update);
+            backdrop = {observer, color, rect};
+            update();
+        }},
+    });
+    if (kind === "Sprite" || kind === "MovieClip" || kind === "SimpleButton")
+        Object.defineProperty(view, "soundTransform", displaySound(node));
+    if (kind === "Sprite" || kind === "MovieClip")
+        Object.defineProperty(view, "hitArea", {get: () => hitOverrides.get(node)?.view ?? null, set: value => changeHitArea(node, value)});
+    if (kind === "MovieClip" || kind === "SimpleButton")
+        Object.defineProperty(view, "trackAsMenu", {get: () => menu, set: value => { menu = Boolean(value); }});
+    if (kind === "MovieClip") Object.defineProperty(view, "enabled", {
+        get: () => enabled, set(value) { enabled = Boolean(value); node.toggleAttribute("data-flash-disabled", !enabled); },
+    });
+}
+
 function spriteCursor(node) {
     let buttonMode = false, useHandCursor = true;
     const update = () => { node.style.cursor = buttonMode ? (useHandCursor ? "pointer" : "default") : ""; };
@@ -2674,6 +2949,8 @@ class AccessibilityImplementation {
     get_accName() { return null; }
     get_accRole() { throw new as3Errors.Error("get_accRole doit être redéfini.", 2143); }
     get_accSelection() { return null; }
+    get_selectionActiveIndex() { return accessibleClients.get(this)?.selectionActiveIndex ?? -1; }
+    get_selectionAnchorIndex() { return accessibleClients.get(this)?.selectionAnchorIndex ?? -1; }
     get_accState() { throw new as3Errors.Error("get_accState doit être redéfini.", 2144); }
     get_accValue() { return null; }
     isLabeledBy() { return false; }
@@ -2686,6 +2963,7 @@ const accessibilityRoles = new Map([
     [0x23, "tree"], [0x24, "treeitem"], [0x25, "tab"], [0x28, "img"], [0x2A, "textbox"], [0x2B, "button"],
     [0x2C, "checkbox"], [0x2D, "radio"], [0x2E, "combobox"], [0x30, "progressbar"], [0x33, "slider"], [0x34, "spinbutton"], [0x3B, "tablist"],
 ]);
+const accessibleClients = new WeakMap();
 const accessibilityEntries = new WeakMap(), accessibilityReferences = new Set(), accessibilityAttributes = new WeakMap();
 const accessibilityCollapsedBy = new WeakMap();
 const accessibilityCleanup = new FinalizationRegistry(reference => accessibilityReferences.delete(reference));
@@ -2840,6 +3118,10 @@ function installDisplayAccessibility(view, node, interactive, metadataSource) {
             accessibilityCleanup.register(node, reference);
             accessibilityEntries.set(node, entry);
         }
+        if (key === "implementation") {
+            if (entry.implementation) accessibleClients.delete(entry.implementation);
+            if (value) accessibleClients.set(value, displayViews.get(node));
+        }
         entry[key] = value ?? null;
         refreshAccessibleNode(node, entry);
         if (!entry.properties && !entry.implementation) {
@@ -2861,6 +3143,18 @@ function refreshAccessibleView(node) {
 }
 
 const scriptAccessibility = {
+    // Browsers manage the platform accessibility tree and do not expose screen reader presence.
+    get active() { return false; },
+    sendEvent(source, childID, eventType, nonHTML = false) {
+        const node = displayNodes.get(source);
+        if (!node) throw new as3Errors.TypeError("Objet d’accessibilité manquant.", 2007);
+        refreshAccessibleView(node);
+        if (eventType === 0x8005 && childID === 0) node.focus?.({preventScroll: true});
+        if (!nonHTML && (eventType === 0x800c || eventType === 0x800e)) {
+            const label = node.getAttribute("aria-label") ?? node.getAttribute("aria-valuetext");
+            if (label) node.ariaNotify?.(label);
+        }
+    },
     updateProperties() {
         for (const reference of accessibilityReferences) {
             const node = reference.deref();
@@ -2871,9 +3165,11 @@ const scriptAccessibility = {
 };
 
 )JS" R"JS(const spriteDrops = new WeakMap(), touchContacts = new Map();
-let activeSpriteDrag, touchMode = "none";
+let activeSpriteDrag, touchMode = "none", mapTouchToMouse = true;
 
 const scriptMultitouch = {
+    get mapTouchToMouse() { return mapTouchToMouse; },
+    set mapTouchToMouse(value) { mapTouchToMouse = Boolean(value); },
     get inputMode() { return touchMode; },
     set inputMode(value) {
         value = String(value);
@@ -3000,6 +3296,13 @@ document.addEventListener("pointermove", event => {
 }, {capture: true, passive: true});
 for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"])
     document.addEventListener(type, receiveTouch, {capture: true, passive: true});
+for (const type of ["mousedown", "mouseup", "mousemove", "click", "dblclick"])
+    stage.addEventListener(type, event => {
+        if (!mapTouchToMouse && (event.pointerType === "touch" || event.sourceCapabilities?.firesTouchEvents)) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }
+    }, true);
 
 )JS" R"JS(function frameLabel(name, frame) {
     const view = scriptDispatcher();
@@ -3191,6 +3494,7 @@ function dynamicMovieTimeline(node) {
         parent: { get: () => displayParents.get(node)?.() ?? null },
         stage: { get: () => node.isConnected ? stageView : null },
         root: { get: () => node.isConnected ? root?.view ?? null : null },
+        loaderInfo: { configurable: true, get: () => displayParents.get(node)?.()?.loaderInfo ?? null },
         mask: { get: () => scriptMasks.get(node)?.view ?? null, set: value => changeMask(node, value) },
         cacheAsBitmap: { get: () => bitmapCached(node), set: value => setBitmapCache(node, value) },
         mouseX: { get: () => positionIn(node).x },
@@ -3210,6 +3514,7 @@ function dynamicMovieTimeline(node) {
     });
     if (kind === "Sprite" || kind === "MovieClip")
         Object.defineProperties(view, {...spriteCursor(node), ...spriteDragging(node)});
+    installDisplayControls(view, node, kind);
     if (["Sprite", "MovieClip", "Loader", "TextLine"].includes(kind))
         Object.defineProperty(view, "textSnapshot", {get: () => new TextSnapshot(node)});
     if (kind === "MovieClip") Object.defineProperties(view, Object.getOwnPropertyDescriptors(dynamicMovieTimeline(node)));
@@ -4306,6 +4611,7 @@ function cloneBitmapDisplay(node) {
 }
 
 function paintDisplay(node, context, root = false, resources) {
+    if (node.hasAttribute("data-flash-hit")) return;
     if (!root && (node.getAttribute("display") === "none" || node.getAttribute("visibility") === "hidden")) return;
     context.save();
     try {
@@ -4316,12 +4622,31 @@ function paintDisplay(node, context, root = false, resources) {
             const opacity = node.getAttribute("opacity");
             if (opacity !== null) context.globalAlpha *= Number(opacity);
         }
+        const viewport = viewports.get(node)?.active;
+        if (viewport) {
+            context.beginPath();
+            context.rect(0, 0, viewport.width, viewport.height);
+            context.clip();
+            context.translate(-viewport.x, -viewport.y);
+        }
         const tint = bitmapTints.get(node) ?? authoredTints.get(node);
         const plan = node.hasAttribute(effectAttribute) ?
             filterPlan(node.style.filter) ?? filterPlan(node.getAttribute("filter")) : null;
         const solid = resources?.lowQuality ? solidAssetColors.get(node) : undefined;
         // Rasterizing through a premultiplied surface can change an edge's RGB even after alpha is quantized.
-        if (plan?.effects.length) paintLayerSurface(node, context, plan.transform ?? tint ?? null, resources, false, plan.effects);
+        const shader = blendKernels.get(node);
+        if (shader) {
+            const {width, height} = context.canvas;
+            const background = new BitmapData(width, height, true, 0, context.canvas);
+            const foreground = new BitmapData(width, height, true, 0);
+            foreground.context.setTransform(context.getTransform());
+            paintDisplayContents(node, foreground.context, resources);
+            shaders.draw(shader, foreground, [background, foreground]);
+            context.resetTransform();
+            context.globalCompositeOperation = "copy";
+            context.drawImage(foreground.canvas, 0, 0);
+        }
+        else if (plan?.effects.length) paintLayerSurface(node, context, plan.transform ?? tint ?? null, resources, false, plan.effects);
         else if (solid !== undefined) paintLayerSurface(node, context, solidColorTint(solid), resources, true);
         else if (tint) paintLayerSurface(node, context, tint, resources);
         else paintDisplayContents(node, context, resources);
@@ -4513,6 +4838,8 @@ function paintTexturedMesh(context, {bitmap, repeat, smooth, triangles, bounds})
 }
 
 )JS" R"JS(function paintDisplayContents(node, context, resources) {
+        const grid = resizeGrids.get(node);
+        if (grid) return paintResizeGrid(node, context, grid, resources);
         const value = name => Number(node.getAttribute(name) ?? 0);
         switch (node.localName) {
         case "text": {
@@ -5356,14 +5683,20 @@ class Rectangle {
     return new Rectangle(box.x / 20, box.y / 20, box.width / 20, box.height / 20);
 }
 
+// The viewport frame stays fixed. Only its contents move, once, inside paintDisplay.
+function displayFrameMatrix(node) {
+    const matrix = worldDisplayMatrix(node), viewport = viewports.get(node)?.active;
+    return matrix && viewport ? matrix.translate(viewport.x, viewport.y) : matrix;
+}
+
 function stageBoundsOf(node) {
-    const matrix = worldDisplayMatrix(node);
+    const matrix = displayFrameMatrix(node);
     if (!matrix) return null;
     return transformedBounds(localDisplayBounds(node), matrix);
 }
 
 let pointProbe;
-function displayHitPoint(node, x, y, shapeFlag = false, matrix = worldDisplayMatrix(node)) {
+function displayHitPoint(node, x, y, shapeFlag = false, matrix = displayFrameMatrix(node)) {
     x = Number(x); y = Number(y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
     if (!matrix) return false;
@@ -5588,6 +5921,11 @@ function stopDisplayTimelines(rootView) {
 
 function pointWithinDisplayMasks(node, x, y) {
     for (let cursor = node; cursor && cursor !== stage; cursor = cursor.parentElement) {
+        const viewport = viewports.get(cursor)?.active;
+        if (viewport) {
+            const local = transformPoint({x, y}, stage, cursor);
+            if (!viewport.contains(local.x * 20, local.y * 20)) return false;
+        }
         const mask = scriptMasks.get(cursor);
         if (mask && !displayHitPoint(mask.node, x, y, true)) return false;
         if (displayViews.has(cursor) || cursor.localName !== "g") continue;
@@ -5699,6 +6037,10 @@ function detachedDisplayBounds(node) {
 }
 
 function localDisplayBounds(node) {
+    const viewport = viewports.get(node)?.active;
+    if (viewport) return new Rectangle(0, 0, viewport.width, viewport.height);
+    const grid = resizeGrids.get(node);
+    if (grid) return localDisplayBounds(grid.source);
     const raster = rasterAssetBounds.get(node);
     if (raster) return raster;
     if (node.localName === "use") {
@@ -5728,10 +6070,13 @@ function resizeDisplay(node, view, dimension, value) {
 
 function scriptDispatcher(target = null) {
     const events = new EventTarget();
-    const view = Object.assign(eventView(events), { bindView(instance) {
-        eventDispatchers.add(instance);
-        displayViews.set(events, target ?? instance);
-    } });
+    const view = Object.assign(eventView(events), {
+        toString() { return "[object " + (displayTypes.get(this) ?? "EventDispatcher") + "]"; },
+        bindView(instance) {
+            eventDispatchers.add(instance);
+            displayViews.set(events, target ?? instance);
+        },
+    });
     view.bindView(view);
     return view;
 }
@@ -6146,7 +6491,10 @@ function scriptButton(up, over, down, hit) {
     });
     node.setAttribute("role", "button");
     node.setAttribute("tabindex", "0");
-    node.addEventListener("pointerenter", () => { current = pressed ? "downState" : "overState"; apply(); });
+    node.addEventListener("pointerenter", event => {
+        if (view.trackAsMenu && (event.buttons & 1)) pressed = true;
+        current = pressed ? "downState" : "overState"; apply();
+    });
     node.addEventListener("pointerdown", () => { pressed = true; current = "downState"; apply(); });
     node.addEventListener("pointerup", () => { pressed = false; current = "overState"; apply(); });
     node.addEventListener("pointerleave", () => { pressed = false; current = "upState"; apply(); });
@@ -6244,7 +6592,7 @@ function applicationDomain(parent = null) {
         getDefinition(name) {
             const key = String(name).replace("::", ".");
             const library = libraries.find(item => item.has(key));
-            if (library) return library.definition(key);
+            if (library) return loadedDefinition(library, key);
             if (parent) return parent.getDefinition(key);
             if (platformHasDefinition(key)) return platformDefinition(key);
             throw new ReferenceError("Définition ActionScript introuvable : " + name);
@@ -6494,7 +6842,12 @@ async function linkedMovieReference(page, url, signal) {
         bytes: movieReference(page, url, scene, await readMovieSource(scene, page, signal)) };
 }
 
-const loaderMetadata = new WeakMap();
+const loaderMetadata = new WeakMap(), libraryInfo = new WeakMap(), definitionInfo = new WeakMap();
+function loadedDefinition(library, key) {
+    const definition = library.definition(key), info = libraryInfo.get(library)?.deref();
+    if (info && typeof definition === "function") definitionInfo.set(definition, info);
+    return definition;
+}
 function uncaughtErrorEvents() { return tagNative(scriptDispatcher(), "UncaughtErrorEvents"); }
 function scriptLoaderInfo(loader, address, parameters = {}) {
     const info = tagNative(Object.assign(scriptDispatcher(), { bytes: null, bytesLoaded: 0, bytesTotal: 0,
@@ -6507,8 +6860,14 @@ function scriptLoaderInfo(loader, address, parameters = {}) {
         return value;
     };
     const sameOrigin = () => info.url && new URL(info.url, address).origin === new URL(address).origin;
+    const bridge = key => ({get: () => state[key] ?? null, set(value) {
+        if (!loader || !sameOrigin()) throw new as3Errors.SecurityError("Passerelle de chargement inaccessible.", 3206);
+        state[key] = value;
+    }});
     return Object.defineProperties(info, {
         loader: {get: () => loader},
+        childSandboxBridge: bridge("child"), parentSandboxBridge: bridge("parent"),
+        isURLInaccessible: {get: () => Boolean(info.url && !sameOrigin())},
         width: {get: () => loaded("width")}, height: {get: () => loaded("height")},
         contentType: {get: () => state.media?.type ?? null},
         frameRate: {get: () => loaded("frameRate")}, swfVersion: {get: () => loaded("swfVersion")},
@@ -6557,7 +6916,7 @@ function scriptLoader(owner = mainBundle) {
             clip = null;
         }
         screen.replaceChildren();
-        state.media = null;
+        state.child = state.parent = state.media = null;
         Object.assign(info, { bytes: null, bytesLoaded: 0, bytesTotal: 0, content: null, applicationDomain: null });
     };
     const loadImage = (url, signal) => new Promise((resolve, reject) => {
@@ -6595,6 +6954,7 @@ function scriptLoader(owner = mainBundle) {
                 const { bundle, bytes } = await loadMovie(page, url, domain, registered?.original, route?.source);
                 if (pending !== current) return;
                 info.applicationDomain = domain;
+                libraryInfo.set(bundle.classes, new WeakRef(info));
                 state.media = swfLoaderMetadata(bundle.scene);
                 info.bytes = movieReference(page, url, bundle.scene, bytes);
                 info.bytesLoaded = info.bytesTotal = bundle.scene.byteSize;
@@ -6607,6 +6967,10 @@ function scriptLoader(owner = mainBundle) {
                 trackScriptedNode(display);
                 displayParents.set(display, () => view);
                 info.content = clip.view;
+                if (bundle.scene.actionScriptVersion === 2) {
+                    Object.assign(clip.view, legacy.movieBridge(clip));
+                    displayTypes.set(clip.view, "AVM1Movie");
+                }
                 clip.seek(1, false);
                 screen.append(display);
                 clip.initializeTree();
@@ -6659,6 +7023,25 @@ function scriptLoader(owner = mainBundle) {
     return view;
 }
 
+function loadInlineImage(parent, src, width, height, owner = mainBundle) {
+    let url;
+    try { url = new URL(src, owner.source); } catch { return null; }
+    if (!["http:", "https:"].includes(url.protocol)) return null;
+    const loader = nativeObject("Loader"), box = element("svg");
+    const size = (w, h) => {
+        box.setAttribute("width", width || w);
+        box.setAttribute("height", height || h);
+        box.setAttribute("viewBox", "0 0 " + w * 20 + " " + h * 20);
+    };
+    size(width || 1, height || 1);
+    box.append(displayNodes.get(loader));
+    parent.append(box);
+    const info = loader.contentLoaderInfo;
+    info.addEventListener("complete", () => size(info.width, info.height));
+    loader.load(new URLRequest(url.href));
+    return loader;
+}
+
 function nativeObject(name, ...args) {
     const view = makeNativeObject(name, ...args);
     if (typeof view === "object" && view !== null) {
@@ -6674,6 +7057,7 @@ function makeNativeObject(name, ...args) {
     if (Object.hasOwn(flashText.classes, name)) return new flashText.classes[name](...args);
     switch (name) {
     case "Sprite": case "MovieClip": case "Shape": return scriptSprite(name);
+    case "AVM1Movie": throw new as3Errors.ArgumentError("Film AVM1 non constructible.", 2012);
     case "FrameLabel": return frameLabel(args[0] == null ? null : String(args[0]), args[1] | 0);
     case "Scene": return timelineScene(args[0] ?? "", args[1] ?? [], args[2] | 0);
     case "GraphicsPath": return new GraphicsPath(...args);
@@ -6687,6 +7071,12 @@ function makeNativeObject(name, ...args) {
     }
     case "GraphicsSolidFill": return { color: (args[0] ?? 0) >>> 0, alpha: Number(args[1] ?? 1) };
     case "GraphicsEndFill": return {};
+    case "Shader": return new shaders.Shader(...args);
+    case "ShaderInput": return new shaders.ShaderInput();
+    case "ShaderParameter": return new shaders.ShaderParameter();
+    case "ShaderData": return shaders.parse(args[0]);
+    case "ShaderJob": return shaders.job(...args);
+    case "GraphicsShaderFill": return {shader: args[0] ?? null, matrix: args[1] ?? null};
     case "GraphicsGradientFill": return graphicsGradientFill(...args);
     case "GraphicsStroke": return graphicsStroke(...args);
     case "GraphicsBitmapFill": {
@@ -6703,12 +7093,16 @@ function makeNativeObject(name, ...args) {
     case "ContextMenuBuiltInItems": return contextMenuFlags(name, menuBuiltInFlags, true);
     case "ContextMenuClipboardItems": return contextMenuFlags(name, menuClipboardFlags, "selectAll");
     case "ContextMenuItem": return scriptContextMenuItem(...args);
+    case "AVPlayState": {
+        const state = args[0] | 0;
+        return {get state() { return state; }};
+    }
     case "Video": return scriptVideo(...args);
     case "Camera": return scriptCamera();
     case "Microphone": return scriptMicrophone(...args);
     case "TextField": {
         const field = createTextField({}, (type, detail) => node.dispatchEvent(scriptEvent(type, true, false, detail)),
-            undefined, (...bounds) => new Rectangle(...bounds));
+            undefined, (...bounds) => new Rectangle(...bounds), loadInlineImage);
         const view = scriptSprite("TextField", field.offsetX);
         const node = displayNodes.get(view);
         node.append(field.node);
@@ -6723,6 +7117,17 @@ function makeNativeObject(name, ...args) {
         return view;
     }
     case "TextFormat": return new TextFormat(...args);
+    case "TextExtent": {
+        const [width, height, textFieldWidth, textFieldHeight, ascent, descent] = args.map(Number);
+        return {width, height, textFieldWidth, textFieldHeight, ascent, descent};
+    }
+    case "CSMSettings": return {fontSize: Number(args[0]), insideCutoff: Number(args[1]), outsideCutoff: Number(args[2])};
+    case "CompositionAttributeRange": return {relativeStart: args[0] | 0, relativeEnd: args[1] | 0,
+        selected: Boolean(args[2]), converted: Boolean(args[3])};
+    case "JPEGXREncoderOptions": {
+        const [quantization = 20, colorSpace = "auto", trimFlexBits = 0] = args;
+        return {quantization: quantization >>> 0, colorSpace, trimFlexBits: trimFlexBits >>> 0};
+    }
     case "TextRun": return new TextRun(...args);
     case "TextLineMetrics": return new TextLineMetrics(...args);
     case "TextSnapshot": case "StaticText": throw new as3Errors.ArgumentError("Texte statique non constructible.", 2012);
@@ -6799,7 +7204,7 @@ function makeNativeObject(name, ...args) {
     case "Sound": return browserMedia.sound(...args);
     case "SoundTransform": return new SoundTransform(...args);
     case "SoundLoaderContext": return { bufferTime: args[0] ?? 1000, checkPolicyFile: Boolean(args[1]) };
-    case "Loader": return scriptLoader();
+    case "AVLoader": case "Loader": return scriptLoader();
     case "ApplicationDomain": return applicationDomain(args[0] ?? mainDomain);
     case "LoaderContext": return { checkPolicyFile: Boolean(args[0]), applicationDomain: args[1], securityDomain: args[2] };
     case "XML": case "XMLList": return scriptXml(args[0], name);
@@ -7134,7 +7539,12 @@ const nativeSymbols = {
     Mouse: scriptMouse,
     Multitouch: scriptMultitouch,
     Accessibility: scriptAccessibility,
+    TextRenderer,
     Keyboard: {
+        CharCodeStrings: ["Up", "Down", "Left", "Right", ...Array.from({length: 35}, (_, i) => "F" + (i + 1)),
+            "Insert", "Delete", "Home", "Begin", "End", "PgUp", "PgDn", "PrntScrn", "ScrlLck", "Pause",
+            "SysReq", "Break", "Reset", "Stop", "Menu", "User", "Sys", "Print", "ClrLn", "ClrDsp", "InsLn",
+            "DelLn", "InsChr", "DelChr", "Prev", "Next", "Select", "Exec", "Undo", "Redo", "Find", "Help", "ModeSw", "PlayPause"],
         get numLock() { return numLock; },
         get capsLock() { return capsLock; },
         get hasVirtualKeyboard() { return Boolean(navigator.virtualKeyboard || navigator.maxTouchPoints); },
@@ -7179,7 +7589,7 @@ const nativeSymbols = {
         get soundTransform() { return browserMedia.masterTransform; },
         set soundTransform(value) {
             browserMedia.masterTransform = value;
-            for (const clip of activeStreams) clip.stream.audio.volume = browserMedia.masterVolume;
+            for (const clip of activeStreams) clip.stream.audio.volume = streamVolume(clip.node);
         },
         stopAll: () => { browserMedia.stopAll(); root?.stopSounds(); },
         computeSpectrum: browserMedia.computeSpectrum,
@@ -7222,10 +7632,20 @@ const nativeSymbols = {
 
 )JS" R"JS(const nativeClasses = new Map();
 const platformNames = new WeakMap(), platformDefinitions = new Map(), platformDescriptions = new WeakMap();
+const shaders = shaderRuntime({
+    tag: tagNative, bytesType: ByteArray, bitmapOf: value => bitmapDataViews.get(value),
+    dispatcher: scriptDispatcher, errors: as3Errors,
+    complete(view, target) {
+        const event = flashEvents.construct("ShaderEvent", ["complete", false, false,
+            bitmapDataViews.has(target) ? target : null, target instanceof ByteArray ? target : null,
+            Array.isArray(target) ? target : null]);
+        view.dispatchEvent(event);
+    },
+});
 const flashText = textEngine({
     tag: tagNative, svg: element, rectangle: (...args) => new Rectangle(...args),
     vector: (type, items) => typedVector(type, items, false),
-    fontFamily: resolveTextFont, constants: platformConstants,
+    fontFamily: resolveTextFont, glyphIndex: embeddedGlyphIndex, constants: platformConstants,
     argumentError: (message, code) => new as3Errors.ArgumentError(message, code),
     typeError: (message, code) => new as3Errors.TypeError(message, code),
     lineView() {
@@ -7251,19 +7671,21 @@ for (const name of ["mouseDown", "mouseUp", "mouseMove", "click", "doubleClick",
         }
     });
 }
+Object.defineProperty(nativeSymbols.Keyboard, "CharCodeStrings", {writable: false, configurable: false});
 const platformGroups = {
-    accessibility: "AccessibilityProperties AccessibilityImplementation",
-    display: "Sprite MovieClip Scene FrameLabel Shape SimpleButton Bitmap BitmapData JPEGEncoderOptions PNGEncoderOptions Loader LoaderInfo Graphics GraphicsPath GraphicsTrianglePath GraphicsSolidFill GraphicsEndFill GraphicsBitmapFill GraphicsGradientFill GraphicsStroke IGraphicsData IGraphicsFill IGraphicsPath IGraphicsStroke Stage Stage3D DisplayObject InteractiveObject DisplayObjectContainer IBitmapDrawable",
+    accessibility: "AccessibilityProperties AccessibilityImplementation ISearchableText ISimpleTextSelection",
+    display: "Sprite MovieClip Scene FrameLabel Shape SimpleButton Bitmap BitmapData AVLoader AVM1Movie Shader ShaderData ShaderJob ShaderParameter ShaderInput GraphicsShaderFill NativeMenuItem JPEGXREncoderOptions JPEGEncoderOptions PNGEncoderOptions Loader LoaderInfo Graphics GraphicsPath GraphicsTrianglePath GraphicsSolidFill GraphicsEndFill GraphicsBitmapFill GraphicsGradientFill GraphicsStroke IGraphicsData IGraphicsFill IGraphicsPath IGraphicsStroke Stage Stage3D DisplayObject InteractiveObject DisplayObjectContainer IBitmapDrawable IDrawCommand",
     display3D: "Context3D VertexBuffer3D IndexBuffer3D Program3D",
     errors: "IOError EOFError",
     events: ["EventDispatcher", "IEventDispatcher", "UncaughtErrorEvents", ...flashEventNames].join(" "),
     filters: "BitmapFilter BlurFilter GlowFilter DropShadowFilter BevelFilter GradientGlowFilter GradientBevelFilter DisplacementMapFilter ColorMatrixFilter ConvolutionFilter",
     geom: "Point Rectangle Matrix Matrix3D Vector3D PerspectiveProjection ColorTransform Transform",
     globalization: Object.keys(globalizationClasses).join(" "),
-    media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Microphone Video",
+    media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Microphone Video AVPlayState",
     net: "URLRequest URLRequestHeader URLVariables URLLoader URLStream NetConnection NetStream NetStreamInfo NetStreamPlayOptions Responder LocalConnection Socket XMLSocket FileReference FileFilter SharedObject",
     system: "ApplicationDomain LoaderContext",
-    text: "TextField TextFormat TextRun TextLineMetrics StaticText TextSnapshot StyleSheet Font",
+    text: "TextField TextFormat TextExtent CSMSettings TextRun TextLineMetrics StaticText TextSnapshot StyleSheet Font",
+    "text.ime": "CompositionAttributeRange IIMEClient",
     "text.engine": [...Object.keys(flashText.classes), "TextLine"].join(" "),
     ui: "ContextMenu ContextMenuBuiltInItems ContextMenuClipboardItems ContextMenuItem MouseCursorData GameInput GameInputDevice GameInputControl",
     utils: "ByteArray Dictionary Timer IDataInput IDataOutput",
@@ -7271,14 +7693,15 @@ const platformGroups = {
 };
 // Views share implementations, but a base class or interface only declares its own API.
 const platformContracts = new Map(Object.entries({
-    DisplayObject: ["Shape", "accessibilityProperties alpha blendMode cacheAsBitmap filters getBounds getRect globalToLocal globalToLocal3D height hitTestObject hitTestPoint loaderInfo local3DToGlobal localToGlobal mask metaData mouseX mouseY name parent root rotation rotationX rotationY rotationZ scaleX scaleY scaleZ stage transform visible width x y z"],
+    NativeMenuItem: ["ContextMenuItem", "enabled"],
+    ISearchableText: ["TextField", "searchText"],
+    ISimpleTextSelection: ["TextField", "selectionActiveIndex selectionAnchorIndex"],
+    IIMEClient: ["TextField", "compositionEndIndex compositionStartIndex confirmComposition getTextBounds getTextInRange selectRange selectionActiveIndex selectionAnchorIndex updateComposition verticalTextLayout"],
+    DisplayObject: ["Shape", "accessibilityProperties alpha blendMode blendShader cacheAsBitmap opaqueBackground scale9Grid scrollRect filters getBounds getRect globalToLocal globalToLocal3D height hitTestObject hitTestPoint loaderInfo local3DToGlobal localToGlobal mask metaData mouseX mouseY name parent root rotation rotationX rotationY rotationZ scaleX scaleY scaleZ stage transform visible width x y z"],
     InteractiveObject: ["Sprite", "accessibilityImplementation contextMenu doubleClickEnabled focusRect mouseEnabled needsSoftKeyboard requestSoftKeyboard softKeyboardInputAreaOfInterest tabEnabled tabIndex"],
     DisplayObjectContainer: ["Sprite", "addChild addChildAt areInaccessibleObjectsUnderPoint contains getChildAt getChildByName getChildIndex getObjectsUnderPoint mouseChildren numChildren removeChild removeChildAt removeChildren setChildIndex stopAllMovieClips swapChildren swapChildrenAt tabChildren textSnapshot"],
-    IBitmapDrawable: ["Shape", ""],
-    IGraphicsData: ["GraphicsPath", ""],
-    IGraphicsFill: ["GraphicsSolidFill", ""],
-    IGraphicsPath: ["GraphicsPath", ""],
-    IGraphicsStroke: ["GraphicsStroke", ""],
+    // Marker interfaces have no traits and need no concrete allocation for describeType.
+    IBitmapDrawable: [], IDrawCommand: [], IGraphicsData: [], IGraphicsFill: [], IGraphicsPath: [], IGraphicsStroke: [],
     BitmapFilter: ["BlurFilter", "clone"],
     IEventDispatcher: ["EventDispatcher", "addEventListener dispatchEvent hasEventListener removeEventListener willTrigger"],
     IDataInput: ["ByteArray", "bytesAvailable endian objectEncoding readBoolean readByte readBytes readDouble readFloat readInt readMultiByte readObject readShort readUTF readUTFBytes readUnsignedByte readUnsignedInt readUnsignedShort"],
@@ -7296,7 +7719,7 @@ const platformStaticGroups = {
     media: "SoundMixer",
     net: "ObjectEncoding URLRequestMethod URLLoaderDataFormat navigateToURL",
     system: "Capabilities Security SecurityDomain System",
-    text: "TextFieldType TextFieldAutoSize TextFormatAlign",
+    text: "TextFieldType TextFieldAutoSize TextFormatAlign TextRenderer",
     ui: "Mouse Keyboard Multitouch",
     utils: "Endian getTimer setTimeout clearTimeout setInterval clearInterval describeType getDefinitionByName getQualifiedClassName",
 };
@@ -7366,7 +7789,7 @@ function nativeTraits(initial, recursive = false, reportLength = false, function
         item !== Object.prototype && (item !== Function.prototype || functionPrototype));
         item = recursive ? Object.getPrototypeOf(item) : null) {
         for (const [member, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(item))) {
-            if (members.has(member) || member === "constructor" ||
+            if (members.has(member) || (member === "constructor" && !descriptor.get) ||
                 (typeof item === "function" && ["name", "arguments", "caller"].includes(member)) || (!recursive &&
                 (["name", "prototype", "arguments", "caller"].includes(member) || (!reportLength && member === "length")))) continue;
             const accessor = descriptor.get || descriptor.set;
@@ -7388,14 +7811,19 @@ function describePlatform(value) {
     const result = describe(nativeTraits(value, false, reportLength), true);
     const short = platformTypes.get(name);
     const contract = platformContracts.get(short);
+    if (contract?.length === 0) {
+        result.factory = describe([], false);
+        platformDescriptions.set(value, result);
+        return result;
+    }
     let sample;
     if (name === "Function") sample = function (argument) {};
     else if (name === "RegExp" || Object.hasOwn(as3Errors, name)) sample = new value();
     else if (languageTypes.has(name)) sample = numeric ? Number.prototype : value.prototype;
     else if (contract) sample = nativeObject(contract[0]);
     else if (short?.endsWith("Event")) {
-        // Event instances are delivered through eventView. Their transferable data fields are native.
-        sample = classHooks.event(short, "");
+        // Inspect the same property descriptors without invoking constructors that require a payload.
+        sample = flashEvents.sample(short);
     } else if (short) {
         if (short === "TextJustifier") sample = flashText.classes.TextJustifier.prototype;
         else if (short === "ContentElement") sample = flashText.contentSample();
@@ -7404,6 +7832,7 @@ function describePlatform(value) {
         else if (short === "Stage") sample = stageView;
         else if (short === "Stage3D") sample = stageView.stage3Ds[0];
         else if (short === "LoaderInfo") sample = loaderInfo;
+        else if (short === "AVM1Movie") sample = legacy.movieBridge({});
         else if (short === "TextSnapshot") sample = new TextSnapshot(null);
         else if (short === "StaticText") sample = {get text() { return ""; }};
         else if (short === "GameInputControl") sample = GameInputControl.prototype;
@@ -7459,6 +7888,7 @@ const classHooks = {
                 return event ? classHooks.event(name, ...args) : nativeObject(name, ...args);
             };
             Object.defineProperty(type, Symbol.hasInstance, { value: value => classHooks.isType(value, name) });
+            if (name === "LoaderInfo") type.getLoaderInfoByDefinition = definition => definitionInfo.get(definition) ?? null;
             if (name === "ContextMenu") Object.defineProperty(type, "isSupported", {get: () => true});
             if (name === "GameInput") Object.defineProperties(type, Object.getOwnPropertyDescriptors(gameInputSymbols));
             if (name === "TextJustifier") type.getJustifierForLocale = flashText.classes.TextJustifier.getJustifierForLocale;
@@ -7572,12 +8002,14 @@ const classHooks = {
         if (type === "IGraphicsPath") return path;
         if (type === "IGraphicsStroke") return displayed === "GraphicsStroke";
         if (type === "IBitmapDrawable") return displayNodes.has(value) || bitmapDataViews.has(value);
+        if (type === "NativeMenuItem") return displayed === "ContextMenuItem";
         if (type === "EventDispatcher" || type === "IEventDispatcher")
             return displayNodes.has(value) || eventDispatchers.has(value) || displayed === "Timer" || displayed === "LoaderInfo";
         if (type === "IDataInput") return value instanceof ByteArray || displayed === "Socket" || displayed === "URLStream";
         if (type === "IDataOutput") return value instanceof ByteArray || displayed === "Socket";
         if (type === "XMLNode") return value instanceof XMLNode;
         if (type === "XMLDocument") return value instanceof XMLDocument;
+        if (displayed === "AVLoader" && ["Loader", "DisplayObjectContainer", "InteractiveObject"].includes(type)) return true;
         if (type === "Sprite") return displayed === "MovieClip" || displayed === "Sprite";
         if (type === "DisplayObjectContainer")
             return displayed === "MovieClip" || displayed === "Sprite" || displayed === "Loader" ||
@@ -7638,7 +8070,7 @@ const classHooks = {
         if (base === "flash.display.Sprite" || base === "flash.display.MovieClip") return scriptSprite(base.split(".").pop());
         if (base === "flash.display.SimpleButton") return scriptButton();
         const native = base?.split(".").pop();
-        if (native === "Loader") return scriptLoader(bundle);
+        if (native === "Loader" || native === "AVLoader") return tagNative(scriptLoader(bundle), native);
         if (native === "Timer") return nativeObject("Timer", 0);
         if (native === "Font") return nativeObject(native, bundle?.scene.fontClasses?.[chain[0]]);
         if (native === "AccessibilityImplementation") return nativeObject(native);
@@ -7695,7 +8127,7 @@ function makeBundle(scene, actions, definitions, page, address = page, wasm = un
                 return (request, target) => browserMedia.navigate(request, target, value => movieAddress(value, bundle));
             if (name === "getDefinitionByName") return value => {
                 const key = String(value).replace("::", ".");
-                return bundle.classes.has(key) ? bundle.classes.definition(key) : (bundle.domain ?? mainDomain).getDefinition(key);
+                return bundle.classes.has(key) ? loadedDefinition(bundle.classes, key) : (bundle.domain ?? mainDomain).getDefinition(key);
             };
             if (name === "ApplicationDomain") return { MIN_DOMAIN_MEMORY_LENGTH: minDomainMemoryLength, currentDomain: bundle.domain ?? mainDomain };
             return classHooks.nativeSymbol(name);
@@ -7704,7 +8136,7 @@ function makeBundle(scene, actions, definitions, page, address = page, wasm = un
     return bundle;
 }
 function bundleNative(bundle, name, args) {
-    if (name === "Loader") return scriptLoader(bundle);
+    if (name === "Loader" || name === "AVLoader") return tagNative(scriptLoader(bundle), name);
     let value;
     if (name === "URLLoader")
         value = browserMedia.urlLoader(args[0], httpAddress,
@@ -8183,6 +8615,10 @@ stageView.contains = view => {
 };
 stageView.invalidate = () => { renderRequested = true; };
 Object.defineProperties(stageView, {
+    constructor: {get: () => null, set() {}},
+    displayContextInfo: {get: () => null},
+    wmodeGPU: {get: () => false},
+    stageVideos: {value: Object.freeze([])},
     numChildren: {get: () => stageChildren.order.length},
     stageFocusRect: {get: () => stageFocusRect, set(value) {
         stageFocusRect = Boolean(value);
@@ -8436,6 +8872,7 @@ const legacy = createLegacyRuntime({
         (owner ?? clip).update(layer, true);
     }, () => { if (layer) (owner ?? clip).update(layer); });
     const access = pointerAccess(node, Boolean(clip || layer?.field || layer?.button), layer && (() => layer.row[13]));
+    installDisplayControls(access, node, clip ? "MovieClip" : layer?.button ? "SimpleButton" : "DisplayObject");
     const points = {
         localToGlobal: point => transformPoint(point, node, stage),
         globalToLocal: point => transformPoint(point, stage, node),
@@ -8823,7 +9260,7 @@ class Clip {
         if (this.stream?.track !== track) {
             this.releaseStream();
             const audio = new Audio(new URL(track[2], this.bundle.page));
-            audio.volume = browserMedia.masterVolume;
+            audio.volume = streamVolume(this.node);
             this.stream = { track, audio };
             activeStreams.add(this);
             audio.addEventListener("loadedmetadata", () => {
@@ -8881,7 +9318,8 @@ class Clip {
                 }
                 else {
                     layer.field = createTextField(definition, (type, detail) => node.dispatchEvent(scriptEvent(type, true, false, detail)),
-                        data.fonts?.[definition.fontId] ?? data.fontClasses?.[definition.fontClass], (...bounds) => new Rectangle(...bounds));
+                        data.fonts?.[definition.fontId] ?? data.fontClasses?.[definition.fontClass], (...bounds) => new Rectangle(...bounds),
+                        (...args) => loadInlineImage(...args, this.bundle));
                     node.append(layer.field.node);
                     if (this.bundle.actions.length && definition.variable)
                         bindLegacyField(this, layer.field, definition.variable);
@@ -9183,6 +9621,15 @@ const frameDispatch = [];
 
 function animate(time) {
     requestAnimationFrame(animate);
+    if (pendingViewports.size) {
+        for (const node of pendingViewports) updateViewport(node);
+        pendingViewports.clear();
+    }
+    for (const reference of activeHitAreas) {
+        const node = reference.deref();
+        if (!node) activeHitAreas.delete(reference);
+        else if (node.isConnected) updateHitArea(node);
+    }
     invalidateViewport();
     if (running) {
         const movieStep = 1000 / data.fps;
@@ -10034,6 +10481,7 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     write_text(shared / "text.js", web::text_runtime);
     write_text(shared / "text-engine.js", web::text_engine_runtime);
     write_text(shared / "events.js", web::event_runtime);
+    write_text(shared / "shaders.js", web::shader_runtime);
     write_text(shared / "globalization.js", web::globalization_runtime);
     write_text(shared / "media.js", web::media_runtime);
     write_text(shared / "flv.js", web::flv_runtime);

@@ -27,7 +27,9 @@ export const flashEventNames = Object.keys(eventLayouts);
 export const eventParent = name => eventLayouts[name]?.parent ?? "Event";
 
 const aliases = {id: "errorID", errorCode: "errorID", errorDetail: "text", detail: "text",
-    hAccuracy: "horizontalAccuracy", vAccuracy: "verticalAccuracy"};
+    hAccuracy: "horizontalAccuracy", vAccuracy: "verticalAccuracy", state: "playState",
+    userPrompt: "usernamePrompt", passPrompt: "passwordPrompt", metadata: "drmMetadata"};
+const independentFields = {velocity: NaN};
 const availableFields = new Set(["eventPhase", "target", "currentTarget", "stageX", "stageY", "tapStageX", "tapStageY",
     "movementX", "movementY", "isRelatedObjectInaccessible", "isMouseTargetInaccessible", "responseHeaders", "responseURL"]);
 const baseFields = ["type", "bubbles", "cancelable", "eventPhase"];
@@ -52,8 +54,25 @@ function slotFor(fields, parameter) {
     if (Object.hasOwn(fields, parameter)) return parameter;
     const name = parameter.replace(/^(?:init_|in|the)/, "").replace(/(?:Value|Val|_in)$/, "");
     const lowered = name.toLowerCase();
+    const alias = aliases[name.charAt(0).toLowerCase() + name.slice(1)];
     return Object.keys(fields).find(field => field.toLowerCase() === lowered) ??
-        (Object.hasOwn(fields, aliases[name]) ? aliases[name] : null);
+        Object.keys(fields).find(field => field.toLowerCase() === "is" + lowered) ??
+        (Object.hasOwn(fields, alias) ? alias : null);
+}
+
+function bindSlots(fields, params) {
+    const bindings = params.map(([name]) => slotFor(fields, name));
+    const available = Object.entries(fields).filter(([field]) => !bindings.includes(field));
+    const counts = new Map();
+    params.forEach(([, type], index) => {
+        if (!bindings[index]) counts.set(type, (counts.get(type) ?? 0) + 1);
+    });
+    params.forEach(([, type], index) => {
+        if (bindings[index] || counts.get(type) !== 1) return;
+        const candidates = available.filter(([, [fieldType]]) => type === fieldType);
+        if (candidates.length === 1) bindings[index] = candidates[0][0];
+    });
+    return bindings;
 }
 
 function classLayout(name) {
@@ -64,20 +83,25 @@ function classLayout(name) {
     for (let layout = eventLayouts[name]; layout; layout = eventLayouts[layout.parent])
         ancestors.unshift(layout);
     const fields = Object.assign(Object.create(null), ...ancestors.map(layout => layout.fields));
-    const bindings = eventLayouts[name].params.map(param => slotFor(fields, param[0]));
+    const params = eventLayouts[name].params;
+    const bindings = bindSlots(fields, params);
     const shared = Object.create(null);
     if (Object.hasOwn(fields, "data") && fields.data[0] === "String" && Object.hasOwn(fields, "text"))
         shared.data = "text";
     if (Object.hasOwn(fields, "fullScreen") && Object.hasOwn(fields, "activating")) shared.activating = "fullScreen";
+    const constants = Object.keys(fields).filter(key => fields[key][2] === "constant");
     const declared = Object.keys(fields).filter(key => availableFields.has(key) || bindings.includes(key) ||
+        constants.includes(key) || Object.hasOwn(independentFields, key) ||
         Object.hasOwn(shared, key) || Object.values(shared).includes(key) ||
         (key === "errorID" || key === "text") && Object.hasOwn(fields, "error"));
-    return {fields, bindings, shared, declared, params: eventLayouts[name].params,
+    const transferred = declared.filter(key => !Object.hasOwn(independentFields, key));
+    const required = params.filter(param => param.length === 2).length;
+    return {fields, bindings, shared, declared, params, required, transferred, constants,
         cloneType: Object.hasOwn(eventLayouts, cloneType) ? cloneType : "Event",
         update: ancestors.some(layout => layout.update)};
 }
 
-export function flashEventObjects({associate, current, viewOf, toStage, update}) {
+export function flashEventObjects({associate, current, viewOf, toStage, update, wrap, argumentError = TypeError}) {
     const states = new WeakMap(), prototypes = new Map(), layouts = new Map();
     const coordinates = {"stageX": ["localX", "localY", "x"], "stageY": ["localX", "localY", "y"],
         "tapStageX": ["tapLocalX", "tapLocalY", "x"], "tapStageY": ["tapLocalX", "tapLocalY", "y"]};
@@ -101,6 +125,7 @@ export function flashEventObjects({associate, current, viewOf, toStage, update})
         if (Object.hasOwn(state.values, field)) return state.values[field];
         if (key === "errorID") return Number(state.values.error?.errorID) | 0;
         if (key === "text" && state.values.error) return String(state.values.error.message ?? state.values.error);
+        if (Object.hasOwn(independentFields, key)) return independentFields[key];
         return defaults[type] ?? null;
     }
 
@@ -119,7 +144,10 @@ export function flashEventObjects({associate, current, viewOf, toStage, update})
         },
         clone() {
             const {layout, values} = states.get(this), kind = layout.cloneType;
-            return create(kind, layoutOf(kind), {...values});
+            const destination = layoutOf(kind), copy = Object.create(null);
+            for (const key of destination.transferred)
+                if (Object.hasOwn(values, key)) copy[key] = values[key];
+            return create(kind, destination, copy);
         },
         preventDefault() { current(this)?.preventDefault(); },
         isDefaultPrevented() { return current(this)?.defaultPrevented ?? false; },
@@ -131,6 +159,7 @@ export function flashEventObjects({associate, current, viewOf, toStage, update})
         if (prototypes.has(kind)) return prototypes.get(kind);
         const prototype = Object.create(methods);
         for (const key of layout.declared) {
+            if (layout.constants.includes(key)) continue;
             const [type, writable] = layout.fields[key];
             Object.defineProperty(prototype, key, {enumerable: true, get() { return property(this, key, type); },
                 set: writable ? function (value) {
@@ -147,6 +176,8 @@ export function flashEventObjects({associate, current, viewOf, toStage, update})
 
     function create(kind, layout, values, event = null) {
         const view = Object.create(prototypeOf(kind, layout));
+        for (const key of layout.constants)
+            Object.defineProperty(view, key, {enumerable: true, value: values[key] ?? defaults[layout.fields[key][0]] ?? null});
         let positions;
         if (layout.declared.includes("stageX")) positions = {localX: null};
         if (layout.declared.includes("tapStageX")) (positions ??= {}).tapLocalX = null;
@@ -164,10 +195,15 @@ export function flashEventObjects({associate, current, viewOf, toStage, update})
     function make(kind, args, data = undefined, event = null) {
         if (!Object.hasOwn(eventLayouts, kind)) kind = "Event";
         const layout = layoutOf(kind);
+        if (!event && (args.length < layout.required || args.length > layout.params.length))
+            throw new argumentError("Nombre de paramètres incorrect pour " + kind + ".", 1063);
         const values = Object.create(null);
         layout.bindings.forEach((key, index) => {
-            if (key) values[layout.shared[key] ?? key] = convert(layout.params[index][1],
-                index < args.length ? args[index] : initial(layout.params[index]));
+            if (!key) return;
+            const type = layout.params[index][1];
+            const value = convert(type, index < args.length ? args[index] : initial(layout.params[index]));
+            const target = layout.fields[key][0];
+            values[layout.shared[key] ?? key] = target === type ? value : wrap(target, value);
         });
         if (data) for (const key of layout.declared)
             if (Object.hasOwn(data, key)) values[layout.shared[key] ?? key] = convert(layout.fields[key][0], data[key]);
@@ -175,6 +211,7 @@ export function flashEventObjects({associate, current, viewOf, toStage, update})
     }
 
     return {
+        sample: kind => create(kind, layoutOf(kind), {type: "", bubbles: false, cancelable: false}),
         construct: (kind, args) => make(kind, args),
         fromDOM: (kind, type, data, event) => make(kind, [type, event.bubbles, event.cancelable], data, event),
         recordTarget(view, target) {

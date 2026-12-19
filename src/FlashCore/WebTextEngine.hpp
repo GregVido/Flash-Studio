@@ -5,7 +5,7 @@
 namespace flash::web
 {
 inline constexpr std::string_view text_engine_runtime = R"JS(
-export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, constants, argumentError, typeError}) {
+export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, glyphIndex, constants, argumentError, typeError}) {
     const graphicCharacter = "\ufdef", maxWidth = 1000000;
     const formats = new WeakMap(), ownership = new WeakMap(), lines = new WeakMap();
     const elementChanged = Symbol(), detachLine = Symbol();
@@ -604,6 +604,7 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
                     const text = svg("text", {y: (settings.baselineOffset - format.baselineShift) * 20, fill: "#" +
                         (format.color & 0xffffff).toString(16).padStart(6, "0"), opacity: format.alpha});
                     Object.assign(text.style, {fontFamily: family, fontWeight: weight, fontStyle: posture,
+                        textRendering: settings.block?.applyNonLinearFontScaling ? "auto" : "geometricPrecision",
                         fontSize: format.fontSize * 20 + "px", whiteSpace: "pre",
                         fontKerning: format.kerning === "off" ? "none" : "normal"});
                     node.append(text);
@@ -618,6 +619,40 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
     }
 
 )JS" R"JS(    const glyphLeft = (line, glyph) => line.bidi & 1 ? line.width - glyph.x - glyph.width : glyph.x;
+    const dumpHeader = "<?xml version='1.0' encoding='UTF-8'?>\n";
+    function dumpLine(view, indent = "") {
+        const line = lines.get(view), glyphs = line.glyphs;
+        const number = value => Number(value).toFixed(11);
+        const flag = status => status ? "y" : "n";
+        const xml = value => String(value).replaceAll("&", "&amp;").replaceAll("'", "&apos;").replaceAll("<", "&lt;");
+        const output = [indent + "<line ascent='" + number(line.ascent) + "' descent='" + number(line.descent) +
+            "' rotation='" + line.rotation + "'>", indent + "  <elements>"];
+        for (const glyph of glyphs) {
+            const x = number(glyphLeft(line, glyph)), y = number(line.baselineOffset);
+            if (glyph.graphic) {
+                output.push(indent + "    <graphic x='" + x + "' y='" + y + "' width='" + number(glyph.width) + "'/>");
+                continue;
+            }
+            const format = glyph.format, font = format.fontDescription, style = styleOf(format);
+            const embedded = font?.fontLookup === "embeddedCFF";
+            const gid = glyphIndex(style.family, glyph.text.codePointAt(0));
+            const argb = ((Math.round(format.alpha * 255) << 24 | format.color & 0xffffff) >>> 0).toString(16).padStart(8, "0");
+            output.push(indent + "    <glyph isEmbedded='" + flag(embedded) + "' fontName='" + xml(font?.fontName ?? style.family) +
+                "' isBold='" + flag(style.weight === "bold") + "' isItalic='" + flag(style.posture === "italic") +
+                "' gid='" + gid + "' pointSize='" + number(format.fontSize) + "' x='" + x + "' y='" + y +
+                "' rotation='" + glyph.rotation + "' color='#" + argb.toUpperCase() + "'/>");
+        }
+        output.push(indent + "  </elements>", indent + "  <clusters>");
+        glyphs.forEach((glyph, index) => {
+            const x = glyphLeft(line, glyph);
+            output.push(indent + "    <cluster xLeft='" + number(x) + "' xCenter='" + number(x + glyph.width / 2) +
+                "' xRight='" + number(x + glyph.width) + "' cursorOnLeft='" + flag(index > 0) +
+                "' cursorOnRight='y' wordBoundaryOnLeft='" + flag(view.getAtomWordBoundaryOnLeft(index)) +
+                "' wordBoundaryOnRight='" + flag(index + 1 === glyphs.length || view.getAtomWordBoundaryOnLeft(index + 1)) + "'/>");
+        });
+        output.push(indent + "  </clusters>", indent + "</line>");
+        return output.join("\n") + "\n";
+    }
     const baselineAt = (metrics, name) => {
         switch (name) {
         case "ascent": case "ideographicTop": return -metrics.ascent;
@@ -752,6 +787,7 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
         });
         return Object.assign(view, {
             userData: null,
+            dump() { return dumpHeader + dumpLine(view); },
             getAtomBounds(index) {
                 const glyph = atom(index), {baselineMetrics, baselineOffset} = state();
                 return rectangle(left(glyph), baselineOffset - baselineMetrics.ascent, glyph.width,
@@ -791,7 +827,7 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
         });
     }
 
-    class TextBlock {
+)JS" R"JS(    class TextBlock {
         #content = null;
         #atoms = null;
         #first = null;
@@ -806,7 +842,8 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
         #baselineFontSize = 12;
         userData = null;
         constructor(content = null, tabs = null, justifier = null, rotation = "rotate0", baseline = "roman", bidi = 0,
-            _nonLinearScaling = true, baselineFont = null, baselineSize = 12) {
+            nonLinearScaling = true, baselineFont = null, baselineSize = 12) {
+            this.applyNonLinearFontScaling = nonLinearScaling;
             this.content = content;
             this.tabStops = tabs;
             this.textJustifier = justifier ?? new SpaceJustifier();
@@ -816,6 +853,18 @@ export function textEngine({tag, vector, lineView, svg, rectangle, fontFamily, c
             this.baselineFontDescription = baselineFont;
             this.baselineFontSize = baselineSize;
             tag(this, "TextBlock");
+        }
+        #nonLinear = true;
+        get applyNonLinearFontScaling() { return this.#nonLinear; }
+        set applyNonLinearFontScaling(value) {
+            if (this.#nonLinear === Boolean(value)) return;
+            this.#nonLinear = Boolean(value);
+            this[elementChanged]();
+        }
+        dump() {
+            let xml = dumpHeader + "<block>\n";
+            for (let view = this.#first; view; view = view.nextLine) xml += dumpLine(view, "  ");
+            return xml + "</block>\n";
         }
         get content() { return this.#content; }
         set content(value) {

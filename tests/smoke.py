@@ -579,7 +579,62 @@ def check(exe, folder, asc=None):
             caseSensitive.assign("Example", 1);
             assert.equal(caseSensitive.variable("example"), undefined);
 
-            const {mediaAdapters, syncTimelineAudio} = await load("__flashstudio/media.js");
+            const bridge = runtime.movieBridge(newer);
+            const external = caseSensitive.variable("flash").external.ExternalInterface;
+            const other = runtime.movieBridge({...newer, view: {}, variables: Object.create(null)});
+            assert.equal(external.addCallback("scale", {factor: 3}, function (a) { return this.factor * a; }), true);
+            assert.equal(bridge.call("scale", 7), 21);
+            assert.equal(other.call("scale", 7), null);
+            bridge.addCallback("sum", (a, b) => a + b);
+            assert.equal(external.call("sum", 9, 4), 13);
+            bridge.addCallback("sum", null);
+            assert.equal(external.call("sum", 9, 4), null);
+            assert.equal(external.call("constructor"), null);
+
+            const {flashEventObjects, flashEventNames} = await load("__flashstudio/events.js");
+            const eventFactory = flashEventObjects({associate() {}, current() {}, wrap: (_, value) => value});
+            for (const kind of flashEventNames) {
+                const original = eventFactory.sample(kind);
+                const clone = original.clone();
+                assert.notEqual(clone, original, kind);
+                assert.equal(clone.type, original.type, kind);
+                assert.equal(clone.eventPhase, 2, kind);
+                assert.equal(clone.isDefaultPrevented(), false, kind);
+            }
+            assert.throws(() => eventFactory.construct("SoftKeyboardEvent", ["probe", true, true]), TypeError);
+            const soft = eventFactory.construct("SoftKeyboardEvent", ["probe", true, true, bridge, "contentTriggered"]);
+            assert.equal(soft.clone().relatedObject, bridge);
+            assert.equal(soft.clone().triggerType, "contentTriggered");
+            const auth = eventFactory.construct("DRMAuthenticateEvent", ["prompt", false, false, "title", "user", "pass"]);
+            assert.equal(auth.clone().usernamePrompt, "user");
+            assert.equal(auth.clone().passwordPrompt, "pass");
+            const playback = eventFactory.construct("VideoEvent", ["renderState", false, false, "unavailable"]);
+            assert.equal(playback.codecInfo, null);
+            assert.throws(() => { playback.codecInfo = "modified"; }, TypeError);
+            assert.equal("codecInfo" in playback.clone(), false);
+
+            const {ByteArray, mediaAdapters, syncTimelineAudio} = await load("__flashstudio/media.js");
+            {
+                const {shaderRuntime} = await load("__flashstudio/shaders.js");
+                const kernels = shaderRuntime({
+                    tag: value => value, bytesType: ByteArray, bitmapOf: () => null, dispatcher: () => ({}),
+                    complete: () => assert.fail("Cancelled shader completed"), errors: {ArgumentError: RangeError}
+                });
+                // A PBJ kernel that squares the four lanes of its input parameter.
+                const code = Buffer.from("a501000000a4040054657374a1010200000c5f4f7574436f6f726400" +
+                    "a1010401000f746f6e6500a1020402000f647374001d0200f301001b00030200f301001b00", "hex");
+                assert.throws(() => new kernels.Shader(new ByteArray(code.subarray(0, -1))), RangeError);
+                const shader = new kernels.Shader(new ByteArray(code));
+                shader.data.tone.value = [1, 0, 0.5, 1];
+                const pixels = Array(16).fill(0);
+                const job = kernels.job(shader, pixels, 2, 2);
+                job.start();
+                job.cancel();
+                await new Promise(resolve => setTimeout(resolve, 15));
+                assert.deepEqual(pixels, Array(16).fill(0));
+                kernels.job(shader, pixels, 2, 2).start(true);
+                assert.deepEqual(pixels.slice(-4), [1, 0, 0.25, 1]);
+            }
             const audioClock = {readyState: 4, currentTime: 2, playbackRate: 1, duration: 10};
             const timeline = {audio: audioClock};
             syncTimelineAudio(timeline, 2.15, false, 200);

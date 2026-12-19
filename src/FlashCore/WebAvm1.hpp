@@ -43,6 +43,40 @@ export function createLegacyRuntime(hooks) {
         while (clip?.parent && clip.parent.bundle === clip.bundle) clip = clip.parent;
         return clip;
     };
+    // Keep callbacks on the loaded movie instance, even when two loaders share one bundle.
+    const bridges = new WeakMap();
+    function bridgeFor(clip) {
+        const root = getRoot(clip);
+        let bridge = bridges.get(root);
+        if (bridge) return bridge;
+        const fromChild = new Map(), fromParent = new Map();
+        const register = (map, name, fn) => {
+            if (fn == null) return map.delete(String(name));
+            if (typeof fn !== "function") return false;
+            map.set(String(name), fn);
+            return true;
+        };
+        const invoke = (map, name, args) => {
+            const fn = map.get(String(name));
+            return fn ? fn(...args) : null;
+        };
+        bridge = {
+            host: {
+                addCallback(name, fn) { register(fromParent, name, fn); },
+                call(name, ...args) { return invoke(fromChild, name, args); },
+            },
+            flash: {external: {ExternalInterface: {
+                available: true,
+                addCallback(name, receiver, fn) {
+                    if (typeof fn !== "function") return false;
+                    return register(fromChild, name, fn.bind(receiver));
+                },
+                call(name, ...args) { return invoke(fromParent, name, args); },
+            }}},
+        };
+        bridges.set(root, bridge);
+        return bridge;
+    }
     function globalScope(clip) {
         let scope = globals.get(clip.bundle);
         if (scope) return scope;
@@ -322,6 +356,8 @@ export function createLegacyRuntime(hooks) {
                 if (folded) name = String(name).toLowerCase();
                 if (name === "this") return thisValue;
                 if (name === "_global") return global;
+                if (name === "flash" && !has(global, name) && !has(target.variables, name))
+                    return bridgeFor(target).flash;
                 const [object, key] = varAddress(name);
                 if (object && (has(object, key) || object !== wrap(target))) return member(object, key, folded);
                 return member(object, key, folded) ?? member(global, key, folded);
@@ -445,6 +481,7 @@ export function createLegacyRuntime(hooks) {
     }
     return {
         context, wrap,
+        movieBridge: clip => bridgeFor(clip).host,
         start(clip) {
             const view = wrap(clip), folded = foldNames(clip);
             if (!initialized.has(clip)) {

@@ -4,6 +4,10 @@
             addProbe(2, "event-key-focus", "Clavier et focus", "Codes de touche, localisation et objet lié", keyFocusEventProbe);
             addProbe(2, "event-families", "Héritage des événements", "Plein écran, données texte et identifiants d’erreur", eventFamiliesProbe);
             addProbe(2, "event-data", "Événements de flux et synchronisation", "Données, références conservées et propriétés modifiables", eventDataProbe);
+            addProbe(2, "event-clone-catalog", "Clonage du catalogue", "Copie et héritage des événements du SDK", eventCatalogCloneProbe);
+            addProbe(2, "event-buffer-clone", "Copie des événements de calcul", "Références des pixels et des octets, propriétés indépendantes", eventBufferCloneProbe);
+            addProbe(2, "event-av-state", "État de lecture et vidéo", "Valeur typée, champs constants et copie héritée", eventPlaybackProbe);
+            addProbe(2, "event-status-copy", "État et erreurs de licence", "Texte, code, sous-code et indicateur local", eventStatusCopyProbe);
             addProbe(2, "event-touch-gesture", "Tactile et gestes", "Contact, pression et transformation", touchGestureEventProbe);
             addProbe(2, "event-geolocation", "Données de localisation", "Latitude, longitude et deux axes de précision", geolocationEventProbe, false, true);
             addProbe(2, "event-redispatch", "Redistribution d’un événement", "Cibles indépendantes, copie, propagation et affichage", redispatchEventProbe);
@@ -86,6 +90,61 @@
                 progressCopy.bytesPending == 32 && progressCopy.bytesTotal == 96 && pending.bytesPending == 8,
                 "La synchronisation, les données réseau ou la progression ont changé à la copie");
             return "Données reçues, progression 32/96 et timestamp 2,5 vérifiés";
+        }
+
+        private function eventBufferCloneProbe():String
+        {
+            var pixels:BitmapData = new BitmapData(2, 1, true, 0);
+            var bytes:ByteArray = new ByteArray();
+            var original:ShaderEvent = new ShaderEvent("complete", true, false, pixels, bytes);
+            var copy:ShaderEvent = original.clone() as ShaderEvent;
+            original.bitmapData = null;
+            original.byteArray = null;
+            bytes.writeByte(5);
+            check(copy != original && copy.bubbles && copy.bitmapData === pixels &&
+                copy.byteArray === bytes && copy.byteArray.length == 1, "Tampons perdus à la copie");
+            pixels.dispose();
+            var gesture:TransformGestureEvent = new TransformGestureEvent("gesturePan");
+            gesture.velocity = 3.4;
+            var reset:TransformGestureEvent = gesture.clone() as TransformGestureEvent;
+            check(gesture.velocity == 3.4 && isNaN(reset.velocity), "Vitesse transitoire recopiée");
+            return "Tampons partagés, propriétés indépendantes et vitesse réinitialisée";
+        }
+
+        private function eventPlaybackProbe():String
+        {
+            var dictionary:Dictionary = new Dictionary();
+            var packet:AVDictionaryDataEvent = new AVDictionaryDataEvent("packet", true, true, dictionary, 38.5);
+            var state:AVPlayStateEvent = new AVPlayStateEvent("play", false, false, 2);
+            var availability:StageVideoAvailabilityEvent = new StageVideoAvailabilityEvent("video", false, false, "unavailable");
+            var copy:Event = packet.clone();
+            check(packet.time == 38.5 && packet.dictionary === dictionary && state.playState.state == 2 &&
+                new AVPlayState(42).state == 42 && availability.driver == null && availability.reason == null,
+                "Valeurs audio ou vidéo incorrectes");
+            check(getQualifiedClassName(copy) == "flash.events::Event" && copy.type == "packet" &&
+                copy.bubbles && copy.cancelable && !("dictionary" in copy) &&
+                new EventDispatcher(this).toString() == "[object EventDispatcher]", "Copie de base incorrecte");
+            return "Horodatage, état, pilote et classe de la copie vérifiés";
+        }
+
+        private function eventStatusCopyProbe():String
+        {
+            var source:DRMErrorEvent = new DRMErrorEvent("drmError", false, false, "test", 1001, 15, null, true, false);
+            var failure:DRMErrorEvent = source.clone() as DRMErrorEvent;
+            var status:DRMStatusEvent = new DRMStatusEvent("drmStatus", false, false, null, null, true);
+            var copy:DRMStatusEvent = status.clone() as DRMStatusEvent;
+            status.isLocal = false;
+            check(failure.errorID == 1001 && failure.subErrorID == 15 && failure.text == "test" &&
+                failure.contentData == null && copy.contentData == null && copy.isLocal && !status.isLocal,
+                "Données d’erreur ou état local incorrects");
+            var missing:int = 0;
+            var empty:int = 0;
+            try { new DRMMetadataEvent("metadata", false, false, null); }
+            catch (noData:ArgumentError) { missing = noData.errorID; }
+            try { new DRMMetadataEvent("metadata", false, false, new ByteArray()); }
+            catch (noBytes:ArgumentError) { empty = noBytes.errorID; }
+            check(missing == 2004 && empty == 3314, "Métadonnées absentes ou vides acceptées");
+            return "Codes 1001 et 15 et copie indépendante du statut local";
         }
 
         private function touchGestureEventProbe():String

@@ -54,7 +54,9 @@ La langue et le thème se règlent dans **Paramètres**. Pour un projet HTML5 co
 
 [![Écarts de métadonnées et membres AVM2 inaccessibles, par famille d’API.](docs/media/avm2-roadmap-fr.svg)](docs/avm2-snapshot.json)
 
-Les graphiques mesurent les **4 827 membres** du SDK avec `describeType`. Les 215 scénarios fonctionnels comparent notamment les pixels de triangles texturés, de filtres dégradés, de fondus de bitmaps et d’encodages PNG et JPEG. Ils vérifient aussi les projections 3D, les glyphes des polices TrueType et CFF, l’édition de texte riche, la capture du texte statique, la justification du texte est-asiatique, les régions miroir, les lignes de base, le focus clavier, les curseurs animés, le glisser-déposer des sprites, la saisie tactile, les manettes, l’accessibilité, les contrôles d’affichage de la scène et les métadonnées des placements. Les graphiques indiquent les tests ignorés selon l’environnement de chaque moteur.
+**Affichage, texte et saisie** compte désormais **1 734 entrées sur 1 744** visibles via `describeType` dans les deux exports web. Les dix autres sont des initialiseurs internes d’interfaces. Flash Player 32 les omet aussi. On les conserve dans le catalogue de **4 827 entrées** pour comparer les mesures dans le temps.
+
+Les **230 scénarios fonctionnels** vérifient séparément le comportement. Les nouveaux tests comparent les copies d’événements, la mise en page du texte, le défilement, le redimensionnement à neuf zones et les pixels produits par Pixel Bender.
 
 [Ouvrir le SWF du benchmark](benchmarks/avm2/FlashStudio-Lab.swf) · [Lancer le banc](benchmarks/avm2/README.md) · [Capture du tableau de bord](docs/media/avm2-lab.jpg) · [Données de la mesure](docs/avm2-snapshot.json)
 

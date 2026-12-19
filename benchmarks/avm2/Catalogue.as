@@ -311,3 +311,52 @@
             }
             return {known:opRows.length, present:opEmitted, targeted:opTargeted, verified:passed, instructions:focused};
         }
+
+        private function eventConstructor(name:String):Class
+        {
+            var result:Class;
+            try { result = getDefinitionByName(name) as Class; }
+            catch (missing:ReferenceError) { return null; }
+            return result;
+        }
+
+        private function eventWithFlags(eventType:Class):Event
+        {
+            var result:Event;
+            try { result = new eventType("probe", true, true); }
+            catch (problem:ArgumentError)
+            {
+                if (problem.errorID == 1063 || problem.errorID == 2004) return null;
+                throw problem;
+            }
+            return result;
+        }
+
+        private function eventCatalogCloneProbe():String
+        {
+            var tested:int = 0;
+            var inherited:int = 0;
+            var unavailable:int = 0;
+            var required:int = 0;
+            for each (var entry:Object in apiTypes)
+            {
+                var name:String = entry.name;
+                if (name.indexOf("flash.events.") != 0 || name.substr(-5) != "Event") continue;
+                var constructorClass:Class = eventConstructor(name);
+                if (!constructorClass) { unavailable++; continue; }
+                var source:Event = eventWithFlags(constructorClass);
+                if (!source) { required++; continue; }
+                var own:Boolean = false;
+                for each (var item:Object in entry.members)
+                    if (item.member == "clone" && !item.staticMember) own = true;
+                var copy:Event = source.clone();
+                var expected:String = own ? getQualifiedClassName(source) : getQualifiedClassName(new Event("probe"));
+                check(copy !== source && copy.type == "probe" && copy.bubbles && copy.cancelable &&
+                    copy.target == null && !copy.isDefaultPrevented() && getQualifiedClassName(copy) == expected, name);
+                if (!own) inherited++;
+                tested++;
+            }
+            check(tested > 0 && inherited > 0, "Aucune famille d’événements vérifiée");
+            return tested + " copies dont " + inherited + " héritées · " + required +
+                " avec paramètres supplémentaires · " + unavailable + " indisponibles";
+        }

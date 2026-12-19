@@ -54,7 +54,9 @@ Set language and theme in **Settings**. For connected HTML5 projects, keep `flas
 
 [![AVM2 metadata discrepancies and unavailable members by API family.](docs/media/avm2-roadmap-en.svg)](docs/avm2-snapshot.json)
 
-The charts use `describeType` to measure the **4,827 SDK members**. The 215 functional scenarios cover pixel checks for textured triangles, gradient filters, bitmap dissolves and PNG and JPEG encoding. They also test 3D display projections, TrueType and CFF glyph coverage, rich-text editing, static text snapshots, East Asian justification, text-line mirrors and baselines, keyboard focus, animated mouse cursors, sprite dragging, touch input, game controllers, accessibility properties, Stage display controls and placement metadata. The charts report environment-dependent skips for each engine.
+**Display, Text & Input** now exposes **1,734 of 1,744** entries through `describeType` in both web exports. The ten remaining entries are internal interface initializers. Flash Player 32 omits them too. We keep them in the **4,827-entry** catalogue so the results stay comparable.
+
+The **230 functional scenarios** check behavior separately. Recent tests inspect event copies, text layout, scrolling, nine-slice scaling and Pixel Bender output down to individual pixels.
 
 [Open the benchmark SWF](benchmarks/avm2/FlashStudio-Lab.swf) · [Run the lab](benchmarks/avm2/README.md) · [Dashboard capture](docs/media/avm2-lab.jpg) · [Measurement data](docs/avm2-snapshot.json)
 

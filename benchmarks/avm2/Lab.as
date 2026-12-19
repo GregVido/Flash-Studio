@@ -24,6 +24,7 @@ package studio.lab
     import flash.system.*;
     import flash.text.*;
     import flash.text.engine.*;
+    import flash.text.ime.CompositionAttributeRange;
     import flash.ui.Keyboard;
     import flash.ui.ContextMenu;
     import flash.ui.ContextMenuBuiltInItems;
@@ -542,6 +543,7 @@ package studio.lab
         include "Bytecode.as";
         include "Compatibility.as";
         include "Events.as";
+        include "DisplayContracts.as";
         include "ContextMenus.as";
         include "DisplayList.as";
         include "InputFocus.as";

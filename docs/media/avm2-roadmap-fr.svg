@@ -12,33 +12,33 @@
 <text x="905" y="139" fill="#a8bcd4" font-size="18" font-weight="400" text-anchor="start">Inaccessibles</text>
 <rect x="40" y="161" width="1040" height="61" rx="9" fill="#141f33" />
 <text x="56" y="187" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="start">Vidéo et streaming</text>
-<text x="57" y="209" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">NetStream · AVStream · TVSDK / DRM</text>
-<rect x="529" y="186" width="26.31" height="13" rx="2" fill="#fabb83" />
-<rect x="555.31" y="186" width="427.69" height="13" rx="2" fill="#4d6386" />
-<text x="1057" y="198" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">880</text>
+<text x="57" y="209" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">528 / 1 407 sur le Web · 861 uniquement dans Flash Player</text>
+<rect x="529" y="186" width="26.34" height="13" rx="2" fill="#fabb83" />
+<rect x="555.34" y="186" width="427.66" height="13" rx="2" fill="#4d6386" />
+<text x="1057" y="198" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">879</text>
 <rect x="40" y="231" width="1040" height="61" rx="9" fill="#141f33" />
 <text x="56" y="257" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="start">Affichage, texte et saisie</text>
-<text x="57" y="279" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">TextLine · TextBlock · TextField</text>
-<rect x="529" y="256" width="31.47" height="13" rx="2" fill="#fabb83" />
-<rect x="560.47" y="256" width="31.47" height="13" rx="2" fill="#4d6386" />
-<text x="1057" y="268" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">122</text>
+<text x="57" y="279" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">1 734 / 1 744 sur le Web · 0 uniquement dans Flash Player</text>
+<rect x="529" y="256" width="5.16" height="13" rx="2" fill="#fabb83" />
+<rect x="534.16" y="256" width="0" height="13" rx="2" fill="#4d6386" />
+<text x="1057" y="268" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">10</text>
 <rect x="40" y="301" width="1040" height="61" rx="9" fill="#141f33" />
 <text x="56" y="327" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="start">Réseau et intégration</text>
-<text x="57" y="349" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">NetGroup · GroupSpecifier · System</text>
-<rect x="529" y="326" width="60.88" height="13" rx="2" fill="#fabb83" />
-<rect x="589.88" y="326" width="78.42" height="13" rx="2" fill="#4d6386" />
+<text x="57" y="349" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">279 / 549 sur le Web · 266 uniquement dans Flash Player</text>
+<rect x="529" y="326" width="60.95" height="13" rx="2" fill="#fabb83" />
+<rect x="589.95" y="326" width="78.5" height="13" rx="2" fill="#4d6386" />
 <text x="1057" y="338" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">270</text>
 <rect x="40" y="371" width="1040" height="61" rx="9" fill="#141f33" />
 <text x="56" y="397" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="start">Données et services</text>
-<text x="57" y="419" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">API XML · runtime · autres</text>
-<rect x="529" y="396" width="13.41" height="13" rx="2" fill="#fabb83" />
-<rect x="542.41" y="396" width="52.63" height="13" rx="2" fill="#4d6386" />
+<text x="57" y="419" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">616 / 744 sur le Web · 106 uniquement dans Flash Player</text>
+<rect x="529" y="396" width="13.43" height="13" rx="2" fill="#fabb83" />
+<rect x="542.43" y="396" width="52.68" height="13" rx="2" fill="#4d6386" />
 <text x="1057" y="408" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">128</text>
 <rect x="40" y="441" width="1040" height="61" rx="9" fill="#141f33" />
 <text x="56" y="467" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="start">GPU, géométrie et filtres</text>
-<text x="57" y="489" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">Context3D · VideoTexture · ShaderFilter</text>
-<rect x="529" y="466" width="9.8" height="13" rx="2" fill="#fabb83" />
-<rect x="538.8" y="466" width="11.35" height="13" rx="2" fill="#4d6386" />
+<text x="57" y="489" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">342 / 383 sur le Web · 41 uniquement dans Flash Player</text>
+<rect x="529" y="466" width="9.81" height="13" rx="2" fill="#fabb83" />
+<rect x="538.81" y="466" width="11.37" height="13" rx="2" fill="#4d6386" />
 <text x="1057" y="478" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">41</text>
-<text x="42" y="539" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">1 441 membres à vérifier ou à porter</text>
+<text x="42" y="539" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">1 328 membres à vérifier ou à porter</text>
 </g></svg>

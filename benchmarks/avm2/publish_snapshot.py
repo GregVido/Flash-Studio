@@ -36,13 +36,28 @@ def summarize(report):
                 contextual=sum(test["status"] == "skip" for test in report["tests"]))
 
 
+def group_for(name):
+    return next((key for key, prefixes in GROUPS.items() if name.startswith(prefixes)), "runtime")
+
+
+def native_only_members(web, native):
+    """Compare qualified names as multisets, including names used in both scopes."""
+    def missing(report):
+        issues = Counter(row["member"] for row in report["api"]["issues"])
+        if issues.total() + report["api"]["visible"] != report["api"]["members"]:
+            raise ValueError("Incomplete SDK issue list")
+        return issues
+
+    return missing(web) - missing(native)
+
+
 def inventory_groups(inventory, report):
     grouped = {group: dict.fromkeys(STATES.values(), 0) for group in GROUPS}
     issues = Counter()
     all_members = set()
     for type_row in inventory["types"]:
         name = type_row["name"]
-        group = next((key for key, prefixes in GROUPS.items() if name.startswith(prefixes)), "runtime")
+        group = group_for(name)
         for member in type_row["members"]:
             key = name, member["name"], member["scope"], member["kind"]
             status = member["status"]
@@ -121,7 +136,13 @@ def update_charts(snapshot, language):
 
     roadmap = Chart(DOCS / "media" / f"avm2-roadmap-{language}.svg")
     totals = [values["gaps"] + values["unavailable"] for values in snapshot["webGroups"].values()]
-    for index, (values, total) in enumerate(zip(snapshot["webGroups"].values(), totals, strict=True)):
+    for index, (group, values) in enumerate(snapshot["webGroups"].items()):
+        total = totals[index]
+        reported = f'{format_number(values["announced"])} / {format_number(sum(values.values()))}'
+        native_only = format_number(snapshot["announcedOnlyByFlashPlayer"][group])
+        roadmap.text(57, 209 + index * 70,
+                     f"{reported} sur le Web · {native_only} uniquement dans Flash Player" if language == "fr"
+                     else f"{reported} on the web · {native_only} only in Flash Player")
         roadmap.bars(186 + index * 70, 529, 454, [values["gaps"], values["unavailable"]], max(totals))
         roadmap.text(1057, 198 + index * 70, format_number(total))
     total = format_number(sum(totals))
@@ -137,6 +158,8 @@ def main():
     parser.add_argument("native", type=Path)
     parser.add_argument("inventory", type=Path)
     parser.add_argument("--measured-on", type=date.fromisoformat, required=True)
+    parser.add_argument("--require-parity", action="append", choices=GROUPS, default=[],
+                        help="Reject web omissions reported as present by Flash Player in this group")
     args = parser.parse_args()
     paths = [args.javascript, args.webassembly, args.native]
     verified = [verify_report(path, index == 2) for index, path in enumerate(paths)]
@@ -147,6 +170,11 @@ def main():
         parser.exit(1, "The reports describe different benchmarks or Web API inventories.\n")
     reports = list(map(read_json, paths))
     web = reports[1]
+    native_only = native_only_members(web, reports[2])
+    regressions = sorted(name for name in native_only if group_for(name) in args.require_parity)
+    if regressions:
+        parser.exit(1, "Members announced only by Flash Player:\n" + "\n".join(regressions) + "\n")
+    counts = Counter(group_for(name) for name in native_only.elements())
     snapshot = {
         "measuredOn": args.measured_on.isoformat(),
         "benchmarkSwfSha256": sha256((Path(__file__).with_name("FlashStudio-Lab.swf")).read_bytes()).hexdigest(),
@@ -157,6 +185,7 @@ def main():
         "results": dict(zip(("JavaScript", "WebAssembly", "Flash Player"), map(summarize, reports), strict=True)),
         "opcodes": {key: web["opcodes"][key] for key in ("known", "present", "verified")},
         "webGroups": inventory_groups(read_json(args.inventory), web),
+        "announcedOnlyByFlashPlayer": {group: counts[group] for group in GROUPS},
     }
     for language in ("en", "fr"):
         update_charts(snapshot, language)

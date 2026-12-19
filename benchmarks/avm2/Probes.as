@@ -48,6 +48,7 @@
             addBytecodeJobs();
             addCompatibilityJobs();
             addEventJobs();
+            addDisplayContractJobs();
             addContextMenuJobs();
             addDisplayListJobs();
             addInputFocusJobs();

@@ -58,6 +58,7 @@
     <ClInclude Include="WebConstants.hpp" />
     <None Include="WebConstants.inc" />
     <ClInclude Include="WebEvents.hpp" />
+    <ClInclude Include="WebShaders.hpp" />
     <None Include="WebEvents.inc" />
     <ClInclude Include="WebWasm.hpp" />
     <ClInclude Include="WebWasmRuntime.hpp" />
