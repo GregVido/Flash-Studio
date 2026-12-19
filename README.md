@@ -66,8 +66,10 @@ Set language and theme in **Settings**. For connected HTML5 projects, keep `flas
 | [Play Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=en) | [Explore Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=en) |
 | --- | --- |
 | [![The robot and three crystals above floating platforms.](docs/media/OrbitHop-en.png)](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=en) | [![Prism’s glowing curves against a midnight blue background.](docs/media/Prism.png)](https://flash-studio.gregvido.com/?demo=Prism&lang=en) |
-| Collect nine crystals across three levels. Use **← →** to move, **Space** to jump and **R** to restart. Touch controls sit below the game. | Move the pointer to change the number of lobes and the amplitude of the curves. Click or tap the stage to switch palettes. |
+| Collect nine crystals across three levels. Hold **Space** to glide, use **← →** to move and **R** to restart. Each crystal plays a chime. | Move the pointer to shape the curves. Click or tap the stage to change the palette and play a chord. |
 | [SWF](examples/web/OrbitHop.swf) · [ActionScript](examples/web/OrbitHop.as) | [SWF](examples/web/Prism.swf) · [ActionScript](examples/web/Prism.as) |
+
+In either demo, press **M** or use the sound button to mute and unmute effects.
 
 Both demos start as ActionScript 3 movies. [Reproduce the conversion with FlashTool](examples/web/README.md).
 

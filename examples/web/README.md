@@ -2,6 +2,10 @@
 
 [Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=en) runs its platform physics, level progression and input handling inside the movie. [Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=en) draws a changing polar curve with the Flash drawing API. Both have a 960 × 540 stage at 60 fps.
 
+Hold **Space** to slow your descent in Orbit Hop. Moving platforms carry the robot, and its landing compresses according to the impact speed. Try collecting a crystal or passing through the portal to hear the sound cues. In Prism, click to change palettes and play a chord. Press **M** to toggle sound in either movie.
+
+The build script synthesizes the cues as mono PCM at 44.1 kHz and links them to ActionScript `Sound` classes in the SWF. Flash Studio exports them as WAV files. Keep the generated assets alongside the WebAssembly module.
+
 ## Export the included SWFs
 
 In Flash Studio, open a movie, choose **Export → HTML5 → WebAssembly** and select a destination folder. You can also use FlashTool from the repository root with a fresh destination for each movie.

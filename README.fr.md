@@ -21,7 +21,7 @@
 
 Ouvre [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) et choisis **Scripts → studio.lab → Lab**. Dans `animateRobot`, repère le sinus qui fait flotter le robot. Passe à **Instructions** pour retrouver l’appel `callproperty` correspondant.
 
-[![Dans la classe Lab, la démo suit Math.sin depuis le code ActionScript jusqu’à son instruction callproperty en P-code.](docs/media/studio-code-loop.gif)](docs/media/studio-scripts.jpg)
+[![Dans la classe Lab, la démo suit Math.sin depuis le code ActionScript jusqu’à son instruction callproperty en P-code.](docs/media/studio-code-loop-fr.gif)](docs/media/studio-scripts.jpg)
 
 **Dans l’éditeur**　[ActionScript](docs/media/studio-scripts.jpg)　·　[P-code](docs/media/studio-pcode.jpg)　·　[Code original du robot](benchmarks/avm2/Mascot.as)
 
@@ -31,7 +31,7 @@ Ouvre [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) et choisis **Sc
 
 Ouvre [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) et parcours les 60 images du clip `docs.StudioRobot`. Sélectionne un œil, ouvre la **forme nº 44** et déplace une poignée de Bézier. Les deux yeux partagent cette forme et changent ensemble.
 
-[![La tête de lecture suit le robot. L’éditeur de formes ouvre un œil du robot et une poignée de Bézier modifie son contour.](docs/media/studio-edit-loop.gif)](docs/media/studio-timeline.jpg)
+[![La tête de lecture suit le robot. L’éditeur de formes ouvre un œil du robot et une poignée de Bézier modifie son contour.](docs/media/studio-edit-loop-fr.gif)](docs/media/studio-timeline.jpg)
 
 **Dans l’éditeur**　[Clip](docs/media/studio-sprite.jpg)　·　[Timeline](docs/media/studio-timeline.jpg)　·　[Forme](docs/media/studio-shape.jpg)
 
@@ -41,7 +41,7 @@ Ouvre [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) et parcours les 60 im
 
 Reviens au SWF du Lab. Choisis **Exporter → HTML5 → WebAssembly**. Sélectionne un dossier de destination, par exemple `Web`, puis confirme avec **Sélectionner un dossier**. Lance `py -3 serve.py` depuis le répertoire généré `FlashStudio-Lab-html5-wasm` et suis le lien local.
 
-[![Export WebAssembly, sélection du dossier Web, progression de la compilation et ouverture du Lab.](docs/media/studio-html5-loop.gif)](docs/media/studio-backend.jpg)
+[![Export WebAssembly, sélection du dossier Web, progression de la compilation et ouverture du Lab.](docs/media/studio-html5-loop-fr.gif)](docs/media/studio-backend.jpg)
 
 **À essayer**　[Fenêtre d’export](docs/media/studio-backend.jpg)　·　[Résultat web](docs/media/avm2-lab.jpg)　·　[Lancer le banc d’essai](benchmarks/avm2/README.md)
 
@@ -66,8 +66,10 @@ La langue et le thème se règlent dans **Paramètres**. Pour un projet HTML5 co
 | [Jouer à Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=fr) | [Explorer Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=fr) |
 | --- | --- |
 | [![Le robot et trois cristaux au-dessus de plateformes flottantes.](docs/media/OrbitHop-fr.png)](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=fr) | [![Courbes lumineuses de Prism sur fond bleu nuit.](docs/media/Prism.png)](https://flash-studio.gregvido.com/?demo=Prism&lang=fr) |
-| Récupère neuf cristaux en trois niveaux. Utilise **← →** pour avancer, **Espace** pour sauter et **R** pour recommencer. Sur mobile, utilise les boutons sous le jeu. | Déplace le pointeur pour modifier le nombre de lobes et l’amplitude des courbes. Clique ou touche la scène pour changer de palette. |
+| Récupère neuf cristaux en trois niveaux. Maintiens **Espace** pour planer, utilise **← →** pour avancer et **R** pour recommencer. Chaque cristal déclenche un carillon. | Déplace le pointeur pour sculpter les courbes. Clique ou touche la scène pour changer de palette et jouer un accord. |
 | [SWF](examples/web/OrbitHop.swf) · [ActionScript](examples/web/OrbitHop.as) | [SWF](examples/web/Prism.swf) · [ActionScript](examples/web/Prism.as) |
+
+Dans les deux démos, utilise **M** ou le bouton de son pour couper et réactiver les effets.
 
 Les deux démos partent d’un SWF compilé en ActionScript 3. [Reproduire la conversion avec FlashTool](examples/web/README.md).
 

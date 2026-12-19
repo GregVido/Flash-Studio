@@ -3,10 +3,14 @@ package {
     import flash.display.Shape;
     import flash.events.Event;
     import flash.events.MouseEvent;
+    import flash.events.KeyboardEvent;
     import flash.utils.getTimer;
 
     // A polar drawing instrument. Pointer position changes the geometry.
     public class Prism extends Sprite {
+        private var chime:PrismTone = new PrismTone();
+        private var muted:Boolean;
+        private var soundKey:Boolean;
         private var ink:Shape = new Shape();
         private var theme:int=0;
         private var lastTime:int;
@@ -34,6 +38,8 @@ package {
             ink.y=270;
             stage.addEventListener(MouseEvent.MOUSE_MOVE,move);
             stage.addEventListener(MouseEvent.MOUSE_DOWN,change);
+            stage.addEventListener(KeyboardEvent.KEY_DOWN,audio);
+            stage.addEventListener(KeyboardEvent.KEY_UP,audio);
             addEventListener(Event.ENTER_FRAME,draw);
         }
 
@@ -43,8 +49,15 @@ package {
             spread=14+Math.max(0,Math.min(540,e.stageY))*0.155;
         }
 
+        private function audio(e:KeyboardEvent):void {
+            if(e.keyCode!=77)return;
+            if(!soundKey && e.type==KeyboardEvent.KEY_DOWN)muted=!muted;
+            soundKey=e.type==KeyboardEvent.KEY_DOWN;
+        }
+
         private function change(e:MouseEvent):void {
             theme=(theme+1)%3;
+            if(!muted)chime.play();
             move(e);
         }
 
