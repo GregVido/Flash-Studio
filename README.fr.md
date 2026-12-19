@@ -1,45 +1,57 @@
 <h1 align="center">
-  <img src="docs/media/studio-robot.gif" width="100%" alt="Flash Studio. Le robot du benchmark salue à côté du logo et du parcours SWF, ActionScript, P-code et HTML5.">
+  <img src="docs/media/studio-robot.gif" width="100%" alt="Flash Studio pour Windows 11. Le robot du studio salue dans son cadre de transformation.">
 </h1>
 
-<p align="center"><strong>Inspecte, édite et convertis des projets SWF dans une application Windows native.</strong></p>
-
+<p align="center"><strong>Crée, décompile et modifie des animations SWF sous Windows. Porte-les sur le Web avec JavaScript ou WebAssembly.</strong></p>
 <p align="center">
-  <a href="README.md">English</a> ·
-  <a href="#obtenir-flash-studio">Obtenir Flash Studio</a> ·
-  <a href="#anime-le-robot">Timeline</a> ·
-  <a href="#lis-son-code">ActionScript</a> ·
-  <a href="#banc-avm2">Banc AVM2</a>
+  <a href="https://github.com/GregVido/Flash-Studio/releases/latest"><strong>↓ Télécharger pour Windows</strong></a>　·
+  <a href="README.md">English</a>　·
+  <a href="#lab">AVM2 Lab</a>　·
+  <a href="#build">Compilation et CLI</a>
 </p>
 
-## Anime le robot
+---
 
-![Interface WinUI 3 actuelle. Le sprite du robot s’ouvre dans la timeline, un œil est sélectionné et ses nœuds de Bézier sont affichés dans l’éditeur de formes.](docs/media/studio-edit-loop.gif)
+<p align="center"><a href="#scripts">01　Scripts</a>　　 <a href="#editing">02　Édition</a>　　 <a href="#export">03　Export HTML5</a></p>
 
-**Ressources → Sprite → Modifier la timeline.** Parcours les images, nomme et déplace les instances, ou édite les formes liées à chaque image.
+<a id="scripts"></a>
 
-[Lecteur de sprite](docs/media/studio-sprite.jpg) · [Éditeur de timeline](docs/media/studio-timeline.jpg) · [Éditeur de formes](docs/media/studio-shape.jpg)
+## 01　Du SWF au code source
 
-## Lis son code
+Ouvre [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) et choisis **Scripts → studio.lab → Lab**. Dans `animateRobot`, repère le sinus qui fait flotter le robot. Passe à **Instructions** pour retrouver l’appel `callproperty` correspondant.
 
-![La même méthode animateRobot dans les vues ActionScript et P-code de Flash Studio.](docs/media/studio-code-loop.gif)
+[![Dans la classe Lab, la démo suit Math.sin depuis le code ActionScript jusqu’à son instruction callproperty en P-code.](docs/media/studio-code-loop.gif)](docs/media/studio-scripts.jpg)
 
-**Scripts → ActionScript → Instructions.** Navigue dans l’AVM1 et l’AVM2, édite l’AS3 ou le P-code avec l’autocomplétion et lie les classes aux ressources.
+**Dans l’éditeur**　[ActionScript](docs/media/studio-scripts.jpg)　·　[P-code](docs/media/studio-pcode.jpg)　·　[Code original du robot](benchmarks/avm2/Mascot.as)
 
-[Capture ActionScript](docs/media/studio-scripts.jpg) · [Capture P-code](docs/media/studio-pcode.jpg) · [Source du robot](benchmarks/avm2/Mascot.as)
+<a id="editing"></a>
 
-## Fais-le tourner dans le navigateur
+## 02　Image par image
 
-![Menu d’export HTML5 de Flash Studio, choix de WebAssembly, puis laboratoire AVM2 dans le navigateur.](docs/media/studio-html5-loop.gif)
+Ouvre [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) et parcours les 60 images du clip `docs.StudioRobot`. Sélectionne un œil, ouvre la **forme nº 44** et déplace une poignée de Bézier. Les deux yeux partagent cette forme et changent ensemble.
 
-**Exporter → HTML5 → JavaScript ou WebAssembly.** Convertis un SWF ou un dossier en conservant l’arborescence. Lance `py -3 serve.py` depuis le dossier exporté.
+[![La tête de lecture suit le robot. Un œil s’ouvre sous forme de tracé vectoriel et la modification apparaît sur les deux yeux.](docs/media/studio-edit-loop.gif)](docs/media/studio-timeline.jpg)
+
+**Dans l’éditeur**　[Clip](docs/media/studio-sprite.jpg)　·　[Timeline](docs/media/studio-timeline.jpg)　·　[Forme](docs/media/studio-shape.jpg)
+
+<a id="export"></a>
+
+## 03　Direction le navigateur
+
+Reviens au SWF du Lab. Choisis **Exporter → HTML5 → WebAssembly**. Sélectionne un dossier de destination, par exemple `Web`, puis confirme avec **Sélectionner un dossier**. Lance `py -3 serve.py` depuis le répertoire généré `FlashStudio-Lab-html5-wasm` et suis le lien local.
+
+[![Export WebAssembly, sélection du dossier Web, progression de la compilation et ouverture du Lab.](docs/media/studio-html5-loop.gif)](docs/media/studio-backend.jpg)
+
+**À essayer**　[Fenêtre d’export](docs/media/studio-backend.jpg)　·　[Résultat web](docs/media/avm2-lab.jpg)　·　[Lancer le banc d’essai](benchmarks/avm2/README.md)
+
+Pour un export JS, choisis **JavaScript**. Si tu ouvres un dossier, filtre les SWF à convertir en conservant leur arborescence. Les animations présentent des vues simplifiées. Les liens sous chaque démo ouvrent les captures de l’interface Windows.
 
 <details>
 <summary><strong>Ressources, formats et raccourcis</strong></summary>
 
 | Usage | Outils |
 | --- | --- |
-| Inspecter | Grille de glyphes, aperçu hexadécimal et texte, images, sons et liaisons |
+| Inspecter | [Grille de glyphes](docs/media/font-preview.jpg), [aperçu hexadécimal et texte](docs/media/binary-preview.jpg), images, sons et liaisons |
 | Créer et éditer | Scène et cadence du SWF, formes, remplacement de ressources, timelines et scripts liés |
 | Extraire | SVG, PNG, GIF, APNG, SVG animé, tags bruts et export du projet |
 | Naviguer | `Ctrl+O` ouvrir, `Ctrl+Maj+O` ouvrir un dossier, `Ctrl+Maj+F` rechercher dans le SWF, `F1` tous les raccourcis |
@@ -48,23 +60,31 @@ La langue et le thème se règlent dans **Paramètres**. Pour un projet HTML5 co
 
 </details>
 
-## Banc AVM2
+<a id="lab"></a>
+
+## AVM2 Lab
+
+Les exports **JavaScript et WebAssembly** réussissent chacun **265 scénarios sur 265**. Flash Player en réussit 261. Quatre autres dépendent de l’environnement.
 
 [![Comparatif AVM2 entre WebAssembly, JavaScript et Flash Player, avec la disponibilité des membres du SDK, les résultats des tests et les instructions vérifiées.](docs/media/avm2-coverage-fr.svg)](docs/avm2-snapshot.json)
 
 [![Écarts de métadonnées et membres AVM2 inaccessibles, par famille d’API.](docs/media/avm2-roadmap-fr.svg)](docs/avm2-snapshot.json)
 
-JavaScript et WebAssembly exposent **3 953 des 4 827 membres** du SDK via `describeType`. Les deux exports annoncent tous les membres visibles dans Flash Player pour **Réseau et système** (547/549 sur le Web) et **Données et services** (739/744). Le [test du SDK](benchmarks/avm2/verify_runtime_sdk.py) exécute séparément cinq initialiseurs d’interface et deux méthodes de bibliothèque partagée.
+<details>
+<summary><strong>Lire les mesures et les limites du navigateur</strong></summary>
 
-Les graphiques mesurent la visibilité des API. Les [tests réseau](benchmarks/avm2/README.md) vérifient les messages AMF, la réplication entre pairs et un aller-retour avec un véritable worker. Les pairs web partagent une même origine. Le RTMFP externe et le multicast IP nécessitent une passerelle. Le navigateur ou l’hôte garde le contrôle des certificats TLS, des installations et des mises à jour.
+- **Catalogue.** `describeType` annonce 3 953 des 4 827 membres du SDK dans les deux exports. Il reste 58 écarts de métadonnées et 816 membres inaccessibles. Chaque graphique renvoie au [relevé complet](docs/avm2-snapshot.json).
+- **Exécution.** Le [banc d’essai](benchmarks/avm2/README.md) vérifie entre autres les messages AMF, la réplication et les échanges avec un worker. Le [test du SDK](benchmarks/avm2/verify_runtime_sdk.py) exécute aussi cinq initialiseurs d’interface et deux méthodes de bibliothèque partagées.
+- **Bytecode.** Les tests de comportement ciblent les 146 instructions émises par le Lab. Les 192 contrôles de format comprennent 177 allers-retours à l’octet près et 15 rejets attendus.
+- **Réseau.** Les pairs web partagent une même origine. Le RTMFP externe et le multicast IP nécessitent une passerelle. Les certificats TLS, installations et mises à jour restent sous le contrôle du navigateur ou de l’hôte.
 
-Les deux exports web réussissent **265/265 scénarios**. Flash Player en réussit 261 et en laisse quatre dépendants du contexte. Les tests ciblent les **146 instructions émises** dans le SWF. Les **192/192 contrôles de format du bytecode** couvrent séparément 177 allers-retours à l’octet près et 15 rejets attendus d’entrées internes ou non documentées.
+</details>
 
-[Ouvrir le SWF du benchmark](benchmarks/avm2/FlashStudio-Lab.swf) · [Lancer le banc](benchmarks/avm2/README.md) · [Capture du tableau de bord](docs/media/avm2-lab.jpg) · [Données de la mesure](docs/avm2-snapshot.json)
+<a id="build"></a>
 
-## Obtenir Flash Studio
+## Télécharger Flash Studio
 
-Télécharge l’archive **x64** ou **ARM64** depuis [GitHub Releases](https://github.com/GregVido/Flash-Studio/releases/latest). Décompresse-la et lance `FlashStudio.exe` avec les fichiers qui l’accompagnent. Les éditeurs utilisent le runtime Edge WebView2.
+Choisis **x64** pour un PC Intel ou AMD, **ARM64** pour Windows sur Arm. Dans [GitHub Releases](https://github.com/GregVido/Flash-Studio/releases/latest), télécharge l’installateur ou décompresse le ZIP portable et lance `FlashStudio/FlashStudio.exe`. Les éditeurs utilisent le runtime Edge WebView2.
 
 <details>
 <summary><strong>Compiler sous Windows et utiliser la ligne de commande</strong></summary>
@@ -80,7 +100,7 @@ $flash = ".\artifacts\bin\x64\Release\FlashTool\FlashTool.exe"
 & $flash --help
 ```
 
-Ajoute `🚀` au dernier message de commit avant le push pour compiler les deux versions Windows et publier une release GitHub. La compilation des sources AS3 utilise Java et les outils de compilation configurés.
+Le dernier commit d’un push sur `main` déclenche une publication s’il contient `🚀`. Pour choisir la version, utilise le titre `🚀 Release Flash Studio X.Y.Z` en remplaçant les trois nombres. Sinon, le workflow incrémente le numéro de correctif. La compilation des sources AS3 utilise Java et les outils configurés.
 
 [Workflow Build Windows](.github/workflows/build-windows.yml) · [Installation des outils AS3](scripts/install-as3-tools.ps1) · [Dépendances et notices](third_party/README.md)
 

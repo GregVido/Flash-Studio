@@ -1,45 +1,57 @@
 <h1 align="center">
-  <img src="docs/media/studio-robot.gif" width="100%" alt="Flash Studio. The benchmark robot waves next to the logo and the SWF, ActionScript, P-code and HTML5 workflow.">
+  <img src="docs/media/studio-robot.gif" width="100%" alt="Flash Studio for Windows 11. The studio robot waves inside its transform handles.">
 </h1>
 
-<p align="center"><strong>Inspect, edit and convert SWF projects in a native Windows workspace.</strong></p>
-
+<p align="center"><strong>Create, inspect and edit SWF movies on Windows. Bring them to the web with JavaScript or WebAssembly.</strong></p>
 <p align="center">
-  <a href="README.fr.md">Français</a> ·
-  <a href="#get-flash-studio">Get Flash Studio</a> ·
-  <a href="#animate-the-robot">Timeline</a> ·
-  <a href="#read-its-code">ActionScript</a> ·
-  <a href="#avm2-lab">AVM2 Lab</a>
+  <a href="https://github.com/GregVido/Flash-Studio/releases/latest"><strong>↓ Download for Windows</strong></a>　·
+  <a href="README.fr.md">Français</a>　·
+  <a href="#lab">AVM2 Lab</a>　·
+  <a href="#build">Build &amp; CLI</a>
 </p>
 
-## Animate the robot
+---
 
-![Current WinUI 3 interface. Open the robot sprite, select an eye on the timeline, then inspect its Bézier nodes in the shape editor.](docs/media/studio-edit-loop.gif)
+<p align="center"><a href="#scripts">01　Scripts</a>　　 <a href="#editing">02　Editing</a>　　 <a href="#export">03　HTML5 export</a></p>
 
-**Library → Sprite → Edit timeline.** Scrub frames, name and move instances, or edit the shapes linked to each frame.
+<a id="scripts"></a>
 
-[Sprite player](docs/media/studio-sprite.jpg) · [Timeline editor](docs/media/studio-timeline.jpg) · [Shape editor](docs/media/studio-shape.jpg)
+## 01　From SWF to source
 
-## Read its code
+Open [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) and select **Scripts → studio.lab → Lab**. Inside `animateRobot`, follow the sine wave that makes the robot float. Switch to **Instructions** to find the corresponding `callproperty`.
 
-![The same animateRobot method in the ActionScript and P-code views of Flash Studio.](docs/media/studio-code-loop.gif)
+[![The class browser opens Lab. Math.sin is highlighted in ActionScript, then callproperty appears in P-code.](docs/media/studio-code-loop.gif)](docs/media/studio-scripts.jpg)
 
-**Scripts → ActionScript → Instructions.** Navigate AVM1 and AVM2, edit AS3 or P-code in place, use completion and link classes to resources.
+**In the editor**　[ActionScript](docs/media/studio-scripts.jpg)　·　[P-code](docs/media/studio-pcode.jpg)　·　[Original robot code](benchmarks/avm2/Mascot.as)
 
-[ActionScript capture](docs/media/studio-scripts.jpg) · [P-code capture](docs/media/studio-pcode.jpg) · [Robot source](benchmarks/avm2/Mascot.as)
+<a id="editing"></a>
 
-## Bring it to the browser
+## 02　Frame by frame
 
-![Flash Studio’s HTML5 export menu and WebAssembly selector, followed by the AVM2 Lab running in the browser.](docs/media/studio-html5-loop.gif)
+Open [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) and scrub through the 60 frames of `docs.StudioRobot`. Select an eye, open **Shape #44** and drag a Bézier handle. Both eyes use the same shape, so one edit changes both.
 
-**Export → HTML5 → JavaScript or WebAssembly.** Convert one SWF or a folder and keep the original relative paths. Run `py -3 serve.py` from the export directory.
+[![A playhead follows the robot’s movement. The left eye opens as a vector outline and both eyes change together.](docs/media/studio-edit-loop.gif)](docs/media/studio-timeline.jpg)
+
+**In the editor**　[MovieClip](docs/media/studio-sprite.jpg)　·　[Timeline](docs/media/studio-timeline.jpg)　·　[Shape](docs/media/studio-shape.jpg)
+
+<a id="export"></a>
+
+## 03　Ready for the web
+
+Return to the Lab SWF. Choose **Export → HTML5 → WebAssembly**. Pick a destination such as `Web` and confirm with **Select folder**. Run `py -3 serve.py` from the generated `FlashStudio-Lab-html5-wasm` directory and follow the local link.
+
+[![WebAssembly export, selection of the Web folder, build progress and the running Lab.](docs/media/studio-html5-loop.gif)](docs/media/studio-backend.jpg)
+
+**Try it**　[Export dialog](docs/media/studio-backend.jpg)　·　[Web result](docs/media/avm2-lab.jpg)　·　[Run the benchmark](benchmarks/avm2/README.md)
+
+Choose **JavaScript** for a JS export. For a folder, filter and select the movies to keep their relative paths. The illustrated tours above use simplified views. The screenshot links show the Windows interface.
 
 <details>
 <summary><strong>Resources, output formats and shortcuts</strong></summary>
 
 | Workflow | Tools |
 | --- | --- |
-| Inspect resources | Glyph grid, binary hex and text, image and audio previews, symbol links |
+| Inspect resources | [Glyph grid](docs/media/font-preview.jpg), [binary hex and text](docs/media/binary-preview.jpg), image and audio previews, symbol links |
 | Create and edit | SWF stage and FPS, shapes, resource replacement, timelines and linked scripts |
 | Extract assets | SVG, PNG, GIF, APNG, animated SVG, raw tags and project export |
 | Find and navigate | `Ctrl+O` open, `Ctrl+Shift+O` open a folder, `Ctrl+Shift+F` search a SWF, `F1` all shortcuts |
@@ -48,23 +60,31 @@ Set language and theme in **Settings**. For connected HTML5 projects, keep `flas
 
 </details>
 
+<a id="lab"></a>
+
 ## AVM2 Lab
+
+The **JavaScript and WebAssembly** exports each pass **265 of 265 scenarios**. Flash Player passes 261, with four more that depend on the environment.
 
 [![AVM2 coverage chart comparing WebAssembly, JavaScript and Flash Player. It shows SDK member availability, functional test results and verified opcodes.](docs/media/avm2-coverage-en.svg)](docs/avm2-snapshot.json)
 
 [![AVM2 metadata discrepancies and unavailable members by API family.](docs/media/avm2-roadmap-en.svg)](docs/avm2-snapshot.json)
 
-JavaScript and WebAssembly report **3,953 of 4,827** SDK members through `describeType`. Both expose every member that Flash Player reports in **Network & system** (547/549 on the web) and **Data & runtime services** (739/744). The [SDK test](benchmarks/avm2/verify_runtime_sdk.py) runs five interface initializers and two shared library methods separately.
+<details>
+<summary><strong>Read the measurements and browser limits</strong></summary>
 
-The charts measure API visibility. [Network tests](benchmarks/avm2/README.md) cover AMF messages, peer replication and a real worker round trip. Browser peers share an origin. External RTMFP and IP multicast require a bridge. TLS trust, installation and updates remain under browser or host control.
+- **Catalog.** Both exports report 3,953 of 4,827 SDK members through `describeType`. There are 58 metadata gaps and 816 inaccessible members. Both charts link to the [full snapshot](docs/avm2-snapshot.json).
+- **Behavior.** The [benchmark](benchmarks/avm2/README.md) exercises AMF messaging, replication and a worker round trip. The [SDK test](benchmarks/avm2/verify_runtime_sdk.py) also runs five interface initializers and two shared library methods.
+- **Bytecode.** Behavioral tests target all 146 instructions emitted by the Lab. The 192 format checks cover 177 byte-exact round trips and 15 expected rejections.
+- **Networking.** Web peers share an origin. External RTMFP and IP multicast require a bridge. TLS trust, installation and updates stay under browser or host control.
 
-**265/265 scenarios passed** in each web export. Flash Player passed 261 with four contextual skips. Tests target **all 146 opcodes** emitted by the SWF. The separate **192/192 bytecode format checks** cover 177 byte-exact round trips and 15 expected rejections of internal or undocumented entries.
+</details>
 
-[Open the benchmark SWF](benchmarks/avm2/FlashStudio-Lab.swf) · [Run the lab](benchmarks/avm2/README.md) · [Dashboard capture](docs/media/avm2-lab.jpg) · [Measurement data](docs/avm2-snapshot.json)
+<a id="build"></a>
 
 ## Get Flash Studio
 
-Download the **x64** or **ARM64** archive from [GitHub Releases](https://github.com/GregVido/Flash-Studio/releases/latest). Extract it and run `FlashStudio.exe` with its neighboring files. The editors use the Edge WebView2 Runtime.
+Choose **x64** for Intel and AMD PCs or **ARM64** for Windows on Arm. Get the installer from [GitHub Releases](https://github.com/GregVido/Flash-Studio/releases/latest) or extract the portable ZIP and run `FlashStudio/FlashStudio.exe`. The editors use the Edge WebView2 Runtime.
 
 <details>
 <summary><strong>Build on Windows and use the CLI</strong></summary>
@@ -80,7 +100,7 @@ $flash = ".\artifacts\bin\x64\Release\FlashTool\FlashTool.exe"
 & $flash --help
 ```
 
-Put `🚀` in the last commit message before pushing to build both Windows packages and publish a GitHub release. AS3 source compilation uses Java and the configured compiler tools.
+A push to `main` publishes a release when the last commit includes `🚀`. Set the subject to `🚀 Release Flash Studio X.Y.Z` with the desired version numbers, or let the workflow increment the patch version. AS3 source compilation requires Java and the configured compiler tools.
 
 [Build Windows workflow](.github/workflows/build-windows.yml) · [AS3 tools setup](scripts/install-as3-tools.ps1) · [Third-party notices](third_party/README.md)
 

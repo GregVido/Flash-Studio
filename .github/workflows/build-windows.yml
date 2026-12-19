@@ -5,13 +5,41 @@ on:
     branches:
       - '**'
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional MAJOR.MINOR.PATCH override (defaults to the next patch)'
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  prepare:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '🚀') }}
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Plan release and collect changes
+        id: plan
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: python3 .github/scripts/release_notes.py --version "$REQUESTED_VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+          overwrite: true
+
+  build:
+    needs: prepare
 
     strategy:
       fail-fast: false
@@ -100,7 +128,7 @@ jobs:
 
           & $iscc `
             "/DBuildArch=${{ matrix.arch }}" `
-            "/DAppVersion=0.0.${{ github.run_number }}" `
+            "/DAppVersion=${{ needs.prepare.outputs.version }}" `
             "installer/FlashStudio.iss"
 
           if ($LASTEXITCODE -ne 0) {
@@ -118,7 +146,8 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [prepare, build]
+    concurrency: publish-windows-release
 
     if: github.ref == 'refs/heads/main'
 
@@ -135,19 +164,28 @@ jobs:
           path: release
           merge-multiple: true
 
+      - name: Download changelog
+        uses: actions/download-artifact@v8
+        with:
+          name: release-notes
+
       - name: Publish release
         env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
-          TAG="build-${GITHUB_RUN_NUMBER}"
-
+          set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
+            # A concurrent run may have claimed this number after the build started.
+            test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
             gh release upload "$TAG" release/* --clobber
+            gh release edit "$TAG" --title "Flash Studio V$VERSION" --notes-file release-notes.md
           else
             gh release create "$TAG" release/* \
               --target "$GITHUB_SHA" \
-              --title "Flash Studio Build ${GITHUB_RUN_NUMBER}" \
-              --generate-notes
+              --title "Flash Studio V$VERSION" \
+              --notes-file release-notes.md
           fi
