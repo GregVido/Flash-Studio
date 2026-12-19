@@ -6,12 +6,15 @@ namespace flash::web
 {
 inline constexpr std::string_view media_runtime = R"JS(import { compressBytes, uncompressBytes, compressLzma, uncompressLzma } from "./compression.js";
 import { as3Date, as3Errors } from "./builtins.js";
+import { streamInfo, peerStream } from "./groups.js";
 import { flvPlayback, LegacyFlvCodec } from "./flv.js";
 import { flvMessages, openRtmpSession, sharedEvent } from "./rtmp.js";
 
 const byteIndex = /^(0|[1-9]\d*)$/;
 const domainSubscription = Symbol("ActionScript domain memory subscription");
 const domainBytes = Symbol("ActionScript domain memory access");
+const workerBytes = Symbol("ActionScript shared worker bytes");
+export const sharedBytes = array => array[workerBytes]();
 export const minDomainMemoryLength = 1024;
 export class IOError extends Error {
     constructor(message = "", id = 0) { super(message); this.name = "IOError"; this.errorID = id | 0; }
@@ -49,6 +52,32 @@ export const IExternalizable = {
     },
 };
 
+let dynamicWriter = null;
+export const ObjectEncoding = {
+    AMF0: 0, AMF3: 3, DEFAULT: 3,
+    get dynamicPropertyWriter() { return dynamicWriter; },
+    set dynamicPropertyWriter(value) {
+        if (value != null && typeof value.writeDynamicProperties !== "function") throw new TypeError("IDynamicPropertyWriter attendu.");
+        dynamicWriter = value;
+    },
+};
+export class DynamicPropertyOutput {
+    #append;
+    constructor(append) { this.#append = append; }
+    writeDynamicProperty(key, value) {
+        if (!this.#append) throw new Error("Écriture AMF terminée.");
+        if (key == null || !String(key)) throw new TypeError("Clé AMF vide.");
+        this.#append(String(key), value);
+    }
+    finish() { this.#append = null; }
+}
+export const dynamicProperties = {
+    writeDynamicProperties(object, append) {
+        const output = new DynamicPropertyOutput(append);
+        try { dynamicWriter.writeDynamicProperties(object, output); }
+        finally { output.finish(); }
+    },
+};
 let byteArrayEncoding = 3;
 export class ByteArray {
     #bytes = new Uint8Array(32);
@@ -67,6 +96,10 @@ export class ByteArray {
     objectEncoding = byteArrayEncoding;
     #shareable = false;
     get shareable() { return this.#shareable; }
+    [workerBytes]() {
+        if (!this.#shareable) throw new TypeError("ByteArray non partagé.");
+        return this.#bytes.subarray(0,this.#length);
+    }
     set shareable(value) {
         if (this.#shareable === Boolean(value)) return;
         if (value && typeof SharedArrayBuffer === "undefined")
@@ -96,7 +129,8 @@ export class ByteArray {
                 this.#bytes = bytes;
                 this.#view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
                 this.#length = bytes.byteLength;
-                this.#shared = true;
+                this.#shareable = typeof SharedArrayBuffer !== "undefined" && bytes.buffer instanceof SharedArrayBuffer;
+                this.#shared = !this.#shareable;
             } else this.append(bytes);
         }
         const methods = new Map();
@@ -425,7 +459,9 @@ function writeAmf3(output, input, {strings = new Map(), values = new Map()} = {}
             writeU29(output, 0x0b);
             text(alias);
         }
-        for (const key of Object.keys(value)) {
+        if (dynamicWriter && tag === 10)
+            dynamicProperties.writeDynamicProperties(value, (name,item) => { text(name); entry(item, depth + 1); });
+        else for (const key of Object.keys(value)) {
             if (!key || (tag === 9 && byteIndex.test(key) && Number(key) < value.length)) continue;
             text(key);
             entry(value[key], depth + 1);
@@ -732,7 +768,28 @@ const rtmpCodec = {
     decodeShared: decodeRtmpShared,
 };
 
+const responseUrls = new WeakMap();
+export function recordResponseUrl(request, response) {
+    if (request instanceof URLRequest && response.url) responseUrls.set(request, response.url);
+}
 export class URLRequest {
+    #digest = null;
+    get digest() { return this.#digest; }
+    set digest(value) {
+        if (value != null && !/^[0-9a-f]{64}$/i.test(String(value))) throw new as3Errors.ArgumentError("Empreinte SHA-256 invalide.");
+        this.#digest = value == null ? null : String(value).toUpperCase();
+    }
+    useRedirectedURL(source, wholeURL = false, pattern = null, replace = null) {
+        if (!source?.url) throw new TypeError("URLRequest attendu.");
+        const base = globalThis.location?.href ?? "http://localhost/";
+        const target = new URL(responseUrls.get(source) ?? source.url,base);
+        let value = target.href;
+        if (!wholeURL) {
+            const own = new URL(this.url,base);
+            value = target.origin + own.pathname + own.search + own.hash;
+        }
+        this.url = pattern == null ? value : value.replace(pattern, replace ?? "");
+    }
     constructor(url = "") {
         this.url = url;
         this.method = "GET";
@@ -1053,7 +1110,7 @@ function mediaPipe(address, {data, status, fail}) {
 }
 
 export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpEndpoint, rtmpSessionEndpoint, webmEndpoint, legacyEndpoint,
-    capture, cameraSettings, microphoneSettings, problem, tagInfo }) {
+    capture, cameraSettings, microphoneSettings, problem, tagInfo, tag = value => value }) {
     const openConnections = new Map(), channels = new Set();
     const soundChannels = new WeakSet();
     const netConnections = new WeakMap(), videoStreams = new WeakMap(), responders = new WeakMap();
@@ -1084,7 +1141,9 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
             if (!headers.has("content-type") && request.contentType) headers.set("content-type", request.contentType);
             if (body instanceof ByteArray) body = body.bytes();
         }
-        return [url, { method, headers, body: body ?? undefined, credentials: "same-origin" }];
+        const options = { method, headers, body: body ?? undefined, credentials: "same-origin" };
+        if (request?.digest) options.integrity = "sha256-" + btoa(String.fromCharCode(...request.digest.match(/../g).map(s=>parseInt(s,16))));
+        return [url, options];
     };
 
 )JS" R"JS(    function objectEncoding(value) {
@@ -1268,7 +1327,8 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
 )JS" R"JS(    function netConnection(address = resolve) {
         const view = dispatcher();
         const streams = new Set();
-        const transport = {streams, session: null};
+        const transport = {streams, session:null, peer:null, maxPeers:8, peers:new Set()};
+        let proxy = "none";
         netConnections.set(view, transport);
         const headers = new Map(), pending = new Set();
         let connected = false, uri = null, gateway = null, bridge = null;
@@ -1278,6 +1338,8 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         const disconnect = () => {
             connected = false;
             bridge = gateway = null;
+            transport.peer = null;
+            transport.peers.clear();
             for (const close of streams) close();
             const session = transport.session;
             transport.session = null;
@@ -1329,8 +1391,20 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         }
         Object.defineProperties(view, {
             connected: {get: () => connected},
+            connectedProxyType: {get: () => connected ? transport.session?.proxyType ?? "none" : null},
+            proxyType: {get: () => proxy, set: value => {
+                if (!["none","HTTP","CONNECT","best"].includes(value)) throw new TypeError("Proxy inconnu.");
+                if (connected) throw new Error("Connexion déjà ouverte.");
+                proxy = value;
+            }},
+            nearID: {get: () => transport.peer ?? transport.session?.nearID ?? null},
+            farID: {get: () => transport.session?.farID ?? null},
+            nearNonce: {get: () => transport.session?.nearNonce ?? null},
+            farNonce: {get: () => transport.session?.farNonce ?? null},
+            maxPeerConnections: {get: () => transport.maxPeers, set: n => { transport.maxPeers = Math.max(0,n|0); }},
+            unconnectedPeerStreams: {get: () => [...transport.peers].filter(peer => !peer.peerStreams.length)},
             uri: {get: () => uri},
-            protocol: {get: () => gateway?.protocol.slice(0, -1) ?? (bridge ? new URL(uri).protocol.slice(0, -1) : null)},
+            protocol: {get: () => transport.peer ? "rtmfp" : gateway?.protocol.slice(0, -1) ?? (bridge ? new URL(uri).protocol.slice(0, -1) : null)},
             usingTLS: {get: () => gateway?.protocol === "https:" || Boolean(bridge && /^rtmps:/i.test(uri))},
             client: {get: () => client, set: value => {
                 if (value == null) throw new TypeError("Client NetConnection invalide.");
@@ -1346,6 +1420,12 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 const attempt = ++generation;
                 disconnect();
                 uri = command == null ? null : String(command);
+                if (/^rtmfp:$/i.test(uri) && typeof BroadcastChannel !== "undefined") {
+                    transport.peer = Array.from(crypto.getRandomValues(new Uint8Array(32)), n => n.toString(16).padStart(2,"0")).join("");
+                    connected = true;
+                    queueMicrotask(() => { if (attempt === generation) status("Connect.Success"); });
+                    return;
+                }
                 const endpoint = uri === null ? null : rtmpSessionEndpoint(uri);
                 if (endpoint) {
                     bridge = endpoint;
@@ -1433,9 +1513,18 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
     }
 
     function netStream(connection, peer, address = resolve) {
-        const transport = netConnections.get(connection);
+        let transport = netConnections.get(connection);
         if (!transport) throw new TypeError("Un NetStream nécessite un NetConnection.");
-        const {streams} = transport;
+        let {streams} = transport;
+        let fpsLimit = 0, lastFrame = -Infinity;
+        const subscribers = new Set(), remotePeers = new Map();
+        let direct = null;
+        const tuning = {
+            audioReliable:true, videoReliable:true, dataReliable:true, audioSampleAccess:false, videoSampleAccess:false,
+            useHardwareDecoder:true, useJitterBuffer:false, multicastAvailabilitySendToAll:false,
+            multicastAvailabilityUpdatePeriod:0.1, multicastFetchPeriod:0.1, multicastPushNeighborLimit:4,
+            multicastRelayMarginDuration:0, multicastWindowDuration:8, maxPauseBufferTime:0,
+        };
         const view = dispatcher();
         const reference = new WeakRef(view);
         monitors.add(reference);
@@ -1476,7 +1565,13 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         };
         const mirror = () => {
             cancelFrame = null;
-            if (!receiveVideo || outputs.size < 2 || !playback) return;
+            if (!receiveVideo || (!fpsLimit && outputs.size < 2) || !outputs.size || !playback) return;
+            const now = performance.now();
+            if (fpsLimit && now - lastFrame < 1000 / fpsLimit - 1) {
+                if (!playback.finished) cancelFrame = listenForFrame(mirror);
+                return;
+            }
+            lastFrame = now;
             if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
                 for (const {canvas, context} of outputs.values()) {
                     if (!context || canvas.parentNode === null) continue;
@@ -1509,7 +1604,38 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
             video.load();
             for (const {canvas, context} of outputs.values()) context?.clearRect(0, 0, canvas.width, canvas.height);
         };
+)JS" R"JS(        function directChannel(name, target) {
+            close();
+            if (!name || (target && !/^[a-f0-9]{64}$/i.test(target))) throw new TypeError("Flux pair à pair invalide.");
+            transport.peers.add(view);
+            streams.add(close);
+            direct = peerStream({transport, target, name:String(name), onStatus:status,
+                onJoin(id) {
+                    const subscriber = tag(netStream(connection,id,address),"NetStream");
+                    if (!view.onPeerConnect(subscriber)) { subscriber.close(); return false; }
+                    remotePeers.set(id,subscriber);
+                    subscribers.add(subscriber);
+                    return true;
+                },
+                onLeave(id) {
+                    const subscriber = remotePeers.get(id);
+                    if (subscriber) { subscribers.delete(subscriber); subscriber.close(); remotePeers.delete(id); }
+                },
+                onData(payload) {
+                    try {
+                        const [handler,...args] = rtmpCodec.decode(payload,payload[0] === 0 ? 17 : 18);
+                        if (typeof handler === "string" && !(handler in Object.prototype) && handler in Object(client)
+                            && typeof client[handler] === "function") client[handler](...args);
+                    } catch (error) { emit(view,"asyncError",{text:String(error),error}); }
+                }
+            });
+            if (direct.publishing) queueMicrotask(()=>{ if (direct?.publishing) status("Publish.Start"); });
+        }
         const close = () => {
+            if (direct) { direct.close(); direct = null; }
+            transport.peers.delete(view);
+            subscribers.clear();
+            streams.delete(close);
             queue.length = 0;
             stop();
             stopPublication();
@@ -1890,7 +2016,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 if (outputs.delete(output)) this.refresh();
             },
             refresh() {
-                let primary = true;
+                let primary = !fpsLimit;
                 for (const [output, entry] of outputs) {
                     if (primary) {
                         entry.canvas = entry.context = null;
@@ -1908,7 +2034,28 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
             },
         });
         const stats = () => video.getVideoPlaybackQuality?.();
+        if (transport.peer) { transport.peers.add(view); streams.add(close); }
+        for (const key of Object.keys(tuning)) Object.defineProperty(view,key,{
+            get: () => tuning[key],
+            set: value => {
+                if (typeof tuning[key] === "boolean") tuning[key] = Boolean(value);
+                else {
+                    if (!Number.isFinite(+value) || +value < 0) throw new RangeError("Réglage NetStream invalide.");
+                    tuning[key] = +value;
+                }
+            },
+        });
         Object.defineProperties(view, {
+            farID: {get: () => peer && peer !== "connectToFMS" && peer !== "directConnections" ? peer : connection.farID},
+            farNonce: {get: () => connection.farNonce},
+            nearNonce: {get: () => connection.nearNonce},
+            peerStreams: {get: () => [...subscribers]},
+            multicastInfo: {get: () => {
+                if (!transport.peer) return null;
+                if (direct) return tag(streamInfo(direct.info()),"NetStreamMulticastInfo");
+                const rates = playback?.flv?.statistics() ?? {};
+                return tag(streamInfo({...rates, bytesReceivedFromServer:playback?.loaded ?? 0}),"NetStreamMulticastInfo");
+            }},
             client: {get: () => client, set: value => {
                 if (value == null) throw new TypeError("Client NetStream invalide.");
                 client = value;
@@ -1956,7 +2103,28 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
             })},
         });
         return Object.assign(view, {
+            attach(next) {
+                const nextTransport = netConnections.get(next);
+                if (!nextTransport) throw new TypeError("NetConnection attendue.");
+                if (next === connection) return;
+                close();
+                transport.peers.delete(view);
+                connection = next; transport = nextTransport; streams = transport.streams;
+                if (transport.peer) { transport.peers.add(view); streams.add(close); }
+            },
+            onPeerConnect(subscriber) {
+                if (!transport.peer || !videoStreams.has(subscriber) || subscribers.size >= transport.maxPeers) return false;
+                subscribers.add(subscriber);
+                return true;
+            },
+            receiveVideoFPS(value) {
+                if (!Number.isFinite(+value) || +value < 0) throw new RangeError("Cadence vidéo invalide.");
+                fpsLimit = +value;
+                lastFrame = -Infinity;
+                videoStreams.get(view).refresh();
+            },
             play(source, start = -2, length = -1, reset = true) {
+                if (transport.peer) return directChannel(source,peer ?? "");
                 const request = {source: source == null ? null : String(source), start: Number(start), length: Number(length)};
                 if (reset) queue.length = 0;
                 if (!reset && playback && !playback.finished) queue.push(request);
@@ -1974,6 +2142,11 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 if (publication) startPublication(publication);
             },
             publish(name = null, mode = "live") {
+                if (transport.peer) {
+                    if (name == null) return close();
+                    if (mode !== "live" || camera || microphone) return status("Publish.Failed","error");
+                    return directChannel(name,null);
+                }
                 stopPublication();
                 if (name == null) return;
                 name = String(name);
@@ -1991,11 +2164,12 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 startPublication(publication);
             },
             send(handler, ...values) {
-                if (!publication?.publisher || publication.stopping)
+                if (!direct?.publishing && (!publication?.publisher || publication.stopping))
                     throw new Error("NetStream.send nécessite une publication RTMP active.");
                 if (typeof handler !== "string" || !handler || handler.includes("/") || handler.includes("\0"))
                     throw new TypeError("Nom de gestionnaire NetStream invalide.");
-                publication.publisher.data(handler, values);
+                if (direct?.publishing) direct.send(rtmpCodec.encodeData(handler,values,connection.objectEncoding));
+                else publication.publisher.data(handler, values);
             },
             appendBytes(value) {
                 if (!(value instanceof ByteArray)) throw new TypeError("ByteArray FLV invalide.");
@@ -2123,9 +2297,9 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         });
     }
 
-)JS" R"JS(    function fileReference(address) {
+)JS" R"JS(    function fileReference(address = resolve, initial = null) {
         const view = dispatcher();
-        let file = null, pending = null, data = null;
+        let file = initial, pending = null, data = null;
         const complete = (size, type = "complete", detail) => {
             emit(view, "progress", {bytesLoaded: size, bytesTotal: size});
             emit(view, type, detail);
@@ -2157,6 +2331,8 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
             type: {get: () => file?.name.match(/\.[^.]+$/)?.[0] ?? null},
             extension: {get: () => file?.name.match(/\.([^.]+)$/)?.[1] ?? null},
             modificationDate: {get: () => file ? new as3Date(file.lastModified) : null},
+            creationDate: {get: () => file?.creationDate != null ? new as3Date(file.creationDate) : null},
+            creator: {get: () => file?.creator ?? null},
             data: {get: () => data},
         });
         return Object.assign(view, {
@@ -2254,6 +2430,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                     }
                     const response = await fetch(url, { ...options, signal: operation.signal });
                     if (pending !== operation) return;
+                    recordResponseUrl(request, response);
                     emit(view, "open");
                     emit(view, "httpStatus", httpStatusFields(response));
                     if (!response.ok) throw new Error("HTTP " + response.status + " · " + url);
@@ -2303,6 +2480,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 const [url, options] = requestOptions(request, address);
                 const response = await fetch(url, { ...options, cache: "no-store", signal: operation.signal });
                 if (pending !== operation) return;
+                recordResponseUrl(request, response);
                 connected = true;
                 emit(view, "open");
                 if (pending !== operation) return;
@@ -2338,6 +2516,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         let name, listener, leaseTimer;
         const token = messageId();
         const key = value => "flashstudio:local:" + value;
+        const domains = new Set([location.hostname]), insecure = new Set();
         const storage = (method, ...args) => {
             try { return localStorage[method](...args); }
             catch { return null; }
@@ -2358,6 +2537,8 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         };
         Object.assign(view, {
             client: view, domain: location.hostname, isPerUser: true,
+            allowDomain(...hosts) { for (const host of hosts.flat()) domains.add(String(host).toLowerCase()); },
+            allowInsecureDomain(...hosts) { for (const host of hosts.flat()) insecure.add(String(host).toLowerCase()); },
             connect(value) {
                 value = String(value);
                 if (!value || value.includes(":") || name || openConnections.has(value) || lease(value)?.until > Date.now())
@@ -2384,6 +2565,9 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
             },
             send(recipient, method, ...params) {
                 recipient = String(recipient);
+                const prefix = recipient.split(":")[0].toLowerCase();
+                if (recipient.includes(":") && prefix === location.hostname &&
+                    (domains.has(prefix) || domains.has("*") || insecure.has(prefix))) recipient = recipient.slice(prefix.length+1);
                 if (recipient.includes(":")) {
                     emit(view, "securityError", { text: "LocalConnection est limité à la même origine web." });
                     return;
@@ -2404,12 +2588,12 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         return view;
     }
 )JS" R"JS(
-    function socket(xml = false) {
-        const view = dispatcher();
+    function socket(xml = false, secure = false, target = null) {
+        const view = dispatcher(target);
         let ws, incoming = new ByteArray(), outgoing = new ByteArray(), xmlPending = "";
         const xmlDecoder = new TextDecoder();
-        const failed = text => {
-            emit(view, "ioError", { text });
+        const failed = (text, type = "ioError") => {
+            emit(view, type, { text });
             problem(new Error(text));
         };
         Object.assign(view, {
@@ -2420,6 +2604,8 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 try {
                     const endpoint = socketEndpoint(host, port);
                     if (!endpoint) throw new Error("Route WebSocket manquante pour " + host + ":" + port + " dans network.json.");
+                    if (secure && new URL(endpoint,location.href).protocol !== "wss:")
+                        throw new as3Errors.SecurityError("SecureSocket requiert une route WSS vérifiée.");
                     const connection = new WebSocket(endpoint);
                     ws = connection;
                     connection.binaryType = "arraybuffer";
@@ -2447,7 +2633,10 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                             emit(view, "socketData", { bytesLoaded: bytes.length, bytesTotal: incoming.bytesAvailable });
                         }
                     };
-                } catch (error) { queueMicrotask(() => failed(error.message)); }
+                } catch (error) {
+                    const kind = error instanceof as3Errors.SecurityError ? "securityError" : "ioError";
+                    queueMicrotask(() => failed(error.message,kind));
+                }
             },
             close() { ws?.close(); },
             flush() {
@@ -2771,6 +2960,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
     return {
         urlLoader, urlStream, localConnection, socket, sound, requestOptions, fileReference, computeSpectrum, listStreams,
         netConnection, netStream, netStreamInfo, responder, remoteSharedObject,
+        transport: connection => netConnections.get(connection),
         streamFeed: value => videoStreams.get(value),
         get defaultObjectEncoding() { return defaultObjectEncoding; },
         set defaultObjectEncoding(value) { defaultObjectEncoding = objectEncoding(value); },

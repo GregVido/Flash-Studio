@@ -55,8 +55,10 @@ def verify_report(path, allow_contextual):
         metrics = test["metrics"]
         if metrics and "checksum" in metrics:
             checksums[case] = metrics["checksum"]
+    # These probes emit stable results, including the exact Flash GroupSpecifier wire format.
+    network_results = {case: item["detail"] for case, item in tests.items() if case.startswith("net-")}
     signature = (
-        tests.keys(), checksums, fixtures, emitted, expected, api["types"], api["members"]
+        tests.keys(), checksums, fixtures, emitted, expected, api["types"], api["members"], network_results
     )
     print(f"{path}: {sum(test['status'] == 'pass' for test in tests.values())}/{len(tests)} tests passed, "
           f"{len(rows)} codec checks, {opcodes['verified']} instructions verified, "
@@ -108,7 +110,7 @@ def main():
             reference = signature
             web_api_reference = api_signature
         elif signature != reference:
-            errors.append(f"{path}: test IDs, calculation checksums or SWF coverage differ from {paths[0]}")
+            errors.append(f"{path}: test IDs, checksums, network results or SWF coverage differ from {paths[0]}")
         if index == 1 and api_signature != web_api_reference:
             errors.append(f"{path}: the JavaScript and WebAssembly API inventories differ")
     for path in args.published:

@@ -579,6 +579,7 @@ package studio.lab
         include "Catalogue.as";
         include "Bytecode.as";
         include "RuntimeServices.as";
+        include "NetworkServices.as";
     }
 
     public final class LabData extends ByteArray

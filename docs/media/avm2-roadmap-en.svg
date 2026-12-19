@@ -24,10 +24,10 @@
 <text x="1057" y="268" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">10</text>
 <rect x="40" y="301" width="1040" height="61" rx="9" fill="#141f33" />
 <text x="56" y="327" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="start">Networking &amp; integration</text>
-<text x="57" y="349" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">304 / 549 on the web · 241 only in Flash Player</text>
-<rect x="529" y="326" width="49.8" height="13" rx="2" fill="#fabb83" />
-<rect x="578.8" y="326" width="79.99" height="13" rx="2" fill="#4d6386" />
-<text x="1057" y="338" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">245</text>
+<text x="57" y="349" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">547 / 549 on the web · 0 only in Flash Player</text>
+<rect x="529" y="326" width="1.06" height="13" rx="2" fill="#fabb83" />
+<rect x="530.06" y="326" width="0" height="13" rx="2" fill="#4d6386" />
+<text x="1057" y="338" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">2</text>
 <rect x="40" y="371" width="1040" height="61" rx="9" fill="#141f33" />
 <text x="56" y="397" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="start">Data &amp; runtime services</text>
 <text x="57" y="419" fill="#a8bcd4" font-size="16" font-weight="400" text-anchor="start">739 / 744 on the web · 0 only in Flash Player</text>
@@ -40,5 +40,5 @@
 <rect x="529" y="466" width="0" height="13" rx="2" fill="#fabb83" />
 <rect x="529" y="466" width="0" height="13" rx="2" fill="#4d6386" />
 <text x="1057" y="478" fill="#f1f6ff" font-size="22" font-weight="650" text-anchor="end">0</text>
-<text x="42" y="539" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">1,117 members to verify or port</text>
+<text x="42" y="539" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">874 members to verify or port</text>
 </g></svg>

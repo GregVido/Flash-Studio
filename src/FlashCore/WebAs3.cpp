@@ -28,6 +28,9 @@ bool browser_type(std::string_view name)
         "DropShadowFilter", "BevelFilter", "GradientGlowFilter", "GradientBevelFilter", "DisplacementMapFilter", "ColorMatrixFilter", "ConvolutionFilter", "Timer", "Point", "Rectangle", "Matrix", "ColorTransform", "EventDispatcher",
         "TextField", "TextFormat", "TextRun", "TextLineMetrics", "StaticText", "TextSnapshot", "StyleSheet", "Font", "ByteArray", "LocalConnection", "URLRequest", "URLRequestHeader",
         "URLVariables", "URLLoader", "URLStream", "NetConnection", "NetStream", "NetStreamInfo", "NetStreamPlayOptions", "Responder",
+        "GroupSpecifier", "NetGroup", "NetGroupInfo", "NetStreamMulticastInfo", "SecureSocket", "FileReferenceList",
+        "X500DistinguishedName", "X509Certificate", "JPEGLoaderContext", "ApplicationInstaller", "AuthorizedFeatures",
+        "AuthorizedFeaturesLoader", "SystemUpdater", "WorkerDomain", "Worker", "MessageChannel", "SecurityDomain",
         "Socket", "XMLSocket", "Sound", "SoundTransform", "SoundLoaderContext", "AVPlayState",
         "H264VideoStreamSettings", "VideoStreamSettings", "NetMonitor",
         "TextExtent", "CSMSettings", "CompositionAttributeRange", "JPEGXREncoderOptions", "AVLoader",
@@ -56,6 +59,7 @@ bool flash_contract(std::string_view name)
     return in(name, {"DisplayObject", "InteractiveObject", "DisplayObjectContainer", "BitmapFilter",
         "IBitmapDrawable", "IDrawCommand", "Graphics", "IGraphicsData", "IGraphicsFill", "IGraphicsPath", "IGraphicsStroke", "Transform",
         "IEventDispatcher", "IDataInput", "IDataOutput", "IExternalizable", "ContentElement", "TextLine", "TextLineMirrorRegion", "TextJustifier",
+        "IDynamicPropertyOutput", "IDynamicPropertyWriter",
         "UncaughtErrorEvents", "LoaderInfo", "ISimpleTextSelection", "ISearchableText", "IIMEClient", "NativeMenuItem", "AVM1Movie"});
 }
 
@@ -520,7 +524,7 @@ class Compiler
             const auto package = name();
             if (id == "adobe" ? package != "utils" : !in(package, {"events", "errors", "external", "net", "utils", "display", "display3D", "filters",
                 "system", "media", "text", "geom", "ui", "xml", "globalization", "accessibility", "automation", "concurrent", "desktop",
-                "printing", "profiler", "sampler", "sensors", "trace"}))
+                "printing", "profiler", "sampler", "sensors", "security", "trace"}))
                 fail("Paquet Flash à porter");
             expect(".");
             id = name();
@@ -531,12 +535,12 @@ class Compiler
         }
         if (flash_event(id) && eat("."))
             return {"clip.nativeClass(" + json_string(id) + ")[" + json_string(name()) + ']'};
-        if (in(id, {"JSON", "ObjectEncoding", "GradientType", "URLRequestMethod", "URLLoaderDataFormat", "Endian", "SoundMixer", "Security", "SecurityDomain",
+        if (in(id, {"JSON", "ObjectEncoding", "GradientType", "URLRequestMethod", "URLLoaderDataFormat", "Endian", "SoundMixer", "Security", "IME",
             "StageScaleMode", "StageAlign", "StageQuality", "TextFieldType", "TextFieldAutoSize", "BlendMode", "Mouse", "Keyboard", "Multitouch", "navigateToURL", "getTimer",
             "setTimeout", "clearTimeout", "setInterval", "clearInterval", "registerClassAlias", "getClassByAlias",
             "startSampling", "pauseSampling", "stopSampling", "clearSamples", "getSamples", "getSampleCount",
             "BitmapFilterType", "DisplacementMapFilterMode", "CapsStyle", "JointStyle", "LineScaleMode", "TextFormatAlign",
-            "ApplicationDomain", "getDefinitionByName", "getQualifiedClassName", "describeType", "Capabilities", "ExternalInterface", "BitmapDataChannel",
+            "ApplicationDomain", "getDefinitionByName", "getQualifiedClassName", "describeType", "System", "Capabilities", "ExternalInterface", "BitmapDataChannel",
             "Utils3D", "SharedObject", "Context3DRenderMode", "Context3DProfile", "Context3DClearMask",
             "Context3DTriangleFace", "Context3DVertexBufferFormat", "EventPhase", "Accessibility", "TextRenderer"}))
             return {"clip.nativeSymbol(" + json_string(id) + ')'};

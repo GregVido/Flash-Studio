@@ -2,6 +2,21 @@
 
 Un SWF AS3 de **1 120 × 700 px**, réglé à **60 i/s**, pour comparer un lecteur Flash et les sorties HTML5 de Flash Studio sur des scénarios identiques. La scène animée réagit à la cadence réelle et conserve un historique des dernières mesures.
 
+## Réseau et système
+
+[NetworkServices.as](NetworkServices.as) compare huit scénarios dans Flash Player et les deux exports. Ils couvrent les descripteurs de groupes, les adresses multicast, les empreintes des requêtes, les contextes JPEG, la sélection multiple de fichiers, les capacités du lecteur, les propriétés du worker principal et les options de flux.
+
+| Contrôle | Exécution |
+| --- | --- |
+| Réflexion sur 549 entrées | 547 membres web et 544 membres Flash Player. Aucun membre annoncé uniquement dans le lecteur natif. |
+| Deux initialiseurs internes | `python benchmarks/avm2/verify_runtime_sdk.py` exécute les ABC du SDK dans les deux exports. |
+| Communication entre threads | `python benchmarks/avm2/verify_network_worker.py` compile [ChannelProbe.as](fixtures/ChannelProbe.as) et teste deux canaux de messages et un `ByteArray` partagé dans Edge. L’option `--browser` accepte un exécutable Chromium. |
+| Échanges entre pairs | `node tests/web-network-services.mjs <dossier-export>` teste les messages AMF, les droits de publication, le routage, la réplication et les compteurs d’un flux. Le test vérifie aussi la lecture de certificats et des autorisations simulées. |
+
+Les groupes et les flux de données directs utilisent `BroadcastChannel` entre clients de même origine. Il faut une passerelle pour joindre des pairs RTMFP externes ou un groupe multicast IP. Le mode direct ne transporte pas la caméra ni le microphone. La publication audiovisuelle utilise le relais RTMP.
+
+Les workers exécutent le module JS ou WASM déjà converti et reconnu par le chargeur. Ils prennent en charge la messagerie asynchrone. Les SWF arbitraires chargés en mémoire, la réception bloquante et les privilèges système ne sont pas disponibles. Le navigateur contrôle le TLS de la route WSS. L’accès aux certificats du serveur, les autorisations, les mises à jour et l’installation dépendent des adaptateurs de l’hôte dans `browser-platform.js`. Les demandes d’installation ou de mise à jour sans gestionnaire échouent explicitement.
+
 ## Données et services
 
 [RuntimeServices.as](RuntimeServices.as) ajoute onze scénarios à comparer dans les trois lecteurs. Ils vérifient les opérations atomiques, la conservation des données après une tentative de partage, les alias et les références AMF3, les mutations XML, les minuteurs, les actions clavier et souris, le clonage de capture, les options d’impression et les erreurs DRM. Le test de partage vérifie les octets et la position, y compris si le lecteur signale le [refus documenté 3806](https://airsdk.dev/reference/actionscript/3.0/runtimeErrors.html).
@@ -162,5 +177,5 @@ Le script vérifie les résultats des deux exports, la cohérence des témoins n
 Pour actualiser les quatre graphiques des README, exporter aussi l’inventaire WebAssembly depuis **Couverture**. Le script contrôle sa cohérence avec les rapports et enregistre l’empreinte du SWF dans `docs/avm2-snapshot.json`. Le paramètre facultatif `--require-parity` bloque la publication si Flash Player annonce un membre du groupe choisi qui manque sur le Web. Le contrôle compare les noms qualifiés en conservant les doublons. Les entrées absentes des trois lecteurs restent visibles dans les graphiques.
 
 ```powershell
-python benchmarks/avm2/publish_snapshot.py javascript.json webassembly.json flash-player.json inventory-wasm.json --measured-on AAAA-MM-JJ --require-parity display --require-parity gpu --require-parity runtime
+python benchmarks/avm2/publish_snapshot.py javascript.json webassembly.json flash-player.json inventory-wasm.json --measured-on AAAA-MM-JJ --require-parity display --require-parity gpu --require-parity runtime --require-parity network
 ```

@@ -54,9 +54,11 @@ La langue et le thème se règlent dans **Paramètres**. Pour un projet HTML5 co
 
 [![Écarts de métadonnées et membres AVM2 inaccessibles, par famille d’API.](docs/media/avm2-roadmap-fr.svg)](docs/avm2-snapshot.json)
 
-JavaScript et WebAssembly exposent **3 710 des 4 827 membres** du SDK via `describeType`. Les deux exports annoncent tous les membres visibles dans Flash Player pour le groupe **Données et services**. Le total web de ce groupe atteint **739 sur 744**. Le [test du SDK](benchmarks/avm2/verify_runtime_sdk.py) exécute séparément trois initialiseurs d’interface et deux méthodes de bibliothèque partagée. Les graphiques mesurent la visibilité par réflexion.
+JavaScript et WebAssembly exposent **3 953 des 4 827 membres** du SDK via `describeType`. Les deux exports annoncent tous les membres visibles dans Flash Player pour **Réseau et système** (547/549 sur le Web) et **Données et services** (739/744). Le [test du SDK](benchmarks/avm2/verify_runtime_sdk.py) exécute séparément cinq initialiseurs d’interface et deux méthodes de bibliothèque partagée.
 
-Les **257 scénarios fonctionnels** vérifient notamment l’identité des objets AMF3, les notifications XML, les opérations atomiques et les **146 instructions émises** dans le SWF. Les **192/192 contrôles de format du bytecode** couvrent séparément 177 allers-retours à l’octet près et 15 rejets attendus d’entrées internes ou non documentées.
+Les graphiques mesurent la visibilité des API. Les [tests réseau](benchmarks/avm2/README.md) vérifient les messages AMF, la réplication entre pairs et un aller-retour avec un véritable worker. Les pairs web partagent une même origine. Le RTMFP externe et le multicast IP nécessitent une passerelle. Le navigateur ou l’hôte garde le contrôle des certificats TLS, des installations et des mises à jour.
+
+Les deux exports web réussissent **265/265 scénarios**. Flash Player en réussit 261 et en laisse quatre dépendants du contexte. Les tests ciblent les **146 instructions émises** dans le SWF. Les **192/192 contrôles de format du bytecode** couvrent séparément 177 allers-retours à l’octet près et 15 rejets attendus d’entrées internes ou non documentées.
 
 [Ouvrir le SWF du benchmark](benchmarks/avm2/FlashStudio-Lab.swf) · [Lancer le banc](benchmarks/avm2/README.md) · [Capture du tableau de bord](docs/media/avm2-lab.jpg) · [Données de la mesure](docs/avm2-snapshot.json)
 

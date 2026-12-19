@@ -54,9 +54,11 @@ Set language and theme in **Settings**. For connected HTML5 projects, keep `flas
 
 [![AVM2 metadata discrepancies and unavailable members by API family.](docs/media/avm2-roadmap-en.svg)](docs/avm2-snapshot.json)
 
-JavaScript and WebAssembly report **3,710 of 4,827** SDK members through `describeType`. Both expose every member that Flash Player reports in **Data & runtime services**. The web total for that group is **739 of 744**. The [SDK test](benchmarks/avm2/verify_runtime_sdk.py) runs the three interface initializers and two shared library methods separately. The charts measure reflection.
+JavaScript and WebAssembly report **3,953 of 4,827** SDK members through `describeType`. Both expose every member that Flash Player reports in **Network & system** (547/549 on the web) and **Data & runtime services** (739/744). The [SDK test](benchmarks/avm2/verify_runtime_sdk.py) runs five interface initializers and two shared library methods separately.
 
-The **257 functional scenarios** include AMF3 object identity, XML notifications, atomic operations and assertions targeting **all 146 opcodes** emitted by the SWF. The separate **192/192 bytecode format checks** cover 177 byte-exact round trips and 15 expected rejections of internal or undocumented entries.
+The charts measure API visibility. [Network tests](benchmarks/avm2/README.md) cover AMF messages, peer replication and a real worker round trip. Browser peers share an origin. External RTMFP and IP multicast require a bridge. TLS trust, installation and updates remain under browser or host control.
+
+**265/265 scenarios passed** in each web export. Flash Player passed 261 with four contextual skips. Tests target **all 146 opcodes** emitted by the SWF. The separate **192/192 bytecode format checks** cover 177 byte-exact round trips and 15 expected rejections of internal or undocumented entries.
 
 [Open the benchmark SWF](benchmarks/avm2/FlashStudio-Lab.swf) · [Run the lab](benchmarks/avm2/README.md) · [Dashboard capture](docs/media/avm2-lab.jpg) · [Measurement data](docs/avm2-snapshot.json)
 

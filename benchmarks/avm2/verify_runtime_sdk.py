@@ -13,14 +13,15 @@ def main():
     parser.add_argument("--flash-tool", type=Path, default=release / "FlashTool/FlashTool.exe")
     parser.add_argument("--sdk", type=Path, default=release / "FlashStudio/tools/as3/playerglobal.swc")
     args = parser.parse_args()
-    interfaces = {"flash.utils.IDataInput", "flash.utils.IDataOutput", "flash.utils.IExternalizable"}
+    interfaces = {"flash.utils.IDataInput", "flash.utils.IDataOutput", "flash.utils.IExternalizable",
+                  "flash.net.IDynamicPropertyWriter", "flash.net.IDynamicPropertyOutput"}
     # Discover the build-dependent wrapper from the SDK, never from a hard-coded class hash.
     with TemporaryDirectory(prefix="runtime-", dir=ROOT / "artifacts") as temp:
         path = Path(temp)
         movie = path / "library.swf"
         blocks = {}
         for abc in sdk_blocks(args.sdk):
-            if not any(token in abc for token in (b"allowDomainInRSL", b"IDataInput", b"IDataOutput", b"IExternalizable")):
+            if not any(token in abc for token in (b"allowDomainInRSL", b"IDataInput", b"IDataOutput", b"IExternalizable", b"IDynamicProperty")):
                 continue
             movie.write_bytes(wrap_swf(abc_tag(abc)))
             listing = checked([args.flash_tool, "abc-list", movie, "0"]).decode()

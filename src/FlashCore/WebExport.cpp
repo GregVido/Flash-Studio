@@ -10,6 +10,9 @@
 #include "WebGlobalization.hpp"
 #include "WebBuiltins.hpp"
 #include "WebServices.hpp"
+#include "WebGroups.hpp"
+#include "WebPlatform.hpp"
+#include "WebWorkers.hpp"
 #include "WebMedia.hpp"
 #include "WebFlv.hpp"
 #include "WebRtmp.hpp"
@@ -96,6 +99,9 @@ constexpr std::string_view stage_script = R"JS(
 import { ConvertedClasses, convertedClassName, convertedDescription, convertedMethodReceiver, scriptDictionary, typedVector,
     as3Array, as3Class, as3Object, as3Function, registerClass, integerTypes, instrumentation } from "./as3.js";
 import { runtimeServices, moviePermissions, serviceHost } from "./services.js";
+import { networkHost, networkPlatform, installSystem } from "./browser-platform.js";
+import { disposeXML } from "./text.js";
+import { ObjectEncoding, dynamicProperties, DynamicPropertyOutput, recordResponseUrl } from "./media.js";
 import { as3Date, as3RegExp, as3Errors, initializeError } from "./builtins.js";
 import { createTextField, loadFonts, StyleSheet, TextFormat, TextRun, TextRenderer, TextLineMetrics, isEmbeddedTextFont, QName, Namespace, scriptXml, isXml, xmlProperty,
     xmlMethods, installXmlSettings, XMLNode, XMLDocument, resolveTextFont, deviceFontCompatible, isCffFont, embeddedFontHasGlyphs, embeddedGlyphIndex } from "./text.js";
@@ -6591,6 +6597,7 @@ function scriptButton(up, over, down, hit) {
 }
 
 const browserMedia = mediaAdapters({
+    tag: tagNative,
     dispatcher: scriptDispatcher,
     tagInfo: value => tagNative(value, "NetStreamInfo"),
     emit: (view, type, detail) => {
@@ -6657,6 +6664,10 @@ function applicationDomain(parent = null) {
         get domainMemory() { return memoryOf(domain).active; },
         set domainMemory(value) { memoryOf(domain).active = value; },
         install(library) { if (!libraries.includes(library)) libraries.push(library); },
+        getQualifiedDefinitionNames() {
+            const names = new Set(libraries.flatMap(library => library.definitionNames()));
+            return typedVector("String", Array.from(names, name => name.replace(/\.([^.]+)$/, "::$1")), false);
+        },
         hasDefinition(name) {
             const key = String(name).replace("::", ".");
             return libraries.some(library => library.has(key)) || Boolean(parent ? parent.hasDefinition(key) : platformHasDefinition(key));
@@ -6741,7 +6752,7 @@ async function readMovieSource(scene, page, signal, early) {
 
 function movieReference(page, url, scene, original) {
     const bytes = new ByteArray(original ?? Uint8Array.of(70, 87, 83, scene.swfVersion), Boolean(original));
-    movieBytes.set(bytes, { page, url, original });
+    movieBytes.set(bytes, { page, url, original, entry:scene.clips[0]?.type });
     return bytes;
 }
 
@@ -6992,8 +7003,9 @@ function scriptLoader(owner = mainBundle) {
         state.child = state.parent = state.media = state.childAccess = null;
         Object.assign(info, { bytes: null, bytesLoaded: 0, bytesTotal: 0, content: null, applicationDomain: null });
     };
-    const loadImage = (url, signal) => new Promise((resolve, reject) => {
+    const loadImage = (url, signal, policy) => new Promise((resolve, reject) => {
         const image = new Image();
+        image.decoding = policy === "onLoad" ? "sync" : "async";
         image.onload = () => resolve(image);
         image.onerror = () => reject(new Error("Image introuvable : " + url));
         signal.addEventListener("abort", () => { image.onload = image.onerror = null; image.src = ""; reject(new DOMException("Chargement annulé.", "AbortError")); }, { once: true });
@@ -7023,10 +7035,15 @@ function scriptLoader(owner = mainBundle) {
             const page = registered?.page ?? (!binary && moviePage(raw, url, owner, route ?? null));
             event("open");
             if (page) {
+                if (context?.allowCodeImport === false)
+                    throw new as3Errors.SecurityError("Import de code désactivé dans ce contexte.");
                 const domain = context?.applicationDomain ?? applicationDomain(mainDomain);
                 const { bundle, bytes } = await loadMovie(page, url, domain, registered?.original, route?.source);
                 if (pending !== current) return;
                 info.applicationDomain = domain;
+                if (bundle.scene.actionScriptVersion === 2 && nativeSymbols.Security.disableAVM1Loading)
+                    throw new as3Errors.SecurityError("Chargement AVM1 désactivé.");
+                info.parameters = Object.assign(Object.create(null), Object.fromEntries(url.searchParams), context?.parameters);
                 state.childAccess = bundle.permissions;
                 libraryInfo.set(bundle.classes, new WeakRef(info));
                 state.media = swfLoaderMetadata(bundle.scene);
@@ -7061,13 +7078,14 @@ function scriptLoader(owner = mainBundle) {
                     const response = await fetch(url, { ...options, signal: current.signal });
                     if (pending !== current) return;
                     info.url = response.url || url.href;
+                    recordResponseUrl(request, response);
                     event("httpStatus", httpStatusFields(response));
                     if (!response.ok) throw new Error("HTTP " + response.status + " · " + url);
                     blob = await response.blob();
                 }
                 const objectUrl = URL.createObjectURL(blob);
                 try {
-                    const [image, imageBytes] = await Promise.all([loadImage(objectUrl, current.signal), bytes ?? blob.arrayBuffer()]);
+                    const [image, imageBytes] = await Promise.all([loadImage(objectUrl, current.signal, context?.imageDecodingPolicy), bytes ?? blob.arrayBuffer()]);
                     if (pending !== current) return;
                     const pixels = new BitmapData(image.naturalWidth, image.naturalHeight, true, 0, image);
                     // The decoded image is now in the canvas. Its blob URL is temporary.
@@ -7083,6 +7101,7 @@ function scriptLoader(owner = mainBundle) {
                     state.media = {type: imageMime(stored, blob.type), width: image.naturalWidth, height: image.naturalHeight};
                 } finally { URL.revokeObjectURL(objectUrl); }
             }
+            if (pending === current && context?.requestedContentParent) context.requestedContentParent.addChild(view);
             if (pending === current) {
                 event("progress", { bytesLoaded: info.bytesLoaded, bytesTotal: info.bytesTotal });
                 event("init");
@@ -7400,6 +7419,30 @@ function sharedObjectScope(source, path) {
     return scope;
 }
 
+let preventBackup = false;
+function sharedStorage(source, url, erase) {
+    const target = new URL(url || "/", source);
+    if (target.origin !== source.origin) throw new as3Errors.SecurityError("Origine SharedObject interdite.");
+    const keys = new Set(localObjects.keys()), prefix = "flashstudio:shared:";
+    for (let i = 0; i < localStorage.length; i++) keys.add(localStorage.key(i));
+    let size = 0;
+    for (const key of keys) {
+        if (!key?.startsWith(prefix)) continue;
+        let identity;
+        try { identity = JSON.parse(key.slice(prefix.length)); } catch { continue; }
+        if (!Array.isArray(identity)) continue;
+        const [path,, secure, origin = location.origin] = identity;
+        if (origin !== target.origin || (secure && target.protocol !== "https:") || typeof path !== "string") continue;
+        if (target.pathname !== path && !path.startsWith(target.pathname.replace(/\/?$/, "/"))) continue;
+        const data = localStorage.getItem(key);
+        if (data) size += data.startsWith("sol:") ? atob(data.slice(4)).length : new TextEncoder().encode(data).length;
+        if (erase) {
+            if (localObjects.has(key)) localObjects.get(key).view.clear();
+            else localStorage.removeItem(key);
+        }
+    }
+    return size;
+}
 function getLocalSharedObject(source, name, path = null, secure = false) {
     name = checkedSharedName(source, name, secure);
     const identity = [sharedObjectScope(source, path), name];
@@ -7434,6 +7477,7 @@ function sharedObjectTypeFor(bundle) {
         const scoped = new Proxy(type, {get: (target, key, receiver) => {
             if (key === "getLocal") return getLocal;
             if (key === "getRemote") return getRemote;
+            if (key === "deleteAll" || key === "getDiskUsage") return url => sharedStorage(bundle.source, url, key === "deleteAll");
             return Reflect.get(target, key, receiver);
         }});
         platformNames.set(scoped, "flash.net.SharedObject");
@@ -7589,6 +7633,24 @@ document.addEventListener("visibilitychange", () => { if (!systemCursors.has(act
         return bytes.readObject();
     },
 });
+let systemPaused = false;
+const notifyHost = (name, detail) => stage.dispatchEvent(new CustomEvent("flashstudio:" + name, {detail}));
+const browserTypes = networkPlatform({
+    services, media: browserMedia, dispatcher: scriptDispatcher, tag: tagNative, notify: notifyHost,
+    emit: (target, type, fields) => target.dispatchEvent(scriptEvent(type, false, false, fields)),
+    route(bytes) {
+        const ref = movieBytes.get(bytes);
+        if (!ref?.entry) return null;
+        const html = wasmRoutes.get(ref.page.href)?.html ?? (ref.page.href === documentUrl.href ? documentUrl : null);
+        if (wasmRuntime && !html) return null;
+        const src = wasmRuntime ? movieExtension(html, ".wasm") : new URL("classes.js", ref.page);
+        return {entry:ref.entry, src:src.href, wasm:Boolean(wasmRuntime)};
+    },
+});
+for (const [group, types] of Object.entries(browserTypes)) {
+    Object.assign(services.types, types);
+    Object.assign(services.groups[group] ??= {}, types);
+}
 stage.addEventListener("flashstudio:command", event => {
     const {name, args = []} = event.detail ?? {};
     if (typeof name === "string" && Array.isArray(args)) services.command(name, ...args);
@@ -7628,7 +7690,7 @@ const nativeSymbols = {
     Context3DProfile: { BASELINE: "baseline", BASELINE_CONSTRAINED: "baselineConstrained" },
     Context3DTriangleFace: { NONE: "none", FRONT: "front", BACK: "back", FRONT_AND_BACK: "frontAndBack" },
     Context3DVertexBufferFormat: { FLOAT_1: "float1", FLOAT_2: "float2", FLOAT_3: "float3", FLOAT_4: "float4" },
-    ObjectEncoding: { AMF0: 0, AMF3: 3, DEFAULT: 3 },
+    ObjectEncoding,
     GradientType: { LINEAR: "linear", RADIAL: "radial" },
     BitmapDataChannel: { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8 },
     BitmapFilterType: { INNER: "inner", OUTER: "outer", FULL: "full" },
@@ -7695,10 +7757,11 @@ const nativeSymbols = {
             }
             const key = names.at(-1);
             const method = receiver && Object.hasOwn(receiver, key) ? receiver[key] : null;
-            return typeof method === "function" ? Reflect.apply(method, receiver, args) : null;
+            try { return typeof method === "function" ? Reflect.apply(method, receiver, args) : null; }
+            catch (error) { if (nativeSymbols.ExternalInterface.marshallExceptions) throw error; return null; }
         },
     },
-    SecurityDomain: { currentDomain: Object.freeze({ origin: location.origin }) },
+
     SoundMixer: {
         get soundTransform() { return browserMedia.masterTransform; },
         set soundTransform(value) {
@@ -7744,6 +7807,8 @@ const nativeSymbols = {
     ApplicationDomain: { MIN_DOMAIN_MEMORY_LENGTH: minDomainMemoryLength, get currentDomain() { return mainDomain; } },
 };
 
+installSystem(nativeSymbols, {stage, disposeXML, notify:notifyHost,
+    pause: () => { systemPaused = true; }, resume: () => { systemPaused = false; previous = performance.now(); }});
 )JS" R"JS(const nativeClasses = new Map();
 const platformNames = new WeakMap(), platformDefinitions = new Map(), platformDescriptions = new WeakMap();
 const shaders = shaderRuntime({
@@ -7800,6 +7865,7 @@ const platformGroups = {
     media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Microphone Video AVPlayState VideoStreamSettings H264VideoStreamSettings",
     net: "URLRequest URLRequestHeader URLVariables URLLoader URLStream NetConnection NetStream NetStreamInfo NetStreamPlayOptions NetMonitor Responder LocalConnection Socket XMLSocket FileReference FileFilter SharedObject",
     system: "ApplicationDomain LoaderContext",
+    security: "X509Certificate X500DistinguishedName",
     text: "TextField TextFormat TextExtent CSMSettings TextRun TextLineMetrics StaticText TextSnapshot StyleSheet Font",
     "text.ime": "CompositionAttributeRange IIMEClient",
     "text.engine": [...Object.keys(flashText.classes), "TextLine"].join(" "),
@@ -7810,6 +7876,8 @@ const platformGroups = {
 // Views share implementations, but a base class or interface only declares its own API.
 const platformContracts = new Map(Object.entries({
     IExternalizable: [IExternalizable, "readExternal writeExternal"],
+    IDynamicPropertyOutput: [DynamicPropertyOutput.prototype, "writeDynamicProperty"],
+    IDynamicPropertyWriter: [dynamicProperties, "writeDynamicProperties"],
     NativeMenuItem: ["ContextMenuItem", "enabled"],
     ISearchableText: ["TextField", "searchText"],
     ISimpleTextSelection: ["TextField", "selectionActiveIndex selectionAnchorIndex"],
@@ -7835,7 +7903,7 @@ const platformStaticGroups = {
     geom: "Utils3D",
     media: "SoundMixer",
     net: "ObjectEncoding URLRequestMethod URLLoaderDataFormat navigateToURL",
-    system: "Capabilities Security SecurityDomain System",
+    system: "Capabilities Security IME System",
     text: "TextFieldType TextFieldAutoSize TextFormatAlign TextRenderer",
     ui: "Mouse Keyboard Multitouch",
     utils: "Endian getTimer setTimeout clearTimeout setInterval clearInterval describeType getDefinitionByName getQualifiedClassName",
@@ -7845,6 +7913,7 @@ const platformKeys = groups => new Map(Object.entries(groups).flatMap(([group, l
 const platformTypes = platformKeys(platformGroups), platformStatics = platformKeys(platformStaticGroups);
 for (const [group, types] of Object.entries(services.groups))
     for (const name of Object.keys(types)) platformTypes.set(group + "." + name, name);
+for (const name of ["IDynamicPropertyOutput","IDynamicPropertyWriter"]) platformTypes.set("flash.net." + name, name);
 const qualifiedStaticSymbols = new Map([...platformStatics].map(([qualified, short]) => [short, qualified]));
 function installPlatformConstants(target, values) {
     for (const [member, value] of Object.entries(values)) {
@@ -7943,7 +8012,7 @@ function describePlatform(value) {
     else if (short === "Timer") sample = scriptTimer(0);
     else if (Object.hasOwn(services.types, short)) {
         const implementation = services.types[short];
-        sample = ["Sample", "StackFrame", "NewObjectSample", "DeleteObjectSample", "PrintJobOptions"].includes(short)
+        sample = ["Sample", "StackFrame", "NewObjectSample", "DeleteObjectSample", "PrintJobOptions", "LoaderContext", "JPEGLoaderContext"].includes(short)
             ? new implementation() : implementation.prototype;
     }
     else if (short?.endsWith("Event")) {
@@ -8082,9 +8151,21 @@ const classHooks = {
                     get: () => browserMedia.defaultObjectEncoding,
                     set: value => { browserMedia.defaultObjectEncoding = value; },
                 });
+            if (name === "ApplicationDomain") Object.defineProperties(type, {
+                MIN_DOMAIN_MEMORY_LENGTH:{get:()=>minDomainMemoryLength}, currentDomain:{get:()=>mainDomain}});
+            if (name === "NetStream") type.resetDRMVouchers = () => {
+                if (networkHost.clearVouchers) networkHost.clearVouchers();
+                else notifyHost("reset-drm-vouchers");
+            };
             if (name === "SharedObject") {
                 type.getLocal = (...args) => getLocalSharedObject(mainBundle?.source ?? documentUrl, ...args);
                 type.getRemote = (...args) => getRemoteSharedObject(mainBundle?.source ?? documentUrl, ...args);
+                type.deleteAll = url => sharedStorage(mainBundle?.source ?? documentUrl, url, true);
+                type.getDiskUsage = url => sharedStorage(mainBundle?.source ?? documentUrl, url, false);
+                Object.defineProperty(type, "preventBackup", {get:()=>preventBackup, set:value=>{
+                    preventBackup = Boolean(value);
+                    notifyHost("prevent-backup", preventBackup);
+                }});
                 Object.defineProperty(type, "defaultObjectEncoding", {
                     get: () => defaultSharedObjectEncoding,
                     set: value => { defaultSharedObjectEncoding = sharedEncoding(value); },
@@ -8125,6 +8206,8 @@ const classHooks = {
     isType: (value, type) => {
         type = platformTypes.get(type) ?? type;
         if (type === "IExternalizable") return value instanceof IExternalizable;
+        if (type === "IDynamicPropertyOutput") return value instanceof DynamicPropertyOutput;
+        if (type === "IDynamicPropertyWriter") return typeof value?.writeDynamicProperties === "function";
         if (Object.hasOwn(services.types, type)) return value instanceof services.types[type];
         if (Object.hasOwn(globalizationClasses, type)) return value instanceof globalizationClasses[type];
         if (Object.hasOwn(flashText.classes, type)) return value instanceof flashText.classes[type];
@@ -9771,6 +9854,7 @@ const frameDispatch = [];
 
 function animate(time) {
     requestAnimationFrame(animate);
+    if (systemPaused) { previous = time; return; }
     if (pendingViewports.size) {
         for (const node of pendingViewports) updateViewport(node);
         pendingViewports.clear();
@@ -10629,6 +10713,9 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     write_text(shared / "as3.js", web::class_runtime);
     write_text(shared / "builtins.js", web::builtins_runtime);
     write_text(shared / "services.js", web::services_runtime);
+    write_text(shared / "groups.js", web::groups_runtime);
+    write_text(shared / "workers.js", web::workers_runtime);
+    write_text(shared / "browser-platform.js", web::platform_runtime);
     write_text(shared / "text.js", web::text_runtime);
     write_text(shared / "text-engine.js", web::text_engine_runtime);
     write_text(shared / "events.js", web::event_runtime);

@@ -52,6 +52,7 @@
 
             addBytecodeJobs();
             addRuntimeJobs();
+            addNetworkServiceJobs();
             addCompatibilityJobs();
             addEventJobs();
             addDisplayContractJobs();

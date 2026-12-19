@@ -1503,6 +1503,13 @@ export const isXml = (value, kind) => xmlObjects.has(value) && (kind === "XMLLis
 export const xmlProperty = (value, key) => xmlObjects.get(value)?.property(key);
 // The E4X Proxy enumerates its entries. Reflection inspects the callable API instead.
 export const xmlMethods = value => xmlObjects.get(value)?.api;
+export function disposeXML(value) {
+    for (const node of xmlObjects.get(value)?.nodes ?? []) {
+        xmlNotifications.delete(node);
+        node.parentNode?.removeChild(node);
+        node.replaceChildren?.();
+    }
+}
 const xmlDefaults = Object.freeze({ignoreComments:true, ignoreProcessingInstructions:true, ignoreWhitespace:true,
     prettyPrinting:true, prettyIndent:2});
 const xmlSettings = {...xmlDefaults};

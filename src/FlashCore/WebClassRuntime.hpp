@@ -731,6 +731,7 @@ export class ConvertedClasses {
     }
 
     has(name) { return owns(this.#definitions, name); }
+    definitionNames() { return Object.keys(this.#definitions); }
     definition(name) { return this.#static(name).view; }
 
     describe(name, staticAccess) {
