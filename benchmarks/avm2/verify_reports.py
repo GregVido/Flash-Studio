@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import subprocess
+from fractions import Fraction
 from pathlib import Path
 
 
@@ -54,11 +56,32 @@ def verify_report(path, allow_contextual):
     return signature, api_signature, errors
 
 
+def verify_publication(path):
+    """Check the encoded streams produced by the lab's publisher, not just its start notification."""
+    command = ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-show_entries",
+               "stream=codec_name,profile,level,width,height,r_frame_rate", "-of", "json", str(path.resolve())]
+    try:
+        result = subprocess.run(command, capture_output=True, check=True, timeout=15)
+        tracks = json.loads(result.stdout)["streams"]
+        video = next(t for t in tracks if t["codec_name"] == "h264")
+        if (video["profile"] != "Main" or video["level"] != 31 or
+                (video["width"], video["height"]) != (160, 120) or Fraction(video["r_frame_rate"]) != 12):
+            return f"{path}: unexpected H.264 stream {video}"
+        if not any(t["codec_name"] == "aac" for t in tracks):
+            return f"{path}: no AAC audio stream"
+    except (OSError, ValueError, ZeroDivisionError, KeyError, subprocess.SubprocessError, StopIteration) as error:
+        return f"{path}: cannot verify RTMP publication ({type(error).__name__})"
+    print(f"{path}: H.264 Main 3.1, 160 x 120 at 12 fps, AAC audio")
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("javascript", type=Path)
     parser.add_argument("webassembly", type=Path)
     parser.add_argument("--native", type=Path, help="Flash Player report; permits explicitly contextual skips")
+    parser.add_argument("--published", type=Path, action="append", default=[],
+                        help="Also inspect an RTMP publication file with ffprobe (repeat for each backend)")
     args = parser.parse_args()
     paths = [args.javascript, args.webassembly]
     if args.native:
@@ -76,6 +99,10 @@ def main():
             errors.append(f"{path}: test IDs, calculation checksums or SWF coverage differ from {paths[0]}")
         if index == 1 and api_signature != web_api_reference:
             errors.append(f"{path}: the JavaScript and WebAssembly API inventories differ")
+    for path in args.published:
+        issue = verify_publication(path)
+        if issue:
+            errors.append(issue)
     if errors:
         parser.exit(1, "\n".join(errors) + "\n")
 

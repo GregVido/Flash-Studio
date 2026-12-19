@@ -23,7 +23,7 @@ import zlib
 from functools import lru_cache
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parent
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -379,10 +379,43 @@ class MediaSlice:
         args = ["ffmpeg", "-nostdin", "-loglevel", "error", "-max_alloc", "134217728",
                 "-protocol_whitelist", "pipe", "-f", "flv" if path == FLV_CONVERT_PATH else "matroska",
                 "-analyzeduration", "300000", "-probesize", "65536", "-i", "pipe:0",
-                "-map", "0:v:0?", "-map", "0:a:0?", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                "-map", "0:v:0?", "-map", "0:a:0?",
                 "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-                "-force_key_frames", "expr:gte(t,n_forced*2)", "-c:a", "aac", "-ar", "44100",
-                "-f", "flv", "-flvflags", "no_duration_filesize", "-flush_packets", "1"]
+                "-c:a", "aac", "-ar", "44100", "-f", "flv", "-flvflags", "no_duration_filesize", "-flush_packets", "1"]
+        # Accept only validated encoder values. Never forward arbitrary ffmpeg options.
+        try:
+            options = parse_qs(urlsplit(self.path).query, max_num_fields=8) if path != FLV_CONVERT_PATH else {}
+            profile = options.get("profile", [None])[0]
+            level = options.get("level", [None])[0]
+            gop = int(options.get("gop", [0])[0])
+            kbps = int(options.get("kbps", [0])[0])
+            width = int(options.get("width", [0])[0])
+            height = int(options.get("height", [0])[0])
+            fps = float(options.get("fps", [0])[0])
+            if not (0 <= width <= 1920 and 0 <= height <= 1920 and 0 <= fps <= 60 and
+                    0 <= gop <= 300 and 0 <= kbps <= 100000):
+                raise ValueError()
+            if profile or level:
+                if profile not in ("baseline", "main") or level not in (
+                        "1", "1b", "1.1", "1.2", "1.3", "2", "2.1", "2.2", "3", "3.1", "3.2",
+                        "4", "4.1", "4.2", "5", "5.1"):
+                    raise ValueError()
+                args += ["-profile:v", profile, "-level:v", level]
+                if profile == "main":
+                    args += ["-coder:v", "ac"]
+        except ValueError:
+            return self.send_error(400, "Invalid video settings")
+        filters = []
+        if fps:
+            filters.append(f"fps={fps}")
+        if width or height:
+            filters.append(f"scale={width or -2}:{height or -2}")
+            filters.append("setsar=1")
+        filters.append("pad=ceil(iw/2)*2:ceil(ih/2)*2")
+        args += ["-vf", ",".join(filters)]
+        if kbps:
+            args += ["-b:v", f"{kbps}k"]
+        args += ["-g", str(gop)] if gop else ["-force_key_frames", "expr:gte(t,n_forced*2)"]
         if publishing:
             route = self.rtmp_route(unquote(path.removeprefix(PUBLISH_PREFIX)), "rtmpPublish")
             if route is None:

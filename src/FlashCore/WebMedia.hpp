@@ -732,7 +732,114 @@ function readAmfPacket(bytes) {
 }
 
 export class SoundTransform {
-    constructor(volume = 1, pan = 0) { Object.assign(this, { volume, pan }); }
+    constructor(volume = 1, pan = 0) { this.volume = Number(volume); this.pan = pan; }
+    set pan(value) {
+        this.leftToRight = this.rightToLeft = 0;
+        this.leftToLeft = Math.sqrt(1 - Number(value));
+        this.rightToRight = Math.sqrt(1 + Number(value));
+    }
+    get pan() { return this.leftToRight || this.rightToLeft ? 0 : 1 - this.leftToLeft * this.leftToLeft; }
+    static copy(value, quantize = false) {
+        const result = new SoundTransform(value?.volume, value?.pan);
+        for (const key of ["leftToLeft","leftToRight","rightToLeft","rightToRight"])
+            if (value?.[key] != null) result[key] = Number(value[key]);
+        if (quantize) {
+            for (const key of ["volume","leftToLeft","leftToRight","rightToLeft","rightToRight"])
+                result[key] = Math.trunc(result[key] * 100) / 100;
+        }
+        return result;
+    }
+}
+
+// Insert a channel matrix only when needed. Leave other connections (e.g. spectrum taps) intact.
+function outputMix(ctx, input, output, initial) {
+    let weights, merger, split, meters;
+    input.connect(output);
+    function apply(value) {
+        input.gain.value = Math.max(0, Number(value.volume) || 0);
+        const matrix = [value.leftToLeft, value.leftToRight, value.rightToLeft, value.rightToRight];
+        if (!weights && matrix[0] === 1 && matrix[3] === 1 && !matrix[1] && !matrix[2]) return;
+        if (!weights) {
+            input.disconnect(output);
+            input.channelCount = 2;
+            input.channelCountMode = "explicit";
+            split = ctx.createChannelSplitter(2);
+            merger = ctx.createChannelMerger(2);
+            input.connect(split);
+            weights = matrix.map((_, i) => {
+                const node = ctx.createGain();
+                split.connect(node, i >> 1);
+                node.connect(merger, 0, i & 1);
+                return node;
+            });
+            merger.connect(output);
+        }
+        weights.forEach((weight,i) => { weight.gain.value = Number(matrix[i]) || 0; });
+    }
+    apply(initial);
+    return {
+        apply,
+        peak(side) {
+            if (!meters) {
+                const splitter = ctx.createChannelSplitter(2);
+                (merger ?? input).connect(splitter);
+                meters = [0,1].map(index => {
+                    const node = ctx.createAnalyser();
+                    node.fftSize = 1024;
+                    splitter.connect(node,index);
+                    return {node, values:new Float32Array(node.fftSize)};
+                });
+            }
+            const {node,values} = meters[side];
+            node.getFloatTimeDomainData(values);
+            let peak = 0;
+            for (const value of values) peak = Math.max(peak,Math.abs(value));
+            return peak;
+        },
+        disconnect() {
+            input.disconnect();
+            split?.disconnect();
+            merger?.disconnect();
+            for (const node of weights ?? []) node.disconnect();
+            meters = null;
+        },
+    };
+}
+
+const setting = (n, low, high) => n === -1 ? -1 : Math.max(low, Math.min(high, Number(n) || 0));
+export class VideoStreamSettings {
+    #width = -1; #height = -1; #fps = -1;
+    #interval = -1; #bandwidth = -1; #quality = -1;
+    get codec() { return "Sorenson"; }
+    get width() { return this.#width; }
+    get height() { return this.#height; }
+    get fps() { return this.#fps; }
+    get bandwidth() { return this.#bandwidth; }
+    get quality() { return this.#quality; }
+    get keyFrameInterval() { return this.#interval; }
+    setMode(width = -1, height = -1, fps = -1) {
+        this.#width = setting(width | 0,1,1920);
+        this.#height = setting(height | 0,1,1920);
+        this.#fps = setting(fps,0,60);
+    }
+    setQuality(bandwidth = -1, quality = -1) {
+        this.#bandwidth = setting(bandwidth | 0,0,0x7fffffff);
+        this.#quality = setting(quality | 0,0,100);
+    }
+    setKeyFrameInterval(interval) { this.#interval = setting(interval | 0,1,300); }
+}
+export class H264VideoStreamSettings extends VideoStreamSettings {
+    #profile = "baseline"; #level = "2.1";
+    get codec() { return "H264Avc"; }
+    get profile() { return this.#profile; }
+    get level() { return this.#level; }
+    setProfileLevel(profile, level) {
+        if (!["baseline", "main"].includes(profile) ||
+            !["1","1b","1.1","1.2","1.3","2","2.1","2.2","3","3.1","3.2","4","4.1","4.2","5","5.1"].includes(level))
+            throw new RangeError("Profil ou niveau H.264 invalide.");
+        this.#profile = profile;
+        this.#level = level;
+    }
 }
 
 function downloadBlob(blob, name) {
@@ -796,11 +903,12 @@ function connectEnvelope(context, source, output, envelope, startedAt) {
     return [splitter, merger, ...gains];
 }
 
-export function soundChannelView(view, position, transform, setTransform, stop) {
+export function soundChannelView(view, position, transform, setTransform, stop, peak = () => 0) {
     view.stop = stop;
     return Object.defineProperties(view, {
         position: { get: position },
-        soundTransform: { get: transform, set: setTransform },
+        soundTransform: { get: () => SoundTransform.copy(transform()), set: value => setTransform(SoundTransform.copy(value)) },
+        leftPeak: { get: () => peak(0) }, rightPeak: { get: () => peak(1) },
     });
 }
 
@@ -865,6 +973,17 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
     const openConnections = new Map(), channels = new Set();
     const soundChannels = new WeakSet();
     const netConnections = new WeakMap(), videoStreams = new WeakMap(), responders = new WeakMap();
+    const monitors = new Set();
+    function listStreams() {
+        const result = [];
+        for (const reference of monitors) {
+            const stream = reference.deref();
+            if (stream) result.push(stream);
+            else monitors.delete(reference);
+        }
+        return result;
+    }
+    const monitorCleanup = new FinalizationRegistry(reference => monitors.delete(reference));
     let defaultObjectEncoding = 3;
     const messageId = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16)).join("-");
     const requestOptions = (request, address = resolve) => {
@@ -1234,13 +1353,16 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         if (!transport) throw new TypeError("Un NetStream nécessite un NetConnection.");
         const {streams} = transport;
         const view = dispatcher();
+        const reference = new WeakRef(view);
+        monitors.add(reference);
+        monitorCleanup.register(view, reference);
         const video = document.createElement("video");
         video.playsInline = true;
         video.preload = "auto";
         video.style.cssText = "width:100%;height:100%;object-fit:fill;display:block";
         const outputs = new Map(), queue = [];
         let client = view, playback = null, metadata = null, bufferTime = 0.1, policy = false;
-        let backBufferTime = 30;
+        let backBufferTime = 30, maxBuffer = 0, inBufferSeek = false, settings = null;
         let camera = null, microphone = null, publication = null;
         let transform = new SoundTransform(), receiveAudio = true, receiveVideo = true;
         let cancelFrame = null;
@@ -1349,12 +1471,28 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 status("Unpublish.Success", "status", {details: item.name});
             };
             try {
-                const media = await capture(cameraSettings(camera), microphoneSettings(microphone));
+                const constraints = cameraSettings(camera);
+                if (constraints && settings) {
+                    if (settings.width > 0) constraints.width = {ideal:settings.width};
+                    if (settings.height > 0) constraints.height = {ideal:settings.height};
+                    if (settings.fps > 0) constraints.frameRate = {ideal:settings.fps};
+                }
+                const media = await capture(constraints, microphoneSettings(microphone));
                 if (publication !== item || item.stopping) {
                     for (const track of media.getTracks()) track.stop();
                     return;
                 }
                 item.media = media;
+                const endpoint = new URL(item.session ? webmEndpoint : item.url);
+                if (settings?.codec === "H264Avc") {
+                    endpoint.searchParams.set("profile", settings.profile);
+                    endpoint.searchParams.set("level", settings.level);
+                }
+                if (settings?.width > 0) endpoint.searchParams.set("width", settings.width);
+                if (settings?.height > 0) endpoint.searchParams.set("height", settings.height);
+                if (settings?.fps > 0) endpoint.searchParams.set("fps", settings.fps);
+                if (settings?.keyFrameInterval > 0) endpoint.searchParams.set("gop", settings.keyFrameInterval);
+                if (settings?.bandwidth > 0) endpoint.searchParams.set("kbps", Math.min(100000, Math.max(32, Math.round(settings.bandwidth / 125))));
                 const format = media.getVideoTracks().length ?
                     (media.getAudioTracks().length ? "video/webm;codecs=vp8,opus" : "video/webm;codecs=vp8") : "audio/webm;codecs=opus";
                 if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported(format))
@@ -1375,7 +1513,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                         item.publisher.media(type, timestamp, payload);
                         if (type === 8 || type === 9) started();
                     });
-                    item.pipe = mediaPipe(webmEndpoint, {
+                    item.pipe = mediaPipe(endpoint, {
                         fail,
                         data: data => {
                             try { packets.append(data); } catch (error) { fail(error); }
@@ -1389,7 +1527,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                         },
                     });
                 } else {
-                    item.pipe = mediaPipe(item.url, {
+                    item.pipe = mediaPipe(endpoint, {
                         fail,
                         status: message => {
                             if (message === "start") started();
@@ -1397,8 +1535,13 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                         },
                     });
                 }
-                item.recorder = new MediaRecorder(media, {mimeType: format, videoBitsPerSecond: camera?.bandwidth > 0 ?
-                    Math.max(32000, camera.bandwidth * 8) : 1200000});
+                const bandwidth = settings?.bandwidth >= 0 ? settings.bandwidth : camera?.bandwidth;
+                const quality = settings?.quality >= 0 ? settings.quality : camera?.quality;
+                const interval = settings?.keyFrameInterval > 0 ? settings.keyFrameInterval : camera?.keyFrameInterval;
+                item.recorder = new MediaRecorder(media, {mimeType:format,
+                    videoBitsPerSecond: bandwidth > 0 ? Math.max(32000, bandwidth * 8) :
+                        quality > 0 ? Math.max(32000, quality * 24000) : 1200000,
+                    ...(interval > 0 ? {videoKeyFrameIntervalCount:interval} : {})});
                 item.recorder.addEventListener("dataavailable", event => item.pipe.append(event.data));
                 item.recorder.addEventListener("error", event => fail(event.error));
                 item.recorder.addEventListener("stop", () => {
@@ -1486,7 +1629,9 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                     try {
                         const bytes = new ByteArray(data, true);
                         bytes.objectEncoding = 0;
-                        if (bytes.readObject() === "onMetaData") return bytes.readObject();
+                        const event = bytes.readObject();
+                        if (event === "onMetaData") return bytes.readObject();
+                        if (event === "onXMPData") item.xmp = bytes.readObject();
                     } catch { /* A metadata tag is optional for decoding. */ }
                     return null;
                 },
@@ -1528,6 +1673,9 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                     item.loaded += value.length;
                     appendFlv(item, value);
                     await item.flv.drain();
+                    while (playback === item && !item.finished && maxBuffer > bufferTime &&
+                        bufferLength() > maxBuffer && item.seek == null)
+                        await new Promise(resume => setTimeout(resume, 100));
                 }
             } catch (error) {
                 if (!item.events.signal.aborted) finish(item, "Play.Failed", "error", error.message);
@@ -1684,6 +1832,14 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
             checkPolicyFile: {get: () => policy, set: value => { policy = Boolean(value); }},
             bufferTime: {get: () => bufferTime, set: value => { bufferTime = Math.max(0, Number(value) || 0); }},
             bufferLength: {get: bufferLength},
+            bufferTimeMax: {get: () => maxBuffer, set: v => { maxBuffer = Math.max(0, Number(v) || 0); }},
+            inBufferSeek: {get: () => inBufferSeek, set: v => { inBufferSeek = connection.uri !== null && Boolean(v); }},
+            liveDelay: {get: () => playback?.live && video.buffered.length ?
+                Math.max(0, video.buffered.end(video.buffered.length - 1) - video.currentTime) : 0},
+            videoStreamSettings: {get: () => camera ? settings : null, set: value => {
+                if (value != null && !(value instanceof VideoStreamSettings)) throw new TypeError("VideoStreamSettings attendu.");
+                settings = value;
+            }},
             backBufferTime: {get: () => backBufferTime, set: value => { backBufferTime = Math.max(0, Number(value) || 0); }},
             backBufferLength: {get: () => bufferLength(video.buffered, true)},
             bytesLoaded: {get: () => playback?.loaded ?? 0},
@@ -1703,15 +1859,16 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 if (!connection.connected) throw new ReferenceError("La connexion est fermée.");
                 return connection.uri === null ? defaultObjectEncoding : connection.objectEncoding;
             }},
-            soundTransform: {get: () => new SoundTransform(transform.volume, transform.pan),
-                set: value => { transform = new SoundTransform(value?.volume, value?.pan); syncVolume(); }},
+            soundTransform: {get: () => SoundTransform.copy(transform),
+                set: value => { transform = SoundTransform.copy(value); syncVolume(); }},
             info: {get: () => netStreamInfo({
                 droppedFrames: stats()?.droppedVideoFrames ?? 0, metaData: metadata && {...metadata},
                 uri: playback?.url ?? null, resourceName: playback?.source ?? null,
                 videoBufferLength: video.videoWidth ? bufferLength() : 0, isLive: video.duration === Infinity,
                 audioBufferLength: bufferLength(playback?.flv?.buffered("audio") ?? []),
                 byteCount: playback?.loaded ?? 0,
-                trackBytes: playback?.flv?.counts(),
+                trackBytes: connection.uri !== null ? playback?.flv?.counts() : null,
+                rates: connection.uri !== null ? playback?.flv?.statistics() : null, xmpData: playback?.xmp,
             })},
         });
         return Object.assign(view, {
@@ -1782,7 +1939,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                         mediaVolumes.set(view, syncVolume);
                         if (action === "resetSeek") item.flv.resumeAt(configs, origin);
                         else {
-                            item.fileMetadata = null;
+                            item.fileMetadata = item.xmp = null;
                             item.originalCodecs = null;
                             item.prefix = [];
                             item.prefixSize = 0;
@@ -1816,12 +1973,23 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 if (playback.started && !playback.finished) status("Unpause.Notify");
             },
             togglePause() { if (playback?.paused) this.resume(); else this.pause(); },
+            step(frames) {
+                if (!playback?.paused) return;
+                const fps = Number(metadata?.framerate) || playback.fps || 30;
+                const time = Math.max(0, video.currentTime + (frames | 0) / fps);
+                video.currentTime = Number.isFinite(video.duration) ? Math.min(time, video.duration) : time;
+            },
             seek(value) {
                 const seconds = Number(value);
                 if (!playback?.events || !Number.isFinite(seconds)) { status("Seek.Failed", "error"); return; }
                 playback.seek = seconds;
                 playback.requestedTime = seconds;
                 playback.seekNotify = true;
+                if (inBufferSeek && seconds >= video.currentTime - bufferLength(video.buffered, true) &&
+                    seconds <= video.currentTime + bufferLength()) {
+                    playback.applySeek();
+                    return;
+                }
                 if (playback.appendMode) {
                     const item = playback;
                     item.needsReset = true;
@@ -1846,6 +2014,21 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
             get audioByteCount() { return values.trackBytes?.audio ?? 0; },
             get videoByteCount() { return values.trackBytes?.video ?? 0; },
             get dataByteCount() { return values.trackBytes?.data ?? 0; },
+            get audioBytesPerSecond() { return values.rates?.incoming.audio ?? 0; },
+            get videoBytesPerSecond() { return values.rates?.incoming.video ?? 0; },
+            get dataBytesPerSecond() { return values.rates?.incoming.data ?? 0; },
+            get currentBytesPerSecond() { return values.rates?.current ?? 0; },
+            get maxBytesPerSecond() { return values.rates?.peak ?? 0; },
+            get playbackBytesPerSecond() { return values.rates?.playback ?? 0; },
+            get audioBufferByteLength() { return values.rates?.buffered.audio ?? 0; },
+            get videoBufferByteLength() { return values.rates?.buffered.video ?? 0; },
+            get dataBufferByteLength() { return values.rates?.buffered.data ?? 0; },
+            get dataBufferLength() { return values.rates?.dataTime ?? 0; },
+            // HTTP and the WebSocket bridge deliver ordered, reliable data. No RTMFP RTT or loss reports.
+            get SRTT() { return 0; },
+            get audioLossRate() { return 0; },
+            get videoLossRate() { return 0; },
+            get xmpData() { return values.xmpData ?? null; },
             get metaData() { return values.metaData ?? null; },
             get uri() { return values.uri ?? null; },
             get resourceName() { return values.resourceName ?? null; },
@@ -2014,6 +2197,9 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         let pending, connected = false;
         Object.defineProperties(view, {
             connected: { get: () => connected },
+            diskCacheEnabled: { get: () => false },
+            // URLStream.length counts disk-cached bytes. In-memory reads use bytesAvailable.
+            length: { get: () => view.diskCacheEnabled ? buffer.length : 0 },
             bytesAvailable: { get: () => buffer.bytesAvailable },
             endian: { get: () => buffer.endian, set: value => { buffer.endian = value; } },
             objectEncoding: { get: () => buffer.objectEncoding, set: value => { buffer.objectEncoding = value; } },
@@ -2023,6 +2209,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
             "readUnsignedInt", "readFloat", "readDouble", "readUTF", "readUTFBytes", "readMultiByte", "readBytes", "readObject"])
             view[method] = buffer[method];
         view.close = () => { pending?.abort(); pending = undefined; connected = false; };
+        view.stop = view.close;
         view.load = async request => {
             view.close();
             buffer.clear();
@@ -2030,7 +2217,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
             let reader;
             try {
                 const [url, options] = requestOptions(request, address);
-                const response = await fetch(url, { ...options, signal: operation.signal });
+                const response = await fetch(url, { ...options, cache: "no-store", signal: operation.signal });
                 if (pending !== operation) return;
                 connected = true;
                 emit(view, "open");
@@ -2192,6 +2379,8 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
             connected: { get: () => ws?.readyState === WebSocket.OPEN },
             bytesAvailable: { get: () => incoming.bytesAvailable },
             bytesPending: { get: () => outgoing.length + (ws?.bufferedAmount ?? 0) },
+            objectEncoding: { get: () => outgoing.objectEncoding,
+                set: value => { incoming.objectEncoding = outgoing.objectEncoding = objectEncoding(value); } },
         });
         for (const key of Object.getOwnPropertyNames(ByteArray.prototype)) {
             if (key.startsWith("read")) view[key] = (...args) => { incoming.endian = view.endian; return incoming[key](...args); };
@@ -2205,14 +2394,13 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
     const mediaVolumes = new Map();
     const blockedAudio = new Map();
     const volumeOf = value => Math.max(0, Math.min(1, Number(value?.volume) || 0));
-    let context, masterGain, analysers, masterTransform = new SoundTransform(), decodedBytes = 0;
+    let context, masterGain, masterMix, analysers, masterTransform = new SoundTransform(), decodedBytes = 0;
     function openAudio() {
         if (typeof AudioContext !== "function") return null;
         if (!context) {
             context = new AudioContext();
             masterGain = context.createGain();
-            masterGain.gain.value = volumeOf(masterTransform);
-            masterGain.connect(context.destination);
+            masterMix = outputMix(context, masterGain, context.destination, masterTransform);
         }
         if (context.state === "suspended") context.resume().catch(() => {});
         return context;
@@ -2285,21 +2473,20 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         const channel = dispatcher(), gain = context.createGain(), scheduled = new Set();
         const sampleRate = 44100;
         let next = context.currentTime, position = 0, pending, ended = false, stopped = false;
-        let settings = transform;
-        gain.gain.value = volumeOf(settings);
-        gain.connect(masterGain);
+        let settings = SoundTransform.copy(transform);
+        const mix = outputMix(context, gain, masterGain, settings);
         const stop = () => {
             if (stopped) return;
             stopped = true;
             clearTimeout(pending);
             for (const source of scheduled) { source.stop(); source.disconnect(); }
             scheduled.clear();
-            gain.disconnect();
+            mix.disconnect();
             channels.delete(channel);
         };
         const startedAt = next;
         soundChannelView(channel, () => Math.min(position / sampleRate, Math.max(0, context.currentTime - startedAt)) * 1000,
-            () => settings, value => { settings = value; gain.gain.value = volumeOf(settings); }, stop);
+            () => settings, value => { settings = value; mix.apply(value); }, stop, side => stopped ? 0 : mix.peak(side));
         const finish = () => { channel.stop(); emit(channel, "soundComplete"); };
         const pump = () => {
             if (stopped) return;
@@ -2400,7 +2587,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 soundChannels.add(channel);
                 let remaining = Math.max(0, Number(loops) | 0);
                 const offset = Math.max(0, (Number(start) || 0) / 1000);
-                let settings = transform, stopped = false, audio, loop, gain, playedAt, duration, envelopeNodes;
+                let settings = SoundTransform.copy(transform), stopped = false, audio, loop, gain, mix, playedAt, duration, envelopeNodes;
                 const volume = () => volumeOf(settings);
                 const syncMediaVolume = () => { audio.volume = volume() * volumeOf(masterTransform); };
                 const stop = () => {
@@ -2410,7 +2597,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                         if (loader?.audio === audio) sound.close();
                         release(audio);
                     }
-                    if (loop) { loop.disconnect(); gain.disconnect(); loop.stop(); }
+                    if (loop) { loop.disconnect(); mix.disconnect(); loop.stop(); }
                     if (envelopeNodes) for (const node of envelopeNodes) node.disconnect();
                     channels.delete(channel);
                     mediaVolumes.delete(channel);
@@ -2422,8 +2609,8 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                     () => settings, value => {
                         settings = value;
                         if (audio) syncMediaVolume();
-                        if (gain) gain.gain.value = volume();
-                    }, stop);
+                        mix?.apply(value);
+                    }, stop, side => stopped ? 0 : mix?.peak(side) ?? 0);
                 const playMedia = () => {
                     if (stopped || audio) return;
                     const reuse = loader && !loader.playing && !loader.audio.error && loader.audio.src === url.href;
@@ -2476,12 +2663,11 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                         source.loopStart = first;
                         source.loopEnd = last;
                         gain = context.createGain();
-                        gain.gain.value = volume();
+                        mix = outputMix(context, gain, masterGain, settings);
                         source.onended = () => { if (!stopped) finish(); };
                         playedAt = context.currentTime;
                         if (envelope?.length) envelopeNodes = connectEnvelope(context, source, gain, envelope, playedAt);
                         else source.connect(gain);
-                        gain.connect(masterGain);
                         source.start(playedAt, first, duration * (remaining + 1));
                         loop = source;
                     }, playMedia).catch(playMedia);
@@ -2499,15 +2685,15 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
     }
 
     return {
-        urlLoader, urlStream, localConnection, socket, sound, requestOptions, fileReference, computeSpectrum,
+        urlLoader, urlStream, localConnection, socket, sound, requestOptions, fileReference, computeSpectrum, listStreams,
         netConnection, netStream, netStreamInfo, responder, remoteSharedObject,
         streamFeed: value => videoStreams.get(value),
         get defaultObjectEncoding() { return defaultObjectEncoding; },
         set defaultObjectEncoding(value) { defaultObjectEncoding = objectEncoding(value); },
-        get masterTransform() { return new SoundTransform(masterTransform.volume, masterTransform.pan); },
+        get masterTransform() { return SoundTransform.copy(masterTransform); },
         set masterTransform(value) {
-            masterTransform = new SoundTransform(value?.volume, value?.pan);
-            if (masterGain) masterGain.gain.value = volumeOf(masterTransform);
+            masterTransform = SoundTransform.copy(value, true);
+            masterMix?.apply(masterTransform);
             for (const sync of mediaVolumes.values()) sync();
         },
         get masterVolume() { return volumeOf(masterTransform); },

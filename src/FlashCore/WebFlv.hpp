@@ -174,6 +174,51 @@ function fragment(samples, sequence) {
     let ended = false, closed = false, pending = 0, release = [], parsedBytes = 0, flushScheduled = false;
     let sampleBytes = 0;
     const countsByType = {audio: 0, video: 0, data: 0};
+    // Keep counters, never a second copy of media payloads. Bucket by decode time
+    // for buffered bytes and independently by arrival time for network throughput.
+    const timeline = new Map(), incoming = new Map();
+    let peak = 0, windowBytes = 0;
+    function account(kind, size, timestamp) {
+        countsByType[kind] += size;
+        const now = Math.floor(performance.now() / 100);
+        let sample = incoming.get(now);
+        if (!sample) {
+            for (const [tick, prev] of incoming) if (tick <= now - 10) {
+                windowBytes -= prev.audio + prev.video + prev.data;
+                incoming.delete(tick);
+            }
+            incoming.set(now, sample = {audio:0, video:0, data:0});
+        }
+        sample[kind] += size;
+        windowBytes += size;
+        peak = Math.max(peak, windowBytes);
+        const tick = Math.floor((timestamp - (base ?? timestamp)) / 100);
+        let bucket = timeline.get(tick);
+        if (!bucket) {
+            if (timeline.size >= 4096) timeline.delete(timeline.keys().next().value);
+            timeline.set(tick, bucket = {audio:0, video:0, data:0});
+        }
+        bucket[kind] += size;
+    }
+    function statistics() {
+        const now = Math.floor(performance.now() / 100);
+        const point = Math.floor(video.currentTime * 10);
+        const result = {incoming:{audio:0,video:0,data:0}, buffered:{audio:0,video:0,data:0}, playback:0, dataTime:0};
+        for (const [tick, sample] of incoming) if (tick > now - 10) {
+            for (const kind of ["audio","video","data"]) result.incoming[kind] += sample[kind];
+        }
+        for (const [tick, sample] of timeline) {
+            if (tick >= point) {
+                for (const kind of ["audio","video","data"]) result.buffered[kind] += sample[kind];
+                if (sample.data) result.dataTime = Math.max(result.dataTime,(tick-point)/10);
+            }
+            if (tick <= point && tick > point - 10 && !video.paused)
+                result.playback += sample.audio + sample.video + sample.data;
+        }
+        result.current = result.incoming.audio + result.incoming.video + result.incoming.data;
+        result.peak = peak;
+        return result;
+    }
     const listen = (target, type, callback) => target.addEventListener(type, callback, {signal: events.signal});
     const counts = () => { for (const next of release.splice(0)) next(); };
     const guarded = fn => {
@@ -230,14 +275,14 @@ function fragment(samples, sequence) {
 
     function tag(type, timestamp, data, byteOffset) {
         if (type === 18) {
-            countsByType.data += data.length;
+            account("data", data.length, timestamp);
             const info = readMetadata(data);
             if (info) metadata(info);
             return;
         }
         if (type !== 8 && type !== 9) return;
         const videoTag = type === 9, kind = videoTag ? "video" : "audio";
-        countsByType[kind] += data.length;
+        account(kind, data.length, timestamp);
         const skip = videoTag ? 5 : 2;
         if (data.length < skip) throw new Error("Paquet FLV tronqué.");
         if (videoTag ? (data[0] & 15) !== 7 : (data[0] >>> 4) !== 10)
@@ -352,7 +397,7 @@ function fragment(samples, sequence) {
         origin: () => base,
         hasTrack: kind => tracks.has(kind),
         configured: () => !header && tracks.size > 0 && (!needVideo || tracks.has("video")) && (!needAudio || tracks.has("audio")),
-        counts: () => ({...countsByType}),
+        counts: () => ({...countsByType}), statistics,
         buffered: kind => tracks.get(kind)?.buffer?.buffered,
         configs: () => [...tracks].map(([kind, track]) => [kind, track.data]),
         resumeAt(configs, timestamp) {

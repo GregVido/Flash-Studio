@@ -20,11 +20,15 @@ La mascotte flotte et cligne des yeux dans la barre latérale. Un clic lui fait 
 | Audio et médias | Synthèse PCM stéréo muette, spectre, réglage audio et énumération des périphériques proposés par le lecteur |
 | Réseau | URLLoader en GET et POST, URLStream, image externe, Socket TCP, XMLSocket, LocalConnection, appels AMF0 et AMF3 sur HTTP et RTMP, SharedObject distant, lecture FLV, `appendBytes`, lecture RTMP, publication, enregistrement et ajout au FLV |
 
-Un scénario réussi vérifie ses assertions. Un scénario contextuel identifie une condition d’exécution indisponible, par exemple un contexte GPU, un accès réseau local ou une classe absente du lecteur. Le SWF contient **230 scénarios**, **127 instructions émises** et **63 instructions ciblées par des cas en P-code**. Le rapport valide une instruction ciblée quand tous ses scénarios réussissent.
+Un scénario réussi vérifie ses assertions. Un scénario contextuel identifie une condition d’exécution indisponible, par exemple un contexte GPU, un accès réseau local ou une classe absente du lecteur. Le SWF contient **236 scénarios**, **127 instructions émises** et **63 instructions ciblées par des cas en P-code**. Le rapport valide une instruction ciblée quand tous ses scénarios réussissent.
 
 Les tests de clonage vérifient la classe de la copie, ses indicateurs de propagation, les références aux tampons et la réinitialisation des propriétés transitoires. Le parcours du catalogue distingue les classes absentes du lecteur et celles qui exigent des arguments supplémentaires. Les tests de rendu lisent les pixels après un défilement, un redimensionnement à neuf zones et des calculs Pixel Bender synchrones ou asynchrones.
 
 Les deux exports partagent le moteur de rendu web. Les noyaux Pixel Bender testés utilisent le processeur. Le navigateur assure le lissage des caractères et les polices système peuvent produire des glyphes différents. Les tests des événements DRM ne demandent aucune licence et les tests vidéo ne supposent aucune surface matérielle StageVideo.
+
+Pour activer Stage3D dans Flash Player intégré, utilise le mode `wmode=direct`. Le test **Textures et cibles** vérifie la lecture d’un pixel BGRA, une seconde passe sur une texture et un bloc DXT1. Le test **Filtre Pixel Bender** contrôle les quatre extensions et le décalage d’un échantillon. Le moteur WebGL traduit un sous-ensemble d’AGAL 1. Il lit les blocs DXT1 et DXT5 bruts des conteneurs ATF, avec décodage logiciel si S3TC est indisponible. Les variantes JPEG XR et LZMA, les cibles multiples et l’anticrénelage hors écran restent à couvrir. La mémoire GPU affichée est une estimation des ressources allouées.
+
+Les mesures réseau distinguent les données en mémoire de celles du cache disque et les compteurs RTMP des flux locaux. Le débit utilise une fenêtre glissante d’une seconde. Les tailles des tampons par piste sont estimées par tranches de 100 ms. Le relais fiable ne fournit aucune mesure de pertes ou de temps aller-retour RTMFP. Les champs correspondants restent à zéro.
 
 La timeline principale contient trois scènes et deux étiquettes du même nom. Les tests comparent les tableaux `Scene` et `FrameLabel`, les sauts relatifs à la scène, l’ordre des scripts d’image et le comportement d’un clip créé par ActionScript. Le sprite de démonstration conserve ses propres étiquettes et ses 120 images. [API MovieClip](https://airsdk.dev/reference/actionscript/3.0/flash/display/MovieClip.html) · [API FrameLabel](https://airsdk.dev/reference/actionscript/3.0/flash/display/FrameLabel.html)
 
@@ -84,6 +88,8 @@ Les microbenchmarks numériques font un échauffement puis répètent leur bloc 
 
 ## Tester le réseau
 
+Le test **Vidéo HTTP · Stage3D** relie un `NetStream` à une `VideoTexture`. Il vérifie les dimensions de la trame MP4 au premier événement de rendu. Le lecteur logiciel peut refuser les textures vidéo même lorsque la classe existe. Le test signale alors ce contexte séparément des textures classiques.
+
 ```powershell
 python benchmarks/avm2/serve.py --rtmp --published artifacts/lab-published.flv
 ```
@@ -105,6 +111,8 @@ python benchmarks/avm2/serve.py --export "chemin/vers/export" --rtmp --published
 Le navigateur accède aux deux services TCP par le pont WebSocket. Quand le serveur de test ou le pont est indisponible, le scénario signale un résultat contextuel avec son diagnostic. [API WebSocket du navigateur](https://developer.mozilla.org/en-US/docs/Web/API/WebSocket/WebSocket)
 
 `--rtmp` ouvre une session de lecture sur le port 19350 et `--published` reçoit une publication sur le port 19351 dans un nouveau fichier. Les deux options requièrent FFmpeg dans le `PATH`. Relancer le serveur avant de comparer un autre lecteur. Dans un projet, `rtmp` et `rtmpPublish` associent l’URL passée à `NetConnection.connect()` à une route de lecture ou de publication. Le relais `serve.py` reçoit la capture du navigateur et publie le flux AVC/AAC vers la destination configurée. Il convertit aussi les codecs FLV historiques reconnus par FFmpeg en AVC/AAC. [Protocoles FFmpeg](https://ffmpeg.org/ffmpeg-protocols.html#rtmp) · [Media Source Extensions](https://www.w3.org/TR/mse-byte-stream-format-isobmff/)
+
+La publication de test demande le profil H.264 Main de niveau 3.1, une image clé toutes les 12 images, une taille de 160 × 120 et 12 images par seconde. Contrôle le flux enregistré avec `ffprobe -v error -show_entries stream=codec_name,profile,level,width,height,r_frame_rate -of compact artifacts/lab-published-web.flv`. Pour comparer les lecteurs, utilise des fichiers de sortie distincts.
 
 `rtmpSessions` associe l’URL complète passée à `NetConnection.connect()` à un alias unique. Le pont ouvre une session RTMP ou RTMPS bidirectionnelle. Elle prend en charge les appels AMF0 et AMF3, les réponses, les erreurs, les callbacks côté client et la publication `live`, `record` ou `append`, y compris les messages de `NetStream.send()`. Le serveur RTMP doit autoriser les modes d’enregistrement demandés. Les passerelles HTTP AMF et les routes `rtmp` de lecture gardent leur fonctionnement. [Encodage AMF sur RTMP](https://zenomt.github.io/rtmp-errata-addenda/rtmp-errata-addenda.html) · [API NetStream](https://airsdk.dev/reference/actionscript/3.0/flash/net/NetStream.html)
 
@@ -132,10 +140,10 @@ Exporter le même SWF avec `--js` et `--wasm`. Lancer la suite complète dans le
 python benchmarks/avm2/verify_reports.py javascript.json webassembly.json --native flash-player.json
 ```
 
-Le script vérifie les résultats des deux exports, la cohérence des témoins numériques et la réussite des cas P-code. Il accepte les scénarios contextuels signalés par Flash Player, comme une machine qui ne peut pas ouvrir de contexte Stage3D. Le paramètre `--native` est facultatif. Comparer les temps d’exécution séparément avec les mesures brutes des rapports.
+Le script vérifie les résultats des deux exports, la cohérence des témoins numériques et la réussite des cas P-code. Il accepte les scénarios contextuels signalés par Flash Player, comme une machine qui ne peut pas ouvrir de contexte Stage3D. Le paramètre `--native` est facultatif. Ajoute `--published capture-js.flv --published capture-wasm.flv` pour faire vérifier par `ffprobe` la résolution, la cadence, le profil vidéo et la présence de la piste AAC des deux publications. Comparer les temps d’exécution séparément avec les mesures brutes des rapports.
 
-Pour actualiser les quatre graphiques des README, exporter aussi l’inventaire WebAssembly depuis **Couverture**. Le script contrôle sa cohérence avec les rapports et enregistre l’empreinte du SWF dans `docs/avm2-snapshot.json`. Le paramètre facultatif `--require-parity display` bloque la publication si Flash Player annonce un membre de ce groupe qui manque sur le Web. Le contrôle compare les noms qualifiés en conservant les doublons. Les entrées absentes des trois lecteurs restent visibles dans les graphiques.
+Pour actualiser les quatre graphiques des README, exporter aussi l’inventaire WebAssembly depuis **Couverture**. Le script contrôle sa cohérence avec les rapports et enregistre l’empreinte du SWF dans `docs/avm2-snapshot.json`. Le paramètre facultatif `--require-parity` bloque la publication si Flash Player annonce un membre du groupe choisi qui manque sur le Web. Le contrôle compare les noms qualifiés en conservant les doublons. Les entrées absentes des trois lecteurs restent visibles dans les graphiques.
 
 ```powershell
-python benchmarks/avm2/publish_snapshot.py javascript.json webassembly.json flash-player.json inventory-wasm.json --measured-on AAAA-MM-JJ --require-parity display
+python benchmarks/avm2/publish_snapshot.py javascript.json webassembly.json flash-player.json inventory-wasm.json --measured-on AAAA-MM-JJ --require-parity display --require-parity gpu
 ```

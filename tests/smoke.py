@@ -613,7 +613,66 @@ def check(exe, folder, asc=None):
             assert.throws(() => { playback.codecInfo = "modified"; }, TypeError);
             assert.equal("codecInfo" in playback.clone(), false);
 
-            const {ByteArray, mediaAdapters, syncTimelineAudio} = await load("__flashstudio/media.js");
+            const {ByteArray, mediaAdapters, syncTimelineAudio, SoundTransform} = await load("__flashstudio/media.js");
+            {
+                // Capture uploads on a context without hardware texture decompression.
+                const {createContext} = await load("__flashstudio/stage3d.js");
+                let pixels, deleted = 0, ready = 0;
+                const gl = {
+                    RGBA: 6408, UNSIGNED_BYTE: 5121, TEXTURE_2D: 3553,
+                    getExtension: () => null, getParameter: () => 2048, createTexture: () => ({}),
+                    bindTexture() {}, texParameteri() {}, pixelStorei() {},
+                    texImage2D(...args) { pixels = args.at(-1); },
+                    deleteTexture() { ++deleted; },
+                };
+                const video = Object.assign(new EventTarget(), {videoWidth:160, videoHeight:90, readyState:2});
+                const feed = {video};
+                const gpu = createContext({getContext: () => gl}, () => {}, view => view,
+                    "baseline", {ready() { ++ready; }, stream: source => source === feed ? feed : null});
+                const texture = gpu.createTexture(4,4,"compressedAlpha");
+                const atf = new ByteArray(Uint8Array.from([
+                    0, 65,84,70, 0,0,29, 5,2,2,1, 0,0,16,
+                    128,0,0,0,0,0,0,0, 224,7,0,0,0,0,0,0, 0,0,0,0,0,0
+                ]));
+                assert.throws(() => texture.uploadCompressedTextureFromByteArray(atf,0),RangeError);
+                texture.uploadCompressedTextureFromByteArray(atf,1);
+                assert.deepEqual([...pixels.slice(0,4)], [0,255,0,128]);
+                assert.equal(gpu.totalGPUMemory,64);
+                texture.uploadCompressedTextureFromByteArray(atf,1,true);
+                texture.dispose();
+                await new Promise(resolve => setTimeout(resolve,5));
+                assert.equal(ready,0);
+                assert.equal(gpu.totalGPUMemory,0);
+                const raw = gpu.createTexture(1,1,"bgra");
+                const bytes = new ByteArray(Uint8Array.of(7,6,5,4,255));
+                raw.uploadFromByteArray(bytes,1);
+                assert.deepEqual([...pixels],[4,5,6,255]);
+                assert.deepEqual([...bytes.bytes()],[7,6,5,4,255]);
+                assert.throws(() => raw.uploadFromByteArray(bytes,2),RangeError);
+                const movie = gpu.createVideoTexture();
+                movie.attachNetStream(feed);
+                movie.attachNetStream(null);
+                await Promise.resolve();
+                assert.equal(ready,0);
+                assert.equal(movie.videoWidth,0);
+                movie.attachNetStream(feed);
+                await Promise.resolve();
+                assert.equal(ready,1);
+                assert.equal(movie.videoHeight,90);
+                let detached = 0;
+                globalThis.document = {createElement: () => new EventTarget()};
+                const cameraGpu = createContext({getContext: () => gl}, () => {}, view => view,
+                    "baseline", {camera: () => ({attach(element) { element.videoWidth = 640; }, detach() { ++detached; }})});
+                const liveTexture = cameraGpu.createVideoTexture();
+                liveTexture.attachCamera({});
+                assert.equal(liveTexture.videoWidth,640);
+                cameraGpu.dispose();
+                assert.equal(detached,1);
+                delete globalThis.document;
+                gpu.dispose();
+                assert.equal(deleted,4);
+                assert.throws(() => raw.uploadFromByteArray(bytes,0));
+            }
             {
                 const {shaderRuntime} = await load("__flashstudio/shaders.js");
                 const kernels = shaderRuntime({
@@ -694,7 +753,7 @@ def check(exe, folder, asc=None):
             finite.fire("canplaythrough");
             assert.deepEqual(events, ["complete"]);
 
-            const fetched = [], sources = [], automation = [];
+            const fetched = [], sources = [], automation = [], gains = [];
             globalThis.fetch = async url => {
                 fetched.push(url);
                 return new Response(new Uint8Array([0]), {headers: {"Content-Length": "1"}});
@@ -702,10 +761,14 @@ def check(exe, folder, asc=None):
             const connectable = () => ({ connect: node => node, disconnect() {} });
             globalThis.AudioContext = class {
                 currentTime = 4;
+                createChannelSplitter() { return connectable(); }
+                createChannelMerger() { return connectable(); }
                 createGain() {
-                    return {...connectable(), gain: {value: 1,
+                    const gain = {value: 1,
                         setValueAtTime(value, time) { automation.push(["set", value, time]); },
-                        linearRampToValueAtTime(value, time) { automation.push(["ramp", value, time]); }}};
+                        linearRampToValueAtTime(value, time) { automation.push(["ramp", value, time]); }};
+                    gains.push(gain);
+                    return {...connectable(), gain};
                 }
                 createBufferSource() {
                     return {...connectable(), start(...args) { sources.push([this.loop, ...args]); }, stop() {}};
@@ -717,6 +780,15 @@ def check(exe, folder, asc=None):
             await new Promise(resolve => setImmediate(resolve));
             assert.deepEqual(fetched, ["https://preview.example/sounds/ambience.mp3"]);
             assert.deepEqual(sources, [[true, 4, 0, 8]]);
+            const swap = new SoundTransform(0.5);
+            swap.leftToLeft = swap.rightToRight = 0;
+            swap.leftToRight = swap.rightToLeft = 1;
+            loopChannel.soundTransform = swap;
+            assert.deepEqual(gains.slice(-4).map(gain => gain.value),[0,1,1,0]);
+            swap.pan = 0;
+            assert.equal(loopChannel.soundTransform.leftToRight,1);
+            loopChannel.soundTransform = swap;
+            assert.deepEqual(gains.slice(-4).map(gain => gain.value),[1,0,0,1]);
             loopChannel.stop();
             const fade = media.embeddedSound("https://preview.example/sounds/ambience.mp3");
             const faded = fade.play(0, 0, undefined, 0, [[0, 0, 0], [22050, 16384, 32768]]);

@@ -54,15 +54,15 @@ Set language and theme in **Settings**. For connected HTML5 projects, keep `flas
 
 [![AVM2 metadata discrepancies and unavailable members by API family.](docs/media/avm2-roadmap-en.svg)](docs/avm2-snapshot.json)
 
-**Display, Text & Input** now exposes **1,734 of 1,744** entries through `describeType` in both web exports. The ten remaining entries are internal interface initializers. Flash Player 32 omits them too. We keep them in the **4,827-entry** catalogue so the results stay comparable.
+Both web exports report **3,587 of 4,827** SDK members through `describeType`. **GPU, geometry & filters** now reports **383 of 383**. The charts track what scripts can discover through reflection.
 
-The **230 functional scenarios** check behavior separately. Recent tests inspect event copies, text layout, scrolling, nine-slice scaling and Pixel Bender output down to individual pixels.
+The **236 functional scenarios** test behavior separately. New checks read pixels from a second Stage3D render pass, a compressed texture and a Pixel Bender filter. Media tests cover stereo routing, H.264 settings and RTMP traffic.
 
 [Open the benchmark SWF](benchmarks/avm2/FlashStudio-Lab.swf) · [Run the lab](benchmarks/avm2/README.md) · [Dashboard capture](docs/media/avm2-lab.jpg) · [Measurement data](docs/avm2-snapshot.json)
 
 ## Get Flash Studio
 
-Download **FlashStudio-Windows-x64** from a successful GitHub Actions build. Extract it and run `FlashStudio.exe` with its neighboring files. The editors use the Edge WebView2 Runtime.
+Download the **x64** or **ARM64** archive from [GitHub Releases](https://github.com/GregVido/Flash-Studio/releases/latest). Extract it and run `FlashStudio.exe` with its neighboring files. The editors use the Edge WebView2 Runtime.
 
 <details>
 <summary><strong>Build on Windows and use the CLI</strong></summary>
@@ -78,7 +78,7 @@ $flash = ".\artifacts\bin\x64\Release\FlashTool\FlashTool.exe"
 & $flash --help
 ```
 
-Include `[build]` in the last pushed commit message to trigger the workflow. AS3 source compilation uses Java and the configured compiler tools.
+Put `🚀` in the last commit message before pushing to build both Windows packages and publish a GitHub release. AS3 source compilation uses Java and the configured compiler tools.
 
 [Build Windows workflow](.github/workflows/build-windows.yml) · [AS3 tools setup](scripts/install-as3-tools.ps1) · [Third-party notices](third_party/README.md)
 

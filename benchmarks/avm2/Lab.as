@@ -4,6 +4,7 @@ package studio.lab
     import flash.accessibility.AccessibilityProperties;
     import flash.display.*;
     import flash.display3D.*;
+    import flash.display3D.textures.*;
     import flash.events.*;
     import flash.errors.EOFError;
     import flash.errors.IOError;
@@ -561,6 +562,7 @@ package studio.lab
         include "GradientFilters.as";
         include "AffineGeometry.as";
         include "SpatialGeometry.as";
+        include "GpuTextures.as";
         include "TextField.as";
         include "StaticText.as";
         include "RichTextEditing.as";
@@ -569,6 +571,7 @@ package studio.lab
         include "TextFonts.as";
         include "Perlin.as";
         include "Network.as";
+        include "StreamSettings.as";
         include "Catalogue.as";
     }
 

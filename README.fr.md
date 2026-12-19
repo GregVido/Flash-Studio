@@ -54,15 +54,15 @@ La langue et le thème se règlent dans **Paramètres**. Pour un projet HTML5 co
 
 [![Écarts de métadonnées et membres AVM2 inaccessibles, par famille d’API.](docs/media/avm2-roadmap-fr.svg)](docs/avm2-snapshot.json)
 
-**Affichage, texte et saisie** compte désormais **1 734 entrées sur 1 744** visibles via `describeType` dans les deux exports web. Les dix autres sont des initialiseurs internes d’interfaces. Flash Player 32 les omet aussi. On les conserve dans le catalogue de **4 827 entrées** pour comparer les mesures dans le temps.
+Les deux exports web exposent **3 587 des 4 827 membres** du SDK via `describeType`, dont **383 sur 383** pour le groupe **GPU, géométrie et filtres**. Les graphiques indiquent ce que les scripts peuvent découvrir par réflexion.
 
-Les **230 scénarios fonctionnels** vérifient séparément le comportement. Les nouveaux tests comparent les copies d’événements, la mise en page du texte, le défilement, le redimensionnement à neuf zones et les pixels produits par Pixel Bender.
+Les **236 scénarios fonctionnels** vérifient séparément le comportement. Les nouveaux tests comparent les pixels après une seconde passe Stage3D, la lecture d’une texture compressée et un filtre Pixel Bender. Ils contrôlent aussi le mixage stéréo, les réglages H.264 et le trafic RTMP.
 
 [Ouvrir le SWF du benchmark](benchmarks/avm2/FlashStudio-Lab.swf) · [Lancer le banc](benchmarks/avm2/README.md) · [Capture du tableau de bord](docs/media/avm2-lab.jpg) · [Données de la mesure](docs/avm2-snapshot.json)
 
 ## Obtenir Flash Studio
 
-Télécharge **FlashStudio-Windows-x64** depuis une exécution GitHub Actions réussie. Décompresse l’archive et lance `FlashStudio.exe` avec les fichiers qui l’accompagnent. Les éditeurs utilisent le runtime Edge WebView2.
+Télécharge l’archive **x64** ou **ARM64** depuis [GitHub Releases](https://github.com/GregVido/Flash-Studio/releases/latest). Décompresse-la et lance `FlashStudio.exe` avec les fichiers qui l’accompagnent. Les éditeurs utilisent le runtime Edge WebView2.
 
 <details>
 <summary><strong>Compiler sous Windows et utiliser la ligne de commande</strong></summary>
@@ -78,7 +78,7 @@ $flash = ".\artifacts\bin\x64\Release\FlashTool\FlashTool.exe"
 & $flash --help
 ```
 
-Ajoute `[build]` au dernier message de commit envoyé pour déclencher le workflow. La compilation des sources AS3 utilise Java et les outils de compilation configurés.
+Ajoute `🚀` au dernier message de commit avant le push pour compiler les deux versions Windows et publier une release GitHub. La compilation des sources AS3 utilise Java et les outils de compilation configurés.
 
 [Workflow Build Windows](.github/workflows/build-windows.yml) · [Installation des outils AS3](scripts/install-as3-tools.ps1) · [Dépendances et notices](third_party/README.md)
 

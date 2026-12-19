@@ -29,11 +29,13 @@ bool browser_type(std::string_view name)
         "TextField", "TextFormat", "TextRun", "TextLineMetrics", "StaticText", "TextSnapshot", "StyleSheet", "Font", "ByteArray", "LocalConnection", "URLRequest", "URLRequestHeader",
         "URLVariables", "URLLoader", "URLStream", "NetConnection", "NetStream", "NetStreamInfo", "NetStreamPlayOptions", "Responder",
         "Socket", "XMLSocket", "Sound", "SoundTransform", "SoundLoaderContext", "AVPlayState",
+        "H264VideoStreamSettings", "VideoStreamSettings", "NetMonitor",
         "TextExtent", "CSMSettings", "CompositionAttributeRange", "JPEGXREncoderOptions", "AVLoader",
-        "Shader", "ShaderData", "ShaderJob", "ShaderParameter", "ShaderInput", "GraphicsShaderFill",
+        "Shader", "ShaderData", "ShaderJob", "ShaderParameter", "ShaderInput", "GraphicsShaderFill", "ShaderFilter",
         "Loader", "LoaderContext", "ApplicationDomain", "XML", "XMLList", "Dictionary", "FileReference", "Camera", "Microphone", "Video",
         "FileFilter", "JPEGEncoderOptions", "PNGEncoderOptions", "QName", "Namespace", "Matrix3D", "Vector3D", "PerspectiveProjection",
         "Stage3D", "Context3D", "VertexBuffer3D", "IndexBuffer3D", "Program3D", "IOError", "EOFError",
+        "TextureBase", "Texture", "RectangleTexture", "CubeTexture", "VideoTexture",
         "XMLNode", "XMLDocument", "LocaleID", "StringTools", "Collator", "NumberFormatter", "NumberParseResult",
         "CurrencyFormatter", "CurrencyParseResult", "DateTimeFormatter",
         "FontDescription", "ElementFormat", "FontMetrics", "TextElement", "GroupElement", "GraphicElement", "TextBlock",
@@ -518,7 +520,7 @@ class Compiler
                 fail("Paquet Flash à porter");
             expect(".");
             id = name();
-            if (package == "text" && in(id, {"engine", "ime"}) && eat("."))
+            if (((package == "text" && in(id, {"engine", "ime"})) || (package == "display3D" && id == "textures")) && eat("."))
             {
                 id = name();
             }
@@ -530,7 +532,7 @@ class Compiler
             "setTimeout", "clearTimeout", "setInterval", "clearInterval",
             "BitmapFilterType", "DisplacementMapFilterMode", "CapsStyle", "JointStyle", "LineScaleMode", "TextFormatAlign",
             "ApplicationDomain", "getDefinitionByName", "getQualifiedClassName", "describeType", "Capabilities", "ExternalInterface", "BitmapDataChannel",
-            "Utils3D", "SharedObject", "Context3DRenderMode", "Context3DProfile",
+            "Utils3D", "SharedObject", "Context3DRenderMode", "Context3DProfile", "Context3DClearMask",
             "Context3DTriangleFace", "Context3DVertexBufferFormat", "EventPhase", "Accessibility", "TextRenderer"}))
             return {"clip.nativeSymbol(" + json_string(id) + ')'};
         if (id == "Function" && peek() != "(")

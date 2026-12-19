@@ -99,7 +99,7 @@ import { createTextField, loadFonts, StyleSheet, TextFormat, TextRun, TextRender
     xmlMethods, installXmlSettings, XMLNode, XMLDocument, resolveTextFont, deviceFontCompatible, isCffFont, embeddedFontHasGlyphs, embeddedGlyphIndex } from "./text.js";
 import { textEngine } from "./text-engine.js";
 import { mediaAdapters, soundChannelView, syncTimelineAudio, ByteArray, createDomainMemory, minDomainMemoryLength,
-    URLRequest, URLRequestHeader, URLVariables, SoundTransform, IOError, EOFError, httpStatusFields,
+    URLRequest, URLRequestHeader, URLVariables, SoundTransform, VideoStreamSettings, H264VideoStreamSettings, IOError, EOFError, httpStatusFields,
     encodeSharedObject, decodeSharedObject } from "./media.js";
 import { createLegacyRuntime } from "./avm1.js";
 import { createContext, stage3DViews } from "./stage3d.js";
@@ -509,12 +509,18 @@ function bevelPrimitives(filter, input, result, effect, units) {
 
 const legacySoundMixes = new WeakMap(), displayMixes = new WeakMap(), timelineSounds = new Map();
 function inheritedSound(node) {
-    let volume = 1, pan = 0;
+    const result = new SoundTransform();
     for (let cursor = node; cursor; cursor = cursor.parentElement) {
         const mix = displayMixes.get(cursor);
-        if (mix) { volume *= mix.volume; pan += mix.pan; }
+        if (!mix) continue;
+        result.volume *= mix.volume;
+        const {leftToLeft:a, leftToRight:b, rightToLeft:c, rightToRight:d} = result;
+        result.leftToLeft = a*mix.leftToLeft + b*mix.rightToLeft;
+        result.leftToRight = a*mix.leftToRight + b*mix.rightToRight;
+        result.rightToLeft = c*mix.leftToLeft + d*mix.rightToLeft;
+        result.rightToRight = c*mix.leftToRight + d*mix.rightToRight;
     }
-    return new SoundTransform(volume, Math.min(1, Math.max(-1, pan)));
+    return result;
 }
 function streamVolume(node) {
     return Math.max(0, Math.min(1, browserMedia.masterVolume * inheritedSound(node).volume));
@@ -522,10 +528,10 @@ function streamVolume(node) {
 function displaySound(node) {
     return {get() {
         const mix = displayMixes.get(node);
-        return tagNative(new SoundTransform(mix?.volume ?? 1, mix?.pan ?? 0), "SoundTransform");
+        return tagNative(SoundTransform.copy(mix), "SoundTransform");
     }, set(value) {
         if (value == null) throw new as3Errors.TypeError("Transformation sonore manquante.", 2007);
-        displayMixes.set(node, new SoundTransform(Number(value.volume), Number(value.pan)));
+        displayMixes.set(node, SoundTransform.copy(value, true));
         for (const [channel, owner] of timelineSounds)
             if (node.contains(owner)) channel.soundTransform = inheritedSound(owner);
         for (const clip of activeStreams)
@@ -1602,7 +1608,36 @@ function displayChildren(container, owner, repaint) {
 
 )JS" R"JS(const graphicsContexts = new WeakMap();
 const graphicsPaintTypes = new Set(["GraphicsSolidFill", "GraphicsGradientFill", "GraphicsBitmapFill", "GraphicsShaderFill", "GraphicsEndFill"]);
-const blendKernels = new WeakMap();
+const blendKernels = new WeakMap(), shaderFilters = new WeakMap();
+function trackShaderFilters(node, effects) {
+    const kernels = effects.filter(effect => displayTypes.get(effect) === "ShaderFilter" && effect.shader);
+    if (kernels.length) shaderFilters.set(node, kernels);
+    else shaderFilters.delete(node);
+}
+
+function shaderFilter(shader = null) {
+    const filter = {shader, clone() { return null; }};
+    for (const name of ["topExtension", "leftExtension", "bottomExtension", "rightExtension"]) {
+        let amount = 0;
+        Object.defineProperty(filter, name, {enumerable: true, get: () => amount, set(value) {
+            if ((value | 0) < 0) throw new RangeError("Extension de filtre négative.");
+            amount = value | 0;
+        }});
+    }
+    return filter;
+}
+function applyShaderLayer(canvas, filters) {
+    const layer = new BitmapData(canvas.width, canvas.height, true, 0, canvas);
+    try {
+        for (const filter of filters) layer.applyFilter(layer, layer.rect, new Point(), filter);
+        const context = canvas.getContext("2d");
+        context.save();
+        context.resetTransform();
+        context.globalCompositeOperation = "copy";
+        context.drawImage(layer.canvas, 0, 0);
+        context.restore();
+    } finally { layer.dispose(); }
+}
 const texturedMeshes = new WeakMap();
 const texturedMeshRedraws = new WeakMap();
 
@@ -2255,6 +2290,7 @@ function convolutionFilter(matrixX = 0, matrixY = 0, matrix = null, divisor = 1,
 
 function filterEffect(effect) {
     const type = displayTypes.get(effect);
+    if (type === "ShaderFilter") return null;
     if (type === "ColorMatrixFilter")
         return [6, ...effect.matrix.map((value, i) => i % 5 === 4 ? value / 255 : value)];
     if (type === "ConvolutionFilter") {
@@ -3503,6 +3539,7 @@ function dynamicMovieTimeline(node) {
             get: () => copyBitmapFilters(effects),
             set: value => {
                 effects = copyBitmapFilters(value);
+                trackShaderFilters(node, effects);
                 appearance.update();
                 effectChanged?.();
             },
@@ -4286,6 +4323,13 @@ class BitmapData {
     }
 )JS" R"JS(    generateFilterRect(rect, filter) {
         const bounds = rect.clone();
+        if (displayTypes.get(filter) === "ShaderFilter") {
+            bounds.left -= filter.leftExtension;
+            bounds.top -= filter.topExtension;
+            bounds.right += filter.rightExtension;
+            bounds.bottom += filter.bottomExtension;
+            return bounds;
+        }
         const effect = filterEffect(filter);
         if (effect?.[0] === 4 || effect?.[0] === 7) return gradientFilterBounds(rect, effect);
         if (!effect || effect[0] >= 5 || (effect[0] === 2 && (effect[7] & 128)) || (effect[0] === 3 && effect[10] === "inner"))
@@ -4300,6 +4344,25 @@ class BitmapData {
     }
     applyFilter(source, rect, target, filter) {
         if (!source?.width || !source.height || rect.width < 1 || rect.height < 1) return;
+        if (displayTypes.get(filter) === "ShaderFilter") {
+            source = bitmapImage(source);
+            const bounds = this.generateFilterRect(rect, filter);
+            const cropped = rect.x || rect.y || rect.width !== source.width || rect.height !== source.height;
+            const input = cropped ? new BitmapData(rect.width, rect.height, true, 0) : source;
+            let output;
+            try {
+                if (cropped) input.context.drawImage(source.canvas, -rect.x, -rect.y);
+                output = new BitmapData(bounds.width, bounds.height, true, 0);
+                shaders.draw(filter.shader, output, [input]);
+                this.context.putImageData(output.context.getImageData(0, 0, output.width, output.height),
+                    target.x - filter.leftExtension, target.y - filter.topExtension);
+                this.update();
+            } finally {
+                output?.dispose();
+                if (cropped) input.dispose();
+            }
+            return;
+        }
         if (displayTypes.get(filter) === "ConvolutionFilter") {
             source = bitmapImage(source);
             const area = bitmapTransfer(source, this, rect, target);
@@ -4557,7 +4620,10 @@ function paintLayerSurface(node, context, tint, resources, crisp = false, effect
     const box = localDisplayBounds(node), matrix = context.getTransform();
     const measured = box.width > 0 && box.height > 0;
     const bounds = measured && transformedBounds(box, matrix);
-    const pad = effects ? rasterFilterPadding(effects) : 0;
+    const kernels = shaderFilters.get(node);
+    let pad = effects ? rasterFilterPadding(effects) : 0;
+    if (kernels) for (const filter of kernels)
+        pad += Math.max(filter.leftExtension, filter.topExtension, filter.rightExtension, filter.bottomExtension);
     const left = bounds ? Math.max(-pad, Math.floor(bounds.left) - pad) : 0;
     const top = bounds ? Math.max(-pad, Math.floor(bounds.top) - pad) : 0;
     const width = bounds ? Math.min(context.canvas.width + pad, Math.ceil(bounds.right) + pad) - left : context.canvas.width;
@@ -4578,6 +4644,7 @@ function paintLayerSurface(node, context, tint, resources, crisp = false, effect
         paintDisplayContents(node, paint, resources);
         context.resetTransform();
         if (tint) tintPixels(paint, width, height, tint, solid, crisp);
+        if (kernels) applyShaderLayer(surface, kernels);
         if (effects) context.filter = svgFilter(null, effects, 1);
         context.drawImage(surface, left, top);
     } finally {
@@ -4646,7 +4713,7 @@ function paintDisplay(node, context, root = false, resources) {
             context.globalCompositeOperation = "copy";
             context.drawImage(foreground.canvas, 0, 0);
         }
-        else if (plan?.effects.length) paintLayerSurface(node, context, plan.transform ?? tint ?? null, resources, false, plan.effects);
+        else if (plan?.effects.length || shaderFilters.has(node)) paintLayerSurface(node, context, plan?.transform ?? tint ?? null, resources, false, plan?.effects);
         else if (solid !== undefined) paintLayerSurface(node, context, solidColorTint(solid), resources, true);
         else if (tint) paintLayerSurface(node, context, tint, resources);
         else paintDisplayContents(node, context, resources);
@@ -5007,6 +5074,7 @@ function scriptBitmap(data, pixelSnapping = "auto", smoothing = false) {
             context.globalCompositeOperation = "copy";
             context.drawImage(bitmap.canvas, 0, 0);
         }
+        if (shaderFilters.has(node)) applyShaderLayer(canvas, shaderFilters.get(node));
         if (node.closest("[data-flash-composite]")) surface.setAttribute("data-flash-pixels", bitmap.revision);
     };
     const redraw = () => {
@@ -6380,6 +6448,7 @@ function scriptMicrophone(index = -1) {
 }
 
 function scriptVideo(width = 320, height = 240) {
+    let deblocking = 0;
     const view = scriptSprite("Video");
     const node = displayNodes.get(view);
     const surface = element("foreignObject", {width: Math.max(0, width) * 20, height: Math.max(0, height) * 20});
@@ -6448,6 +6517,7 @@ function scriptVideo(width = 320, height = 240) {
         }
     };
     Object.defineProperties(view, {
+        deblocking: { get: () => deblocking, set: value => { deblocking = Math.max(0, Math.min(7, value | 0)); } },
         videoWidth: { get: () => currentVideo()?.videoWidth ?? 0 },
         videoHeight: { get: () => currentVideo()?.videoHeight ?? 0 },
         smoothing: { get: () => surface.style.imageRendering !== "pixelated",
@@ -7143,6 +7213,7 @@ function makeNativeObject(name, ...args) {
     case "BevelFilter": return bevelFilter(...args);
     case "GradientGlowFilter": case "GradientBevelFilter": return gradientBitmapFilter(name, ...args);
     case "ConvolutionFilter": return convolutionFilter(...args);
+    case "ShaderFilter": return shaderFilter(...args);
     case "ColorMatrixFilter": {
         const identity = [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0];
         let matrix;
@@ -7203,6 +7274,9 @@ function makeNativeObject(name, ...args) {
     case "LocalConnection": return browserMedia.localConnection();
     case "Sound": return browserMedia.sound(...args);
     case "SoundTransform": return new SoundTransform(...args);
+    case "VideoStreamSettings": return new VideoStreamSettings();
+    case "H264VideoStreamSettings": return new H264VideoStreamSettings();
+    case "NetMonitor": return {listStreams: browserMedia.listStreams};
     case "SoundLoaderContext": return { bufferTime: args[0] ?? 1000, checkPolicyFile: Boolean(args[1]) };
     case "AVLoader": case "Loader": return scriptLoader();
     case "ApplicationDomain": return applicationDomain(args[0] ?? mainDomain);
@@ -7515,6 +7589,7 @@ const nativeSymbols = {
         }
     } },
     Context3DRenderMode: { AUTO: "auto", SOFTWARE: "software" },
+    Context3DClearMask: { COLOR: 1, DEPTH: 2, STENCIL: 4, ALL: 7 },
     Context3DProfile: { BASELINE: "baseline", BASELINE_CONSTRAINED: "baselineConstrained" },
     Context3DTriangleFace: { NONE: "none", FRONT: "front", BACK: "back", FRONT_AND_BACK: "frontAndBack" },
     Context3DVertexBufferFormat: { FLOAT_1: "float1", FLOAT_2: "float2", FLOAT_3: "float3", FLOAT_4: "float4" },
@@ -7676,13 +7751,14 @@ const platformGroups = {
     accessibility: "AccessibilityProperties AccessibilityImplementation ISearchableText ISimpleTextSelection",
     display: "Sprite MovieClip Scene FrameLabel Shape SimpleButton Bitmap BitmapData AVLoader AVM1Movie Shader ShaderData ShaderJob ShaderParameter ShaderInput GraphicsShaderFill NativeMenuItem JPEGXREncoderOptions JPEGEncoderOptions PNGEncoderOptions Loader LoaderInfo Graphics GraphicsPath GraphicsTrianglePath GraphicsSolidFill GraphicsEndFill GraphicsBitmapFill GraphicsGradientFill GraphicsStroke IGraphicsData IGraphicsFill IGraphicsPath IGraphicsStroke Stage Stage3D DisplayObject InteractiveObject DisplayObjectContainer IBitmapDrawable IDrawCommand",
     display3D: "Context3D VertexBuffer3D IndexBuffer3D Program3D",
+    "display3D.textures": "TextureBase Texture RectangleTexture CubeTexture VideoTexture",
     errors: "IOError EOFError",
     events: ["EventDispatcher", "IEventDispatcher", "UncaughtErrorEvents", ...flashEventNames].join(" "),
-    filters: "BitmapFilter BlurFilter GlowFilter DropShadowFilter BevelFilter GradientGlowFilter GradientBevelFilter DisplacementMapFilter ColorMatrixFilter ConvolutionFilter",
+    filters: "BitmapFilter BlurFilter GlowFilter DropShadowFilter BevelFilter GradientGlowFilter GradientBevelFilter DisplacementMapFilter ColorMatrixFilter ConvolutionFilter ShaderFilter",
     geom: "Point Rectangle Matrix Matrix3D Vector3D PerspectiveProjection ColorTransform Transform",
     globalization: Object.keys(globalizationClasses).join(" "),
-    media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Microphone Video AVPlayState",
-    net: "URLRequest URLRequestHeader URLVariables URLLoader URLStream NetConnection NetStream NetStreamInfo NetStreamPlayOptions Responder LocalConnection Socket XMLSocket FileReference FileFilter SharedObject",
+    media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Microphone Video AVPlayState VideoStreamSettings H264VideoStreamSettings",
+    net: "URLRequest URLRequestHeader URLVariables URLLoader URLStream NetConnection NetStream NetStreamInfo NetStreamPlayOptions NetMonitor Responder LocalConnection Socket XMLSocket FileReference FileFilter SharedObject",
     system: "ApplicationDomain LoaderContext",
     text: "TextField TextFormat TextExtent CSMSettings TextRun TextLineMetrics StaticText TextSnapshot StyleSheet Font",
     "text.ime": "CompositionAttributeRange IIMEClient",
@@ -7711,7 +7787,7 @@ const platformContracts = new Map(Object.entries({
 const platformStaticGroups = {
     accessibility: "Accessibility",
     display: "GradientType BitmapDataChannel StageScaleMode StageAlign StageQuality BlendMode CapsStyle JointStyle LineScaleMode",
-    display3D: "Context3DRenderMode Context3DProfile Context3DTriangleFace Context3DVertexBufferFormat",
+    display3D: "Context3DRenderMode Context3DProfile Context3DClearMask Context3DTriangleFace Context3DVertexBufferFormat",
     external: "ExternalInterface",
     events: "EventPhase",
     filters: "BitmapFilterType DisplacementMapFilterMode",
@@ -7929,7 +8005,12 @@ const classHooks = {
                     return isCffFont(font, style);
                 };
             }
+            if (name === "Context3D") Object.defineProperty(type, "supportsVideoTexture", {
+                get: () => typeof HTMLVideoElement !== "undefined" && typeof WebGLRenderingContext !== "undefined",
+            });
+            if (name === "LocalConnection") Object.defineProperty(type, "isSupported", {get: () => true});
             if (name === "Camera") {
+                Object.defineProperty(type, "isSupported", {get: () => Boolean(navigator.mediaDevices?.getUserMedia)});
                 type.getCamera = () => navigator.mediaDevices?.getUserMedia ? nativeObject("Camera") : null;
                 Object.defineProperty(type, "names", {get: () => mediaNames.get("videoinput") ?? []});
             }
@@ -8017,7 +8098,8 @@ const classHooks = {
         if (type === "InteractiveObject")
             return ["MovieClip", "Sprite", "Loader", "SimpleButton", "TextField", "TextLine"].includes(displayed) || value === stageView;
         if (type === "BitmapFilter") return ["GlowFilter", "BlurFilter", "DropShadowFilter", "BevelFilter", "GradientGlowFilter", "GradientBevelFilter",
-            "DisplacementMapFilter", "ColorMatrixFilter", "ConvolutionFilter"].includes(displayed);
+            "DisplacementMapFilter", "ColorMatrixFilter", "ConvolutionFilter", "ShaderFilter"].includes(displayed);
+        if (type === "TextureBase") return ["Texture", "RectangleTexture", "CubeTexture", "VideoTexture"].includes(displayed);
         if (type === "Point") return value instanceof Point;
         if (type === "Rectangle") return value instanceof Rectangle;
         if (type === "Matrix") return value instanceof Matrix;
@@ -8035,6 +8117,7 @@ const classHooks = {
         if (type === "URLRequestHeader") return value instanceof URLRequestHeader;
         if (type === "URLVariables") return value instanceof URLVariables;
         if (type === "SoundTransform") return value instanceof SoundTransform;
+        if (type === "VideoStreamSettings") return value instanceof VideoStreamSettings;
         if (type === "SoundChannel") return browserMedia.isSoundChannel(value);
         if (type === "XML" || type === "XMLList") return isXml(value, type);
         return displayTypes.get(value) === type;
@@ -8545,7 +8628,13 @@ function stage3DSurface() {
             canvas.style.cssText = "display:block;width:100%;height:100%";
             const created = createContext(canvas, () => {
                 if (context === created) { context = null; layer.remove(); layer.replaceChildren(); }
-            }, tagNative, profile);
+            }, tagNative, profile, {
+                dispatcher: scriptDispatcher, bitmap: value => bitmapDataViews.get(value),
+                camera: value => cameraFeeds.get(value), stream: value => browserMedia.streamFeed(value),
+                ready: (view, video) => view.dispatchEvent(video ?
+                    flashEvents.construct("VideoTextureEvent", ["renderState", false, false, "accelerated", null]) :
+                    flashEvents.construct("Event", ["textureReady"])),
+            });
             if (!created) throw new Error("WebGL indisponible.");
             context = tagNative(created, "Context3D");
             const configure = created.configureBackBuffer;
@@ -8932,7 +9021,7 @@ const legacy = createLegacyRuntime({
                 displayOwners.get(node)?.invalidateNames();
                 if (owner) owner.namedLayers = null;
             }
-            else if (name === "filters") { effects = copyBitmapFilters(value); appearance.update(); }
+            else if (name === "filters") { effects = copyBitmapFilters(value); trackShaderFilters(node, effects); appearance.update(); }
             else if (name === "alpha" && scriptColors.has(node)) {
                 scriptColors.get(node).alphaMultiplier = Number(value);
                 appearance.update();

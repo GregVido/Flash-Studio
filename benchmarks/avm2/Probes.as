@@ -40,10 +40,15 @@
             addProbe(3, "depth", "Transformations de la display list", "Rotation d’axe, z et PerspectiveProjection", depthProbe);
             addProbe(3, "gpu", "Stage3D · triangle AGAL", "Demande du contexte, deux shaders, buffers, dessin et lecture d’un pixel",
                 stage3DProbe, true, true, 6000);
+            addProbe(3, "gpu-textures", "Stage3D · textures et cibles", "AGAL tex, tampons binaires, cube et seconde passe", textureProbe, true, true, 6000);
+            addProbe(3, "shader-filter", "Filtre Pixel Bender", "Extensions, décalage et pixels de sortie", shaderFilterProbe);
 
             addProbe(4, "sound", "Synthèse audio", "SampleDataEvent, stéréo, gravité et nettoyage du canal", audioProbe, true, true, 4000);
             addProbe(4, "spectrum", "Analyse audio", "SoundMixer.computeSpectrum et vérification des 512 fréquences", spectrumProbe);
             addProbe(4, "media", "Formats et disponibilité des médias", "SoundTransform, Video, Camera.names et Microphone.names", mediaProbe);
+            addProbe(4, "stereo", "Matrice stéréo", "Panoramique, routage croisé et copie du mixage", stereoProbe);
+            addProbe(4, "video-settings", "Profil de capture", "Mode, qualité, trames clés et profil H.264", videoSettingsProbe);
+            addProbe(5, "stream-info", "Suivi de NetStream", "Inventaire des flux, compteurs, tampon et encodage AMF", streamInfoProbe);
 
             addBytecodeJobs();
             addCompatibilityJobs();
@@ -474,7 +479,11 @@
             shader.writeUnsignedInt(0);
         }
 
-        private function stage3DProbe():void
+        private function stage3DProbe():void { requestGpu(gpuTriangle); }
+        private function textureProbe():void { requestGpu(gpuTextures, true); }
+        private function videoTextureProbe():void { requestGpu(gpuVideo, true); }
+
+        private function requestGpu(render:Function, baseline:Boolean = false):void
         {
             if (!stage.stage3Ds || !stage.stage3Ds.length)
             {
@@ -484,7 +493,11 @@
             var surface:Stage3D = stage.stage3Ds[0];
             var readyGPU:Function = function(event:Event):void
             {
-                try { finish("pass", gpuTriangle(surface.context3D)); }
+                try
+                {
+                    var detail:String = render(surface.context3D);
+                    if (detail != null) finish("pass", detail);
+                }
                 catch (error:Error) { finish("fail", error.message); }
             };
             var unavailable:Function = function(event:ErrorEvent):void { finish("skip", "Contexte GPU indisponible · " + event.text); };
@@ -496,7 +509,8 @@
                 surface.removeEventListener(ErrorEvent.ERROR, unavailable);
                 if (surface.context3D) surface.context3D.dispose(false);
             };
-            surface.requestContext3DMatchingProfiles(Vector.<String>([Context3DProfile.BASELINE]));
+            if (baseline) surface.requestContext3D(Context3DRenderMode.AUTO, Context3DProfile.BASELINE);
+            else surface.requestContext3DMatchingProfiles(Vector.<String>([Context3DProfile.BASELINE]));
         }
 
         private function gpuTriangle(gpu:Context3D):String

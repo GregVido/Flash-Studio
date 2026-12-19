@@ -8,6 +8,7 @@
             addProbe(5, "xmlsocket", "TCP · XMLSocket", "Trame XMLSocket et terminaison nulle", xmlSocketProbe, true, true, 5500);
             addProbe(5, "netconnection", "NetConnection local", "Connexion en mode local, sans serveur RTMP", netConnectionProbe, true, true);
             addProbe(5, "netstream", "Vidéo HTTP · NetStream", "Métadonnées, affichage, pause, recherche et reprise d’un MP4", netStreamProbe, true, true, 7000);
+            addProbe(5, "video-texture", "Vidéo HTTP · Stage3D", "Décodage MP4 vers VideoTexture et dimensions de la trame", videoTextureProbe, true, true, 7000);
             addProbe(5, "appendbytes", "Vidéo FLV · appendBytes", "En-tête et balises fragmentés, lecture et fin de séquence", appendBytesProbe, true, true, 7000);
             addProbe(5, "rtmp", "Vidéo · RTMP", "Connexion à une source RTMP et lecture d’un flux FLV réel", rtmpProbe, true, true, 12000);
             addProbe(5, "amf-http0", "NetConnection · AMF0", "Requête HTTP, en-tête, résultat et faute du service", amfHttp0, true, true, 5000);
@@ -89,6 +90,7 @@
 
         private function checkStream(stream:URLStream):void
         {
+            check(stream.length == (stream.diskCacheEnabled ? 10 : 0) && stream.bytesAvailable == 10, "Taille du flux HTTP");
             var magic:uint = stream.readUnsignedInt();
             var text:String = stream.readUTFBytes(stream.bytesAvailable);
             check(magic == 0x464C4142 && text == "sample", "Réponse binaire inattendue");
@@ -331,7 +333,7 @@
             var stream:NetStream;
             var job:Object = activeJob;
             var loader:URLLoader = new URLLoader();
-            var result:Object = {metadata:null, started:false, codes:[]};
+            var result:Object = {metadata:null, started:false, codes:[], remote:!append && legacy == null};
             video.x = 1060;
             video.y = 630;
             addChild(video);
@@ -431,12 +433,17 @@
         {
             if (stream.time >= 0.6 && stream.decodedFrames >= 3 || stream.currentFPS > 0 && attempts >= 4)
             {
-                var correct:Boolean = video.videoWidth == 64 && video.videoHeight == 48 &&
+                var traffic:NetStreamInfo = stream.info;
+                var counted:Boolean = result.remote ? traffic.audioByteCount > 0 && traffic.videoByteCount > 0 :
+                    traffic.audioByteCount == 0 && traffic.videoByteCount == 0;
+                var correct:Boolean = counted &&
+                    traffic.maxBytesPerSecond >= traffic.currentBytesPerSecond &&
+                    video.videoWidth == 64 && video.videoHeight == 48 &&
                     (!result.metadata || result.metadata.width == 64 && result.metadata.height == 48) &&
                     stream.videoCodec > 0 && stream.audioCodec > 0;
                 finish(correct ? "pass" : "fail", video.videoWidth + " × " + video.videoHeight + " · " +
                     stream.decodedFrames + " images · " + stream.currentFPS.toFixed(1) + " i/s · codecs " +
-                    stream.videoCodec + "/" + stream.audioCodec +
+                    stream.videoCodec + "/" + stream.audioCodec + " · " + traffic.videoByteCount + " octets vidéo · " + traffic.audioByteCount + " audio" +
                     (result.seekArguments == null ? "" : " · onSeekPoint(" + result.seekArguments.join(", ") + ")"));
             }
             else if (attempts >= 35)
@@ -487,6 +494,12 @@
                 if (event.info.level == "error") finish("fail", String(event.info.code));
                 if (event.info.code != "NetConnection.Connect.Success") return;
                 stream = new NetStream(connection);
+                var settings:H264VideoStreamSettings = new H264VideoStreamSettings();
+                settings.setProfileLevel(H264Profile.MAIN, H264Level.LEVEL_3_1);
+                settings.setMode(160, 120, 12);
+                settings.setKeyFrameInterval(12);
+                settings.setQuality(20000, 80);
+                stream.videoStreamSettings = settings;
                 stream.attachCamera(camera);
                 stream.attachAudio(microphone);
                 stream.addEventListener(NetStatusEvent.NET_STATUS, function(event:NetStatusEvent):void
