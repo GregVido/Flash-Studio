@@ -11,6 +11,8 @@
         private var presentMembers:int = 0;
         private var missingMembers:int = 0;
         private var unavailableMembers:int = 0;
+        private var opChecked:int = 0;
+        private var opRejected:int = 0;
         private var opEmitted:int = 0;
         private var opTargeted:int = 0;
         private var inventoryRunning:Boolean = false;
@@ -42,14 +44,17 @@
                 {
                     var count:int = int(fields[2]);
                     var targeted:Boolean = fields.length > 4 && Boolean(fields[4]);
+                    var codec:String = fields[5];
+                    if (codec == "roundtrip" || codec == "rejected") opChecked++;
+                    if (codec == "rejected") opRejected++;
                     if (count > 0) opEmitted++;
                     if (targeted) opTargeted++;
                     opRows.push({title:"0x" + fields[0] + "  " + fields[1], instruction:fields[1],
-                        cases:targeted ? fields[4].split(",") : [],
-                        status:count > 0 ? "pass" : fields[3] == "internal" ? "skip" : "pending",
-                        caption:targeted ? "Ciblé" : count > 0 ? "Présent" : fields[3] == "internal" ? "Interne" : "Absent",
-                        detail:targeted ? count + " occurrences · " + fields[4] : count > 0 ? count + " occurrences dans le bytecode" :
-                            fields[3] == "internal" ? "Interne ou opérandes indéterminés" : "Instruction absente du SWF"});
+                        codec:codec, count:count, cases:targeted ? fields[4].split(",") : [],
+                        status:codec == "rejected" ? "skip" : codec == "roundtrip" ? "pass" : "pending",
+                        caption:codec == "rejected" ? "Interne" : targeted ? "Ciblé" : count ? "Présent" : "Format",
+                        detail:codec == "rejected" ? "Rejet contrôlé en lecture et en écriture · hors exécution" :
+                            "Aller-retour exact · " + count + " occurrence(s)" + (targeted ? " · " + fields[4] : "")});
                 }
                 else if (fields[0] == "T")
                 {
@@ -161,8 +166,9 @@
             label(catalogList, range + " sur " + catalogCount(length) + " résultats", 480, 615, 380, 13, MUTED);
             catalogPageNumber.text = String(int(offset / CATALOG_PAGE_SIZE) + 1);
             catalogPageCount.text = "/ " + pages + "  ·  Entrée";
-            var status:String = catalogError || (catalogMode == CATALOG_BYTECODE ? opTargeted + " instructions ciblées · " + opEmitted +
-                " présentes dans le SWF · " + opRows.length + " référencées" : inventoryCursor + " / " + apiTypes.length + " types inspectés · " +
+            var status:String = catalogError || (catalogMode == CATALOG_BYTECODE ? opChecked + "/" + opRows.length +
+                " formats contrôlés · " + opRejected + " rejets attendus · " + opEmitted + " émises · " + opTargeted +
+                " ciblées" : inventoryCursor + " / " + apiTypes.length + " types inspectés · " +
                 presentMembers + " annoncés · " + missingMembers + " écarts · " + unavailableMembers + " inaccessibles");
             label(catalogList, status, 240, 650, 858, 13, catalogError ? AMBER : MUTED);
         }
@@ -295,9 +301,11 @@
             for each (var job:Object in jobs)
                 byCase[job.id] = job.status;
             var focused:Array = [];
+            var formats:Array = [];
             var passed:int = 0;
             for each (var row:Object in opRows)
             {
+                formats.push({instruction:row.instruction, codec:row.codec, count:row.count});
                 if (!row.cases.length) continue;
                 var statuses:Object = {};
                 var success:Boolean = true;
@@ -309,7 +317,8 @@
                 if (success) passed++;
                 focused.push({instruction:row.instruction, cases:statuses});
             }
-            return {known:opRows.length, present:opEmitted, targeted:opTargeted, verified:passed, instructions:focused};
+            return {known:opRows.length, checked:opChecked, rejected:opRejected, formats:formats,
+                present:opEmitted, targeted:opTargeted, verified:passed, instructions:focused};
         }
 
         private function eventConstructor(name:String):Class

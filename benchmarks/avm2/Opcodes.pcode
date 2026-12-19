@@ -1,3 +1,70 @@
+[opcode-dispatch-base script.script_0]
+.compiled
+
+[opcode-dispatch-base studio.lab.Measure.cinit]
+.compiled
+
+[opcode-dispatch-base studio.lab.Measure.iinit]
+.compiled
+
+[opcode-dispatch-base codeLexCall]
+.stack 2
+getlocal1
+pushbyte 7
+callproplex @callproperty 1
+returnvalue
+
+[opcode-dispatch-base exactBaseProbe]
+.compiled
+
+[opcode-dispatch-base studio.lab.Measure.record]
+.compiled
+
+[opcode-dispatch-base studio.lab.Measure.increment]
+.compiled
+
+[opcode-throw exactThrowProbe]
+.compiled
+
+[opcode-types codeTypes]
+.stack 6
+getlocal0
+pushscope
+getlocal1
+astype @findpropstrict
+getlocal1
+istype @findpropstrict
+getlocal1
+getlex @findpropstrict
+instanceof
+getlocal1
+getlex @findpropstrict
+istypelate
+getlocal1
+getlex @findpropstrict
+astypelate
+newarray 5
+returnvalue
+
+[opcode-object codeAppend]
+.stack 2
+getlocal1
+getlocal2
+callpropvoid @callproperty 1
+returnvoid
+
+[opcode-object codeRecord]
+.compiled
+
+[opcode-iteration codeSum]
+.compiled
+
+[opcode-iteration codeClosure]
+.compiled
+
+[opcode-pool codePool]
+.compiled
+
 [opcode-arithmetic codeAdd]
 .stack 2
 getlocal1
@@ -317,3 +384,102 @@ returnvalue
 .stack 1
 getlocal1
 throw
+
+[opcode-scalar codeScalar]
+.stack 8
+getlocal1
+coerce_b
+getlocal1
+coerce_i
+getlocal1
+coerce_u
+getlocal1
+coerce_d
+getlocal1
+convert_d
+getlocal1
+convert_i
+getlocal1
+convert_u
+getlocal1
+convert_b
+newarray 8
+returnvalue
+
+[opcode-unary codeUnary]
+.stack 7
+getlocal1
+negate
+getlocal1
+increment
+getlocal1
+decrement
+getlocal1
+increment_i
+getlocal1
+decrement_i
+getlocal1
+not
+getlocal1
+typeof
+newarray 7
+returnvalue
+
+[opcode-number codeNumber]
+.stack 5
+getlocal1
+getlocal2
+subtract
+getlocal1
+getlocal2
+multiply
+getlocal1
+getlocal2
+divide
+getlocal1
+getlocal2
+modulo
+newarray 4
+returnvalue
+
+[opcode-order codeOrder]
+.stack 7
+getlocal1
+getlocal2
+equals
+getlocal1
+getlocal2
+strictequals
+getlocal1
+getlocal2
+lessthan
+getlocal1
+getlocal2
+lessequals
+getlocal1
+getlocal2
+greaterthan
+getlocal1
+getlocal2
+greaterequals
+newarray 6
+returnvalue
+
+[opcode-literals codeLiterals]
+.stack 6
+getlocal0
+pushscope
+nop
+debugfile 1
+debugline 10
+debug 1 1 0 0
+label
+pushnull
+pushundefined
+pushtrue
+pushfalse
+pushnan
+getscopeobject 0
+popscope
+newarray 6
+returnvalue

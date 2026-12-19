@@ -10,6 +10,8 @@ import tempfile
 from zipfile import ZipFile
 import zlib
 
+import opcode_checks
+
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -175,30 +177,49 @@ def checked(args):
 
 
 def add_opcode_fixtures(cli, work, abc):
-    sections = re.split(r"^\[([a-z0-9-]+) (\w+)\][ \t]*$", (HERE / "Opcodes.pcode").read_text("utf-8"), flags=re.M)
+    sections = re.split(r"^\[([a-z0-9-]+) ([\w.]+)\][ \t]*$", (HERE / "Opcodes.pcode").read_text("utf-8"), flags=re.M)
     if len(sections) < 4 or sections[0].strip():
         raise ValueError("Invalid bytecode fixture list")
     editable = work / "fixtures.swf"
     editable.write_bytes(wrap_swf(abc_tag(abc)))
     methods = {}
     for row in checked([cli, "abc-list", editable, "0"]).decode().splitlines():
-        index, owner, signature, _ = row.split("\t")
+        index, owner, signature, size = row.split("\t")
+        name = signature.removeprefix("function ").split("(", 1)[0]
+        # ASC leaves initializer names empty. Distinguish the class and instance
+        # bodies by their instructions, never by compiler-assigned method IDs.
+        if owner and name == f"method_{index}":
+            code = checked([cli, "abc-pcode", editable, "0", index]).decode() if size != "-" else ""
+            if re.search(r"^L\w+:\s+constructsuper\b", code, re.M):
+                name = "iinit"
+            elif re.search(r"^L\w+:\s+initproperty\b", code, re.M):
+                name = "cinit"
+        methods[f"{owner}.{name}" if owner else f"script.{name}"] = index
         if owner == "studio.lab.Lab":
-            name = signature.removeprefix("function ").split("(", 1)[0]
             methods[name] = index
 
     pcode = work / "fixture.pcode"
     exercised = {}
     for scenario, method, body in zip(sections[1::3], sections[2::3], sections[3::3], strict=True):
         baseline = checked([cli, "abc-pcode", editable, "0", methods[method]]).decode()
-        frame = [line for line in baseline.splitlines() if line.startswith((".locals ", ".scope "))]
-        if len(frame) != 2 or not body.strip().startswith(".stack "):
-            raise ValueError(f"Incorrect method frame for {method}")
-        pcode.write_text("\n".join(frame) + "\n" + body.strip() + "\n", encoding="utf-8")
-        edited = work / "edited.swf"
-        checked([cli, "abc-edit", editable, "0", methods[method], pcode, edited])
-        edited.replace(editable)
-        patch = checked([cli, "abc-pcode", editable, "0", methods[method]]).decode()
+        patch = baseline
+        if body.strip() != ".compiled":
+            # Use ASC's actual pool indices, which change when other probes are edited.
+            def operand(match):
+                keys = set(re.findall(r"^L\w+:\s+" + match[1] + r" (\d+)\b", baseline, re.M))
+                if len(keys) != 1:
+                    raise ValueError(f"Expected one {match[1]} operand in {method}, found {keys}")
+                return keys.pop()
+
+            body = re.sub(r"@(\w+)", operand, body)
+            frame = [line for line in baseline.splitlines() if line.startswith((".locals ", ".scope "))]
+            if len(frame) != 2 or not body.strip().startswith(".stack "):
+                raise ValueError(f"Incorrect method frame for {method}")
+            pcode.write_text("\n".join(frame) + "\n" + body.strip() + "\n", encoding="utf-8")
+            edited = work / "edited.swf"
+            checked([cli, "abc-edit", editable, "0", methods[method], pcode, edited])
+            edited.replace(editable)
+            patch = checked([cli, "abc-pcode", editable, "0", methods[method]]).decode()
         for opcode in re.findall(r"^L[0-9a-fA-F]+:\s+(\w+)", patch, re.M):
             exercised.setdefault(opcode, set()).add(scenario)
     class_source = checked([cli, "abc-class", editable, "0", "0"]).decode()
@@ -209,6 +230,8 @@ def add_opcode_fixtures(cli, work, abc):
         if 'throw new Error("Corps AVM2 non reconstruit.")' in line:
             raise ValueError(f"The Lab class contains an unreconstructed method in the Scripts view: {current_method}")
     for method in sections[2::3]:
+        if "." in method:  # Other classes are not part of the Lab source listing.
+            continue
         signature = rf"^        private function {re.escape(method)}\([^\n]*\n        \{{\n"
         reconstructed = re.search(signature + r"(.*?)^        \}", class_source, re.M | re.S)
         if not reconstructed:
@@ -217,11 +240,14 @@ def add_opcode_fixtures(cli, work, abc):
     return abc, exercised
 
 
-def opcode_index(table, exercised):
+def opcode_index(table, exercised, checks):
     lines = []
+    emitted = {row[1] for row in (line.split("\t") for line in table.decode().splitlines()) if int(row[2])}
+    if emitted != exercised.keys():
+        raise ValueError(f"Mismatch between emitted and targeted opcodes: {sorted(emitted ^ exercised.keys())}")
     for line in table.decode().splitlines():
         opcode = line.split("\t")[1]
-        lines.append(line + "\t" + ",".join(sorted(exercised.get(opcode, ()))))
+        lines.append(line + "\t" + ",".join(sorted(exercised.get(opcode, ()))) + "\t" + checks[opcode])
     return ("\n".join(lines) + "\n").encode()
 
 
@@ -252,12 +278,13 @@ def build(cli, tools, output):
         opcodes = checked([cli, "abc-opcodes", inventory])
         if b"\tcallproperty\t0\t" in opcodes or b"\treturnvoid\t0\t" in opcodes:
             raise ValueError("No useful AVM2 instructions were observed in the showcase")
-        output.write_bytes(make_swf(abc, catalog + b"OPCODES\n" + opcode_index(opcodes, exercised)))
+        checks = opcode_checks.validate(cli, work, opcodes, lambda code: wrap_swf(abc_tag(code)), abc_blocks)
+        output.write_bytes(make_swf(abc, catalog + b"OPCODES\n" + opcode_index(opcodes, exercised, checks)))
     names = [line for line in catalog.splitlines() if line.startswith(b"T\t")]
     members = [line for line in catalog.splitlines() if line.startswith(b"M\t")]
     emitted = sum(int(line.split(b"\t")[2]) > 0 for line in opcodes.splitlines())
     print(f"{output} | {len(names)} API types | {len(members)} API members | "
-          f"{emitted} emitted AVM2 instructions | {len(exercised)} directly exercised opcodes")
+          f"{len(checks)} codec checks | {emitted} emitted AVM2 instructions | {len(exercised)} targeted opcodes")
 
 
 if __name__ == "__main__":

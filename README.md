@@ -56,7 +56,7 @@ Set language and theme in **Settings**. For connected HTML5 projects, keep `flas
 
 Both web exports report **3,587 of 4,827** SDK members through `describeType`. **GPU, geometry & filters** now reports **383 of 383**. The charts track what scripts can discover through reflection.
 
-The **236 functional scenarios** test behavior separately. New checks read pixels from a second Stage3D render pass, a compressed texture and a Pixel Bender filter. Media tests cover stereo routing, H.264 settings and RTMP traffic.
+The **246 functional scenarios** include assertions targeting **all 146 opcodes** emitted by the SWF. The separate **192/192 bytecode format checks** cover 177 byte-exact round trips and 15 expected rejections of internal or undocumented entries.
 
 [Open the benchmark SWF](benchmarks/avm2/FlashStudio-Lab.swf) · [Run the lab](benchmarks/avm2/README.md) · [Dashboard capture](docs/media/avm2-lab.jpg) · [Measurement data](docs/avm2-snapshot.json)
 

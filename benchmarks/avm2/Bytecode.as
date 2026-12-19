@@ -1,5 +1,15 @@
         private function addBytecodeJobs():void
         {
+            addProbe(1, "opcode-dispatch-base", "Instructions AVM2 · héritage", "Constructeur, classe de base et accesseurs", exactBaseProbe);
+            addProbe(1, "opcode-types", "Instructions AVM2 · tests de type", "Conversion, classe lexicale et type dynamique", exactTypesProbe);
+            addProbe(1, "opcode-object", "Instructions AVM2 · propriétés", "Écriture, lecture, suppression et appels sans résultat", exactObjectProbe);
+            addProbe(1, "opcode-iteration", "Instructions AVM2 · itération", "Clés et valeurs, activation et capture", exactIterationProbe);
+            addProbe(1, "opcode-pool", "Instructions AVM2 · constantes ABC", "Indices des pools, types paramétrés et construction", exactPoolProbe);
+            addProbe(1, "opcode-scalar", "Instructions AVM2 · Coercions numériques", "coerce_b, coerce_i, coerce_u, coerce_d, convert_d, convert_i, convert_u, convert_b", exactScalarProbe);
+            addProbe(1, "opcode-unary", "Instructions AVM2 · Opérateurs unaires", "negate, increment, decrement, increment_i, decrement_i, not, typeof", exactUnaryProbe);
+            addProbe(1, "opcode-number", "Instructions AVM2 · Calcul flottant", "subtract, multiply, divide, modulo", exactNumberProbe);
+            addProbe(1, "opcode-order", "Instructions AVM2 · Ordre et égalité", "equals, strictequals, lessthan, lessequals, greaterthan, greaterequals", exactOrderProbe);
+            addProbe(1, "opcode-literals", "Instructions AVM2 · pile et constantes", "Portée, constantes spéciales et débogage", exactLiteralsProbe);
             addProbe(1, "opcode-arithmetic", "Instructions AVM2 · calcul entier", "Débordement, produit modulo 2³² et ordre des opérandes", exactArithmeticProbe);
             addProbe(1, "opcode-sign", "Instructions AVM2 · extension de signe", "Bits de signe sur 1, 8 et 16 bits", exactSignProbe);
             addProbe(1, "opcode-coercion", "Instructions AVM2 · coercions", "Références nulles, chaîne nulle et objet inchangé", exactCoercionProbe);
@@ -181,7 +191,131 @@
             return "Indices négatifs, fin du tampon et longueur minimale vérifiés";
         }
 
-        // build.py remplace chacun de ces corps avec le P-code déclaré dans Opcodes.pcode.
+
+        private function exactScalarProbe():String
+        {
+            var values:Array = codeScalar("3.9");
+            check(values.join(",") == "true,3,3,3.9,3.9,3,3,true", "Résultats incorrects · " + values.join(", "));
+            check(codeScalar(-1.75)[2] === uint.MAX_VALUE && !codeScalar(0)[0], "Entier non signé ou zéro incorrect");
+            return "Coercions numériques · " + values.join(", ");
+        }
+
+        private function exactUnaryProbe():String
+        {
+            var values:Array = codeUnary(4.5);
+            check(values.join(",") == "-4.5,5.5,3.5,5,3,false,number", "Résultats incorrects · " + values.join(", "));
+            check(codeUnary(int.MIN_VALUE)[4] === int.MAX_VALUE && codeUnary(int.MAX_VALUE)[3] === int.MIN_VALUE, "Débordement signé incorrect");
+            return "Opérateurs unaires · " + values.join(", ");
+        }
+
+        private function exactNumberProbe():String
+        {
+            var values:Array = codeNumber(17, 4);
+            check(values.join(",") == "13,68,4.25,1", "Résultats incorrects · " + values.join(", "));
+            check(isNaN(codeNumber(2, 0)[3]) && codeNumber(-1, 0)[2] === -Infinity, "Division par zéro incorrecte");
+            return "Calcul flottant · " + values.join(", ");
+        }
+
+        private function exactOrderProbe():String
+        {
+            var values:Array = codeOrder("4", 4);
+            check(values.join(",") == "true,false,false,true,false,true", "Résultats incorrects · " + values.join(", "));
+            check(codeOrder(NaN, NaN).join(",") == "false,false,false,false,false,false", "Comparaison de NaN incorrecte");
+            return "Ordre et égalité · " + values.join(", ");
+        }
+
+        private function exactLiteralsProbe():String
+        {
+            var values:Array = codeLiterals();
+            check(values.length == 6 && values[0] === null && values[1] === undefined && values[2] === true &&
+                values[3] === false && isNaN(values[4]) && values[5] === this, "Une constante ou la portée a changé");
+            return "Valeurs spéciales et objet receveur conservés";
+        }
+
+        private function exactBaseProbe():String
+        {
+            var receiver:Measure = new Measure();
+            check(receiver is IMeasure && receiver is BaseMeasure && receiver.last == 17 && Measure.OFFSET == 1,
+                "Échec de l’initialisation du script, de la classe ou du constructeur parent");
+            check(receiver.record(7) == 9 && receiver.record(-3) == -1, "Appel hérité ou accesseur incorrect");
+            check(codeLexCall({fn:function(n:int):int { return n * 3; }}) === 21, "Résultat de l’appel lexical incorrect");
+            return "Appels à super et lecture après affectation";
+        }
+
+        private function exactTypesProbe():String
+        {
+            var a:Array = [7];
+            var yes:Array = codeTypes(a);
+            var no:Array = codeTypes({});
+            check(yes[0] === a && yes[1] && yes[2] && yes[3] && yes[4] === a, "Le tableau a perdu son type");
+            check(no[0] === null && !no[1] && !no[2] && !no[3] && no[4] === null, "Objet converti en tableau");
+            return "Types statiques et dynamiques sur deux objets";
+        }
+
+        private function exactObjectProbe():String
+        {
+            var a:Array = [];
+            codeAppend(a, 27);
+            check(a.length == 1 && a[0] === 27, "Appel sans résultat ignoré");
+            check(codeRecord(a).join(",") == "true,27,true,false", "Propriété incorrecte après suppression");
+            return "Appel, affectation, appartenance et suppression";
+        }
+
+        private function exactIterationProbe():String
+        {
+            check(codeSum({a:5, b:8}) == 15 && codeSum({}) == 0, "Itération incorrecte");
+            var f:Function = codeClosure(17);
+            check(f(5) == 22 && f(-1) == 21, "La fermeture a perdu son état");
+            return "Conteneur vide, deux clés et compteur capturé";
+        }
+
+        private function exactPoolProbe():String
+        {
+            var a:Array = codePool();
+            check(a[0] === -1234567 && a[1] === 123.125 && a[2] === "café" && a[3] === 3,
+                "Constante ABC ou longueur du vecteur incorrecte");
+            return "Constantes numériques, chaîne UTF-8 et vecteur typé";
+        }
+
+        // Les sections .compiled conservent les corps ASC et leurs indices de pool.
+        private function codeRecord(a:Array):Array
+        {
+            var record:Object = {n:0};
+            record.n = a[0];
+            var before:Boolean = ("n" in record);
+            var saved:* = record.n;
+            var removed:Boolean = delete record.n;
+            return [before, saved, removed, ("n" in record)];
+        }
+
+        private function codeSum(a:Object):int
+        {
+            var sum:int = 0;
+            for (var key:String in a) sum += key.length;
+            for each (var n:int in a) sum += n;
+            return sum;
+        }
+
+        private function codeClosure(n:int):Function
+        {
+            return function(delta:int):int { n += delta; return n; };
+        }
+
+        private function codePool():Array
+        {
+            var v:Vector.<int> = new Vector.<int>(3);
+            return [-1234567, 123.125, "café", v.length];
+        }
+
+        // Les autres sections remplacent le corps et réutilisent les références du compilateur.
+        private function codeLexCall(receiver:Object):* { return receiver.fn(7); }
+        private function codeTypes(a:*):Array { return [a is Array]; }
+        private function codeAppend(a:Array, value:*):void { a.push(value); }
+        private function codeScalar(a:*):Array { throw new Error("P-code scalar absent"); }
+        private function codeUnary(a:*):Array { throw new Error("P-code unary absent"); }
+        private function codeNumber(a:*, b:*):Array { throw new Error("P-code number absent"); }
+        private function codeOrder(a:*, b:*):Array { throw new Error("P-code order absent"); }
+        private function codeLiterals():Array { throw new Error("P-code des constantes absent"); }
         private function codeAdd(a:int, b:int):* { throw new Error("P-code add_i absent"); }
         private function codeSubtract(a:int, b:int):* { throw new Error("P-code subtract_i absent"); }
         private function codeMultiply(a:int, b:int):* { throw new Error("P-code multiply_i absent"); }

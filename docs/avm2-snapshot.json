@@ -1,37 +1,39 @@
 {
   "measuredOn": "2026-12-19",
-  "benchmarkSwfSha256": "f651474f0169a26bcbff1687c78363acd166c393656cb0ca917282cf0dc78464",
+  "benchmarkSwfSha256": "996d53c43ba4e6de5dac359b76d62914f8a83c2d931f94ea66ba11737d98b0ef",
   "sdk": "Flash Player 32",
   "types": 595,
   "members": 4827,
-  "functionalScenarios": 236,
+  "functionalScenarios": 246,
   "results": {
     "JavaScript": {
       "announced": 3587,
       "gaps": 173,
       "unavailable": 1067,
-      "passed": 236,
+      "passed": 246,
       "contextual": 0
     },
     "WebAssembly": {
       "announced": 3587,
       "gaps": 173,
       "unavailable": 1067,
-      "passed": 236,
+      "passed": 246,
       "contextual": 0
     },
     "Flash Player": {
       "announced": 4523,
       "gaps": 274,
       "unavailable": 30,
-      "passed": 231,
-      "contextual": 5
+      "passed": 242,
+      "contextual": 4
     }
   },
   "opcodes": {
     "known": 192,
-    "present": 127,
-    "verified": 63
+    "checked": 192,
+    "rejected": 15,
+    "present": 146,
+    "verified": 146
   },
   "webGroups": {
     "media": {

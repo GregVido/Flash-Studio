@@ -56,7 +56,7 @@ La langue et le thème se règlent dans **Paramètres**. Pour un projet HTML5 co
 
 Les deux exports web exposent **3 587 des 4 827 membres** du SDK via `describeType`, dont **383 sur 383** pour le groupe **GPU, géométrie et filtres**. Les graphiques indiquent ce que les scripts peuvent découvrir par réflexion.
 
-Les **236 scénarios fonctionnels** vérifient séparément le comportement. Les nouveaux tests comparent les pixels après une seconde passe Stage3D, la lecture d’une texture compressée et un filtre Pixel Bender. Ils contrôlent aussi le mixage stéréo, les réglages H.264 et le trafic RTMP.
+Les **246 scénarios fonctionnels** ciblent notamment **146 des 146 instructions** émises dans le SWF. Les **192/192 contrôles de format du bytecode** couvrent séparément 177 allers-retours à l’octet près et 15 rejets attendus d’entrées internes ou non documentées.
 
 [Ouvrir le SWF du benchmark](benchmarks/avm2/FlashStudio-Lab.swf) · [Lancer le banc](benchmarks/avm2/README.md) · [Capture du tableau de bord](docs/media/avm2-lab.jpg) · [Données de la mesure](docs/avm2-snapshot.json)
 

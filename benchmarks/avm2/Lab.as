@@ -289,7 +289,7 @@ package studio.lab
 
             metric(239, "Cas fonctionnels", String(jobs.length), "Assertions et durée par test");
             metric(528, "API de référence", String(apiMembers), apiTypes.length + " types du SDK Flash Player 32");
-            metric(817, "Instructions émises", opEmitted + " / " + opRows.length, opTargeted + " ciblées par des cas en P-code");
+            metric(817, "Formats du bytecode", opChecked + " / " + opRows.length, (opChecked - opRejected) + " allers-retours · " + opRejected + " rejets attendus");
             label(content, "Les écarts apparaissent dans Couverture. Le rapport permet de comparer deux exécutions.",
                 241, 594, 840, 14, MUTED);
         }
@@ -541,7 +541,6 @@ package studio.lab
         include "Visual.as";
         include "Mascot.as";
         include "Probes.as";
-        include "Bytecode.as";
         include "Compatibility.as";
         include "Events.as";
         include "DisplayContracts.as";
@@ -573,6 +572,7 @@ package studio.lab
         include "Network.as";
         include "StreamSettings.as";
         include "Catalogue.as";
+        include "Bytecode.as";
     }
 
     public final class LabData extends ByteArray
@@ -602,11 +602,21 @@ package studio.lab
 
     internal class BaseMeasure
     {
+        private var saved:int;
+        public function BaseMeasure() { saved = 17; }
+        public function get last():int { return saved; }
+        public function set last(value:int):void { saved = value; }
         public function increment(value:int):int { return value + 1; }
     }
 
     internal final class Measure extends BaseMeasure implements IMeasure
     {
-        override public function increment(value:int):int { return super.increment(value) + 1; }
+        public static const OFFSET:int = 1;
+        override public function increment(value:int):int { return super.increment(value) + OFFSET; }
+        public function record(value:int):int
+        {
+            super.last = increment(value);
+            return super.last;
+        }
     }
 }

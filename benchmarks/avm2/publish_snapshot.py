@@ -129,8 +129,11 @@ def update_charts(snapshot, language):
     for label_y, bar_y, result in [(196, 210, web), (297, 311, flash)]:
         coverage.bars(bar_y, 42, 1036, stats(result), snapshot["members"])
         coverage.text(1078, label_y, readable(result))
-    for x, value in [(60, score(web)), (324, score(flash)), (588, '{present} / {known}'.format(**snapshot["opcodes"])),
-                     (852, str(snapshot["opcodes"]["verified"]))]:
+    opcodes = snapshot["opcodes"]
+    coverage.text(588, 451, "Formats contrôlés" if language == "fr" else "Opcode format checks")
+    coverage.text(852, 451, "Ciblées / émises" if language == "fr" else "Targeted / emitted")
+    for x, value in [(60, score(web)), (324, score(flash)), (588, '{checked} / {known}'.format(**opcodes)),
+                     (852, '{verified} / {present}'.format(**opcodes))]:
         coverage.text(x, 418, value)
     coverage.describe(f'WebAssembly / JavaScript · {readable(web)} · {score(web)}. Flash Player · {readable(flash)} · {score(flash)}.')
 
@@ -183,7 +186,7 @@ def main():
         "members": web["api"]["members"],
         "functionalScenarios": len(web["tests"]),
         "results": dict(zip(("JavaScript", "WebAssembly", "Flash Player"), map(summarize, reports), strict=True)),
-        "opcodes": {key: web["opcodes"][key] for key in ("known", "present", "verified")},
+        "opcodes": {key: web["opcodes"][key] for key in ("known", "checked", "rejected", "present", "verified")},
         "webGroups": inventory_groups(read_json(args.inventory), web),
         "announcedOnlyByFlashPlayer": {group: counts[group] for group in GROUPS},
     }

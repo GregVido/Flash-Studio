@@ -6,6 +6,8 @@ import subprocess
 from fractions import Fraction
 from pathlib import Path
 
+from opcode_checks import formats
+
 
 def verify_report(path, allow_contextual):
     report = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -24,16 +26,25 @@ def verify_report(path, allow_contextual):
         errors.append(f"{path}: {test['id']} ({test['status']}) — {test['detail']}")
 
     opcodes = report["opcodes"]
+    expected = {name: "rejected" if form == "!" else "roundtrip" for name, form in formats().values()}
+    rows = opcodes["formats"]
+    emitted = {row["instruction"]: row["count"] for row in rows if row["count"] > 0}
+    if (len(rows) != len(expected) or opcodes["known"] != len(rows) or opcodes["checked"] != len(rows)
+            or {row["instruction"]: row["codec"] for row in rows} != expected
+            or opcodes["rejected"] != list(expected.values()).count("rejected")
+            or any(row["count"] < 0 or (row["codec"] == "rejected" and row["count"]) for row in rows)
+            or len(emitted) != opcodes["present"]):
+        errors.append(f"{path}: inconsistent ABC codec results or emitted instruction counts")
     fixtures = {}
     for row in opcodes["instructions"]:
         name, cases = row["instruction"], row["cases"]
-        if name in fixtures or not cases:
+        if name not in emitted or name in fixtures or not cases:
             errors.append(f"{path}: missing or duplicate P-code fixtures for {name}")
         fixtures[name] = frozenset(cases)
         for case, status in cases.items():
             if status != "pass" or tests.get(case, {}).get("status") != "pass":
                 errors.append(f"{path}: {name} has no passing result for {case}")
-    if not 0 < len(fixtures) == opcodes["targeted"] == opcodes["verified"] <= opcodes["present"] <= opcodes["known"]:
+    if not 0 < len(fixtures) == opcodes["targeted"] == opcodes["verified"] == opcodes["present"] <= opcodes["known"]:
         errors.append(f"{path}: targeted or verified instruction count disagrees with the fixtures")
     api = report["api"]
     if api["notChecked"] != 0 or api["visible"] + api["missing"] + api["unavailable"] != api["members"]:
@@ -45,10 +56,11 @@ def verify_report(path, allow_contextual):
         if metrics and "checksum" in metrics:
             checksums[case] = metrics["checksum"]
     signature = (
-        tests.keys(), checksums, fixtures, opcodes["present"], opcodes["known"], api["types"], api["members"]
+        tests.keys(), checksums, fixtures, emitted, expected, api["types"], api["members"]
     )
     print(f"{path}: {sum(test['status'] == 'pass' for test in tests.values())}/{len(tests)} tests passed, "
-          f"{opcodes['verified']} instructions verified, {api['visible']}/{api['members']} SDK members reported")
+          f"{len(rows)} codec checks, {opcodes['verified']} instructions verified, "
+          f"{api['visible']}/{api['members']} SDK members reported")
     api_signature = (
         api["visible"], api["missing"], api["unavailable"],
         sorted((issue["member"], issue["status"]) for issue in api["issues"])

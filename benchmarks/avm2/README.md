@@ -20,7 +20,10 @@ La mascotte flotte et cligne des yeux dans la barre latérale. Un clic lui fait 
 | Audio et médias | Synthèse PCM stéréo muette, spectre, réglage audio et énumération des périphériques proposés par le lecteur |
 | Réseau | URLLoader en GET et POST, URLStream, image externe, Socket TCP, XMLSocket, LocalConnection, appels AMF0 et AMF3 sur HTTP et RTMP, SharedObject distant, lecture FLV, `appendBytes`, lecture RTMP, publication, enregistrement et ajout au FLV |
 
-Un scénario réussi vérifie ses assertions. Un scénario contextuel identifie une condition d’exécution indisponible, par exemple un contexte GPU, un accès réseau local ou une classe absente du lecteur. Le SWF contient **236 scénarios**, **127 instructions émises** et **63 instructions ciblées par des cas en P-code**. Le rapport valide une instruction ciblée quand tous ses scénarios réussissent.
+Le SWF contient **246 scénarios**. Un scénario contextuel signale une condition indisponible dans le lecteur ou son environnement. Deux mesures décrivent le bytecode.
+
+- **192/192 formats contrôlés à la construction.** [opcode_checks.py](opcode_checks.py) fournit une référence indépendante. FlashTool désassemble puis réassemble 177 instructions dans un ABC isolé et compare chaque octet. Il doit aussi refuser 15 entrées internes ou sans opérandes documentés dans les deux sens et détecter les opérandes tronqués. Cet ABC de test ne s’exécute jamais dans le lecteur.
+- **146 instructions ciblées sur 146 émises.** Les tests exécutent les méthodes de [Opcodes.pcode](Opcodes.pcode) et contrôlent les résultats. Les sections `.compiled` conservent les instructions du compilateur. Les références `@opcode` réutilisent un indice de constante unique de la méthode d’origine. Le rapport valide chaque instruction ciblée quand tous ses scénarios réussissent. Ce décompte ne mesure pas la fréquence d’exécution des instructions.
 
 Les tests de clonage vérifient la classe de la copie, ses indicateurs de propagation, les références aux tampons et la réinitialisation des propriétés transitoires. Le parcours du catalogue distingue les classes absentes du lecteur et celles qui exigent des arguments supplémentaires. Les tests de rendu lisent les pixels après un défilement, un redimensionnement à neuf zones et des calculs Pixel Bender synchrones ou asynchrones.
 
