@@ -1,30 +1,30 @@
 {
   "measuredOn": "2026-12-19",
-  "benchmarkSwfSha256": "996d53c43ba4e6de5dac359b76d62914f8a83c2d931f94ea66ba11737d98b0ef",
+  "benchmarkSwfSha256": "372d49353583acb087a4cf89eb934ce3b2f925cd9287e7019c5d61d577e294df",
   "sdk": "Flash Player 32",
   "types": 595,
   "members": 4827,
-  "functionalScenarios": 246,
+  "functionalScenarios": 257,
   "results": {
     "JavaScript": {
-      "announced": 3587,
-      "gaps": 173,
-      "unavailable": 1067,
-      "passed": 246,
+      "announced": 3710,
+      "gaps": 150,
+      "unavailable": 967,
+      "passed": 257,
       "contextual": 0
     },
     "WebAssembly": {
-      "announced": 3587,
-      "gaps": 173,
-      "unavailable": 1067,
-      "passed": 246,
+      "announced": 3710,
+      "gaps": 150,
+      "unavailable": 967,
+      "passed": 257,
       "contextual": 0
     },
     "Flash Player": {
       "announced": 4523,
       "gaps": 274,
       "unavailable": 30,
-      "passed": 242,
+      "passed": 253,
       "contextual": 4
     }
   },
@@ -52,9 +52,36 @@
       "unavailable": 151
     },
     "runtime": {
-      "announced": 616,
-      "gaps": 26,
-      "unavailable": 102
+      "announced": 739,
+      "gaps": 3,
+      "unavailable": 2
+    },
+    "gpu": {
+      "announced": 383,
+      "gaps": 0,
+      "unavailable": 0
+    }
+  },
+  "nativeGroups": {
+    "media": {
+      "announced": 1389,
+      "gaps": 18,
+      "unavailable": 0
+    },
+    "display": {
+      "announced": 1667,
+      "gaps": 52,
+      "unavailable": 25
+    },
+    "network": {
+      "announced": 544,
+      "gaps": 5,
+      "unavailable": 0
+    },
+    "runtime": {
+      "announced": 540,
+      "gaps": 199,
+      "unavailable": 5
     },
     "gpu": {
       "announced": 383,
@@ -66,7 +93,7 @@
     "media": 839,
     "display": 0,
     "network": 241,
-    "runtime": 106,
+    "runtime": 0,
     "gpu": 0
   }
 }

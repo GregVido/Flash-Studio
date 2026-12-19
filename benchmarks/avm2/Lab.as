@@ -2,6 +2,11 @@ package studio.lab
 {
     import flash.accessibility.AccessibilityImplementation;
     import flash.accessibility.AccessibilityProperties;
+    import flash.automation.KeyboardAutomationAction;
+    import flash.automation.MouseAutomationAction;
+    import flash.automation.StageCaptureEvent;
+    import flash.errors.DRMManagerError;
+    import flash.printing.PrintJobOptions;
     import flash.display.*;
     import flash.display3D.*;
     import flash.display3D.textures.*;
@@ -573,6 +578,7 @@ package studio.lab
         include "StreamSettings.as";
         include "Catalogue.as";
         include "Bytecode.as";
+        include "RuntimeServices.as";
     }
 
     public final class LabData extends ByteArray
@@ -593,6 +599,22 @@ package studio.lab
 
     internal dynamic class LabPrototypeChild extends LabPrototype
     {
+    }
+
+    internal final class ExternalRecord implements IExternalizable
+    {
+        public var number:int;
+        public var label:String;
+        public function writeExternal(output:IDataOutput):void
+        {
+            output.writeInt(number);
+            output.writeUTF(label);
+        }
+        public function readExternal(input:IDataInput):void
+        {
+            number = input.readInt();
+            label = input.readUTF();
+        }
     }
 
     internal interface IMeasure

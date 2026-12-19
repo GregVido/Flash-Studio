@@ -2,6 +2,20 @@
 
 Un SWF AS3 de **1 120 × 700 px**, réglé à **60 i/s**, pour comparer un lecteur Flash et les sorties HTML5 de Flash Studio sur des scénarios identiques. La scène animée réagit à la cadence réelle et conserve un historique des dernières mesures.
 
+## Données et services
+
+[RuntimeServices.as](RuntimeServices.as) ajoute onze scénarios à comparer dans les trois lecteurs. Ils vérifient les opérations atomiques, la conservation des données après une tentative de partage, les alias et les références AMF3, les mutations XML, les minuteurs, les actions clavier et souris, le clonage de capture, les options d’impression et les erreurs DRM. Le test de partage vérifie les octets et la position, y compris si le lecteur signale le [refus documenté 3806](https://airsdk.dev/reference/actionscript/3.0/runtimeErrors.html).
+
+Les cinq entrées de ce groupe absentes de la réflexion des trois lecteurs restent dans le dénominateur de 744. La commande suivante extrait temporairement les ABC correspondants du SDK installé, les convertit dans les deux formats et teste les trois initialiseurs ainsi que les deux déclarations de domaine des bibliothèques partagées (RSL).
+
+```powershell
+python benchmarks/avm2/verify_runtime_sdk.py
+```
+
+[web-services.mjs](../../tests/web-services.mjs) s’exécute aussi dans la suite de régression. Il vérifie la synchronisation entre deux threads, la sérialisation des références circulaires, les transferts différés du presse-papiers, les mesures et la gestion des abonnements aux capteurs. Les tests de position et de capture utilisent des données simulées.
+
+Le navigateur limite la lecture du presse-papiers aux gestes autorisés. Les capteurs dépendent du matériel et des permissions. L’impression utilise des pages bitmap. Le partage de mémoire dépend de `SharedArrayBuffer` et les attentes bloquantes exigent un worker. Les commandes de gestion de logiciels nécessitent un adaptateur fourni par l’hôte. L’échantillonnage observe les allocations du moteur et estime leur taille. Ces mesures ne couvrent pas toute la mémoire du navigateur.
+
 ## Utiliser le benchmark
 
 Ouvrir [FlashStudio-Lab.swf](FlashStudio-Lab.swf) dans un lecteur autonome compatible avec Flash Player 32 pour obtenir une mesure de référence. L’aperçu de Flash Studio affiche une animation de 120 images inscrite dans la timeline. Le tableau de bord et les scénarios fonctionnels s’affichent quand le moteur exécute la classe de document AS3.
@@ -20,7 +34,7 @@ La mascotte flotte et cligne des yeux dans la barre latérale. Un clic lui fait 
 | Audio et médias | Synthèse PCM stéréo muette, spectre, réglage audio et énumération des périphériques proposés par le lecteur |
 | Réseau | URLLoader en GET et POST, URLStream, image externe, Socket TCP, XMLSocket, LocalConnection, appels AMF0 et AMF3 sur HTTP et RTMP, SharedObject distant, lecture FLV, `appendBytes`, lecture RTMP, publication, enregistrement et ajout au FLV |
 
-Le SWF contient **246 scénarios**. Un scénario contextuel signale une condition indisponible dans le lecteur ou son environnement. Deux mesures décrivent le bytecode.
+Le SWF contient **257 scénarios**. Un scénario contextuel signale une condition indisponible dans le lecteur ou son environnement. Deux mesures décrivent le bytecode.
 
 - **192/192 formats contrôlés à la construction.** [opcode_checks.py](opcode_checks.py) fournit une référence indépendante. FlashTool désassemble puis réassemble 177 instructions dans un ABC isolé et compare chaque octet. Il doit aussi refuser 15 entrées internes ou sans opérandes documentés dans les deux sens et détecter les opérandes tronqués. Cet ABC de test ne s’exécute jamais dans le lecteur.
 - **146 instructions ciblées sur 146 émises.** Les tests exécutent les méthodes de [Opcodes.pcode](Opcodes.pcode) et contrôlent les résultats. Les sections `.compiled` conservent les instructions du compilateur. Les références `@opcode` réutilisent un indice de constante unique de la méthode d’origine. Le rapport valide chaque instruction ciblée quand tous ses scénarios réussissent. Ce décompte ne mesure pas la fréquence d’exécution des instructions.
@@ -148,5 +162,5 @@ Le script vérifie les résultats des deux exports, la cohérence des témoins n
 Pour actualiser les quatre graphiques des README, exporter aussi l’inventaire WebAssembly depuis **Couverture**. Le script contrôle sa cohérence avec les rapports et enregistre l’empreinte du SWF dans `docs/avm2-snapshot.json`. Le paramètre facultatif `--require-parity` bloque la publication si Flash Player annonce un membre du groupe choisi qui manque sur le Web. Le contrôle compare les noms qualifiés en conservant les doublons. Les entrées absentes des trois lecteurs restent visibles dans les graphiques.
 
 ```powershell
-python benchmarks/avm2/publish_snapshot.py javascript.json webassembly.json flash-player.json inventory-wasm.json --measured-on AAAA-MM-JJ --require-parity display --require-parity gpu
+python benchmarks/avm2/publish_snapshot.py javascript.json webassembly.json flash-player.json inventory-wasm.json --measured-on AAAA-MM-JJ --require-parity display --require-parity gpu --require-parity runtime
 ```

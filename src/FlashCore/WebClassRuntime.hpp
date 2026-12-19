@@ -26,6 +26,15 @@ const methodReceivers = new WeakMap();
 const emptyArguments = [];
 export function as3Object(value) { return value ?? {}; }
 as3Object.prototype = Object.prototype;
+export const instrumentation = {trace:null, allocation:null};
+as3Object._init = () => { classPrototype(as3Object); };
+export function as3Function(value) {
+    if (arguments.length === 0) return as3Function.createEmptyFunction();
+    if (typeof value !== "function") throw new TypeError("Function attendue.");
+    return value;
+}
+as3Function.createEmptyFunction = () => function () {};
+as3Function.prototype = Function.prototype;
 export function registerClass(value) { classObjects.add(value); return value; }
 function classPrototype(value) {
     if (!classObjects.has(value))
@@ -416,6 +425,12 @@ export class ConvertedClasses {
         const call = method.call;
         if (!call) throw new Error("Méthode ActionScript sans corps : " + owner);
         if (this.#depth >= 128) throw new RangeError("Profondeur des appels ActionScript dépassée.");
+        if (instrumentation.trace) {
+            const definition = this.#definition(owner);
+            const table = record.staticAccess ? definition.statics : definition.methods;
+            const name = Object.keys(table).find(key => table[key] === method);
+            instrumentation.trace(owner, {name}, args);
+        }
         const accelerated = method.wasm === undefined ? undefined : this.#hooks.wasm?.[method.wasm];
         if (accelerated && Number === originalNumber && args.length === accelerated.length &&
             (!method.wasmMath || nativeMathAvailable(method.wasmMath))) {
@@ -699,6 +714,7 @@ export class ConvertedClasses {
                 this.#defaults(record, this.#lineage(name).slice().reverse());
                 this.#construct(record, name, args);
                 record.phase = "initialized";
+                instrumentation.allocation?.(record.view, this.definition(name), name, record.fields.size * 8);
             },
         };
     }

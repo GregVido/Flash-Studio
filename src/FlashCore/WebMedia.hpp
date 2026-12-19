@@ -23,6 +23,33 @@ export class EOFError extends IOError {
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder();
 
+const classAliases = new Map();
+export function registerClassAlias(alias, type) {
+    if (typeof type !== "function" || alias == null) throw new TypeError("Alias et classe AMF attendus.");
+    classAliases.set(String(alias), type);
+}
+export function getClassByAlias(alias) {
+    const type = classAliases.get(String(alias));
+    if (!type) throw new ReferenceError("Alias AMF inconnu : " + alias);
+    return type;
+}
+// Interface calls delegate to the registered AS3 object. Nested readObject/writeObject
+// must share the enclosing AMF stream's tables, including a reference to the record itself.
+const externalStream = Symbol("external stream");
+export const IExternalizable = {
+    [Symbol.hasInstance](value) {
+        return value != null && "readExternal" in Object(value) && "writeExternal" in Object(value) &&
+            typeof value.readExternal === "function" && typeof value.writeExternal === "function";
+    },
+    readExternal(object, input, read) {
+        input[externalStream]("read", read, () => object.readExternal(input));
+    },
+    writeExternal(object, output, write) {
+        output[externalStream]("write", write, () => object.writeExternal(output));
+    },
+};
+
+let byteArrayEncoding = 3;
 export class ByteArray {
     #bytes = new Uint8Array(32);
     #view = new DataView(this.#bytes.buffer);
@@ -31,7 +58,35 @@ export class ByteArray {
     #shared = false;
     #domains;
     endian = "bigEndian";
-    objectEncoding = 3;
+    static get defaultObjectEncoding() { return byteArrayEncoding; }
+    static set defaultObjectEncoding(value) {
+        value >>>= 0;
+        if (value !== 0 && value !== 3) throw new RangeError("Encodage AMF invalide.");
+        byteArrayEncoding = value;
+    }
+    objectEncoding = byteArrayEncoding;
+    #shareable = false;
+    get shareable() { return this.#shareable; }
+    set shareable(value) {
+        if (this.#shareable === Boolean(value)) return;
+        if (value && typeof SharedArrayBuffer === "undefined")
+            throw new as3Errors.ArgumentError("ByteArray.shareable indisponible.", 3806);
+        this.#shareable = Boolean(value);
+        this.#shared = true;
+        this.#reserve(this.#length);
+    }
+    atomicCompareAndSwapIntAt(index, expected, replacement) {
+        index |= 0;
+        if (index < 0 || (index & 3) || index + 4 > this.#length) throw new RangeError("Adresse atomique invalide.");
+        if (this.#shared) this.#reserve(this.#length);
+        const words = new Int32Array(this.#bytes.buffer, this.#bytes.byteOffset + index, 1);
+        return Atomics.compareExchange(words, 0, expected | 0, replacement | 0);
+    }
+    atomicCompareAndSwapLength(expected, replacement) {
+        const previous = this.#length;
+        if (previous === (expected >>> 0)) this.length = replacement >>> 0;
+        return previous;
+    }
 
     constructor(input, shared = false) {
         if (input != null) {
@@ -71,7 +126,9 @@ export class ByteArray {
         if (!Number.isSafeInteger(size) || size < 0 || size > 0x10000000) throw new RangeError("Taille ByteArray invalide.");
         if (size > this.#bytes.length || this.#shared) {
             const capacity = size > this.#bytes.length ? Math.max(size, Math.min(this.#bytes.length * 2, 0x10000000)) : this.#length;
-            const bytes = new Uint8Array(Math.max(size, capacity));
+            const length = Math.max(size, capacity);
+            const bytes = this.#shareable && typeof SharedArrayBuffer !== "undefined" ?
+                new Uint8Array(new SharedArrayBuffer(length)) : new Uint8Array(length);
             bytes.set(this.#bytes.subarray(0, this.#length));
             this.#bytes = bytes;
             this.#view = new DataView(bytes.buffer);
@@ -202,7 +259,15 @@ export class ByteArray {
         try { destination.writeBytes(new ByteArray(data)); }
         finally { destination.position = previous; }
     }
+    #external;
+    [externalStream](key, operation, call) {
+        const previous = this.#external;
+        this.#external = {[key]: operation};
+        try { call(); }
+        finally { this.#external = previous; }
+    }
     writeObject(value) {
+        if (this.#external?.write) return this.#external.write(value);
         const output = new ByteArray();
         if (this.objectEncoding === 0) writeAmf0(output, value);
         else if (this.objectEncoding === 3) writeAmf3(output, value);
@@ -210,6 +275,7 @@ export class ByteArray {
         this.writeBytes(output);
     }
     readObject() {
+        if (this.#external?.read) return this.#external.read();
         const endian = this.endian;
         this.endian = "bigEndian";
         try {
@@ -225,7 +291,8 @@ export class ByteArray {
         this.#view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         this.#length = bytes.length;
         this.#position = atEnd ? bytes.length : 0;
-        this.#shared = false;
+        this.#shared = this.#shareable || (bytes.byteOffset & 3) !== 0;
+        if (this.#shared) this.#reserve(bytes.length);
     }
     compress(algorithm = "zlib") {
         const data = this.#bytes.subarray(0, this.#length);
@@ -347,8 +414,16 @@ function writeAmf3(output, input, {strings = new Map(), values = new Map()} = {}
         if (tag === 12) { header(value.length, 1); output.writeBytes(value); return; }
         if (tag === 9) header(value.length, 1);
         else {
-            writeU29(output, 0x0b); // Anonymous object with dynamic members.
-            text("");
+            let alias = "";
+            for (const [key, type] of classAliases) if (value instanceof type) { alias = key; break; }
+            if (alias && value instanceof IExternalizable) {
+                writeU29(output, 7); // Inline object, inline traits, external payload.
+                text(alias);
+                IExternalizable.writeExternal(value, output, nested => entry(nested, depth + 1));
+                return;
+            }
+            writeU29(output, 0x0b);
+            text(alias);
         }
         for (const key of Object.keys(value)) {
             if (!key || (tag === 9 && byteIndex.test(key) && Number(key) < value.length)) continue;
@@ -401,7 +476,7 @@ function readAmf3(input, {strings = [], objects = [], traits = []} = {}) {
             objects.push(object);
             return object;
         }
-        const object = tag === 9 ? [] : {};
+        let object = tag === 9 ? [] : {};
         objects.push(object);
         if (tag === 9) {
             if (length > input.bytesAvailable) throw new RangeError("Fin des données AMF3.");
@@ -409,12 +484,21 @@ function readAmf3(input, {strings = [], objects = [], traits = []} = {}) {
             let trait;
             if (!(header & 2)) trait = amf3Reference(traits, header >>> 2);
             else {
-                if (header & 4) throw new TypeError("Objet AMF3 externalisable non pris en charge.");
                 if ((header >>> 4) >= input.bytesAvailable) throw new RangeError("Traits AMF3 tronqués.");
-                text(); // Class alias; unregistered types decode as objects.
+                const alias = text();
                 const names = Array.from({length: header >>> 4}, text);
-                trait = {dynamic: Boolean(header & 8), names};
+                trait = {alias, external: Boolean(header & 4), dynamic: Boolean(header & 8), names};
                 traits.push(trait);
+            }
+            if (trait.alias && classAliases.has(trait.alias)) {
+                const type = classAliases.get(trait.alias);
+                object = new type();
+                objects[objects.length - 1] = object;
+            }
+            if (trait.external) {
+                if (!(object instanceof IExternalizable)) throw new TypeError("Alias externe AMF3 inconnu : " + trait.alias);
+                IExternalizable.readExternal(object, input, () => entry(depth + 1));
+                return object;
             }
             for (const name of trait.names) field(object, name, entry(depth + 1));
             if (!trait.dynamic) return object;

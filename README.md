@@ -54,9 +54,9 @@ Set language and theme in **Settings**. For connected HTML5 projects, keep `flas
 
 [![AVM2 metadata discrepancies and unavailable members by API family.](docs/media/avm2-roadmap-en.svg)](docs/avm2-snapshot.json)
 
-Both web exports report **3,587 of 4,827** SDK members through `describeType`. **GPU, geometry & filters** now reports **383 of 383**. The charts track what scripts can discover through reflection.
+JavaScript and WebAssembly report **3,710 of 4,827** SDK members through `describeType`. Both expose every member that Flash Player reports in **Data & runtime services**. The web total for that group is **739 of 744**. The [SDK test](benchmarks/avm2/verify_runtime_sdk.py) runs the three interface initializers and two shared library methods separately. The charts measure reflection.
 
-The **246 functional scenarios** include assertions targeting **all 146 opcodes** emitted by the SWF. The separate **192/192 bytecode format checks** cover 177 byte-exact round trips and 15 expected rejections of internal or undocumented entries.
+The **257 functional scenarios** include AMF3 object identity, XML notifications, atomic operations and assertions targeting **all 146 opcodes** emitted by the SWF. The separate **192/192 bytecode format checks** cover 177 byte-exact round trips and 15 expected rejections of internal or undocumented entries.
 
 [Open the benchmark SWF](benchmarks/avm2/FlashStudio-Lab.swf) · [Run the lab](benchmarks/avm2/README.md) · [Dashboard capture](docs/media/avm2-lab.jpg) · [Measurement data](docs/avm2-snapshot.json)
 

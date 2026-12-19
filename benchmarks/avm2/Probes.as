@@ -51,6 +51,7 @@
             addProbe(5, "stream-info", "Suivi de NetStream", "Inventaire des flux, compteurs, tampon et encodage AMF", streamInfoProbe);
 
             addBytecodeJobs();
+            addRuntimeJobs();
             addCompatibilityJobs();
             addEventJobs();
             addDisplayContractJobs();

@@ -93,5 +93,11 @@ export const as3Errors = Object.fromEntries([
 ].map(([name, base]) => [name, errorClass(name, base)]));
 for (const name of ["ArgumentError", "DefinitionError", "SecurityError", "UninitializedError", "VerifyError"])
     as3Errors[name] = errorClass(name, as3Errors.Error, Error);
+// The release player identifies errors by number; detailed strings are debugger resources.
+as3Errors.Error.getErrorMessage = index => "Error #" + (index | 0);
+as3Errors.Error.throwError = (type, index, ...args) => {
+    const message = as3Errors.Error.getErrorMessage(index).replace(/%([1-9])/g, (_, n) => String(args[n-1]));
+    throw new type(message, index);
+};
 )JS";
 }

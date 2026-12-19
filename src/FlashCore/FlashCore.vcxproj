@@ -69,6 +69,7 @@
     <ClInclude Include="WebTextEngine.hpp" />
     <ClInclude Include="WebGlobalization.hpp" />
     <ClInclude Include="WebBuiltins.hpp" />
+    <ClInclude Include="WebServices.hpp" />
     <ClInclude Include="WebMedia.hpp" />
     <ClInclude Include="WebFlv.hpp" />
     <ClInclude Include="WebRtmp.hpp" />

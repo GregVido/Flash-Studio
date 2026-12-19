@@ -54,9 +54,9 @@ La langue et le thème se règlent dans **Paramètres**. Pour un projet HTML5 co
 
 [![Écarts de métadonnées et membres AVM2 inaccessibles, par famille d’API.](docs/media/avm2-roadmap-fr.svg)](docs/avm2-snapshot.json)
 
-Les deux exports web exposent **3 587 des 4 827 membres** du SDK via `describeType`, dont **383 sur 383** pour le groupe **GPU, géométrie et filtres**. Les graphiques indiquent ce que les scripts peuvent découvrir par réflexion.
+JavaScript et WebAssembly exposent **3 710 des 4 827 membres** du SDK via `describeType`. Les deux exports annoncent tous les membres visibles dans Flash Player pour le groupe **Données et services**. Le total web de ce groupe atteint **739 sur 744**. Le [test du SDK](benchmarks/avm2/verify_runtime_sdk.py) exécute séparément trois initialiseurs d’interface et deux méthodes de bibliothèque partagée. Les graphiques mesurent la visibilité par réflexion.
 
-Les **246 scénarios fonctionnels** ciblent notamment **146 des 146 instructions** émises dans le SWF. Les **192/192 contrôles de format du bytecode** couvrent séparément 177 allers-retours à l’octet près et 15 rejets attendus d’entrées internes ou non documentées.
+Les **257 scénarios fonctionnels** vérifient notamment l’identité des objets AMF3, les notifications XML, les opérations atomiques et les **146 instructions émises** dans le SWF. Les **192/192 contrôles de format du bytecode** couvrent séparément 177 allers-retours à l’octet près et 15 rejets attendus d’entrées internes ou non documentées.
 
 [Ouvrir le SWF du benchmark](benchmarks/avm2/FlashStudio-Lab.swf) · [Lancer le banc](benchmarks/avm2/README.md) · [Capture du tableau de bord](docs/media/avm2-lab.jpg) · [Données de la mesure](docs/avm2-snapshot.json)
 

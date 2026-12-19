@@ -32,6 +32,9 @@ bool browser_type(std::string_view name)
         "H264VideoStreamSettings", "VideoStreamSettings", "NetMonitor",
         "TextExtent", "CSMSettings", "CompositionAttributeRange", "JPEGXREncoderOptions", "AVLoader",
         "Shader", "ShaderData", "ShaderJob", "ShaderParameter", "ShaderInput", "GraphicsShaderFill", "ShaderFilter",
+        "ActionGenerator", "AutomationAction", "KeyboardAutomationAction", "MouseAutomationAction", "StageCapture", "Configuration",
+        "ProductManager", "CustomActions", "XMLUI", "Mutex", "Condition", "Clipboard", "DRMManagerError", "PrintJob", "PrintJobOptions",
+        "Telemetry", "StackFrame", "Sample", "NewObjectSample", "DeleteObjectSample", "Accelerometer", "Geolocation", "Trace",
         "Loader", "LoaderContext", "ApplicationDomain", "XML", "XMLList", "Dictionary", "FileReference", "Camera", "Microphone", "Video",
         "FileFilter", "JPEGEncoderOptions", "PNGEncoderOptions", "QName", "Namespace", "Matrix3D", "Vector3D", "PerspectiveProjection",
         "Stage3D", "Context3D", "VertexBuffer3D", "IndexBuffer3D", "Program3D", "IOError", "EOFError",
@@ -52,7 +55,7 @@ bool flash_contract(std::string_view name)
 {
     return in(name, {"DisplayObject", "InteractiveObject", "DisplayObjectContainer", "BitmapFilter",
         "IBitmapDrawable", "IDrawCommand", "Graphics", "IGraphicsData", "IGraphicsFill", "IGraphicsPath", "IGraphicsStroke", "Transform",
-        "IEventDispatcher", "IDataInput", "IDataOutput", "ContentElement", "TextLine", "TextLineMirrorRegion", "TextJustifier",
+        "IEventDispatcher", "IDataInput", "IDataOutput", "IExternalizable", "ContentElement", "TextLine", "TextLineMirrorRegion", "TextJustifier",
         "UncaughtErrorEvents", "LoaderInfo", "ISimpleTextSelection", "ISearchableText", "IIMEClient", "NativeMenuItem", "AVM1Movie"});
 }
 
@@ -392,11 +395,9 @@ class Compiler
                 auto args = arguments(")");
                 return {"clip.create(" + json_string(type_name) + (args.empty() ? "" : ", " + args) + ')'};
             }
-            constexpr std::string_view flash_events = "flash.events.";
-            const auto event = std::string_view(type_name).starts_with(flash_events) ?
-                std::string_view(type_name).substr(flash_events.size()) : std::string_view(type_name);
-            if (flash_event(event))
+            if (flash_event(type_name))
             {
+                const auto event = std::string_view(type_name).substr(type_name.find_last_of('.') + 1);
                 auto args = arguments(")");
                 return {"clip.event(" + json_string(event) + (args.empty() ? "" : ", " + args) + ')'};
             }
@@ -405,7 +406,8 @@ class Compiler
             if (in(type_name, {"Array", "Date", "RegExp"}) || language_error(type_name))
                 return {"new (clip.nativeSymbol(" + json_string(type_name) + "))(" + arguments(")") + ')'};
             const auto native = std::string_view(type_name).substr(type_name.find_last_of('.') + 1);
-            if (browser_type(native) && (native == type_name || std::string_view(type_name).starts_with("flash.")))
+            if (browser_type(native) && (native == type_name || std::string_view(type_name).starts_with("flash.") ||
+                std::string_view(type_name).starts_with("adobe.utils.")))
             {
                 auto args = arguments(")");
                 return {"clip.native(" + json_string(native) + (args.empty() ? "" : ", " + args) + ')'};
@@ -512,11 +514,13 @@ class Compiler
                 }
             }
         }
-        if (id == "flash")
+        if (id == "flash" || id == "adobe")
         {
             expect(".");
             const auto package = name();
-            if (!in(package, {"events", "errors", "external", "net", "utils", "display", "display3D", "filters", "system", "media", "text", "geom", "ui", "xml", "globalization", "accessibility"}))
+            if (id == "adobe" ? package != "utils" : !in(package, {"events", "errors", "external", "net", "utils", "display", "display3D", "filters",
+                "system", "media", "text", "geom", "ui", "xml", "globalization", "accessibility", "automation", "concurrent", "desktop",
+                "printing", "profiler", "sampler", "sensors", "trace"}))
                 fail("Paquet Flash à porter");
             expect(".");
             id = name();
@@ -529,14 +533,15 @@ class Compiler
             return {"clip.nativeClass(" + json_string(id) + ")[" + json_string(name()) + ']'};
         if (in(id, {"JSON", "ObjectEncoding", "GradientType", "URLRequestMethod", "URLLoaderDataFormat", "Endian", "SoundMixer", "Security", "SecurityDomain",
             "StageScaleMode", "StageAlign", "StageQuality", "TextFieldType", "TextFieldAutoSize", "BlendMode", "Mouse", "Keyboard", "Multitouch", "navigateToURL", "getTimer",
-            "setTimeout", "clearTimeout", "setInterval", "clearInterval",
+            "setTimeout", "clearTimeout", "setInterval", "clearInterval", "registerClassAlias", "getClassByAlias",
+            "startSampling", "pauseSampling", "stopSampling", "clearSamples", "getSamples", "getSampleCount",
             "BitmapFilterType", "DisplacementMapFilterMode", "CapsStyle", "JointStyle", "LineScaleMode", "TextFormatAlign",
             "ApplicationDomain", "getDefinitionByName", "getQualifiedClassName", "describeType", "Capabilities", "ExternalInterface", "BitmapDataChannel",
             "Utils3D", "SharedObject", "Context3DRenderMode", "Context3DProfile", "Context3DClearMask",
             "Context3DTriangleFace", "Context3DVertexBufferFormat", "EventPhase", "Accessibility", "TextRenderer"}))
             return {"clip.nativeSymbol(" + json_string(id) + ')'};
         if (id == "Function" && peek() != "(")
-            return {"Function"};
+            return {"clip.nativeSymbol(\"Function\")"};
         if (in(id, {"XML", "XMLList"}) && peek() == "(")
         {
             expect("(");

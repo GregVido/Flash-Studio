@@ -9,6 +9,7 @@
 #include "WebShaders.hpp"
 #include "WebGlobalization.hpp"
 #include "WebBuiltins.hpp"
+#include "WebServices.hpp"
 #include "WebMedia.hpp"
 #include "WebFlv.hpp"
 #include "WebRtmp.hpp"
@@ -93,14 +94,15 @@ constexpr std::string_view page = R"HTML(<!doctype html>
 
 constexpr std::string_view stage_script = R"JS(
 import { ConvertedClasses, convertedClassName, convertedDescription, convertedMethodReceiver, scriptDictionary, typedVector,
-    as3Array, as3Class, as3Object, registerClass, integerTypes } from "./as3.js";
+    as3Array, as3Class, as3Object, as3Function, registerClass, integerTypes, instrumentation } from "./as3.js";
+import { runtimeServices, moviePermissions, serviceHost } from "./services.js";
 import { as3Date, as3RegExp, as3Errors, initializeError } from "./builtins.js";
 import { createTextField, loadFonts, StyleSheet, TextFormat, TextRun, TextRenderer, TextLineMetrics, isEmbeddedTextFont, QName, Namespace, scriptXml, isXml, xmlProperty,
     xmlMethods, installXmlSettings, XMLNode, XMLDocument, resolveTextFont, deviceFontCompatible, isCffFont, embeddedFontHasGlyphs, embeddedGlyphIndex } from "./text.js";
 import { textEngine } from "./text-engine.js";
 import { mediaAdapters, soundChannelView, syncTimelineAudio, ByteArray, createDomainMemory, minDomainMemoryLength,
     URLRequest, URLRequestHeader, URLVariables, SoundTransform, VideoStreamSettings, H264VideoStreamSettings, IOError, EOFError, httpStatusFields,
-    encodeSharedObject, decodeSharedObject } from "./media.js";
+    encodeSharedObject, decodeSharedObject, registerClassAlias, getClassByAlias, IExternalizable } from "./media.js";
 import { createLegacyRuntime } from "./avm1.js";
 import { createContext, stage3DViews } from "./stage3d.js";
 import { globalizationClasses, globalizationName } from "./globalization.js";
@@ -6943,8 +6945,8 @@ function scriptLoaderInfo(loader, address, parameters = {}) {
         frameRate: {get: () => loaded("frameRate")}, swfVersion: {get: () => loaded("swfVersion")},
         actionScriptVersion: {get: () => loaded("actionScriptVersion")},
         sameDomain: {get: () => Boolean(sameOrigin())},
-        childAllowsParent: {get: () => Boolean(sameOrigin())},
-        parentAllowsChild: {get: () => Boolean(sameOrigin())},
+        childAllowsParent: {get: () => Boolean(sameOrigin() || state.childAccess?.allows(address))},
+        parentAllowsChild: {get: () => Boolean(sameOrigin() || state.parentAccess?.allows(info.url))},
         uncaughtErrorEvents: {get: () => state.uncaughtErrors ??= uncaughtErrorEvents()},
         sharedEvents: {get: () => state.sharedEvents ??= scriptDispatcher()},
     });
@@ -6967,6 +6969,7 @@ function scriptLoader(owner = mainBundle) {
     const screen = element("g");
     const info = scriptLoaderInfo(view, owner?.source.href ?? location.href);
     const state = loaderMetadata.get(info);
+    state.parentAccess = owner?.permissions;
     info.url = "";
     node.append(screen);
     let pending, clip;
@@ -6986,7 +6989,7 @@ function scriptLoader(owner = mainBundle) {
             clip = null;
         }
         screen.replaceChildren();
-        state.child = state.parent = state.media = null;
+        state.child = state.parent = state.media = state.childAccess = null;
         Object.assign(info, { bytes: null, bytesLoaded: 0, bytesTotal: 0, content: null, applicationDomain: null });
     };
     const loadImage = (url, signal) => new Promise((resolve, reject) => {
@@ -7024,6 +7027,7 @@ function scriptLoader(owner = mainBundle) {
                 const { bundle, bytes } = await loadMovie(page, url, domain, registered?.original, route?.source);
                 if (pending !== current) return;
                 info.applicationDomain = domain;
+                state.childAccess = bundle.permissions;
                 libraryInfo.set(bundle.classes, new WeakRef(info));
                 state.media = swfLoaderMetadata(bundle.scene);
                 info.bytes = movieReference(page, url, bundle.scene, bytes);
@@ -7116,6 +7120,8 @@ function nativeObject(name, ...args) {
     const view = makeNativeObject(name, ...args);
     if (typeof view === "object" && view !== null) {
         displayTypes.set(view, name);
+        instrumentation.allocation?.(view, classHooks.nativeClass(name), name,
+            name === "ByteArray" ? view.length : name === "BitmapData" ? view.width * view.height * 4 : 0);
         if (name.endsWith("Filter") && typeof view.clone !== "function")
             Object.defineProperty(view, "clone", { value: () => Object.assign(nativeObject(name), view) });
     }
@@ -7123,6 +7129,7 @@ function nativeObject(name, ...args) {
 }
 
 function makeNativeObject(name, ...args) {
+    if (Object.hasOwn(services.types, name)) return new services.types[name](...args);
     if (Object.hasOwn(globalizationClasses, name)) return new globalizationClasses[name](...args);
     if (Object.hasOwn(flashText.classes, name)) return new flashText.classes[name](...args);
     switch (name) {
@@ -7559,7 +7566,35 @@ const scriptMouse = {
 };
 document.addEventListener("visibilitychange", () => { if (!systemCursors.has(activeCursor)) refreshCursor(); });
 
+)JS" R"JS(const services = runtimeServices({
+    ...serviceHost, stage, hooks: instrumentation, dispatcher: scriptDispatcher, tag: tagNative,
+    event: (name, ...args) => flashEvents.construct(name, args),
+    notify: (name, detail) => stage.dispatchEvent(new CustomEvent("flashstudio:" + name, {detail})),
+    screenPoint: (x, y) => new DOMPoint(x * 20, y * 20).matrixTransform(stage.getScreenCTM()),
+    snapshot(source, area, mode) {
+        const width = Math.ceil(area?.width ?? stageView.stageWidth);
+        const height = Math.ceil(area?.height ?? stageView.stageHeight);
+        const target = nativeObject("BitmapData", width, height, true, 0);
+        const matrix = new Matrix(1, 0, 0, 1, -(area?.x ?? 0), -(area?.y ?? 0));
+        target.drawWithQuality(source ?? stageView, matrix, null, null, null, true,
+            mode === "raster" ? "best" : stageView.quality);
+        return target;
+    },
+    clone(data) {
+        if (data instanceof BitmapData) return data.clone();
+        const bytes = new ByteArray();
+        bytes.objectEncoding = 3;
+        bytes.writeObject(data);
+        bytes.position = 0;
+        return bytes.readObject();
+    },
+});
+stage.addEventListener("flashstudio:command", event => {
+    const {name, args = []} = event.detail ?? {};
+    if (typeof name === "string" && Array.isArray(args)) services.command(name, ...args);
+});
 const nativeSymbols = {
+    ...services.sampler, registerClassAlias, getClassByAlias,
     JSON,
     EventPhase: { CAPTURING_PHASE: 1, AT_TARGET: 2, BUBBLING_PHASE: 3 },
     Utils3D: { pointTowards(percent, matrix, position, at = null, up = null) {
@@ -7628,7 +7663,11 @@ const nativeSymbols = {
     },
     TextFieldType: { INPUT: "input", DYNAMIC: "dynamic" },
     TextFieldAutoSize: { NONE: "none", LEFT: "left", RIGHT: "right", CENTER: "center" },
-    Security: { loadPolicyFile() {}, allowDomain() {}, allowInsecureDomain() {} },
+    Security: {
+        loadPolicyFile() {},
+        allowDomain(...domains) { mainBundle.permissions.declarations.allowDomain(...domains); },
+        allowInsecureDomain(...domains) { mainBundle.permissions.declarations.allowInsecureDomain(...domains); },
+    },
     Capabilities: {
         version: navigator.appVersion,
         get language() { return navigator.language || "en"; },
@@ -7753,7 +7792,8 @@ const platformGroups = {
     display3D: "Context3D VertexBuffer3D IndexBuffer3D Program3D",
     "display3D.textures": "TextureBase Texture RectangleTexture CubeTexture VideoTexture",
     errors: "IOError EOFError",
-    events: ["EventDispatcher", "IEventDispatcher", "UncaughtErrorEvents", ...flashEventNames].join(" "),
+    automation: "StageCaptureEvent",
+    events: ["EventDispatcher", "IEventDispatcher", "UncaughtErrorEvents", ...flashEventNames.filter(name => name !== "StageCaptureEvent")].join(" "),
     filters: "BitmapFilter BlurFilter GlowFilter DropShadowFilter BevelFilter GradientGlowFilter GradientBevelFilter DisplacementMapFilter ColorMatrixFilter ConvolutionFilter ShaderFilter",
     geom: "Point Rectangle Matrix Matrix3D Vector3D PerspectiveProjection ColorTransform Transform",
     globalization: Object.keys(globalizationClasses).join(" "),
@@ -7764,11 +7804,12 @@ const platformGroups = {
     "text.ime": "CompositionAttributeRange IIMEClient",
     "text.engine": [...Object.keys(flashText.classes), "TextLine"].join(" "),
     ui: "ContextMenu ContextMenuBuiltInItems ContextMenuClipboardItems ContextMenuItem MouseCursorData GameInput GameInputDevice GameInputControl",
-    utils: "ByteArray Dictionary Timer IDataInput IDataOutput",
+    utils: "ByteArray Dictionary Timer IDataInput IDataOutput IExternalizable",
     xml: "XMLNode XMLDocument",
 };
 // Views share implementations, but a base class or interface only declares its own API.
 const platformContracts = new Map(Object.entries({
+    IExternalizable: [IExternalizable, "readExternal writeExternal"],
     NativeMenuItem: ["ContextMenuItem", "enabled"],
     ISearchableText: ["TextField", "searchText"],
     ISimpleTextSelection: ["TextField", "selectionActiveIndex selectionAnchorIndex"],
@@ -7802,6 +7843,8 @@ const platformStaticGroups = {
 const platformKeys = groups => new Map(Object.entries(groups).flatMap(([group, list]) =>
     list.split(" ").map(short => ["flash." + group + "." + short, short])));
 const platformTypes = platformKeys(platformGroups), platformStatics = platformKeys(platformStaticGroups);
+for (const [group, types] of Object.entries(services.groups))
+    for (const name of Object.keys(types)) platformTypes.set(group + "." + name, name);
 const qualifiedStaticSymbols = new Map([...platformStatics].map(([qualified, short]) => [short, qualified]));
 function installPlatformConstants(target, values) {
     for (const [member, value] of Object.entries(values)) {
@@ -7825,7 +7868,7 @@ const flashNumber = Object.defineProperties(function (value) {
 for (const name of "E LN10 LN2 LOG10E LOG2E PI SQRT1_2 SQRT2 abs acos asin atan atan2 ceil cos exp floor log max min pow random round sin sqrt tan".split(" "))
     Object.defineProperty(flashNumber, name, Object.getOwnPropertyDescriptor(Math, name));
 const languageTypes = new Map(Object.entries({Object:as3Object, Class:as3Class, Array:as3Array, Boolean, Number:flashNumber, String,
-    Date:as3Date, RegExp:as3RegExp, Function, Math, JSON, ...as3Errors, ...integerTypes}));
+    Date:as3Date, RegExp:as3RegExp, Function:as3Function, Math, JSON, ...as3Errors, ...integerTypes}));
 for (const [name, value] of languageTypes) {
     if (typeof value === "function") registerClass(value);
     if (platformConstants[name]) installPlatformConstants(value, platformConstants[name]);
@@ -7896,7 +7939,13 @@ function describePlatform(value) {
     if (name === "Function") sample = function (argument) {};
     else if (name === "RegExp" || Object.hasOwn(as3Errors, name)) sample = new value();
     else if (languageTypes.has(name)) sample = numeric ? Number.prototype : value.prototype;
-    else if (contract) sample = nativeObject(contract[0]);
+    else if (contract) sample = typeof contract[0] === "string" ? nativeObject(contract[0]) : contract[0];
+    else if (short === "Timer") sample = scriptTimer(0);
+    else if (Object.hasOwn(services.types, short)) {
+        const implementation = services.types[short];
+        sample = ["Sample", "StackFrame", "NewObjectSample", "DeleteObjectSample", "PrintJobOptions"].includes(short)
+            ? new implementation() : implementation.prototype;
+    }
     else if (short?.endsWith("Event")) {
         // Inspect the same property descriptors without invoking constructors that require a payload.
         sample = flashEvents.sample(short);
@@ -7964,6 +8013,12 @@ const classHooks = {
                 return event ? classHooks.event(name, ...args) : nativeObject(name, ...args);
             };
             Object.defineProperty(type, Symbol.hasInstance, { value: value => classHooks.isType(value, name) });
+            const service = name === "ByteArray" ? ByteArray : services.types[name];
+            if (service) {
+                const descriptors = Object.getOwnPropertyDescriptors(service);
+                for (const key of ["name", "length", "prototype"]) delete descriptors[key];
+                Object.defineProperties(type, descriptors);
+            }
             if (name === "LoaderInfo") type.getLoaderInfoByDefinition = definition => definitionInfo.get(definition) ?? null;
             if (name === "ContextMenu") Object.defineProperty(type, "isSupported", {get: () => true});
             if (name === "GameInput") Object.defineProperties(type, Object.getOwnPropertyDescriptors(gameInputSymbols));
@@ -8069,6 +8124,8 @@ const classHooks = {
         name.toLowerCase().replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()),
     isType: (value, type) => {
         type = platformTypes.get(type) ?? type;
+        if (type === "IExternalizable") return value instanceof IExternalizable;
+        if (Object.hasOwn(services.types, type)) return value instanceof services.types[type];
         if (Object.hasOwn(globalizationClasses, type)) return value instanceof globalizationClasses[type];
         if (Object.hasOwn(flashText.classes, type)) return value instanceof flashText.classes[type];
         if (Object.hasOwn(as3Errors, type)) return value instanceof as3Errors[type];
@@ -8189,6 +8246,8 @@ const classHooks = {
 function makeBundle(scene, actions, definitions, page, address = page, wasm = undefined) {
     const bundle = { id: bundleSequence++, scene, actions, page, wasm, symbols: new Map(), initialized: new Set(), assetKeys: new Map(),
         source: new URL(scene.workspace?.source ?? address, page) };
+    bundle.permissions = moviePermissions(bundle.source);
+    let security;
     for (const [id, clip] of Object.entries(scene.clips))
         if (id !== "0" && clip.type && !bundle.symbols.has(clip.type)) bundle.symbols.set(clip.type, Number(id));
     for (const [id, button] of Object.entries(scene.buttons ?? {}))
@@ -8206,6 +8265,8 @@ function makeBundle(scene, actions, definitions, page, address = page, wasm = un
         memory: () => memoryOf(bundle.domain ?? mainDomain).operations,
         nativeSymbol(name) {
             if (name === "SharedObject" || name === "flash.net.SharedObject") return sharedObjectTypeFor(bundle);
+            if (name === "Security" || name === "flash.system.Security")
+                return security ??= Object.assign(Object.create(classHooks.nativeSymbol("Security")), bundle.permissions.declarations);
             if (name === "navigateToURL")
                 return (request, target) => browserMedia.navigate(request, target, value => movieAddress(value, bundle));
             if (name === "getDefinitionByName") return value => {
@@ -10567,6 +10628,7 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     write_text(shared / "platform.js", web::platform_constants);
     write_text(shared / "as3.js", web::class_runtime);
     write_text(shared / "builtins.js", web::builtins_runtime);
+    write_text(shared / "services.js", web::services_runtime);
     write_text(shared / "text.js", web::text_runtime);
     write_text(shared / "text-engine.js", web::text_engine_runtime);
     write_text(shared / "events.js", web::event_runtime);

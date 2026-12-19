@@ -8,6 +8,7 @@ namespace flash::web
 inline bool flash_event_type(std::string_view spelling)
 {
     constexpr std::string_view package = "flash.events.";
+    if (spelling == "flash.automation.StageCaptureEvent") return true;
     if (spelling.starts_with(package))
         spelling.remove_prefix(package.size());
     constexpr std::string_view events[]{
@@ -94,7 +95,7 @@ function classLayout(name) {
         constants.includes(key) || Object.hasOwn(independentFields, key) ||
         Object.hasOwn(shared, key) || Object.values(shared).includes(key) ||
         (key === "errorID" || key === "text") && Object.hasOwn(fields, "error"));
-    const transferred = declared.filter(key => !Object.hasOwn(independentFields, key));
+    const transferred = declared.filter(key => !Object.hasOwn(independentFields, key) && fields[key][2] !== "transient");
     const required = params.filter(param => param.length === 2).length;
     return {fields, bindings, shared, declared, params, required, transferred, constants,
         cloneType: Object.hasOwn(eventLayouts, cloneType) ? cloneType : "Event",
@@ -139,7 +140,7 @@ export function flashEventObjects({associate, current, viewOf, toStage, update, 
         formatToString: formatEvent,
         toString() {
             const {kind, layout} = states.get(this);
-            const fields = [...new Set(baseFields.concat(layout.bindings.slice(3).filter(Boolean)))];
+            const fields = [...new Set(baseFields.concat(layout.bindings.slice(3).filter(key => key && layout.fields[key][2] !== "transient")))];
             return formatEvent.call(this, kind, ...fields);
         },
         clone() {

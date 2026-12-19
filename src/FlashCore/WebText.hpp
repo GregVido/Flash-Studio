@@ -1770,7 +1770,23 @@ export class QName {
     valueOf() { return this; }
 }
 
+)JS" R"JS(const xmlNotifications = new WeakMap(), renamedNodes = new WeakMap();
+let renameVersion = 0;
 function xmlView(nodes, kind = "XMLList") {
+    // DOM has no renameNode. Resolve replacements through existing E4X aliases as well.
+    let version = renameVersion;
+    function resolve() {
+        if (version === renameVersion) return;
+        version = renameVersion;
+        for (let i = 0; i < nodes.length; ++i)
+            while (renamedNodes.has(nodes[i])) nodes[i] = renamedNodes.get(nodes[i]);
+    }
+    function notify(node, command, value, detail = null) {
+        for (let item = node; item; item = item.ownerElement ?? item.parentElement) {
+            const handler = xmlNotifications.get(item);
+            if (handler) handler(xmlView([item], "XML"), command, xmlView([node], "XML"), value, detail);
+        }
+    }
     const xmlns = "http://www.w3.org/2000/xmlns/";
     const matches = (node, name) => name instanceof QName ?
         (name.localName === "*" || node.localName === name.localName) && (name.uri === null || (node.namespaceURI ?? "") === name.uri) :
@@ -1795,7 +1811,11 @@ function xmlView(nodes, kind = "XMLList") {
     const edit = (value, operation) => {
         const parent = nodes[0];
         if (!parent || parent.nodeType !== Node.ELEMENT_NODE) return view;
-        parent[operation](...replacements(value));
+        const before = operation === "replaceChildren" ? [...parent.childNodes] : [];
+        const entries = replacements(value);
+        parent[operation](...entries);
+        for (const child of before) notify(parent, "nodeRemoved", xmlView([child], "XML"));
+        for (const child of entries) notify(parent, "nodeAdded", typeof child === "string" ? child : xmlView([child], "XML"));
         return view;
     };
     const insert = (reference, value, after) => {
@@ -1805,6 +1825,7 @@ function xmlView(nodes, kind = "XMLList") {
         const child = xmlObjects.get(reference)?.nodes[0];
         if (!child || child.parentNode !== parent) return undefined;
         child[after ? "after" : "before"](...replacements(value));
+        notify(parent, "nodeAdded", value);
         return view;
     };
     const namespaces = includeParents => {
@@ -1828,6 +1849,55 @@ function xmlView(nodes, kind = "XMLList") {
         }
     };
     const parentOf = node => node?.ownerElement ?? node?.parentElement;
+    function single() {
+        resolve();
+        if (nodes.length !== 1) throw new TypeError("Une seule valeur XML est requise.");
+        return nodes[0];
+    }
+    function rename(local, namespace, change) {
+        const node = single(), attribute = node.nodeType === Node.ATTRIBUTE_NODE;
+        if (!attribute && node.nodeType !== Node.ELEMENT_NODE) return;
+        const uri = namespace?.uri ?? node.namespaceURI ?? "";
+        let prefix = namespace ? namespace.prefix : node.prefix;
+        if (uri && !prefix) prefix = node.lookupPrefix(uri);
+        if (attribute && uri && !prefix) {
+            let suffix = 0;
+            do { prefix = "ns" + suffix++; } while (node.lookupNamespaceURI(prefix));
+        }
+        const qualified = (uri && prefix ? prefix + ":" : "") + local;
+        const doc = node.ownerDocument, parent = parentOf(node);
+        let replacement;
+        if (attribute) {
+            replacement = doc.createAttributeNS(uri || null, qualified);
+            replacement.value = node.value;
+            if (parent) {
+                parent.removeAttributeNode(node);
+                parent.setAttributeNodeNS(replacement);
+            }
+        } else {
+            replacement = doc.createElementNS(uri || null, qualified);
+            for (const attr of Array.from(node.attributes)) {
+                node.removeAttributeNode(attr);
+                replacement.setAttributeNodeNS(attr);
+            }
+            while (node.firstChild) replacement.appendChild(node.firstChild);
+            node.replaceWith(replacement);
+        }
+        const target = attribute ? parent : replacement;
+        if (target && namespace) {
+            const declaration = prefix ? "xmlns:" + prefix : "xmlns";
+            if (uri || target.hasAttribute(declaration)) target.setAttributeNS(xmlns, declaration, uri);
+        }
+        renamedNodes.set(node, replacement);
+        ++renameVersion;
+        nodes[0] = replacement;
+        if (xmlNotifications.has(node)) {
+            xmlNotifications.set(replacement, xmlNotifications.get(node));
+            xmlNotifications.delete(node);
+        }
+        notify(replacement, change, change === "namespaceSet" ? namespace : local,
+            change === "namespaceSet" ? new Namespace(node.prefix ?? "", node.namespaceURI ?? "") : node.localName);
+    }
     const simple = () => nodes.length <= 1 ? !nodes[0]?.children?.length &&
         !["comment", "processing-instruction"].includes(nodeKind(nodes[0])) :
         nodes.every(node => nodeKind(node) !== "element");
@@ -1865,6 +1935,47 @@ function xmlView(nodes, kind = "XMLList") {
         attributes: () => xmlView(attrs("*")),
         descendants: (name = "*") => xmlView(nodes.flatMap(node => [...(node.getElementsByTagName?.("*") ?? [])]
             .filter(child => matches(child, name)))),
+        addNamespace(value) {
+            const target = single(), ns = new Namespace(value);
+            if (target.nodeType === Node.ELEMENT_NODE && ns.prefix !== undefined &&
+                (ns.prefix || target.namespaceURI)) {
+                target.setAttributeNS(xmlns, ns.prefix ? "xmlns:" + ns.prefix : "xmlns", ns.uri);
+                notify(target, "namespaceAdded", ns);
+            }
+            return view;
+        },
+        removeNamespace(value) {
+            const root = single(), ns = new Namespace(value);
+            if (root.nodeType !== Node.ELEMENT_NODE) return view;
+            for (const target of [root, ...root.getElementsByTagName("*")]) {
+                for (const attr of [...target.attributes]) {
+                    if (attr.namespaceURI !== xmlns || attr.value !== ns.uri) continue;
+                    const prefix = attr.name === "xmlns" ? "" : attr.localName;
+                    if (ns.prefix !== undefined && ns.prefix !== prefix) continue;
+                    const used = item => (item.prefix ?? "") === prefix && item.namespaceURI === ns.uri;
+                    if (used(target) || [...target.attributes].some(used)) continue;
+                    target.removeAttributeNode(attr);
+                    notify(target, "namespaceRemoved", ns);
+                }
+            }
+            return view;
+        },
+        setLocalName(value) {
+            rename(value instanceof QName ? value.localName : String(value), null, "nameSet");
+        },
+        setName(value) {
+            const name = new QName(value);
+            rename(name.localName, new Namespace(name.uri ?? ""), "nameSet");
+        },
+        setNamespace(value) { rename(single().localName, new Namespace(value), "namespaceSet"); },
+        ...(kind === "XML" ? {
+            notification() { return xmlNotifications.get(single()) ?? null; },
+            setNotification(handler) {
+                if (handler == null) xmlNotifications.delete(single());
+                else if (typeof handler === "function") xmlNotifications.set(single(), handler);
+                else throw new TypeError("Fonction de notification XML attendue.");
+            }
+        } : {}),
         setChildren: value => edit(value, "replaceChildren"),
         appendChild: value => edit(value, "append"),
         prependChild: value => edit(value, "prepend"),
@@ -1879,6 +1990,7 @@ function xmlView(nodes, kind = "XMLList") {
             if (matching.length) {
                 matching[0].replaceWith(...replacements(value));
                 for (const node of matching.slice(1)) node.remove();
+                notify(parent, "nodeChanged", value, xmlView(matching));
             }
             return view;
         },
@@ -1903,6 +2015,7 @@ function xmlView(nodes, kind = "XMLList") {
     };
     const view = new Proxy(Object.create(null), {
         get(_, key) {
+            resolve();
             if (key === Symbol.toPrimitive) return text;
             if (typeof key !== "string") return undefined;
             if (Object.hasOwn(api, key)) return api[key];
@@ -1922,7 +2035,13 @@ function xmlView(nodes, kind = "XMLList") {
                 return true;
             }
             if (key === "@*" || !key.startsWith("@")) return false;
-            for (const node of nodes) node.setAttribute?.(key.slice(1), String(value));
+            resolve();
+            for (const node of nodes) {
+                if (!node.setAttribute) continue;
+                const name = key.slice(1), previous = node.getAttribute(name);
+                node.setAttribute(name, String(value));
+                notify(node, previous == null ? "attributeAdded" : "attributeChanged", name, previous ?? String(value));
+            }
             return true;
         },
         has(_, key) {
@@ -1934,7 +2053,8 @@ function xmlView(nodes, kind = "XMLList") {
         getOwnPropertyDescriptor: (_, key) => typeof key === "string" && indexName.test(key) && Number(key) < nodes.length ?
             {configurable: true, enumerable: true, value: property(key)} : undefined,
     });
-    xmlObjects.set(view, { kind, nodes, property, api });
+    xmlObjects.set(view, {kind, get nodes() { resolve(); return nodes; },
+        property(key) { resolve(); return property(key); }, api});
     return view;
 }
 )JS";

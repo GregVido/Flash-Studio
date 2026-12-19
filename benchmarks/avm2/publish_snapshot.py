@@ -178,6 +178,16 @@ def main():
     if regressions:
         parser.exit(1, "Members announced only by Flash Player:\n" + "\n".join(regressions) + "\n")
     counts = Counter(group_for(name) for name in native_only.elements())
+    web_groups = inventory_groups(read_json(args.inventory), web)
+    native_groups = {}
+    missing = Counter((group_for(issue["member"].rsplit(".", 1)[0]), issue["status"])
+                      for issue in reports[2]["api"]["issues"])
+    for group, values in web_groups.items():
+        gaps, unavailable = missing[group, "fail"], missing[group, "skip"]
+        native_groups[group] = dict(announced=sum(values.values()) - gaps - unavailable,
+                                    gaps=gaps, unavailable=unavailable)
+    if sum(values["announced"] for values in native_groups.values()) != reports[2]["api"]["visible"]:
+        parser.exit(1, "Inconsistent native group inventory.\n")
     snapshot = {
         "measuredOn": args.measured_on.isoformat(),
         "benchmarkSwfSha256": sha256((Path(__file__).with_name("FlashStudio-Lab.swf")).read_bytes()).hexdigest(),
@@ -187,7 +197,8 @@ def main():
         "functionalScenarios": len(web["tests"]),
         "results": dict(zip(("JavaScript", "WebAssembly", "Flash Player"), map(summarize, reports), strict=True)),
         "opcodes": {key: web["opcodes"][key] for key in ("known", "checked", "rejected", "present", "verified")},
-        "webGroups": inventory_groups(read_json(args.inventory), web),
+        "webGroups": web_groups,
+        "nativeGroups": native_groups,
         "announcedOnlyByFlashPlayer": {group: counts[group] for group in GROUPS},
     }
     for language in ("en", "fr"):
