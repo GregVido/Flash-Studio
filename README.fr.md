@@ -6,6 +6,7 @@
 <p align="center">
   <a href="https://github.com/GregVido/Flash-Studio/releases/latest"><strong>↓ Télécharger pour Windows</strong></a>　·
   <a href="README.md">English</a>　·
+  <a href="https://flash-studio.gregvido.com/#demos">Démos en ligne</a>　·
   <a href="#lab">AVM2 Lab</a>　·
   <a href="#build">Compilation et CLI</a>
 </p>
@@ -30,7 +31,7 @@ Ouvre [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) et choisis **Sc
 
 Ouvre [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) et parcours les 60 images du clip `docs.StudioRobot`. Sélectionne un œil, ouvre la **forme nº 44** et déplace une poignée de Bézier. Les deux yeux partagent cette forme et changent ensemble.
 
-[![La tête de lecture suit le robot. Un œil s’ouvre sous forme de tracé vectoriel et la modification apparaît sur les deux yeux.](docs/media/studio-edit-loop.gif)](docs/media/studio-timeline.jpg)
+[![La tête de lecture suit le robot. L’éditeur de formes ouvre un œil du robot et une poignée de Bézier modifie son contour.](docs/media/studio-edit-loop.gif)](docs/media/studio-timeline.jpg)
 
 **Dans l’éditeur**　[Clip](docs/media/studio-sprite.jpg)　·　[Timeline](docs/media/studio-timeline.jpg)　·　[Forme](docs/media/studio-shape.jpg)
 
@@ -44,7 +45,7 @@ Reviens au SWF du Lab. Choisis **Exporter → HTML5 → WebAssembly**. Sélectio
 
 **À essayer**　[Fenêtre d’export](docs/media/studio-backend.jpg)　·　[Résultat web](docs/media/avm2-lab.jpg)　·　[Lancer le banc d’essai](benchmarks/avm2/README.md)
 
-Pour un export JS, choisis **JavaScript**. Si tu ouvres un dossier, filtre les SWF à convertir en conservant leur arborescence. Les animations présentent des vues simplifiées. Les liens sous chaque démo ouvrent les captures de l’interface Windows.
+Pour un export JS, choisis **JavaScript**. Si tu ouvres un dossier, filtre les SWF à convertir en conservant leur arborescence. Les trois GIF sont enregistrés dans Flash Studio sous Windows. Clique sur les liens sous chaque démo pour examiner les captures en taille réelle.
 
 <details>
 <summary><strong>Ressources, formats et raccourcis</strong></summary>
@@ -59,6 +60,16 @@ Pour un export JS, choisis **JavaScript**. Si tu ouvres un dossier, filtre les S
 La langue et le thème se règlent dans **Paramètres**. Pour un projet HTML5 connecté, garde `flashstudio-network.json` dans le dossier source. Le guide exporté et `export-html5.log` détaillent la configuration et les points de portage.
 
 </details>
+
+## Joue avec les exports WebAssembly
+
+| [Jouer à Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=fr) | [Explorer Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=fr) |
+| --- | --- |
+| [![Le robot et trois cristaux au-dessus de plateformes flottantes.](docs/media/OrbitHop-fr.png)](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=fr) | [![Courbes lumineuses de Prism sur fond bleu nuit.](docs/media/Prism.png)](https://flash-studio.gregvido.com/?demo=Prism&lang=fr) |
+| Récupère neuf cristaux en trois niveaux. Utilise **← →** pour avancer, **Espace** pour sauter et **R** pour recommencer. Sur mobile, utilise les boutons sous le jeu. | Déplace le pointeur pour modifier le nombre de lobes et l’amplitude des courbes. Clique ou touche la scène pour changer de palette. |
+| [SWF](examples/web/OrbitHop.swf) · [ActionScript](examples/web/OrbitHop.as) | [SWF](examples/web/Prism.swf) · [ActionScript](examples/web/Prism.as) |
+
+Les deux démos partent d’un SWF compilé en ActionScript 3. [Reproduire la conversion avec FlashTool](examples/web/README.md).
 
 <a id="lab"></a>
 

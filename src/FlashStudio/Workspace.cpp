@@ -132,7 +132,10 @@ std::optional<std::filesystem::path> dialog(const Window& window, bool save, std
     std::wstring_view suggested = {}, DocumentFormat* format = nullptr, bool folder = false, bool raster = false, bool vector = false,
     ResourceImport resource = ResourceImport::none)
 {
-    auto picker = create_instance<IFileDialog>(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog);
+    // Both folder operations use the shell's folder picker. Only the title
+    // distinguishes an export destination from a source directory.
+    const bool save_file = save && !folder;
+    auto picker = create_instance<IFileDialog>(save_file ? CLSID_FileSaveDialog : CLSID_FileOpenDialog);
     const std::wstring wildcard = L"*" + std::wstring(extension);
     COMDLG_FILTERSPEC types[]{
         {extension == L".swf" ? tr(L"Animation Flash") : tr(L"Fichiers correspondants"), wildcard.c_str()},
@@ -173,9 +176,9 @@ std::optional<std::filesystem::path> dialog(const Window& window, bool save, std
     DWORD options{};
     check_hresult(picker->GetOptions(&options));
     check_hresult(picker->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
-        (save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST) | (format || raster ? FOS_STRICTFILETYPES : 0) |
+        (save_file ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST) | (format || raster ? FOS_STRICTFILETYPES : 0) |
         (folder ? FOS_PICKFOLDERS : 0)));
-    if (save && !extension.empty())
+    if (save_file && !extension.empty())
     {
         check_hresult(picker->SetDefaultExtension(format && *format == DocumentFormat::xml ? L"xml" : wildcard.c_str() + 2));
         const std::wstring name(suggested);
@@ -2688,7 +2691,7 @@ fire_and_forget Workspace::export_folder_html5()
                 if (checked[index])
                     selection.push_back(index);
             if (!selection.empty())
-                destination = dialog(window_, false, L"", {}, nullptr, true);
+                destination = dialog(window_, true, L"", {}, nullptr, true);
         }
     }
     catch (const hresult_error& error) { failure = error.message(); }
@@ -2793,7 +2796,7 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
         if (!confirmed) co_return;
     }
     std::optional<std::filesystem::path> destination;
-    try { destination = dialog(window_, false, L"", {}, nullptr, true); }
+    try { destination = dialog(window_, true, L"", {}, nullptr, true); }
     catch (const hresult_error& error) { status(error.message(), true); }
     if (!destination)
         co_return;

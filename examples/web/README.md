@@ -1,0 +1,27 @@
+# From AS3 to a playable browser demo
+
+[Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=en) runs its platform physics, level progression and input handling inside the movie. [Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=en) draws a changing polar curve with the Flash drawing API. Both have a 960 × 540 stage at 60 fps.
+
+## Export the included SWFs
+
+In Flash Studio, open a movie, choose **Export → HTML5 → WebAssembly** and select a destination folder. You can also use FlashTool from the repository root with a fresh destination for each movie.
+
+```powershell
+$tool = ".\artifacts\bin\x64\Release\FlashTool\FlashTool.exe"
+& $tool export-html5 examples/web/OrbitHop.swf artifacts/OrbitHop-web --wasm
+& $tool export-html5 examples/web/Prism.swf artifacts/Prism-web --wasm
+Set-Location artifacts/OrbitHop-web
+py -3 serve.py
+```
+
+Open the local address printed by the server and choose `OrbitHop.html`. Use `?lang=fr` to play in French. To run Prism, stop the server and start it from the Prism export directory.
+
+## Rebuild the movies
+
+The included SWFs are ready to open. To change the examples, edit their AS3 files and run the following command after installing Java and [the AS3 tools](../../scripts/install-as3-tools.ps1).
+
+```powershell
+py -3 examples/web/build.py
+```
+
+Use `--tools PATH` if `asc.jar` and `playerglobal.swc` are outside the x64 Release tools folder. Use `--out PATH` for a separate output directory. The web gallery supplies optional touch buttons that send the same keyboard events as desktop play.

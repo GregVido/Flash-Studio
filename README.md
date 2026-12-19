@@ -6,6 +6,7 @@
 <p align="center">
   <a href="https://github.com/GregVido/Flash-Studio/releases/latest"><strong>↓ Download for Windows</strong></a>　·
   <a href="README.fr.md">Français</a>　·
+  <a href="https://flash-studio.gregvido.com/#demos">Live demos</a>　·
   <a href="#lab">AVM2 Lab</a>　·
   <a href="#build">Build &amp; CLI</a>
 </p>
@@ -20,7 +21,7 @@
 
 Open [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) and select **Scripts → studio.lab → Lab**. Inside `animateRobot`, follow the sine wave that makes the robot float. Switch to **Instructions** to find the corresponding `callproperty`.
 
-[![The class browser opens Lab. Math.sin is highlighted in ActionScript, then callproperty appears in P-code.](docs/media/studio-code-loop.gif)](docs/media/studio-scripts.jpg)
+[![Flash Studio switches from animateRobot in ActionScript to the callproperty instruction for Math.sin.](docs/media/studio-code-loop.gif)](docs/media/studio-scripts.jpg)
 
 **In the editor**　[ActionScript](docs/media/studio-scripts.jpg)　·　[P-code](docs/media/studio-pcode.jpg)　·　[Original robot code](benchmarks/avm2/Mascot.as)
 
@@ -30,7 +31,7 @@ Open [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) and select **Scr
 
 Open [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) and scrub through the 60 frames of `docs.StudioRobot`. Select an eye, open **Shape #44** and drag a Bézier handle. Both eyes use the same shape, so one edit changes both.
 
-[![A playhead follows the robot’s movement. The left eye opens as a vector outline and both eyes change together.](docs/media/studio-edit-loop.gif)](docs/media/studio-timeline.jpg)
+[![A playhead follows the robot’s movement. The shape editor opens the left eye and a Bézier handle changes its outline.](docs/media/studio-edit-loop.gif)](docs/media/studio-timeline.jpg)
 
 **In the editor**　[MovieClip](docs/media/studio-sprite.jpg)　·　[Timeline](docs/media/studio-timeline.jpg)　·　[Shape](docs/media/studio-shape.jpg)
 
@@ -44,7 +45,7 @@ Return to the Lab SWF. Choose **Export → HTML5 → WebAssembly**. Pick a desti
 
 **Try it**　[Export dialog](docs/media/studio-backend.jpg)　·　[Web result](docs/media/avm2-lab.jpg)　·　[Run the benchmark](benchmarks/avm2/README.md)
 
-Choose **JavaScript** for a JS export. For a folder, filter and select the movies to keep their relative paths. The illustrated tours above use simplified views. The screenshot links show the Windows interface.
+Choose **JavaScript** for a JS export. For a folder, filter and select the movies to keep their relative paths. All three GIFs are recordings of Flash Studio on Windows. The links below each demo open full-size captures.
 
 <details>
 <summary><strong>Resources, output formats and shortcuts</strong></summary>
@@ -59,6 +60,16 @@ Choose **JavaScript** for a JS export. For a folder, filter and select the movie
 Set language and theme in **Settings**. For connected HTML5 projects, keep `flashstudio-network.json` in the source folder. The export’s readme and `export-html5.log` describe setup and porting notes.
 
 </details>
+
+## Play the WebAssembly exports
+
+| [Play Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=en) | [Explore Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=en) |
+| --- | --- |
+| [![The robot and three crystals above floating platforms.](docs/media/OrbitHop-en.png)](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=en) | [![Prism’s glowing curves against a midnight blue background.](docs/media/Prism.png)](https://flash-studio.gregvido.com/?demo=Prism&lang=en) |
+| Collect nine crystals across three levels. Use **← →** to move, **Space** to jump and **R** to restart. Touch controls sit below the game. | Move the pointer to change the number of lobes and the amplitude of the curves. Click or tap the stage to switch palettes. |
+| [SWF](examples/web/OrbitHop.swf) · [ActionScript](examples/web/OrbitHop.as) | [SWF](examples/web/Prism.swf) · [ActionScript](examples/web/Prism.as) |
+
+Both demos start as ActionScript 3 movies. [Reproduce the conversion with FlashTool](examples/web/README.md).
 
 <a id="lab"></a>
 
