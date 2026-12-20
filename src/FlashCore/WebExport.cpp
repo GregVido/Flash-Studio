@@ -11,6 +11,7 @@
 #include "WebBuiltins.hpp"
 #include "WebServices.hpp"
 #include "WebGroups.hpp"
+#include "WebTVMedia.hpp"
 #include "WebStreaming.hpp"
 #include "WebPlatform.hpp"
 #include "WebWorkers.hpp"
@@ -102,6 +103,7 @@ import { ConvertedClasses, convertedClassName, convertedDescription, convertedMe
 import { runtimeServices, moviePermissions, serviceHost } from "./services.js";
 import { networkHost, networkPlatform, installSystem } from "./browser-platform.js";
 import { mediaValues } from "./streaming.js";
+import { tvMedia } from "./tvmedia.js";
 import { disposeXML } from "./text.js";
 import { ObjectEncoding, dynamicProperties, DynamicPropertyOutput, recordResponseUrl } from "./media.js";
 import { as3Date, as3RegExp, as3Errors, initializeError } from "./builtins.js";
@@ -7138,6 +7140,7 @@ function loadInlineImage(parent, src, width, height, owner = mainBundle) {
 }
 
 function nativeObject(name, ...args) {
+    name = vendorAliases.get(name) ?? name;
     const view = makeNativeObject(name, ...args);
     if (typeof view === "object" && view !== null) {
         displayTypes.set(view, name);
@@ -7653,6 +7656,15 @@ for (const [group, types] of [...Object.entries(browserTypes), ...Object.entries
     Object.assign(services.types, types);
     Object.assign(services.groups[group] ??= {}, types);
 }
+// Keep vendor definitions qualified. TextFormat and DRMManager exist in two namespaces.
+const vendorTypes = new Map();
+for (const [group, types] of Object.entries(tvMedia)) {
+    for (const [name, type] of Object.entries(types)) {
+        const qualified = group + "." + name;
+        vendorTypes.set(qualified, type);
+        services.types[qualified] = type;
+    }
+}
 stage.addEventListener("flashstudio:command", event => {
     const {name, args = []} = event.detail ?? {};
     if (typeof name === "string" && Array.isArray(args)) services.command(name, ...args);
@@ -7931,6 +7943,13 @@ for (const [qualified, values] of Object.entries(platformConstants)) {
     if (short) installPlatformConstants(nativeSymbols[short], values);
     else platformStatics.set(qualified, null);
 }
+const vendorAliases = new Map();
+for (const key of vendorTypes.keys()) {
+    const short = key.split(".").pop();
+    platformTypes.set(key, key);
+    if (![...platformTypes.values()].includes(short))
+        vendorAliases.set(short, vendorAliases.has(short) ? null : key);
+}
 const platformQualifiedNames = new Map([...platformTypes].map(([qualified, short]) => [short, qualified]));
 const flashNumber = Object.defineProperties(function (value) {
     return arguments.length ? Number(value) : 0;
@@ -8014,7 +8033,8 @@ function describePlatform(value) {
     else if (short === "Timer") sample = scriptTimer(0);
     else if (Object.hasOwn(services.types, short)) {
         const implementation = services.types[short];
-        sample = ["Sample", "StackFrame", "NewObjectSample", "DeleteObjectSample", "PrintJobOptions", "LoaderContext", "JPEGLoaderContext"].includes(short)
+        sample = vendorTypes.has(short) && implementation.inspectInstance ||
+            ["Sample", "StackFrame", "NewObjectSample", "DeleteObjectSample", "PrintJobOptions", "LoaderContext", "JPEGLoaderContext"].includes(short)
             ? new implementation() : implementation.prototype;
     }
     else if (short?.endsWith("Event")) {
@@ -8077,6 +8097,7 @@ const classHooks = {
         if (bitmapView) bitmapViews.set(view, bitmapView);
     },
     nativeClass(name) {
+        name = vendorAliases.get(name) ?? name;
         if (!nativeClasses.has(name)) {
             const event = name.endsWith("Event") && !Object.hasOwn(services.types, name);
             let type = function (...args) {
@@ -8206,7 +8227,7 @@ const classHooks = {
     eventName: name => name === "CONTEXT3D_CREATE" ? "context3DCreate" :
         name.toLowerCase().replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()),
     isType: (value, type) => {
-        type = platformTypes.get(type) ?? type;
+        type = platformTypes.get(type) ?? vendorAliases.get(type) ?? type;
         if (type === "IExternalizable") return value instanceof IExternalizable;
         if (type === "IDynamicPropertyOutput") return value instanceof DynamicPropertyOutput;
         if (type === "IDynamicPropertyWriter") return typeof value?.writeDynamicProperties === "function";
@@ -10716,6 +10737,7 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     write_text(shared / "builtins.js", web::builtins_runtime);
     write_text(shared / "services.js", web::services_runtime);
     write_text(shared / "groups.js", web::groups_runtime);
+    write_text(shared / "tvmedia.js", web::tvmedia_runtime);
     write_text(shared / "streaming.js", web::streaming_runtime);
     write_text(shared / "workers.js", web::workers_runtime);
     write_text(shared / "browser-platform.js", web::platform_runtime);

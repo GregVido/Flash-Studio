@@ -36,6 +36,9 @@ bool browser_type(std::string_view name)
         "AVABRParameters", "AVABRProfileInfo", "AVCaptionStyle", "AVCuePoint", "AVInsertionResult", "AVNetworkingParams",
         "AVPeriodInfo", "AVResult", "AVTagData", "AVTimeline", "AVTrackInfo", "ID3Info", "MicrophoneEnhancedOptions",
         "TimeRange", "ReplaceTimeRange",
+        "MediaResource", "ABRControlParameters", "BufferControlParameters", "CustomRangeMetadata", "BillingMetricsConfiguration",
+        "MediaPlayerItemConfig", "Version", "Profile", "Track", "AudioTrack", "ClosedCaptionsTrack", "Metadata", "TimedMetadata",
+        "AdvertisingMetadata", "AuditudeSettings", "Notification", "NetworkConfiguration", "TagDecoder",
         "TextExtent", "CSMSettings", "CompositionAttributeRange", "JPEGXREncoderOptions", "AVLoader",
         "Shader", "ShaderData", "ShaderJob", "ShaderParameter", "ShaderInput", "GraphicsShaderFill", "ShaderFilter",
         "ActionGenerator", "AutomationAction", "KeyboardAutomationAction", "MouseAutomationAction", "StageCapture", "Configuration",
@@ -412,9 +415,11 @@ class Compiler
                 return {"clip.object(" + arguments(")") + ')'};
             if (in(type_name, {"Array", "Date", "RegExp"}) || language_error(type_name))
                 return {"new (clip.nativeSymbol(" + json_string(type_name) + "))(" + arguments(")") + ')'};
+            if (std::string_view(type_name).starts_with("com.adobe.tvsdk."))
+                return {"new (clip.nativeSymbol(" + json_string(type_name) + "))(" + arguments(")") + ')'};
             const auto native = std::string_view(type_name).substr(type_name.find_last_of('.') + 1);
             if (browser_type(native) && (native == type_name || std::string_view(type_name).starts_with("flash.") ||
-                std::string_view(type_name).starts_with("adobe.utils.") || std::string_view(type_name).starts_with("com.adobe.tvsdk.")))
+                std::string_view(type_name).starts_with("adobe.utils.")))
             {
                 auto args = arguments(")");
                 return {"clip.native(" + json_string(native) + (args.empty() ? "" : ", " + args) + ')'};
@@ -509,11 +514,16 @@ class Compiler
         if (peek() == ".")
         {
             std::string qualified(id);
-            for (std::size_t offset = 0; offset < 12 && peek(offset) == "." && !peek(offset + 1).empty();
+            for (std::size_t offset = 0; offset < 24 && peek(offset) == "." && !peek(offset + 1).empty();
                 offset += 2)
             {
                 qualified += '.';
                 qualified += peek(offset + 1);
+                if (qualified.starts_with("com.adobe.tvsdk.") && peek(offset + 1).front() >= 'A' && peek(offset + 1).front() <= 'Z')
+                {
+                    for (std::size_t i = 0; i < offset + 2; ++i) take();
+                    return {"clip.nativeSymbol(" + json_string(qualified) + ')'};
+                }
                 if (const auto platform = flash_constant_type(qualified); !platform.empty())
                 {
                     for (std::size_t i = 0; i < offset + 2; ++i) take();

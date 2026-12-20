@@ -1,8 +1,40 @@
         private function addStreamingJobs():void
         {
+            addProbe(4, "av-metadata", "Métadonnées", "Clonage, types et clés absentes", avMetadata);
+            addProbe(4, "av-config", "Configuration TVSDK", "Débit, stratégie réseau et publicité", avConfig);
             addProbe(4, "av-options", "Paramètres AV", "Réseau, sous-titres et adaptation du débit", avOptions);
             addProbe(4, "av-period", "Périodes AV", "Pistes, repères et index de période", avPeriod);
             addProbe(4, "av-range", "Intervalles vidéo", "Bornes inclusives et fusion d’intervalles", avRange);
+        }
+
+        private function avMetadata():String
+        {
+            var type:Class = getDefinitionByName("com.adobe.tvsdk.mediacore.metadata.Metadata") as Class;
+            var data:Object = new type();
+            data.setValue("title","Studio");
+            data.setObject("track",{language:"fr"});
+            var other:Object = data.clone();
+            data.setValue("title","Lab");
+            check(other === data && other.getValue("title") == "Lab" && other.keySet.length == 2, "Référence partagée");
+            check(data.getObject("track").language == "fr" && data.getObject("title") == null &&
+                data.getValue("none") == "", "Type de valeur");
+            return other.getValue("title") + " / " + data.getValue("title");
+        }
+
+        private function avConfig():String
+        {
+            var type:Class = getDefinitionByName("com.adobe.tvsdk.mediacore.system.NetworkConfiguration") as Class;
+            var net:Object = new type();
+            check(net.masterUpdateInterval == -1 && net.keepAlive && net.numFragmentsToTryBeforeError == 5, "Réseau");
+            type = getDefinitionByName("com.adobe.tvsdk.mediacore.ABRControlParameters") as Class;
+            var rate:Object = new type();
+            check(rate.initialBitRate == 0 && rate.maxBitRate == 2147483647 && rate.policy == 1, "Débit");
+            type = getDefinitionByName("com.adobe.tvsdk.mediacore.metadata.AdvertisingMetadata") as Class;
+            var ads:Object = new type();
+            check(ads.hasPreroll && ads.hasDelayAdLoading, "Préchargement");
+            ads.preroll = false;
+            check(!ads.hasPreroll && ads.clone() !== ads, "Copie des réglages");
+            return net.numFragmentsToTryBeforeError + " / " + rate.maxBitRate;
         }
 
         private function avOptions():String
