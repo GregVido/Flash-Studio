@@ -77,7 +77,9 @@ Les deux démos partent d’un SWF compilé en ActionScript 3. [Reproduire la co
 
 ## AVM2 Lab
 
-Les exports **JavaScript et WebAssembly** réussissent chacun **265 scénarios sur 265**. Flash Player en réussit 261. Quatre autres dépendent de l’environnement.
+Les exports **JavaScript et WebAssembly** réussissent chacun **278 scénarios sur 278**. Flash Player en réussit 274. Quatre autres dépendent de l’environnement.
+
+**Vidéo et streaming** compte désormais **1 392 entrées visibles sur 1 407** dans les exports, dont les 1 389 annoncées par Flash Player. Un [test du SDK](benchmarks/avm2/verify_runtime_sdk.py) exécute les 15 initialiseurs d’interface restants dans les deux exports.
 
 [![Comparatif AVM2 entre WebAssembly, JavaScript et Flash Player, avec la disponibilité des membres du SDK, les résultats des tests et les instructions vérifiées.](docs/media/avm2-coverage-fr.svg)](docs/avm2-snapshot.json)
 
@@ -86,8 +88,9 @@ Les exports **JavaScript et WebAssembly** réussissent chacun **265 scénarios s
 <details>
 <summary><strong>Lire les mesures et les limites du navigateur</strong></summary>
 
-- **Catalogue.** `describeType` annonce 3 953 des 4 827 membres du SDK dans les deux exports. Il reste 58 écarts de métadonnées et 816 membres inaccessibles. Chaque graphique renvoie au [relevé complet](docs/avm2-snapshot.json).
-- **Exécution.** Le [banc d’essai](benchmarks/avm2/README.md) vérifie entre autres les messages AMF, la réplication et les échanges avec un worker. Le [test du SDK](benchmarks/avm2/verify_runtime_sdk.py) exécute aussi cinq initialiseurs d’interface et deux méthodes de bibliothèque partagées.
+- **Catalogue.** `describeType` annonce 4 795 des 4 827 membres du SDK dans les deux exports. Le test du SDK exécute directement les 30 initialiseurs d’interface et les deux méthodes de bibliothèque partagée qui échappent à ce décompte. [Relevé complet](docs/avm2-snapshot.json).
+- **Comportement.** Le [banc d’essai](benchmarks/avm2/README.md) vérifie l’extraction PCM, le cadrage vidéo, les métadonnées des pistes et les états du lecteur. Le catalogue mesure la visibilité. Chaque scénario vérifie un comportement précis.
+- **Lecture.** Les codecs et les flux HLS lisibles dépendent du navigateur. La caméra et le micro nécessitent une autorisation. Les contenus protégés exigent un fournisseur de licences compatible configuré par l’hôte.
 - **Bytecode.** Les tests de comportement ciblent les 146 instructions émises par le Lab. Les 192 contrôles de format comprennent 177 allers-retours à l’octet près et 15 rejets attendus.
 - **Réseau.** Les pairs web partagent une même origine. Le RTMFP externe et le multicast IP nécessitent une passerelle. Les certificats TLS, installations et mises à jour restent sous le contrôle du navigateur ou de l’hôte.
 

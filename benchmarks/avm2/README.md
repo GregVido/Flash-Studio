@@ -2,6 +2,31 @@
 
 Un SWF AS3 de **1 120 × 700 px**, réglé à **60 i/s**, pour comparer un lecteur Flash et les sorties HTML5 de Flash Studio sur des scénarios identiques. La scène animée réagit à la cadence réelle et conserve un historique des dernières mesures.
 
+## Vidéo et streaming
+
+Le même SWF vérifie dans Flash Player et les exports web les intervalles de temps, les métadonnées, les paramètres réseau, les placements, le cadrage vidéo, l’extraction audio PCM et les valeurs initiales du lecteur TVSDK. Les quatre cas contextuels du dernier relevé Flash Player concernent `GeolocationEvent`, l’événement `RENDER`, la publication RTMP et l’enregistrement RTMP avec ajout.
+
+Les commandes suivantes utilisent le SDK installé localement et les dossiers de sortie du Lab.
+
+```powershell
+python benchmarks/avm2/verify_runtime_sdk.py
+node tests/web-streaming.mjs chemin/vers/export-js
+node tests/web-streaming.mjs chemin/vers/export-wasm
+```
+
+Le premier test découvre les initialiseurs dans le SDK et vérifie que chacun s’exécute une seule fois après deux résolutions de la même définition. Dans le SDK Flash Player 32, cela couvre 30 initialiseurs, dont 15 liés aux médias, ainsi que deux méthodes de bibliothèque partagée. Ces entrées restent distinctes du décompte de `describeType`.
+
+Le test Node lit des listes HLS de contrôle, vérifie les changements de période et les insertions, puis teste les erreurs et délais d’un fournisseur de licences simulé. Le lecteur confie le décodage au navigateur. Les paramètres de tampon ou d’accélération matérielle restent soumis aux capacités de celui-ci. L’hôte peut fournir un adaptateur via `networkHost.licenses` dans `browser-platform.js`. Sans fournisseur, `DRMManager.isSupported` vaut `false`. Aucun essai de licence commerciale n’entre dans les résultats.
+
+Pour vérifier la lecture dans le navigateur, servir [web-playback.mjs](../../tests/web-playback.mjs) avec l’export et un MP4 de deux secondes. Le serveur doit répondre aux requêtes HTTP par plage avec le statut 206. Sur une page de cette origine, lancer le test dans la console.
+
+```js
+const { testPlayback } = await import("./web-playback.mjs")
+await testPlayback(new URL("./__flashstudio/", location.href), new URL("./test.mp4", location.href).href)
+```
+
+Le test attend une progression réelle, met la vidéo en pause, se déplace à 500 ms et libère le lecteur.
+
 ## Réseau et système
 
 [NetworkServices.as](NetworkServices.as) compare huit scénarios dans Flash Player et les deux exports. Ils couvrent les descripteurs de groupes, les adresses multicast, les empreintes des requêtes, les contextes JPEG, la sélection multiple de fichiers, les capacités du lecteur, les propriétés du worker principal et les options de flux.

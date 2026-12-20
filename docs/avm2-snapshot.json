@@ -1,30 +1,30 @@
 {
-  "measuredOn": "2026-12-19",
-  "benchmarkSwfSha256": "46b9ca0199b6a2aa5f1061ea59d58bfb3da2a0761ad22e68c9c90c8ed9423a6f",
+  "measuredOn": "2026-12-20",
+  "benchmarkSwfSha256": "c9ebdacfd2966c70a904edc273b70304435840bee781c66a47990928bac59d9f",
   "sdk": "Flash Player 32",
   "types": 595,
   "members": 4827,
-  "functionalScenarios": 265,
+  "functionalScenarios": 278,
   "results": {
     "JavaScript": {
-      "announced": 3953,
-      "gaps": 58,
-      "unavailable": 816,
-      "passed": 265,
+      "announced": 4795,
+      "gaps": 30,
+      "unavailable": 2,
+      "passed": 278,
       "contextual": 0
     },
     "WebAssembly": {
-      "announced": 3953,
-      "gaps": 58,
-      "unavailable": 816,
-      "passed": 265,
+      "announced": 4795,
+      "gaps": 30,
+      "unavailable": 2,
+      "passed": 278,
       "contextual": 0
     },
     "Flash Player": {
       "announced": 4523,
       "gaps": 274,
       "unavailable": 30,
-      "passed": 261,
+      "passed": 274,
       "contextual": 4
     }
   },
@@ -37,9 +37,9 @@
   },
   "webGroups": {
     "media": {
-      "announced": 550,
-      "gaps": 43,
-      "unavailable": 814
+      "announced": 1392,
+      "gaps": 15,
+      "unavailable": 0
     },
     "display": {
       "announced": 1734,
@@ -90,7 +90,7 @@
     }
   },
   "announcedOnlyByFlashPlayer": {
-    "media": 839,
+    "media": 0,
     "display": 0,
     "network": 0,
     "runtime": 0,

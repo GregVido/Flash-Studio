@@ -77,7 +77,9 @@ Both demos start as ActionScript 3 movies. [Reproduce the conversion with FlashT
 
 ## AVM2 Lab
 
-The **JavaScript and WebAssembly** exports each pass **265 of 265 scenarios**. Flash Player passes 261, with four more that depend on the environment.
+The **JavaScript and WebAssembly** exports each pass **278 of 278 scenarios**. Flash Player passes 274. Four depend on the test environment.
+
+**Video & streaming** now reports **1,392 of 1,407** SDK entries on the web. All 1,389 members reported by Flash Player are present. A [separate SDK test](benchmarks/avm2/verify_runtime_sdk.py) runs the remaining 15 interface initializers in both exports.
 
 [![AVM2 coverage chart comparing WebAssembly, JavaScript and Flash Player. It shows SDK member availability, functional test results and verified opcodes.](docs/media/avm2-coverage-en.svg)](docs/avm2-snapshot.json)
 
@@ -86,8 +88,9 @@ The **JavaScript and WebAssembly** exports each pass **265 of 265 scenarios**. F
 <details>
 <summary><strong>Read the measurements and browser limits</strong></summary>
 
-- **Catalog.** Both exports report 3,953 of 4,827 SDK members through `describeType`. There are 58 metadata gaps and 816 inaccessible members. Both charts link to the [full snapshot](docs/avm2-snapshot.json).
-- **Behavior.** The [benchmark](benchmarks/avm2/README.md) exercises AMF messaging, replication and a worker round trip. The [SDK test](benchmarks/avm2/verify_runtime_sdk.py) also runs five interface initializers and two shared library methods.
+- **Catalog.** Both exports report 4,795 of 4,827 SDK members through `describeType`. The SDK test directly executes the 30 interface initializers and two shared library methods outside this count. [Full snapshot](docs/avm2-snapshot.json).
+- **Behavior.** The [benchmark](benchmarks/avm2/README.md) checks PCM extraction, video placement, track metadata and player state. The catalog measures visibility. Each scenario exercises a specific behavior.
+- **Playback.** Browser support determines which codecs and HLS streams play. Camera and microphone access require permission. Protected media requires a host with a compatible license provider.
 - **Bytecode.** Behavioral tests target all 146 instructions emitted by the Lab. The 192 format checks cover 177 byte-exact round trips and 15 expected rejections.
 - **Networking.** Web peers share an origin. External RTMFP and IP multicast require a bridge. TLS trust, installation and updates stay under browser or host control.
 

@@ -138,6 +138,9 @@ def update_charts(snapshot, language):
     coverage.describe(f'WebAssembly / JavaScript · {readable(web)} · {score(web)}. Flash Player · {readable(flash)} · {score(flash)}.')
 
     roadmap = Chart(DOCS / "media" / f"avm2-roadmap-{language}.svg")
+    title = "Écarts du catalogue AVM2" if language == "fr" else "AVM2 catalog differences"
+    roadmap.root.find(f"{{{SVG}}}title").text = title
+    roadmap.text(40, 60, title)
     totals = [values["gaps"] + values["unavailable"] for values in snapshot["webGroups"].values()]
     for index, (group, values) in enumerate(snapshot["webGroups"].items()):
         total = totals[index]
@@ -149,7 +152,10 @@ def update_charts(snapshot, language):
         roadmap.bars(186 + index * 70, 529, 454, [values["gaps"], values["unavailable"]], max(totals))
         roadmap.text(1057, 198 + index * 70, format_number(total))
     total = format_number(sum(totals))
-    roadmap.text(42, 539, f"{total} membres à vérifier ou à porter" if language == "fr" else f"{total} members to verify or port")
+    note = (f"{total} entrées absentes de describeType · comparaison des métadonnées" if language == "fr"
+            else f"{total} entries missing from describeType · metadata comparison")
+    roadmap.text(42, 539, note)
+    roadmap.describe(note)
     roadmap.save()
     coverage.save()
 
