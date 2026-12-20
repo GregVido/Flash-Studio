@@ -11,6 +11,7 @@
 #include "WebBuiltins.hpp"
 #include "WebServices.hpp"
 #include "WebGroups.hpp"
+#include "WebStreaming.hpp"
 #include "WebPlatform.hpp"
 #include "WebWorkers.hpp"
 #include "WebMedia.hpp"
@@ -100,6 +101,7 @@ import { ConvertedClasses, convertedClassName, convertedDescription, convertedMe
     as3Array, as3Class, as3Object, as3Function, registerClass, integerTypes, instrumentation } from "./as3.js";
 import { runtimeServices, moviePermissions, serviceHost } from "./services.js";
 import { networkHost, networkPlatform, installSystem } from "./browser-platform.js";
+import { mediaValues } from "./streaming.js";
 import { disposeXML } from "./text.js";
 import { ObjectEncoding, dynamicProperties, DynamicPropertyOutput, recordResponseUrl } from "./media.js";
 import { as3Date, as3RegExp, as3Errors, initializeError } from "./builtins.js";
@@ -7647,7 +7649,7 @@ const browserTypes = networkPlatform({
         return {entry:ref.entry, src:src.href, wasm:Boolean(wasmRuntime)};
     },
 });
-for (const [group, types] of Object.entries(browserTypes)) {
+for (const [group, types] of [...Object.entries(browserTypes), ...Object.entries(mediaValues)]) {
     Object.assign(services.types, types);
     Object.assign(services.groups[group] ??= {}, types);
 }
@@ -8076,7 +8078,7 @@ const classHooks = {
     },
     nativeClass(name) {
         if (!nativeClasses.has(name)) {
-            const event = name.endsWith("Event");
+            const event = name.endsWith("Event") && !Object.hasOwn(services.types, name);
             let type = function (...args) {
                 if (platformContracts.has(name)) throw new TypeError("Type ActionScript non constructible : " + name);
                 return event ? classHooks.event(name, ...args) : nativeObject(name, ...args);
@@ -10714,6 +10716,7 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     write_text(shared / "builtins.js", web::builtins_runtime);
     write_text(shared / "services.js", web::services_runtime);
     write_text(shared / "groups.js", web::groups_runtime);
+    write_text(shared / "streaming.js", web::streaming_runtime);
     write_text(shared / "workers.js", web::workers_runtime);
     write_text(shared / "browser-platform.js", web::platform_runtime);
     write_text(shared / "text.js", web::text_runtime);

@@ -576,6 +576,7 @@ package studio.lab
         include "Perlin.as";
         include "Network.as";
         include "StreamSettings.as";
+        include "Streaming.as";
         include "Catalogue.as";
         include "Bytecode.as";
         include "RuntimeServices.as";

@@ -33,6 +33,9 @@ bool browser_type(std::string_view name)
         "AuthorizedFeaturesLoader", "SystemUpdater", "WorkerDomain", "Worker", "MessageChannel", "SecurityDomain",
         "Socket", "XMLSocket", "Sound", "SoundTransform", "SoundLoaderContext", "AVPlayState",
         "H264VideoStreamSettings", "VideoStreamSettings", "NetMonitor",
+        "AVABRParameters", "AVABRProfileInfo", "AVCaptionStyle", "AVCuePoint", "AVInsertionResult", "AVNetworkingParams",
+        "AVPeriodInfo", "AVResult", "AVTagData", "AVTimeline", "AVTrackInfo", "ID3Info", "MicrophoneEnhancedOptions",
+        "TimeRange", "ReplaceTimeRange",
         "TextExtent", "CSMSettings", "CompositionAttributeRange", "JPEGXREncoderOptions", "AVLoader",
         "Shader", "ShaderData", "ShaderJob", "ShaderParameter", "ShaderInput", "GraphicsShaderFill", "ShaderFilter",
         "ActionGenerator", "AutomationAction", "KeyboardAutomationAction", "MouseAutomationAction", "StageCapture", "Configuration",
@@ -411,7 +414,7 @@ class Compiler
                 return {"new (clip.nativeSymbol(" + json_string(type_name) + "))(" + arguments(")") + ')'};
             const auto native = std::string_view(type_name).substr(type_name.find_last_of('.') + 1);
             if (browser_type(native) && (native == type_name || std::string_view(type_name).starts_with("flash.") ||
-                std::string_view(type_name).starts_with("adobe.utils.")))
+                std::string_view(type_name).starts_with("adobe.utils.") || std::string_view(type_name).starts_with("com.adobe.tvsdk.")))
             {
                 auto args = arguments(")");
                 return {"clip.native(" + json_string(native) + (args.empty() ? "" : ", " + args) + ')'};

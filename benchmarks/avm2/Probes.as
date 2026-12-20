@@ -72,6 +72,7 @@
             addTextEngineJobs();
             addTextLineJobs();
             addPerlinJobs();
+            addStreamingJobs();
             addNetworkJobs();
         }
 
