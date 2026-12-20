@@ -11,6 +11,7 @@
 #include "WebBuiltins.hpp"
 #include "WebServices.hpp"
 #include "WebGroups.hpp"
+#include "WebTVQoS.hpp"
 #include "WebAVPlayback.hpp"
 #include "WebDevices.hpp"
 #include "WebTVAds.hpp"
@@ -112,6 +113,7 @@ import { cameraControls, microphoneControls } from "./devices.js";
 import { tvMedia } from "./tvmedia.js";
 import { tvTimeline } from "./tvtimeline.js";
 import { tvAds } from "./tvads.js";
+import { tvQoS } from "./tvqos.js";
 import { disposeXML } from "./text.js";
 import { ObjectEncoding, dynamicProperties, DynamicPropertyOutput, recordResponseUrl } from "./media.js";
 import { as3Date, as3RegExp, as3Errors, initializeError } from "./builtins.js";
@@ -7283,6 +7285,29 @@ function makeNativeObject(name, ...args) {
     case "AVURLStream": {
         const loader=name==="AVURLStream"?browserMedia.urlStream(httpAddress):browserMedia.urlLoader(null,httpAddress);
         Object.defineProperty(loader,"cookieHeader",{set:value=>{loader.includeCredentials=!!value;}});
+        if (name==="AVURLLoader") {
+            const stream=loader.stream=nativeObject("AVURLStream");
+            loader.close=()=>stream.close();
+            loader.load=request=>{
+                loader.data=null;
+                loader.bytesLoaded=loader.bytesTotal=0;
+                stream.includeCredentials=loader.includeCredentials;
+                return stream.load(request);
+            };
+            for(const type of ["open","progress","httpStatus","ioError","complete"]) stream.addEventListener(type,event=>{
+                if (type==="progress") { loader.bytesLoaded=event.bytesLoaded;loader.bytesTotal=event.bytesTotal; }
+                if (type==="complete") {
+                    const bytes=new ByteArray();
+                    stream.readBytes(bytes);
+                    if (loader.dataFormat==="binary") loader.data=bytes;
+                    else {
+                        const text=bytes.readUTFBytes(bytes.length);
+                        loader.data=loader.dataFormat==="variables"?nativeObject("URLVariables",text):text;
+                    }
+                }
+                loader.dispatchEvent(event.clone());
+            });
+        }
         if(args[0]) loader.load(args[0]);
         return loader;
     }
@@ -7752,7 +7777,7 @@ for (const [group, types] of [...Object.entries(browserTypes), ...Object.entries
 }
 // Keep vendor definitions qualified. TextFormat and DRMManager exist in two namespaces.
 const vendorTypes = new Map();
-for (const registry of [tvMedia, tvTimeline, tvAds]) for (const [group, types] of Object.entries(registry)) {
+for (const registry of [tvMedia, tvTimeline, tvAds, tvQoS]) for (const [group, types] of Object.entries(registry)) {
     for (const [name, type] of Object.entries(types)) {
         const qualified = group + "." + name;
         vendorTypes.set(qualified, type);
@@ -10838,6 +10863,7 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     write_text(shared / "builtins.js", web::builtins_runtime);
     write_text(shared / "services.js", web::services_runtime);
     write_text(shared / "groups.js", web::groups_runtime);
+    write_text(shared / "tvqos.js", web::tvqos_runtime);
     write_text(shared / "avplay.js", web::avplay_runtime);
     write_text(shared / "devices.js", web::devices_runtime);
     write_text(shared / "tvads.js", web::tvads_runtime);

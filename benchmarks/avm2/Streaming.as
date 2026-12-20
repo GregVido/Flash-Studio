@@ -1,5 +1,6 @@
         private function addStreamingJobs():void
         {
+            addProbe(4, "av-fit", "Cadrage 16:9", "Centrage dans un cadre 4:3 non aligné sur l’origine", avFit);
             addProbe(4, "av-stream", "Lecture adaptative", "État initial, volume et débit hors lecture", avStreamProbe);
             addProbe(4, "av-stage", "Surface vidéo", "Placement, zoom et détachement du flux", avStage);
             addProbe(4, "av-pcm", "Audio PCM", "Échantillons stéréo, position et fin du flux", avPCM);
@@ -111,6 +112,17 @@
             stream.dispose();
             src.dispose();
             return "Volume 25 %";
+        }
+
+        private function avFit():String
+        {
+            var type:Class = getDefinitionByName("com.adobe.tvsdk.mediacore.view.MaintainAspectRatioScalePolicy") as Class;
+            var policy:Object = new type();
+            var rect:Rectangle = policy.adjust(new Rectangle(10,20,400,300),160,90);
+            check(rect.x == 10 && rect.y == 57.5 && rect.width == 400 && rect.height == 225, "Format large");
+            var portrait:Rectangle = policy.adjust(new Rectangle(0,0,320,240),100,200);
+            check(portrait.x == 100 && portrait.height == 240 && portrait.width == 120, "Portrait");
+            return "400 × 225 · y = 57,5";
         }
 
         private function avOptions():String
