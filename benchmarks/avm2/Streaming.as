@@ -1,5 +1,7 @@
         private function addStreamingJobs():void
         {
+            addProbe(4, "av-seek", "Déplacement temporel", "Type et positions de départ et d’arrivée", avSeek);
+            addProbe(4, "av-placement", "Placement", "Fenêtre et comparaison des insertions", avPlacement);
             addProbe(4, "av-metadata", "Métadonnées", "Clonage, types et clés absentes", avMetadata);
             addProbe(4, "av-config", "Configuration TVSDK", "Débit, stratégie réseau et publicité", avConfig);
             addProbe(4, "av-options", "Paramètres AV", "Réseau, sous-titres et adaptation du débit", avOptions);
@@ -35,6 +37,28 @@
             ads.preroll = false;
             check(!ads.hasPreroll && ads.clone() !== ads, "Copie des réglages");
             return net.numFragmentsToTryBeforeError + " / " + rate.maxBitRate;
+        }
+
+        private function avSeek():String
+        {
+            var type:Class = getDefinitionByName("com.adobe.tvsdk.mediacore.events.SeekEvent") as Class;
+            var event:Object = new type(125,12.5,13,true);
+            check(event.type == 125 && event.desiredPosition == 12.5 && event.actualPosition == 13 && event.isLocal, "Position");
+            type = getDefinitionByName("com.adobe.tvsdk.mediacore.events.SizeAvailableEvent") as Class;
+            var size:Object = new type(360,640);
+            check(size.type == 126 && size.width == 640 && size.height == 360, "Dimensions");
+            return size.width + " × " + size.height;
+        }
+
+        private function avPlacement():String
+        {
+            var type:Class = getDefinitionByName("com.adobe.tvsdk.mediacore.timeline.Placement") as Class;
+            var unset:Object = new type();
+            var point:Object = new type(1,5,0);
+            var slot:Object = new type(1,7,3);
+            check(!unset.isValid && point.isValid && slot.isValid && slot.range.end == 10, "Plage de placement");
+            check(point.compareTo(slot) < 0 && slot.compareTo(point) > 0, "Ordre");
+            return point.time + " / " + slot.range.end;
         }
 
         private function avOptions():String
