@@ -1148,10 +1148,18 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
         control_entries.insert({exception.from, exception.to, exception.target});
     auto direct_calls = direct_receiver_calls(instructions, multinames_, control_entries,
         static_cast<unsigned>(argument_count + 1));
-    const bool own_scope = instructions.size() >= 2 && instructions[0].op == 0xD0 && instructions[1].op == 0x30;
-    auto scope_start = own_scope ? std::size_t{2} : 0;
-    while (scope_start < instructions.size() && instructions[scope_start].op >= 0xEF && instructions[scope_start].op <= 0xF1)
-        ++scope_start;
+    // Debug records may precede the receiver or separate it from pushscope.
+    // Keep instruction offsets intact for exception ranges and branch targets.
+    const auto skip_debug = [&](std::size_t pos) {
+        while (pos < instructions.size() && instructions[pos].op >= 0xEF && instructions[pos].op <= 0xF2)
+            ++pos;
+        return pos;
+    };
+    const auto receiver = skip_debug(0);
+    const auto push_scope = skip_debug(receiver + 1);
+    const bool own_scope = push_scope < instructions.size() && instructions[receiver].op == 0xD0 &&
+        instructions[push_scope].op == 0x30;
+    const auto scope_start = own_scope ? skip_debug(push_scope + 1) : receiver;
     std::optional<unsigned> activation;
     if (instructions.size() >= scope_start + 4 && instructions[scope_start].op == 0x57 &&
         instructions[scope_start + 1].op == 0x2A && instructions[scope_start + 3].op == 0x30)
@@ -2453,7 +2461,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0x30:
             {
                 const auto value = stack.pop();
-                if (i == 1 && own_scope && value == local(0)) break;
+                if (own_scope && i == push_scope && value == local(0)) break;
                 if (!flow_exceptions || uses_with)
                     throw std::runtime_error("Portée construite dynamiquement.");
                 if (nested_methods)

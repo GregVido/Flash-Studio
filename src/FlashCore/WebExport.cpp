@@ -11,6 +11,7 @@
 #include "WebBuiltins.hpp"
 #include "WebServices.hpp"
 #include "WebGroups.hpp"
+#include "WebLicenses.hpp"
 #include "WebTVPlayback.hpp"
 #include "WebTVQoS.hpp"
 #include "WebAVPlayback.hpp"
@@ -114,6 +115,7 @@ import { cameraControls, microphoneControls } from "./devices.js";
 import { tvMedia } from "./tvmedia.js";
 import { tvTimeline } from "./tvtimeline.js";
 import { tvAds } from "./tvads.js";
+import { licenseServices } from "./licenses.js";
 import { tvPlayback } from "./tvplay.js";
 import { tvQoS } from "./tvqos.js";
 import { disposeXML } from "./text.js";
@@ -772,7 +774,7 @@ const flashEvents = flashEventObjects({
             if (!(value instanceof ByteArray)) throw new as3Errors.ArgumentError("Métadonnées manquantes.", 2004);
             if (!value.length) throw new as3Errors.ArgumentError("Métadonnées vides.", 3314);
             // Preserve the opaque payload without requesting a license or consuming the caller's buffer.
-            const content = tagNative(Object.create(null), "DRMContentData");
+            const content = nativeObject("DRMContentData",value);
             metadataPayloads.set(content, value.bytes());
             return content;
         }
@@ -7773,14 +7775,16 @@ const browserTypes = networkPlatform({
         return {entry:ref.entry, src:src.href, wasm:Boolean(wasmRuntime)};
     },
 });
-for (const [group, types] of [...Object.entries(browserTypes), ...Object.entries(mediaValues)]) {
+const licenses=licenseServices({host:networkHost,bytes:data=>new ByteArray(data),dispatcher:scriptDispatcher,
+    event:(...args)=>classHooks.event(...args),native:nativeObject,argumentError:as3Errors.ArgumentError});
+for (const [group, types] of [...Object.entries(browserTypes), ...Object.entries(mediaValues), ...Object.entries(licenses.flash)]) {
     Object.assign(services.types, types);
     Object.assign(services.groups[group] ??= {}, types);
 }
 // Keep vendor definitions qualified. TextFormat and DRMManager exist in two namespaces.
 const vendorTypes = new Map();
 const tvPlayer = tvPlayback(nativeObject, name=>platformConstants[name], () => nativeObject("com.adobe.tvsdk.mediacore.DRMManager"));
-for (const registry of [tvMedia, tvTimeline, tvAds, tvQoS, tvPlayer]) for (const [group, types] of Object.entries(registry)) {
+for (const registry of [tvMedia, tvTimeline, tvAds, tvQoS, tvPlayer, licenses.tv]) for (const [group, types] of Object.entries(registry)) {
     for (const [name, type] of Object.entries(types)) {
         const qualified = group + "." + name;
         vendorTypes.set(qualified, type);
@@ -10866,6 +10870,7 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     write_text(shared / "builtins.js", web::builtins_runtime);
     write_text(shared / "services.js", web::services_runtime);
     write_text(shared / "groups.js", web::groups_runtime);
+    write_text(shared / "licenses.js", web::licenses_runtime);
     write_text(shared / "tvplay.js", web::tvplay_runtime);
     write_text(shared / "tvqos.js", web::tvqos_runtime);
     write_text(shared / "avplay.js", web::avplay_runtime);

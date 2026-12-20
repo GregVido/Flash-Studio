@@ -82,3 +82,40 @@ try {
     src.dispose();
 } finally { globalThis.fetch=previousFetch; }
 console.log("Adaptive playlists, renditions, discontinuities and splices OK");
+
+// No secrets or protected samples. Check provider dispatch, byte ownership, timeouts and refusal.
+const {licenseServices}=await load("licenses");
+const host={};
+const {tv,flash}=licenseServices({host,bytes:b=>b.slice(),argumentError:TypeError});
+const sdk=tv[core], native=flash["flash.net.drm"];
+const manager=new sdk.DRMManager();
+let error;
+const listener=new sdk.DRMOperationCompleteListener(()=>assert.fail("Unexpected success"),code=>{error=code;});
+assert.equal(native.DRMManager.isSupported,false);
+await manager.initialize(listener);
+assert.equal(error,3344);
+const data=new Uint8Array([5,12,8]);
+const byteArray={length:3,bytes:()=>data};
+host.licenses={
+    supported:true,
+    describe:b=>({licenseID:String(b[0]),serverUrl:"https://example.invalid",policies:[]}),
+    acquireLicense:async(b,setting,signal)=>{
+        assert.equal(setting,1);
+        assert.equal(signal.aborted,false);
+        return {licenseID:String(b[0]),bytes:b};
+    },
+    initialize:signal=>new Promise((resolve,reject)=>signal.addEventListener("abort",()=>reject(new Error("cancel"))))
+};
+assert.equal(native.DRMManager.isSupported,true);
+const metadata=manager.createMetadataFromBytes(byteArray);
+data[0]=42;
+let acquired;
+await manager.acquireLicense(metadata,1,new sdk.DRMAcquireLicenseListener(value=>{acquired=value;}));
+assert.equal(acquired.licenseID,"5");
+const copy=acquired.toBytes();
+copy[1]=0;
+assert.equal(acquired.toBytes()[1],12);
+manager.maxOperationTime=10;
+await manager.initialize(listener);
+assert.equal(error,3300);
+console.log("License integration: missing provider, isolated bytes and cancellation OK");

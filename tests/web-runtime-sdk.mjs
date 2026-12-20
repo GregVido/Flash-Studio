@@ -32,8 +32,9 @@ const classes = new ConvertedClasses(definitions, {
     wasm,
     nativeSymbol(name) { assert.equal(name,"Security"); return policy.declarations; },
 });
-for (const name of ["flash.utils.IDataInput","flash.utils.IDataOutput","flash.utils.IExternalizable",
-    "flash.net.IDynamicPropertyOutput","flash.net.IDynamicPropertyWriter"]) {
+const interfaces = process.argv.slice(4);
+assert.ok(interfaces.length);
+for (const name of interfaces) {
     const initializer = definitions[name].initialize;
     const run = initializer.call;
     assert.equal(typeof run, "function");
@@ -53,4 +54,4 @@ assert.equal(policy.allows("http://example.invalid"), false);
 sprite.allowInsecureDomainInRSL("example.invalid");
 assert.equal(policy.allows("http://example.invalid"), true);
 assert.equal(policy.allows("http://other.invalid"), false);
-console.log(backend, "SDK library: 5 initializers called once, 2 RSL declarations verified");
+console.log(backend, "SDK library:", interfaces.length, "initializers called once, 2 RSL declarations verified");

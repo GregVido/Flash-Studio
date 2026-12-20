@@ -1,5 +1,6 @@
         private function addStreamingJobs():void
         {
+            addProbe(4, "av-protection", "Accès au média", "Délai réseau et validation du conteneur", avProtection);
             addProbe(4, "av-player", "Lecteur TVSDK", "Lecteur, configuration et suivi des mesures", avPlayer);
             addProbe(4, "av-fit", "Cadrage 16:9", "Centrage dans un cadre 4:3 non aligné sur l’origine", avFit);
             addProbe(4, "av-stream", "Lecture adaptative", "État initial, volume et débit hors lecture", avStreamProbe);
@@ -142,6 +143,18 @@
             qos.detachMediaPlayer();
             player.release();
             return "2 s / 30 s";
+        }
+
+        private function avProtection():String
+        {
+            var type:Class = getDefinitionByName("flash.net.drm.DRMManager") as Class;
+            var content:Class = getDefinitionByName("flash.net.drm.DRMContentData") as Class;
+            check(type["networkIdleTimeout"] == 120000, "Délai réseau");
+            var code:int = 0;
+            try { var invalid:Object = new content(new ByteArray()); }
+            catch(err:Error) { code = err.errorID; }
+            check(code == 3314, "Données vides");
+            return "120 s · #3314";
         }
 
         private function avOptions():String

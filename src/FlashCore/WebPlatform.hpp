@@ -9,7 +9,7 @@ import { ByteArray } from "./media.js";
 import { as3Errors, as3Date } from "./builtins.js";
 import { workerClasses } from "./workers.js";
 
-export const networkHost = Object.seal({installer:null, authorize:null, updater:null, certificates:null, clearVouchers:null});
+export const networkHost = Object.seal({installer:null, authorize:null, updater:null, certificates:null, clearVouchers:null, licenses:null});
 const utf8 = new TextEncoder();
 const hex = data => Array.from(data,n => n.toString(16).padStart(2,"0")).join("");
 const directoryNames = {3:"commonName",6:"countryName",7:"localityName",8:"stateOrProvinceName",10:"organizationName",11:"organizationalUnitName"};
@@ -207,10 +207,10 @@ export function networkPlatform(host) {
         #features = null; #generation = 0;
         get authorizedFeatures() { return this.#features; }
         loadAuthorizedFeatures() { this.loadAuthorizedFeaturesFromData(null); }
-        loadAuthorizedFeaturesFromData(data) {
+        loadAuthorizedFeaturesFromData(data, container) {
             const generation = ++this.#generation;
 )JS" R"JS(            this.#features = null;
-            Promise.resolve().then(() => networkHost.authorize?.(data?.bytes() ?? null)).then(token => {
+            Promise.resolve().then(() => networkHost.authorize?.(data?.bytes() ?? null,container)).then(token => {
                 if (generation !== this.#generation) return;
                 if (!token) throw new as3Errors.SecurityError("Aucune autorisation fournie par l’hôte.");
                 this.#features = tag(new AuthorizedFeatures(),"AuthorizedFeatures");

@@ -71,6 +71,7 @@
     <ClInclude Include="WebBuiltins.hpp" />
     <ClInclude Include="WebServices.hpp" />
     <ClInclude Include="WebGroups.hpp" />
+    <ClInclude Include="WebLicenses.hpp" />
     <ClInclude Include="WebTVPlayback.hpp" />
     <ClInclude Include="WebTVQoS.hpp" />
     <ClInclude Include="WebAVPlayback.hpp" />
