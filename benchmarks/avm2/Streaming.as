@@ -1,5 +1,6 @@
         private function addStreamingJobs():void
         {
+            addProbe(4, "av-player", "Lecteur TVSDK", "Lecteur, configuration et suivi des mesures", avPlayer);
             addProbe(4, "av-fit", "Cadrage 16:9", "Centrage dans un cadre 4:3 non aligné sur l’origine", avFit);
             addProbe(4, "av-stream", "Lecture adaptative", "État initial, volume et débit hors lecture", avStreamProbe);
             addProbe(4, "av-stage", "Surface vidéo", "Placement, zoom et détachement du flux", avStage);
@@ -123,6 +124,24 @@
             var portrait:Rectangle = policy.adjust(new Rectangle(0,0,320,240),100,200);
             check(portrait.x == 100 && portrait.height == 240 && portrait.width == 120, "Portrait");
             return "400 × 225 · y = 57,5";
+        }
+
+        private function avPlayer():String
+        {
+            var type:Class = getDefinitionByName("com.adobe.tvsdk.mediacore.PSDK") as Class;
+            var sdk:Object = type["pSDK"];
+            var player:Object = sdk.createMediaPlayer(sdk.createDispatcher());
+            check(player.status == 0 && player.volume == 1 && player.currentItem == null, "Lecteur inactif");
+            check(player.bufferControlParameters.initialBufferTime == 2000 &&
+                player.bufferControlParameters.playBufferTime == 30000, "Tampons");
+            var config:Object = sdk.createDefaultMediaPlayerItemConfig();
+            check(config.useHardwareDecoder && config.adTags[0] == "#EXT-X-CUE", "Configuration");
+            var qos:Object = sdk.createQOSProvider();
+            qos.attachMediaPlayer(player);
+            check(player.playbackMetrics.bufferLength == 0 && player.currentTimeUpdateInterval == 250, "Mesures");
+            qos.detachMediaPlayer();
+            player.release();
+            return "2 s / 30 s";
         }
 
         private function avOptions():String

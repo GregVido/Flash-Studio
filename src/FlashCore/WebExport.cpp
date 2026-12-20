@@ -11,6 +11,7 @@
 #include "WebBuiltins.hpp"
 #include "WebServices.hpp"
 #include "WebGroups.hpp"
+#include "WebTVPlayback.hpp"
 #include "WebTVQoS.hpp"
 #include "WebAVPlayback.hpp"
 #include "WebDevices.hpp"
@@ -113,6 +114,7 @@ import { cameraControls, microphoneControls } from "./devices.js";
 import { tvMedia } from "./tvmedia.js";
 import { tvTimeline } from "./tvtimeline.js";
 import { tvAds } from "./tvads.js";
+import { tvPlayback } from "./tvplay.js";
 import { tvQoS } from "./tvqos.js";
 import { disposeXML } from "./text.js";
 import { ObjectEncoding, dynamicProperties, DynamicPropertyOutput, recordResponseUrl } from "./media.js";
@@ -7777,7 +7779,8 @@ for (const [group, types] of [...Object.entries(browserTypes), ...Object.entries
 }
 // Keep vendor definitions qualified. TextFormat and DRMManager exist in two namespaces.
 const vendorTypes = new Map();
-for (const registry of [tvMedia, tvTimeline, tvAds, tvQoS]) for (const [group, types] of Object.entries(registry)) {
+const tvPlayer = tvPlayback(nativeObject, name=>platformConstants[name], () => nativeObject("com.adobe.tvsdk.mediacore.DRMManager"));
+for (const registry of [tvMedia, tvTimeline, tvAds, tvQoS, tvPlayer]) for (const [group, types] of Object.entries(registry)) {
     for (const [name, type] of Object.entries(types)) {
         const qualified = group + "." + name;
         vendorTypes.set(qualified, type);
@@ -10863,6 +10866,7 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     write_text(shared / "builtins.js", web::builtins_runtime);
     write_text(shared / "services.js", web::services_runtime);
     write_text(shared / "groups.js", web::groups_runtime);
+    write_text(shared / "tvplay.js", web::tvplay_runtime);
     write_text(shared / "tvqos.js", web::tvqos_runtime);
     write_text(shared / "avplay.js", web::avplay_runtime);
     write_text(shared / "devices.js", web::devices_runtime);
