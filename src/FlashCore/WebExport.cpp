@@ -7781,6 +7781,8 @@ const nativeSymbols = {
     },
 
     SoundMixer: {
+        bufferTime: 5, audioPlaybackMode: "media", useSpeakerphoneForVoice: false,
+        areSoundsInaccessible: () => browserMedia.restrictedAudio,
         get soundTransform() { return browserMedia.masterTransform; },
         set soundTransform(value) {
             browserMedia.masterTransform = value;

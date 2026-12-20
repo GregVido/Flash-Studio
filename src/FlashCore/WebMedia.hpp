@@ -1112,7 +1112,7 @@ function mediaPipe(address, {data, status, fail}) {
 export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpEndpoint, rtmpSessionEndpoint, webmEndpoint, legacyEndpoint,
     capture, cameraSettings, microphoneSettings, problem, tagInfo, tag = value => value }) {
     const openConnections = new Map(), channels = new Set();
-    const soundChannels = new WeakSet();
+    const soundChannels = new WeakSet(), restricted = new Set();
     const netConnections = new WeakMap(), videoStreams = new WeakMap(), responders = new WeakMap();
     const monitors = new Set();
     function listStreams() {
@@ -2797,7 +2797,33 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         return channel;
     }
 
+)JS" R"JS(    // ID3v2.3/2.4 text frames. Keep parsing bounded by the advertised tag.
+    function readID3(bytes, info) {
+        const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+        if (bytes.length<10 || view.getUint32(0)>>>8!==0x494433 || ![3,4].includes(bytes[3])) return;
+        const size=i=>((bytes[i]&127)<<21)|((bytes[i+1]&127)<<14)|((bytes[i+2]&127)<<7)|(bytes[i+3]&127);
+        const end=Math.min(bytes.length,10+size(6));
+        const keys={TIT2:"songName",TALB:"album",TPE1:"artist",TRCK:"track",TCON:"genre",TYER:"year",TDRC:"year",COMM:"comment"};
+        for(let i=10;i+10<=end;){
+            const name=String.fromCharCode(...bytes.subarray(i,i+4));
+            const length=bytes[3]===4?size(i+4):view.getUint32(i+4);
+            i+=10;
+            if(!length||i+length>end) break;
+            const key=keys[name];
+            if(key) {
+                const enc=["windows-1252","utf-16le","utf-16be","utf-8"][bytes[i]];
+                const first=i+(key==="comment"?4:1);
+                if(enc && first<i+length) {
+                    const text=new TextDecoder(enc).decode(bytes.subarray(first,i+length)).replace(/\0+$/,"");
+                    info[key]=key==="comment"?text.slice(text.indexOf("\0")+1):text;
+                }
+            }
+            i+=length;
+        }
+    }
     function sound(request, address, embedded) {
+        let stored=null, prepared=null, cursor=0, byteLength=0, revision=0;
+        const id3={songName:null,album:null,artist:null,track:null,genre:null,year:null,comment:null};
         const view = dispatcher();
         let source = embedded?.url, loader, decodedLength = 0;
         const timing = embedded?.timing;
@@ -2813,8 +2839,67 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         };
         const sound = Object.assign(view, {
             isBuffering: false,
+            loadPCMFromByteArray(bytes, count, format = "float", stereo = true, sampleRate = 44100) {
+                const channels = stereo ? 2 : 1, step = format === "short" ? 2 : 4;
+                count = Math.trunc(count);
+                if (!(bytes instanceof ByteArray) || !["float","short"].includes(format) ||
+                    !(count > 0) || !(sampleRate > 0) || count > 16777216 || count*channels*step > bytes.bytesAvailable)
+                    throw new RangeError("Invalid PCM input");
+                const rate = Number(sampleRate);
+                const raw = bytes.bytes(bytes.position,bytes.position+count*channels*step);
+                const input = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+                const buffer = new AudioBuffer({length:count,numberOfChannels:channels,sampleRate:rate});
+                for (let channel=0;channel<channels;channel++) {
+                    const track=buffer.getChannelData(channel);
+                    for (let i=0,offset=channel*step;i<count;i++,offset+=channels*step) {
+                        const value = step===2 ? input.getInt16(offset,true)/32768 : input.getFloat32(offset,true);
+                        track[i]=Number.isFinite(value)?Math.max(-1,Math.min(1,value)):0;
+                    }
+                }
+                bytes.position+=raw.byteLength;
+                sound.close();
+                embedded=null;source=null;cursor=0;
+                stored=buffer; prepared=Promise.resolve(buffer); byteLength=count*channels*2;
+                decodedLength=count*1000/rate;
+            },
+            loadCompressedDataFromByteArray(bytes, count) {
+                count = Math.trunc(count);
+                if (!(bytes instanceof ByteArray) || !(count > 0 && count <= bytes.bytesAvailable && count <= 67108864))
+                    throw new RangeError("Invalid compressed audio");
+                const chunk=bytes.bytes(bytes.position,bytes.position+count);
+                bytes.position+=count;
+                sound.close();
+                embedded=null;source=null;cursor=0;stored=null;byteLength=count;decodedLength=0;
+                readID3(chunk,id3);
+                const serial=revision;
+                const decoder=new OfflineAudioContext(2,1,44100);
+                prepared=decoder.decodeAudioData(chunk.buffer);
+                prepared.then(buffer=>{
+                    if (serial!==revision)return;
+                    stored=buffer;decodedLength=buffer.duration*1000;
+                    emit(sound,"complete");
+                }, error=>{ if (serial===revision) emit(sound,"ioError",{text:error.message}); });
+            },
+            extract(target, length, start = -1) {
+                if (!(target instanceof ByteArray)) throw new TypeError("Expected ByteArray");
+                if (!stored) return 0;
+                const first = start<0 ? cursor : Math.trunc(start);
+                const count = Math.max(0,Math.min(Math.trunc(length),Math.floor(stored.duration*44100)-first));
+                if (!Number.isFinite(count) || count===0)return 0;
+                const left=stored.getChannelData(0), right=stored.numberOfChannels>1 ? stored.getChannelData(1) : left;
+                const ratio=stored.sampleRate/44100;
+                for(let i=0;i<count;i++){
+                    const position=(first+i)*ratio, index=Math.floor(position);
+                    const next=Math.min(index+1,left.length-1), f=position-index;
+                    target.writeFloat(left[index]+f*(left[next]-left[index]));
+                    target.writeFloat(right[index]+f*(right[next]-right[index]));
+                }
+                cursor=first+count;
+                return count;
+            },
             load(request) {
                 sound.close();
+                stored=null;prepared=null;cursor=byteLength=0;
                 embedded = null;
                 decodedLength = 0;
                 const [url] = requestOptions(request, address);
@@ -2846,6 +2931,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 audio.src = source;
             },
             close() {
+                revision++;
                 if (loader) {
                     const state = loader;
                     loader = null;
@@ -2855,14 +2941,15 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 sound.isBuffering = false;
             },
 )JS" R"JS(            play(start = 0, loops = 0, transform = new SoundTransform(), end = 0, envelope = null) {
-                if (!source) return generatedChannel(view, transform);
-                const channel = dispatcher(), url = new URL(source);
+                if (!source && !prepared) return generatedChannel(view, transform);
+                const channel = dispatcher(), url = source ? new URL(source) : null;
                 soundChannels.add(channel);
                 let remaining = Math.max(0, Number(loops) | 0);
                 const offset = Math.max(0, (Number(start) || 0) / 1000);
                 let settings = SoundTransform.copy(transform), stopped = false, audio, loop, gain, mix, playedAt, duration, envelopeNodes;
                 const volume = () => volumeOf(settings);
                 const syncMediaVolume = () => { audio.volume = volume() * volumeOf(masterTransform); };
+                if (sound.isURLInaccessible) restricted.add(channel);
                 const stop = () => {
                     if (stopped) return;
                     stopped = true;
@@ -2873,6 +2960,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                     if (loop) { loop.disconnect(); mix.disconnect(); loop.stop(); }
                     if (envelopeNodes) for (const node of envelopeNodes) node.disconnect();
                     channels.delete(channel);
+                    restricted.delete(channel);
                     mediaVolumes.delete(channel);
                     blockedAudio.delete(channel);
                 };
@@ -2918,8 +3006,11 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                     play();
                 };
                 channels.add(channel);
-                if (url.origin === location.origin && (embedded || remaining > 0 || end > 0) && openAudio()) {
-                    soundBuffer(url.href, context).then(buffer => {
+                if ((prepared || (url.origin === location.origin && (embedded || remaining > 0 || end > 0))) && openAudio()) {
+                    const serial=revision;
+                    const failed = prepared ? stop : playMedia;
+                    (prepared ?? soundBuffer(url.href, context)).then(buffer => {
+                        if (revision===serial && !stored) stored=buffer;
                         if (stopped) return;
                         // Flash embeds PCM sample counts and the decoder's MP3 priming offset separately.
                         const [rate, samples, priming] = embedded && timing || [];
@@ -2943,12 +3034,15 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                         else source.connect(gain);
                         source.start(playedAt, first, duration * (remaining + 1));
                         loop = source;
-                    }, playMedia).catch(playMedia);
+                    }, failed).catch(failed);
                 } else playMedia();
                 return channel;
             },
         });
         Object.defineProperties(sound, {
+            bytesLoaded:{get:()=>byteLength}, bytesTotal:{get:()=>byteLength},
+            id3:{get:()=>id3},
+            isURLInaccessible:{get:()=>!!source && new URL(source).origin!==location.origin},
             length: { get: () => decodedLength || (embedded && timing?.[0] ? timing[1] / timing[0] * 1000 :
                 Number.isFinite(loader?.audio.duration) ? loader.audio.duration * 1000 : 0) },
             url: { get: () => source ?? null },
@@ -2970,6 +3064,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
             masterMix?.apply(masterTransform);
             for (const sync of mediaVolumes.values()) sync();
         },
+        get restrictedAudio() { return restricted.size !== 0; },
         get masterVolume() { return volumeOf(masterTransform); },
         embeddedSound(url, timing) { return sound(null, undefined, { url, timing }); },
         resumeAudio() {

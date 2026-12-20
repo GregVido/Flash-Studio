@@ -1,5 +1,6 @@
         private function addStreamingJobs():void
         {
+            addProbe(4, "av-pcm", "Audio PCM", "Échantillons stéréo, position et fin du flux", avPCM);
             addProbe(4, "av-seek", "Déplacement temporel", "Type et positions de départ et d’arrivée", avSeek);
             addProbe(4, "av-placement", "Placement", "Fenêtre et comparaison des insertions", avPlacement);
             addProbe(4, "av-metadata", "Métadonnées", "Clonage, types et clés absentes", avMetadata);
@@ -59,6 +60,25 @@
             check(!unset.isValid && point.isValid && slot.isValid && slot.range.end == 10, "Plage de placement");
             check(point.compareTo(slot) < 0 && slot.compareTo(point) > 0, "Ordre");
             return point.time + " / " + slot.range.end;
+        }
+
+        private function avPCM():String
+        {
+            var bytes:ByteArray = new ByteArray();
+            bytes.endian = Endian.LITTLE_ENDIAN;
+            for (var i:int = 0; i < 441; i++) {
+                bytes.writeShort(8192);
+                bytes.writeShort(-4096);
+            }
+            bytes.position = 0;
+            var audio:Sound = new Sound();
+            audio.loadPCMFromByteArray(bytes,441,"short",true,44100);
+            var samples:ByteArray = new ByteArray();
+            check(audio.length == 10 && bytes.position == 1764 && audio.bytesTotal == 1764, "Taille PCM");
+            var count:int = audio.extract(samples,4,436);
+            var last:int = audio.extract(samples,10);
+            check(count == 4 && last == 1 && samples.length == 40,"Position de lecture");
+            return count + " + " + last + " / " + audio.length + " ms";
         }
 
         private function avOptions():String
