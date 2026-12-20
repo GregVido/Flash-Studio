@@ -1,5 +1,6 @@
         private function addStreamingJobs():void
         {
+            addProbe(4, "av-stream", "Lecture adaptative", "État initial, volume et débit hors lecture", avStreamProbe);
             addProbe(4, "av-stage", "Surface vidéo", "Placement, zoom et détachement du flux", avStage);
             addProbe(4, "av-pcm", "Audio PCM", "Échantillons stéréo, position et fin du flux", avPCM);
             addProbe(4, "av-seek", "Déplacement temporel", "Type et positions de départ et d’arrivée", avSeek);
@@ -96,6 +97,20 @@
             surface.pan = new Point(0,0);
             if (initial) surface.viewPort = initial;
             return "160 × 90";
+        }
+
+        private function avStreamProbe():String
+        {
+            var src:AVSegmentedSource = new AVSegmentedSource();
+            var stream:AVStream = new AVStream(src);
+            check(src.getTimeline() == null && src.getTrackCount(0,"audio") == 0, "Source vierge");
+            check(src.setBandwidth(42000).result == 6 && src.getPerceivedBandwidth() == 0, "Débit hors lecture");
+            check(stream.playState.state == 0 && stream.time == 0 && stream.volume == 1, "État initial");
+            stream.volume = 0.25;
+            check(stream.volume == 0.25 && stream.bufferLength == 0 && stream.pause().result == 0, "Lecture");
+            stream.dispose();
+            src.dispose();
+            return "Volume 25 %";
         }
 
         private function avOptions():String

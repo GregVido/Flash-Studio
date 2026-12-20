@@ -2415,6 +2415,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 pending = operation;
                 try {
                     const [url, options] = requestOptions(request, address);
+                    if(loader.includeCredentials) options.credentials="include";
                     const movie = loader.dataFormat === "binary" && options.method === "GET" ?
                         movieForUrl?.(request, url) : null;
                     if (movie) {
@@ -2478,6 +2479,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
             let reader;
             try {
                 const [url, options] = requestOptions(request, address);
+                if(view.includeCredentials) options.credentials="include";
                 const response = await fetch(url, { ...options, cache: "no-store", signal: operation.signal });
                 if (pending !== operation) return;
                 recordResponseUrl(request, response);

@@ -11,6 +11,7 @@
 #include "WebBuiltins.hpp"
 #include "WebServices.hpp"
 #include "WebGroups.hpp"
+#include "WebAVPlayback.hpp"
 #include "WebDevices.hpp"
 #include "WebTVAds.hpp"
 #include "WebTVTimeline.hpp"
@@ -106,6 +107,7 @@ import { ConvertedClasses, convertedClassName, convertedDescription, convertedMe
 import { runtimeServices, moviePermissions, serviceHost } from "./services.js";
 import { networkHost, networkPlatform, installSystem } from "./browser-platform.js";
 import { mediaValues } from "./streaming.js";
+import { segmentedSource, avStream } from "./avplay.js";
 import { cameraControls, microphoneControls } from "./devices.js";
 import { tvMedia } from "./tvmedia.js";
 import { tvTimeline } from "./tvtimeline.js";
@@ -7263,6 +7265,27 @@ function makeNativeObject(name, ...args) {
     case "ContextMenuBuiltInItems": return contextMenuFlags(name, menuBuiltInFlags, true);
     case "ContextMenuClipboardItems": return contextMenuFlags(name, menuClipboardFlags, "selectAll");
     case "ContextMenuItem": return scriptContextMenuItem(...args);
+    case "AVSource":
+    case "AVSegmentedSource":
+    case "AVStream": {
+        const options={address:value=>String(httpAddress(value)),
+            emit:(target,type,event,...details)=>target.dispatchEvent(classHooks.event(type,event,false,false,...details)),
+            stateValue:state=>nativeObject("AVPlayState",state)};
+        const view=scriptDispatcher();
+        if (name==="AVStream") return avStream(view,args[0],options);
+        if (name==="AVSource") {
+            const streams=new Set();
+            return Object.assign(view,{streams,periods:[],dispose(){for(const stream of streams) stream.dispose();}});
+        }
+        return segmentedSource(view,options);
+    }
+    case "AVURLLoader":
+    case "AVURLStream": {
+        const loader=name==="AVURLStream"?browserMedia.urlStream(httpAddress):browserMedia.urlLoader(null,httpAddress);
+        Object.defineProperty(loader,"cookieHeader",{set:value=>{loader.includeCredentials=!!value;}});
+        if(args[0]) loader.load(args[0]);
+        return loader;
+    }
     case "AVPlayState": {
         const state = args[0] | 0;
         return {get state() { return state; }};
@@ -7949,7 +7972,7 @@ const platformGroups = {
     filters: "BitmapFilter BlurFilter GlowFilter DropShadowFilter BevelFilter GradientGlowFilter GradientBevelFilter DisplacementMapFilter ColorMatrixFilter ConvolutionFilter ShaderFilter",
     geom: "Point Rectangle Matrix Matrix3D Vector3D PerspectiveProjection ColorTransform Transform",
     globalization: Object.keys(globalizationClasses).join(" "),
-    media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Microphone AudioDeviceManager StageVideo Video AVPlayState VideoStreamSettings H264VideoStreamSettings",
+    media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Microphone AudioDeviceManager StageVideo Video AVPlayState AVSource AVSegmentedSource AVStream AVURLLoader AVURLStream VideoStreamSettings H264VideoStreamSettings",
     net: "URLRequest URLRequestHeader URLVariables URLLoader URLStream NetConnection NetStream NetStreamInfo NetStreamPlayOptions NetMonitor Responder LocalConnection Socket XMLSocket FileReference FileFilter SharedObject",
     system: "ApplicationDomain LoaderContext",
     security: "X509Certificate X500DistinguishedName",
@@ -10815,6 +10838,7 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     write_text(shared / "builtins.js", web::builtins_runtime);
     write_text(shared / "services.js", web::services_runtime);
     write_text(shared / "groups.js", web::groups_runtime);
+    write_text(shared / "avplay.js", web::avplay_runtime);
     write_text(shared / "devices.js", web::devices_runtime);
     write_text(shared / "tvads.js", web::tvads_runtime);
     write_text(shared / "tvtimeline.js", web::tvtimeline_runtime);

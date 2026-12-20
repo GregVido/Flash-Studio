@@ -47,3 +47,38 @@ assert.equal(found.length,1);
 assert.equal(found[0].placement.duration,12);
 generator.cleanup();
 console.log("TVSDK events, reservations, cue dispatch and timeline conversion OK");
+
+// The same manifest parser handles master renditions, user metadata and edit points.
+const {playlist,segmentedSource}=await load("avplay");
+const root="https://example.invalid/path/";
+const master=playlist('#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,NAME="VF, FR",LANGUAGE="fr",DEFAULT=YES\n#EXT-X-STREAM-INF:BANDWIDTH=1024,RESOLUTION=320x240\nlow/list.m3u8',root);
+assert.equal(master.profiles[0].info.height,240);
+assert.equal(master.profiles[0].uri,root+"low/list.m3u8");
+assert.equal(master.tracks.audio[0].description,"VF, FR");
+const sample="#EXTM3U\n#EXT-X-START:TIME-OFFSET=-1\n#EXTINF:2.5,\npart1.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-CUE:ID=one\n#EXTINF:4,\npart2.ts\n#EXT-X-ENDLIST";
+assert.throws(()=>playlist("#EXTM3U\n#EXTINF:-2",root));
+const previousFetch=globalThis.fetch;
+try {
+    globalThis.fetch=async()=>new Response(sample);
+    const messages=[];
+    const src=segmentedSource({},{emit:(_,type,...args)=>messages.push([type,...args]),address:name=>root+name});
+    src.setCuePointTags(["EXT-X-CUE"]);
+    src.setSubscribedTags(["EXT-X-CUE"]);
+    src.load("root.m3u8");
+    src.loadManifest("insert.m3u8",123);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(src.getMediaPreferredStartTime(),5.5);
+    assert.equal(src.getPeriodInfo(1).virtualStartTime,2.5);
+    assert.equal(src.getTimelineSubscribedTag(0).localTime,2.5);
+    assert.equal(src.getCuePoint(1,0).dictionary.ID,"one");
+    const handle=messages.find(([type])=>type==="AVManifestLoadEvent")[4];
+    assert.equal(src.insertByLocalTime(0,1,handle,34,2).result,0);
+    assert.equal(src.getTimeline().virtualDuration,11);
+    assert.equal(src.getPeriodInfo(1).userData,34);
+    assert.equal(src.removeByVirtualTime(1,7.5).result,0);
+    assert.equal(src.getTimeline().virtualDuration,4.5);
+    assert.equal(src.releaseManifest(handle).result,0);
+    assert.notEqual(src.insertByVirtualTime(0,handle).result,0);
+    src.dispose();
+} finally { globalThis.fetch=previousFetch; }
+console.log("Adaptive playlists, renditions, discontinuities and splices OK");
