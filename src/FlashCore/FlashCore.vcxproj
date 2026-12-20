@@ -71,6 +71,7 @@
     <ClInclude Include="WebBuiltins.hpp" />
     <ClInclude Include="WebServices.hpp" />
     <ClInclude Include="WebGroups.hpp" />
+    <ClInclude Include="WebDevices.hpp" />
     <ClInclude Include="WebTVAds.hpp" />
     <ClInclude Include="WebTVTimeline.hpp" />
     <ClInclude Include="WebTVMedia.hpp" />

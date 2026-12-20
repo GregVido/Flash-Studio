@@ -36,6 +36,7 @@ bool browser_type(std::string_view name)
         "AVABRParameters", "AVABRProfileInfo", "AVCaptionStyle", "AVCuePoint", "AVInsertionResult", "AVNetworkingParams",
         "AVPeriodInfo", "AVResult", "AVTagData", "AVTimeline", "AVTrackInfo", "ID3Info", "MicrophoneEnhancedOptions",
         "TimeRange", "ReplaceTimeRange",
+        "AudioDeviceManager", "StageVideo",
         "PSDKEvent", "PSDKEventDispatcher", "PSDKEventTargetInterface", "TimelineItem", "AdBreakPlaybackEvent", "AdClickEvent",
         "AdPlaybackEvent", "DRMMetadataInfoEvent", "LoadInformationEvent", "MediaPlayerItemEvent", "MediaPlayerStatusChangeEvent", "NotificationEvent",
         "PauseAtPeriodEnd", "PlaybackRateEvent", "ProfileEvent", "ReservationEvent", "SeekEvent", "SizeAvailableEvent", "TimeChangeEvent", "TimedMetadataEvent",

@@ -1,5 +1,6 @@
         private function addStreamingJobs():void
         {
+            addProbe(4, "av-stage", "Surface vidéo", "Placement, zoom et détachement du flux", avStage);
             addProbe(4, "av-pcm", "Audio PCM", "Échantillons stéréo, position et fin du flux", avPCM);
             addProbe(4, "av-seek", "Déplacement temporel", "Type et positions de départ et d’arrivée", avSeek);
             addProbe(4, "av-placement", "Placement", "Fenêtre et comparaison des insertions", avPlacement);
@@ -79,6 +80,22 @@
             var last:int = audio.extract(samples,10);
             check(count == 4 && last == 1 && samples.length == 40,"Position de lecture");
             return count + " + " + last + " / " + audio.length + " ms";
+        }
+
+        private function avStage():String
+        {
+            if (!stage.stageVideos.length) return "Aucune surface matérielle";
+            var surface:StageVideo = stage.stageVideos[0];
+            var initial:Rectangle = surface.viewPort;
+            surface.viewPort = new Rectangle(3,5,160,90);
+            surface.zoom = new Point(2,2);
+            surface.pan = new Point(0.5,0);
+            check(surface.viewPort.width == 160 && surface.zoom.x == 2 && surface.pan.x == 0.5, "Zone vidéo");
+            surface.attachNetStream(null);
+            surface.zoom = new Point(1,1);
+            surface.pan = new Point(0,0);
+            if (initial) surface.viewPort = initial;
+            return "160 × 90";
         }
 
         private function avOptions():String

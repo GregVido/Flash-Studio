@@ -11,6 +11,7 @@
 #include "WebBuiltins.hpp"
 #include "WebServices.hpp"
 #include "WebGroups.hpp"
+#include "WebDevices.hpp"
 #include "WebTVAds.hpp"
 #include "WebTVTimeline.hpp"
 #include "WebTVMedia.hpp"
@@ -105,6 +106,7 @@ import { ConvertedClasses, convertedClassName, convertedDescription, convertedMe
 import { runtimeServices, moviePermissions, serviceHost } from "./services.js";
 import { networkHost, networkPlatform, installSystem } from "./browser-platform.js";
 import { mediaValues } from "./streaming.js";
+import { cameraControls, microphoneControls } from "./devices.js";
 import { tvMedia } from "./tvmedia.js";
 import { tvTimeline } from "./tvtimeline.js";
 import { tvAds } from "./tvads.js";
@@ -6391,9 +6393,10 @@ window.addEventListener("pagehide", () => {
     for (const feed of activeCameraFeeds) feed.stop();
 });
 
-function scriptCamera() {
+function scriptCamera(name=null) {
+    const index=name==null ? 0 : Number(name)|0;
     const view = Object.assign(scriptDispatcher(), {
-        name: "Camera", width: 160, height: 120, fps: 15, bandwidth: 16384, quality: 0,
+        index, name: mediaNames.get("videoinput")?.[index]??"Camera", width: 160, height: 120, fps: 15, bandwidth: 16384, quality: 0,
         setMode(width, height, fps) {
             this.width = Math.max(1, Number(width) || 160);
             this.height = Math.max(1, Number(height) || 120);
@@ -6409,7 +6412,9 @@ function scriptCamera() {
     const videos = new Set();
     let stream = null, pending = null, muted = true;
     Object.defineProperty(view, "muted", { get: () => muted });
-    const constraints = () => ({width: {ideal: view.width}, height: {ideal: view.height}, frameRate: {ideal: view.fps}});
+    const motion=cameraControls(view,videos,active=>view.dispatchEvent(classHooks.event("ActivityEvent","activity",false,false,active)));
+    const constraints = () => ({width: {ideal: view.width}, height: {ideal: view.height}, frameRate: {ideal: view.fps},
+        ...(mediaDeviceIds.get("videoinput")?.[index]?{deviceId:{exact:mediaDeviceIds.get("videoinput")[index]}}:{})});
     const status = (allowed) => {
         muted = !allowed;
         const code = allowed ? "Camera.Unmuted" : "Camera.Muted";
@@ -6428,6 +6433,7 @@ function scriptCamera() {
                 }
                 stream = value;
                 for (const attached of videos) attached.srcObject = stream;
+                motion.start();
                 status(true);
             }, () => { if (videos.size) status(false); }).finally(() => { pending = null; });
         },
@@ -6437,6 +6443,7 @@ function scriptCamera() {
             if (!videos.size) feed.stop();
         },
         stop() {
+            motion.stop();
             activeCameraFeeds.delete(feed);
             for (const video of videos) video.srcObject = null;
             videos.clear();
@@ -6449,7 +6456,65 @@ function scriptCamera() {
     return view;
 }
 
-function scriptMicrophone(index = -1) {
+)JS" R"JS(function stageVideoLayer() {
+    const view=scriptDispatcher(), video=scriptVideo(), node=displayNodes.get(video);
+    let rect=new Rectangle(),pan=new Point(),zoom=new Point(1,1),depth=0;
+    const frame=element("svg",{"pointer-events":"none",overflow:"hidden"});
+    frame.append(node);
+    const update=()=>{
+        for (const key of ["x","y","width","height"]) frame.setAttribute(key,rect[key]*20);
+        const width=rect.width*20,height=rect.height*20;
+        const x=(width-width*zoom.x)*(1+pan.x)/2,y=(height-height*zoom.y)*(1+pan.y)/2;
+        node.setAttribute("transform","translate("+x+" "+y+") scale("+width*zoom.x/6400+" "+height*zoom.y/4800+")");
+    };
+    function attach(method,source) {
+        video[method](source);
+        if (!source) frame.remove();
+        else {stageContent.before(frame); update();}
+    }
+    Object.assign(view,{
+        attachNetStream(value) { attach("attachNetStream",value); },
+        attachCamera(value) { attach("attachCamera",value); },
+        attachAVStream(value) { attach("attachAVStream",value); },
+    });
+    Object.defineProperties(view,{
+        viewPort:{get:()=>rect.clone(),set:r=>{rect=r.clone();update();}},
+        pan:{get:()=>pan.clone(),set:p=>{pan=new Point(Math.min(1,Math.max(-1,p.x)),Math.min(1,Math.max(-1,p.y)));update();}},
+        zoom:{get:()=>zoom.clone(),set:p=>{zoom=new Point(Math.min(8,Math.max(1,p.x)),Math.min(8,Math.max(1,p.y)));update();}},
+        videoWidth:{get:()=>video.videoWidth},videoHeight:{get:()=>video.videoHeight},
+        depth:{get:()=>depth,set:v=>{depth=v|0;frame.style.zIndex=String(depth);}},
+        colorSpaces:{get:()=>["BT.601","BT.709"]}
+    });
+    return view;
+}
+let stageVideoSurfaces;
+
+function microphoneInput(value) {
+    return {sampleRate:{ideal:value.rate===44?44100:value.rate*1000},
+        echoCancellation:value.useEchoSuppression,noiseSuppression:!!value.noiseSuppressionLevel,
+        autoGainControl:!!value.enhancedOptions?.autoGain,
+        ...(value.index >= 0 && mediaDeviceIds.get("audioinput")?.[value.index] ?
+            {deviceId: {exact: mediaDeviceIds.get("audioinput")[value.index]}} : {})};
+}
+
+let outputIndex=-1, deviceManager;
+function audioDeviceManager() {
+    return deviceManager ??= Object.defineProperties(scriptDispatcher(),{
+        deviceNames:{get:()=>[...(mediaNames.get("audiooutput")??[])]},
+        selectedDeviceIndex:{get:()=>outputIndex,set:index=>{
+            const id=mediaDeviceIds.get("audiooutput")?.[index];
+            if (id==null) throw new RangeError("Unknown output device");
+            const audio=browserMedia.openAudio();
+            if (!audio?.setSinkId) throw new Error("Audio output selection unavailable");
+            audio.setSinkId(id).then(()=>{
+                outputIndex=index|0;
+                deviceManager.dispatchEvent(classHooks.event("Event","change"));
+            },error=>deviceManager.dispatchEvent(classHooks.event("ErrorEvent","error",false,false,error.message)));
+        }}
+    });
+}
+
+function scriptMicrophone(index = -1, enhanced=false) {
     const mic = scriptDispatcher();
     let rate = 8;
     Object.defineProperties(mic, {
@@ -6459,6 +6524,9 @@ function scriptMicrophone(index = -1) {
             rate = [5, 8, 11, 16, 22, 44].find(item => item >= value) ?? 44;
         }},
     });
+    microphoneControls(mic,enhanced,()=>microphoneInput(mic),browserMedia.openAudio,()=>new SoundTransform(),
+        (event,on)=>mic.dispatchEvent(event==="activity"?classHooks.event("ActivityEvent",event,false,false,on):
+            classHooks.event("StatusEvent",event,false,false,on?"Microphone.Unmuted":"Microphone.Muted","status")));
     microphones.set(mic, index);
     return mic;
 }
@@ -6511,8 +6579,9 @@ function scriptVideo(width = 320, height = 240) {
         camera = next ?? null;
         attach();
     };
-    view.attachNetStream = value => {
-        const next = browserMedia.streamFeed(value);
+    view.attachAVStream = value => switchStream(value,value?.feed);
+    view.attachNetStream = value => switchStream(value,browserMedia.streamFeed(value));
+    const switchStream = (value,next) => {
         if (value != null && !next) throw new TypeError("Flux vidéo ActionScript invalide.");
         if (!camera && (next ?? null) === stream) return;
         detach();
@@ -6635,11 +6704,7 @@ const browserMedia = mediaAdapters({
     cameraSettings: value => cameraFeeds.has(value) && {
         width: {ideal: value.width}, height: {ideal: value.height}, frameRate: {ideal: value.fps},
     },
-    microphoneSettings: value => microphones.has(value) && {
-        sampleRate: {ideal: value.rate * 1000},
-        ...(value.index >= 0 && mediaDeviceIds.get("audioinput")?.[value.index] ?
-            {deviceId: {exact: mediaDeviceIds.get("audioinput")[value.index]}} : {}),
-    },
+    microphoneSettings: value => microphones.has(value) && microphoneInput(value),
     capture: (video, audio) => {
         if (!navigator.mediaDevices?.getUserMedia) throw new Error("Capture audio/vidéo indisponible.");
         return navigator.mediaDevices.getUserMedia({video, audio});
@@ -7203,7 +7268,9 @@ function makeNativeObject(name, ...args) {
         return {get state() { return state; }};
     }
     case "Video": return scriptVideo(...args);
-    case "Camera": return scriptCamera();
+    case "Camera": return scriptCamera(...args);
+    case "StageVideo": return stageVideoLayer();
+    case "AudioDeviceManager": return audioDeviceManager();
     case "Microphone": return scriptMicrophone(...args);
     case "TextField": {
         const field = createTextField({}, (type, detail) => node.dispatchEvent(scriptEvent(type, true, false, detail)),
@@ -7882,7 +7949,7 @@ const platformGroups = {
     filters: "BitmapFilter BlurFilter GlowFilter DropShadowFilter BevelFilter GradientGlowFilter GradientBevelFilter DisplacementMapFilter ColorMatrixFilter ConvolutionFilter ShaderFilter",
     geom: "Point Rectangle Matrix Matrix3D Vector3D PerspectiveProjection ColorTransform Transform",
     globalization: Object.keys(globalizationClasses).join(" "),
-    media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Microphone Video AVPlayState VideoStreamSettings H264VideoStreamSettings",
+    media: "Sound SoundChannel SoundTransform SoundLoaderContext Camera Microphone AudioDeviceManager StageVideo Video AVPlayState VideoStreamSettings H264VideoStreamSettings",
     net: "URLRequest URLRequestHeader URLVariables URLLoader URLStream NetConnection NetStream NetStreamInfo NetStreamPlayOptions NetMonitor Responder LocalConnection Socket XMLSocket FileReference FileFilter SharedObject",
     system: "ApplicationDomain LoaderContext",
     security: "X509Certificate X500DistinguishedName",
@@ -8082,7 +8149,7 @@ function describePlatform(value) {
 navigator.mediaDevices?.enumerateDevices().then(devices => {
     for (const {kind, label, deviceId} of devices) {
         const names = mediaNames.get(kind) ?? [];
-        names.push(label || (kind === "audioinput" ? "Microphone " : "Camera ") + (names.length + 1));
+        names.push(label || (kind === "audioinput" ? "Microphone " : kind === "audiooutput" ? "Speaker " : "Camera ") + (names.length + 1));
         mediaNames.set(kind, names);
         const ids = mediaDeviceIds.get(kind) ?? [];
         ids.push(deviceId);
@@ -8164,10 +8231,15 @@ const classHooks = {
             if (name === "LocalConnection") Object.defineProperty(type, "isSupported", {get: () => true});
             if (name === "Camera") {
                 Object.defineProperty(type, "isSupported", {get: () => Boolean(navigator.mediaDevices?.getUserMedia)});
-                type.getCamera = () => navigator.mediaDevices?.getUserMedia ? nativeObject("Camera") : null;
+                type.getCamera = name => navigator.mediaDevices?.getUserMedia ? nativeObject("Camera",name) : null;
                 Object.defineProperty(type, "names", {get: () => mediaNames.get("videoinput") ?? []});
             }
+            if (name === "AudioDeviceManager") Object.defineProperties(type,{
+                audioDeviceManager:{get:()=>nativeObject(name)},isSupported:{get:()=>typeof globalThis.AudioContext?.prototype.setSinkId==="function"}
+            });
             if (name === "Microphone") {
+                type.getEnhancedMicrophone = (index=-1) => navigator.mediaDevices?.getUserMedia ?
+                    nativeObject("Microphone", index|0, true) : null;
                 type.getMicrophone = (index = -1) => navigator.mediaDevices?.getUserMedia ?
                     nativeObject("Microphone", index | 0) : null;
                 Object.defineProperties(type, {
@@ -8880,7 +8952,7 @@ Object.defineProperties(stageView, {
     constructor: {get: () => null, set() {}},
     displayContextInfo: {get: () => null},
     wmodeGPU: {get: () => false},
-    stageVideos: {value: Object.freeze([])},
+    stageVideos: {get: () => stageVideoSurfaces ??= Object.freeze([nativeObject("StageVideo")])},
     numChildren: {get: () => stageChildren.order.length},
     stageFocusRect: {get: () => stageFocusRect, set(value) {
         stageFocusRect = Boolean(value);
@@ -10743,6 +10815,7 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     write_text(shared / "builtins.js", web::builtins_runtime);
     write_text(shared / "services.js", web::services_runtime);
     write_text(shared / "groups.js", web::groups_runtime);
+    write_text(shared / "devices.js", web::devices_runtime);
     write_text(shared / "tvads.js", web::tvads_runtime);
     write_text(shared / "tvtimeline.js", web::tvtimeline_runtime);
     write_text(shared / "tvmedia.js", web::tvmedia_runtime);

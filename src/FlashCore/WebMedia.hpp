@@ -3055,6 +3055,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         urlLoader, urlStream, localConnection, socket, sound, requestOptions, fileReference, computeSpectrum, listStreams,
         netConnection, netStream, netStreamInfo, responder, remoteSharedObject,
         transport: connection => netConnections.get(connection),
+        openAudio,
         streamFeed: value => videoStreams.get(value),
         get defaultObjectEncoding() { return defaultObjectEncoding; },
         set defaultObjectEncoding(value) { defaultObjectEncoding = objectEncoding(value); },
