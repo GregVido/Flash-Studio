@@ -313,6 +313,8 @@
             var literals:Array = codeExtraPool();
             check(literals[0] === 4275878552 && literals[1] is Namespace &&
                 literals[1].uri == "urn:studio:measure", "Constantes uint et Namespace");
+            check(literals[2] === Lab && literals[3] === Lab && literals[4] === Lab, "Résolution des classes globales");
+            check(literals[5] === 9, "Appel statique direct");
             return "Constantes numériques, chaîne UTF-8 et vecteur typé";
         }
 
@@ -348,7 +350,7 @@
 
         // Les autres sections remplacent le corps et réutilisent les références du compilateur.
         private function codeReceiver(other:Object):Array { return [other, this]; }
-        private function codeExtraPool():Array { return []; }
+        private function codeExtraPool():Array { return [Lab]; }
         private function codeLexCall(receiver:Object):* { return receiver.fn(7); }
         private function codeTypes(a:*):Array { return [a is Array]; }
         private function codeAppend(a:Array, value:*):void { a.push(value); }

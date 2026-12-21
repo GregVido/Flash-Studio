@@ -136,10 +136,19 @@ newarray 2
 returnvalue
 
 [opcode-pool codeExtraPool]
-.stack 2
+.stack 8
 pushuint @unsignedLiteral
 pushnamespace @namespaceLiteral
-newarray 2
+getglobalslot @getslot
+getouterscope 0
+getslot @getslot
+finddef @class(studio.lab.Lab)
+getproperty @class(studio.lab.Lab)
+getlex @class(studio.lab.Lab)
+pushbyte 4
+pushbyte 5
+callstatic @method(chooseNumber) 2
+newarray 6
 returnvalue
 
 [opcode-pool codePool]

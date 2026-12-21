@@ -247,6 +247,8 @@ def add_opcode_fixtures(cli, work, abc):
         if owner == "studio.lab.Lab":
             methods[name] = index
 
+    script = checked([cli, "abc-pcode", editable, "0", methods["script.script_0"]]).decode()
+    class_indices = {name: index for index, name in re.findall(r"^L\w+:\s+initproperty (\d+)\s+; (\S+)", script, re.M)}
     pcode = work / "fixture.pcode"
     exercised = {}
     for scenario, method, body in zip(sections[1::3], sections[2::3], sections[3::3], strict=True):
@@ -262,6 +264,8 @@ def add_opcode_fixtures(cli, work, abc):
                     raise ValueError(f"Expected one {match[1]} operand in {method}, found {keys}")
                 return keys.pop()
 
+            body = re.sub(r"@class\(([^)]+)\)", lambda match: class_indices[match[1]], body)
+            body = re.sub(r"@method\(([^)]+)\)", lambda match: methods[match[1]], body)
             body = re.sub(r"@(\w+)", operand, body)
             frame = [line for line in baseline.splitlines() if line.startswith((".locals ", ".scope "))]
             if len(frame) != 2 or not body.strip().startswith(".stack "):

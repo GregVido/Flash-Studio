@@ -437,6 +437,7 @@ private:
     std::vector<unsigned> class_names_, class_bases_;
     std::map<unsigned, std::vector<unsigned>> class_scripts_;
     std::map<unsigned, std::map<unsigned, unsigned>> script_class_slots_;
+    std::map<unsigned, std::pair<std::string, std::string>> static_methods_;
     std::vector<std::int32_t> integers_;
     std::vector<std::uint32_t> unsigned_, namespaces_;
     std::vector<unsigned> namespace_kinds_{0};
@@ -841,6 +842,8 @@ void Abc::read_traits(Reader& input, AbcClass* type, bool static_member, ScriptT
                 if (flags & 32)
                     declaration += "override ";
                 const auto kind = flags & 15;
+                if (static_member && kind == 1)
+                    static_methods_.try_emplace(method, type->qualified, member);
                 declaration += method_signature(method, member);
                 if (kind == 2 || kind == 3)
                 {
@@ -2581,6 +2584,20 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 stack.push("new " + constructor + '(' + arguments + ')');
                 break;
             }
+            case 0x44:
+            {
+                const auto arguments = stack.as3_list(arg(1), "(", ")");
+                const auto receiver = stack.pop();
+                const auto target = static_methods_.find(arg(0));
+                if (target == static_methods_.end())
+                    throw std::runtime_error("Méthode statique sans trait de classe.");
+                const auto& [owner, key] = target->second;
+                const auto owner_name = names ? names->spell(owner, &used_names) : owner;
+                if (receiver != owner_name || identifier(key, "").empty())
+                    throw std::runtime_error("Receveur d’appel statique non représentable.");
+                stack.push(receiver + '.' + key + arguments);
+                break;
+            }
             case 0x45: case 0x46: case 0x4A: case 0x4C: case 0x4E: case 0x4F:
             {
                 const auto arguments = stack.as3_list(arg(1), "(", ")");
@@ -2681,6 +2698,13 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 if (!with_depth || with_target(property()).empty()) lexical();
                 stack.push(std::string(lexical_scope));
                 break;
+            case 0x5F:
+                // finddef resolves a domain definition independently of the current with scope.
+                if (i + 1 >= last || instructions[i + 1].op != 0x66 || instructions[i + 1].args[0] != arg(0))
+                    throw std::runtime_error("Définition globale utilisée sans lecture de propriété.");
+                stack.push(lexical());
+                ++i;
+                break;
             case 0x60:
             {
                 if (with_depth)
@@ -2725,9 +2749,14 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             }
             case 0x66: stack.push(read_property()); break;
             case 0x6A: stack.push("delete " + reference()); break;
-            case 0x6C:
+            case 0x67:
+                if (!body.initial_scope || arg(0) != 0)
+                    throw std::runtime_error("Portée externe non résolue.");
+                stack.push(std::string(global_scope));
+                break;
+            case 0x6C: case 0x6E:
             {
-                const auto owner = stack.pop();
+                const auto owner = op == 0x6E ? std::string(global_scope) : stack.pop();
                 if (owner == global_scope)
                 {
                     std::optional<unsigned> resolved;
