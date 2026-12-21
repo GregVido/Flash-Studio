@@ -20,6 +20,18 @@ py -3 serve.py
 
 Open the local address printed by the server and choose `OrbitHop.html`. Use `?lang=fr` to play in French. To run Prism, stop the server and start it from the Prism export directory.
 
+## Test an ActionScript context menu
+
+Open [MenuActions.swf](MenuActions.swf) and right-click the green card. **Increment** changes a text field and the next menu caption. The parent owns the menu, while the painted child receives the mouse event. The red card cancels the menu. Right-click the background for quality and zoom controls. All custom commands live in [MenuActions.as](MenuActions.as).
+
+The [browser test](../../tests/web-menu.cjs) uses Edge and Node with `playwright-core` installed. It exercises mouse and keyboard selection, event targets, cancellation, hidden and disabled items, submenu placement and zoom in both exports.
+
+```powershell
+& $tool export-html5 examples/web/MenuActions.swf artifacts/menu-js --js
+& $tool export-html5 examples/web/MenuActions.swf artifacts/menu-wasm --wasm
+node tests/web-menu.cjs artifacts/menu-js artifacts/menu-wasm
+```
+
 ## Rebuild the movies
 
 The included SWFs are ready to open. To change the examples, edit their AS3 files and run the following command after installing Java and [the AS3 tools](../../scripts/install-as3-tools.ps1).

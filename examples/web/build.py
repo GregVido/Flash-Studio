@@ -1,4 +1,4 @@
-"""Compile the two standalone SWFs with Flash Studio's AS3 toolchain."""
+"""Compile the standalone SWFs with Flash Studio's AS3 toolchain."""
 import argparse
 import math
 from pathlib import Path
@@ -82,5 +82,5 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, default=HERE)
     opts = parser.parse_args()
     opts.out.mkdir(exist_ok=True, parents=True)
-    for movie in ("OrbitHop", "Prism"):
+    for movie in ("OrbitHop", "Prism", "MenuActions"):
         compile_movie(movie, opts.tools.resolve(), opts.out)

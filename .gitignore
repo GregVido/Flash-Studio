@@ -9,3 +9,4 @@ __pycache__/
 !benchmarks/avm2/Studio-Robot.swf
 !examples/web/OrbitHop.swf
 !examples/web/Prism.swf
+!examples/web/MenuActions.swf

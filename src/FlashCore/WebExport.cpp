@@ -16,6 +16,7 @@
 #include "WebTVQoS.hpp"
 #include "WebAVPlayback.hpp"
 #include "WebDevices.hpp"
+#include "WebContextMenu.hpp"
 #include "WebTVAds.hpp"
 #include "WebTVTimeline.hpp"
 #include "WebTVMedia.hpp"
@@ -110,6 +111,7 @@ import { ConvertedClasses, convertedClassName, convertedDescription, convertedMe
 import { runtimeServices, moviePermissions, serviceHost } from "./services.js";
 import { networkHost, networkPlatform, installSystem } from "./browser-platform.js";
 import { mediaValues } from "./streaming.js";
+import { openPopupMenu } from "./context-menu.js";
 import { segmentedSource, avStream } from "./avplay.js";
 import { cameraControls, microphoneControls } from "./devices.js";
 import { tvMedia } from "./tvmedia.js";
@@ -6658,7 +6660,7 @@ function scriptButton(up, over, down, hit) {
         if (view.trackAsMenu && (event.buttons & 1)) pressed = true;
         current = pressed ? "downState" : "overState"; apply();
     });
-    node.addEventListener("pointerdown", () => { pressed = true; current = "downState"; apply(); });
+    node.addEventListener("pointerdown", event => { if (event.button===0) { pressed = true; current = "downState"; apply(); } });
     node.addEventListener("pointerup", () => { pressed = false; current = "overState"; apply(); });
     node.addEventListener("pointerleave", () => { pressed = false; current = "upState"; apply(); });
     node.addEventListener("keydown", event => {
@@ -8601,10 +8603,11 @@ function scriptContextMenu() {
     return view;
 }
 
+const defaultMenu={builtInItems:Object.fromEntries(menuBuiltInFlags.map(key=>[key,true]))};
 let closeContextMenu, loopFromMenu = true;
 function contextMenuActions(menu, target, owner, event) {
     const actions = [];
-    const label = (english, french) => document.documentElement.lang === "fr" ? french : english;
+    const label = (english, french) => (navigator.language||document.documentElement.lang).startsWith("fr") ? french : english;
     const add = (caption, run, separator = false, enabled = true) => actions.push({caption, run, separator, enabled});
     const notify = item => item.dispatchEvent(flashEvents.construct("ContextMenuEvent",
         ["menuItemSelect", false, false, target, owner]));
@@ -8657,105 +8660,87 @@ function contextMenuActions(menu, target, owner, event) {
         }
     } else if (stageView.showDefaultContextMenu && menu.builtInItems && root) {
         const flags = menu.builtInItems;
-        if (root.data.frames.length > 1) {
-            if (flags.play) add(root.playing ? label("Pause", "Pause") : label("Play", "Lire"),
-                () => root.playing ? root.stop() : root.play(), true);
-            if (flags.loop) add(label("Loop", "Boucle") + (loopFromMenu ? " ✓" : ""), () => { loopFromMenu = !loopFromMenu; });
-            if (flags.rewind) add(label("Rewind", "Revenir au début"), () => root.jump(1, root.playing));
-            if (flags.forwardAndBack) {
-                add(label("Previous frame", "Image précédente"), () => root.jump(root.frame - 1, false));
-                add(label("Next frame", "Image suivante"), () => root.jump(root.frame + 1, false));
-            }
-        }
+        const [left, top, width, height] = data.viewBox;
+        const box = stage.viewBox.baseVal;
+        const zoom = width / box.width;
+        const changeZoom = scale => {
+            const point = new DOMPoint(event.clientX,event.clientY).matrixTransform(stage.getScreenCTM().inverse());
+            const w = width/scale, h = height/scale;
+            const x = Math.min(left+width-w, Math.max(left,point.x-(point.x-box.x)*w/box.width));
+            const y = Math.min(top+height-h, Math.max(top,point.y-(point.y-box.y)*h/box.height));
+            stage.setAttribute("viewBox",[x,y,w,h].join(" "));
+            invalidateViewport();
+        };
         if (flags.zoom) {
-            add(label("Zoom in", "Agrandir"), () => {
-                const {x, y, width, height} = stage.viewBox.baseVal;
-                if (width > data.viewBox[2] / 16)
-                    stage.setAttribute("viewBox", [x + width / 4, y + height / 4, width / 2, height / 2].join(" "));
-            }, true);
-            add(label("Show all", "Tout afficher"), () => stage.setAttribute("viewBox", data.viewBox.join(" ")));
+            add(label("Zoom In", "Zoom avant"), () => changeZoom(Math.min(16,zoom*2)), true, zoom < 16);
+            add(label("Zoom Out", "Zoom arrière"), () => changeZoom(Math.max(1,zoom/2)), false, zoom > 1);
+            add(label("Show All", "Tout afficher"), () => changeZoom(1), false, zoom !== 1);
         }
         if (flags.quality) {
-            add(label("Quality", "Qualité") + " · " + stageView.quality, () => {
-                const modes = ["low", "medium", "high"];
-                stageView.quality = modes[(modes.indexOf(stageView.quality) + 1) % modes.length];
-            }, !flags.zoom);
+            const modes = [["low",label("Low","Faible")],["medium",label("Medium","Moyenne")],["high",label("High","Supérieure")]];
+            actions.push({caption:label("Quality","Qualité"),separator:true,submenu:modes.map(([mode,caption])=>({
+                caption,radio:true,checked:stageView.quality===mode,run:()=>{stageView.quality=mode;}
+            }))});
         }
-        if (flags.print) add(label("Print", "Imprimer"), () => window.print(), true);
+        if (root.data.frames.length > 1) {
+            if (flags.play) actions.push({caption:label("Play","Lire"),checked:root.playing,separator:true,
+                run:()=>root.playing?root.stop():root.play()});
+            if (flags.loop) actions.push({caption:label("Loop","En boucle"),checked:loopFromMenu,separator:!flags.play,
+                run:()=>{loopFromMenu=!loopFromMenu;}});
+            if (flags.rewind) add(label("Rewind", "Rembobiner"), () => root.jump(1, root.playing), true, root.frame>1);
+            if (flags.forwardAndBack) {
+                add(label("Forward", "Avancer"), () => root.jump(root.frame + 1, false), false, root.frame<root.data.frames.length);
+                add(label("Back", "Reculer"), () => root.jump(root.frame - 1, false), false, root.frame>1);
+            }
+        }
+        if (flags.print) add(label("Print…", "Imprimer…"), () => window.print(), true);
     }
     return actions;
 }
 
+)JS" R"JS(function menuAt(node) {
+    let owner,target,menu;
+    for (; node; node=node.parentElement) {
+        const view=displayViews.get(node);
+        if (view && classHooks.isType(view,"InteractiveObject")) {
+            if (node.hasAttribute("data-flash-no-children")) target=owner=menu=null;
+            if (view.mouseEnabled!==false) {
+                target??=view;
+                if (!menu && contextMenus.has(node)) {
+                    owner=view;
+                    menu=contextMenus.get(node);
+                }
+            }
+        }
+        if (node===stage) break;
+    }
+    return {target:target??owner??stageView,owner,menu};
+}
+
+// Route non-primary buttons independently. A secondary click must not trigger an AS3 mouseDown.
+for (const [source, action] of [["mousedown","MouseDown"],["mouseup","MouseUp"],["auxclick","Click"]]) {
+    stage.addEventListener(source,event=>{
+        if (!(event instanceof MouseEvent) || (event.button!==2 && event.button!==1)) return;
+        event.stopImmediatePropagation();
+        const name=(event.button===2?"right":"middle")+action;
+        if(!event.target.dispatchEvent(new MouseEvent(name,event)))event.preventDefault();
+    },true);
+}
 stage.addEventListener("contextmenu", event => {
     closeContextMenu?.(false);
-    let target, owner, menu;
-    for (let node = event.target; node; node = node.parentElement) {
-        const view = displayViews.get(node);
-        if (!target && classHooks.isType(view, "InteractiveObject") && view.mouseEnabled !== false) target = view;
-        menu = contextMenus.get(node);
-        if (menu) { owner = view; break; }
-        if (node === stage) break;
-    }
-    if (!menu) {
-        if (!stageView.showDefaultContextMenu && !event.target.closest?.("foreignObject")) event.preventDefault();
-        return;
-    }
     event.preventDefault();
-    target ??= owner;
-    menu.dispatchEvent(flashEvents.construct("ContextMenuEvent", ["menuSelect", false, false, target, owner]));
-    const actions = contextMenuActions(menu, target, owner, event);
+    const {target,owner,menu}=menuAt(event.target);
+    if (!event.target.dispatchEvent(new MouseEvent("contextMenu",{
+        bubbles:true,cancelable:true,clientX:event.clientX,clientY:event.clientY,button:event.button,
+        buttons:event.buttons,ctrlKey:event.ctrlKey,shiftKey:event.shiftKey,altKey:event.altKey,metaKey:event.metaKey
+    }))) return;
+    if(menu) menu.dispatchEvent(flashEvents.construct("ContextMenuEvent", ["menuSelect", false, false, target, owner]));
+    const actions=contextMenuActions(menu??defaultMenu,target,owner,event);
     if (!actions.length) return;
-    const panel = document.createElement("div");
-    const focused = document.activeElement;
-    const events = new AbortController(), options = {signal: events.signal};
-    closeContextMenu = (restore = true) => {
-        events.abort();
-        panel.remove();
-        closeContextMenu = null;
-        if (restore) focused?.focus({preventScroll: true});
-    };
-    panel.setAttribute("role", "menu");
-    panel.tabIndex = -1;
-    Object.assign(panel.style, {
-        position: "fixed", zIndex: "2147483647", minWidth: "min(12rem, 95vw)", maxWidth: "95vw",
-        maxHeight: "95vh", overflow: "auto", padding: "4px", boxSizing: "border-box", borderRadius: "8px",
-        background: "Canvas", color: "CanvasText", border: "1px solid GrayText", boxShadow: "0 6px 24px #0005",
-    });
-    const buttons = [];
-    for (const {caption, run, separator, enabled} of actions) {
-        if (separator && panel.childElementCount) {
-            const line = document.createElement("hr");
-            line.setAttribute("role", "separator");
-            panel.append(line);
-        }
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = caption;
-        button.setAttribute("role", "menuitem");
-        button.disabled = !enabled;
-        Object.assign(button.style, {display: "block", width: "100%", textAlign: "left", padding: "6px 10px"});
-        button.addEventListener("click", () => {
-            closeContextMenu();
-            try { Promise.resolve(run()).catch(scriptProblem); } catch (error) { scriptProblem(error); }
-        });
-        if (enabled) buttons.push(button);
-        panel.append(button);
-    }
-    document.body.append(panel);
-    panel.style.left = Math.max(0, Math.min(event.clientX, innerWidth - panel.offsetWidth)) + "px";
-    panel.style.top = Math.max(0, Math.min(event.clientY, innerHeight - panel.offsetHeight)) + "px";
-    (buttons[0] ?? panel).focus({preventScroll: true});
-    panel.addEventListener("keydown", key => {
-        if (key.key === "Escape" || key.key === "Tab") { key.preventDefault(); closeContextMenu(); return; }
-        if (!buttons.length || !["ArrowDown", "ArrowUp", "Home", "End"].includes(key.key)) return;
-        const index = buttons.indexOf(document.activeElement);
-        const next = key.key === "Home" ? 0 : key.key === "End" ? buttons.length - 1 :
-            (index + (key.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
-        key.preventDefault();
-        buttons[next].focus();
-    });
-    document.addEventListener("pointerdown", pointer => { if (!panel.contains(pointer.target)) closeContextMenu(false); }, options);
-    window.addEventListener("resize", () => closeContextMenu(), options);
+    const rect=event.target.getBoundingClientRect();
+    const keyboard=!event.clientX && !event.clientY && event.button!==2;
+    closeContextMenu=openPopupMenu(actions,keyboard?rect.left:event.clientX,keyboard?rect.bottom:event.clientY,
+        "Flash Studio",()=>{closeContextMenu=null;},scriptProblem);
 });
 
 const loaderInfo = scriptLoaderInfo(null, location.href, Object.fromEntries(new URLSearchParams(location.search)));
@@ -10875,6 +10860,7 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     write_text(shared / "tvqos.js", web::tvqos_runtime);
     write_text(shared / "avplay.js", web::avplay_runtime);
     write_text(shared / "devices.js", web::devices_runtime);
+    write_text(shared / "context-menu.js", web::context_menu_runtime);
     write_text(shared / "tvads.js", web::tvads_runtime);
     write_text(shared / "tvtimeline.js", web::tvtimeline_runtime);
     write_text(shared / "tvmedia.js", web::tvmedia_runtime);

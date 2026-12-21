@@ -76,6 +76,7 @@
     <ClInclude Include="WebTVQoS.hpp" />
     <ClInclude Include="WebAVPlayback.hpp" />
     <ClInclude Include="WebDevices.hpp" />
+    <ClInclude Include="WebContextMenu.hpp" />
     <ClInclude Include="WebTVAds.hpp" />
     <ClInclude Include="WebTVTimeline.hpp" />
     <ClInclude Include="WebTVMedia.hpp" />
