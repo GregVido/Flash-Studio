@@ -214,6 +214,7 @@ class Compiler
     unsigned depth_{}, loops_{}, switches_{}, indent_{};
     unsigned closures_{};
     bool called_super_{};
+    bool sets_xml_namespace_{};
     std::string_view return_type_;
     std::string body_;
 
@@ -884,6 +885,15 @@ class Compiler
             expect(")");
             expect(";");
         }
+        else if (eat("default"))
+        {
+            expect("xml");
+            expect("namespace");
+            expect("=");
+            sets_xml_namespace_ = true;
+            line("clip.xmlScope.uri = String(" + expression().text + ");");
+            expect(";");
+        }
         else if (eat("switch"))
         {
             expect("(");
@@ -1027,6 +1037,11 @@ class Compiler
         if (body_.find("++loopCount") != std::string::npos)
             coercions += "let loopCount = 0;\nconst loopDeadline = performance.now() + 2500;\n";
         if (method && scope_.constructor && !called_super_) coercions += "clip.superInit();\n";
+        // A default XML namespace is local to this invocation, including
+        // exceptional exits. Methods without dxns need no scope management.
+        if (sets_xml_namespace_)
+            body_ = "const previousXmlURI = clip.xmlScope.uri;\ntry {\n" + body_ +
+                "} finally { clip.xmlScope.uri = previousXmlURI; }\n";
         return {std::move(parameters), coercions + body_};
     }
 
@@ -1037,6 +1052,7 @@ class Compiler
         const auto surrounding_locals = locals_;
         auto surrounding_body = std::exchange(body_, {});
         const auto surrounding_return = return_type_;
+        const auto surrounding_namespace = std::exchange(sets_xml_namespace_, false);
         const auto indent = std::exchange(indent_, 0u);
         const auto loops = std::exchange(loops_, 0u);
         const auto switches = std::exchange(switches_, 0u);
@@ -1047,6 +1063,7 @@ class Compiler
         locals_ = surrounding_locals;
         body_ = std::move(surrounding_body);
         return_type_ = surrounding_return;
+        sets_xml_namespace_ = surrounding_namespace;
         indent_ = indent;
         loops_ = loops;
         switches_ = switches;

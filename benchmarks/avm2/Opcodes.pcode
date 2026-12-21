@@ -65,6 +65,29 @@ returnvoid
 [opcode-object codeRecord]
 .compiled
 
+[opcode-literals codeWith]
+.stack 1
+getlocal1
+pushwith
+getlex @getproperty
+popscope
+returnvalue
+
+[opcode-xml studio.lab.NamespaceMeasure.first]
+.stack 1
+dxns @pushstring
+getlocal1
+getproperty @getproperty
+returnvalue
+
+[opcode-xml studio.lab.NamespaceMeasure.lookup]
+.stack 1
+getlocal2
+dxnslate
+getlocal1
+getproperty @getproperty
+returnvalue
+
 [opcode-xml codeXmlEscape]
 .stack 2
 getlocal1
@@ -532,8 +555,11 @@ debugline 10
 debug 1 1 0 0
 label
 pushnull
+bkptline 10
 pushundefined
+timestamp
 pushtrue
+bkpt
 pushfalse
 pushnan
 getscopeobject 0

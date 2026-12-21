@@ -569,6 +569,7 @@ export class ConvertedClasses {
                 const target = this.#static(name);
                 return name === owner ? this.#context(target, name).view : target.view;
             },
+            xmlScope: this.#hooks.xmlScope,
             native: (name, ...args) => this.#hooks.native(name, ...args),
             nativeClass: name => this.#hooks.nativeClass(name),
             classPrototype,

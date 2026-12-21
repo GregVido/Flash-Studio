@@ -123,7 +123,7 @@ import { tvQoS } from "./tvqos.js";
 import { disposeXML } from "./text.js";
 import { ObjectEncoding, dynamicProperties, DynamicPropertyOutput, recordResponseUrl } from "./media.js";
 import { as3Date, as3RegExp, as3Errors, initializeError } from "./builtins.js";
-import { createTextField, loadFonts, StyleSheet, TextFormat, TextRun, TextRenderer, TextLineMetrics, isEmbeddedTextFont, QName, Namespace, scriptXml, isXml, xmlProperty,
+import { createTextField, loadFonts, StyleSheet, TextFormat, TextRun, TextRenderer, TextLineMetrics, isEmbeddedTextFont, QName, Namespace, scriptXml, isXml, xmlProperty, xmlScope,
     xmlMethods, installXmlSettings, XMLNode, XMLDocument, resolveTextFont, deviceFontCompatible, isCffFont, embeddedFontHasGlyphs, embeddedGlyphIndex } from "./text.js";
 import { textEngine } from "./text-engine.js";
 import { mediaAdapters, soundChannelView, syncTimelineAudio, ByteArray, createDomainMemory, minDomainMemoryLength,
@@ -8216,7 +8216,7 @@ navigator.mediaDevices?.enumerateDevices().then(devices => {
 const registeredFonts = new Map();
 const classHooks = {
     native: nativeObject,
-    xmlProperty,
+    xmlProperty, xmlScope,
     bindNativeView(native, view) {
         if (eventDispatchers.has(native)) eventDispatchers.add(view);
         const type = displayTypes.get(native);

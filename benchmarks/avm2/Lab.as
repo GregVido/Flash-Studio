@@ -645,4 +645,20 @@ package studio.lab
             return super.last;
         }
     }
+
+    // Isolate ASC's lexical XML namespace state from subsequent methods.
+    internal final class NamespaceMeasure
+    {
+        public static function first(root:XML):XMLList
+        {
+            default xml namespace = "urn:first";
+            return root.x;
+        }
+
+        public static function lookup(root:XML, uri:String):XMLList
+        {
+            default xml namespace = uri;
+            return root.x;
+        }
+    }
 }

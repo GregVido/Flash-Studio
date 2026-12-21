@@ -1498,6 +1498,7 @@ export function createTextField(definition = {}, emit = () => {}, face, rectangl
 }
 )JS" R"JS(
 const xmlObjects = new WeakMap();
+export const xmlScope = {uri: ""};
 let xmlErrorNamespace;
 export const isXml = (value, kind) => xmlObjects.has(value) && (kind === "XMLList" || xmlObjects.get(value).kind === "XML");
 export const xmlProperty = (value, key) => xmlObjects.get(value)?.property(key);
@@ -1767,7 +1768,7 @@ export class QName {
             this.localName = uri.localName;
         } else if (arguments.length < 2) {
             this.localName = arguments.length ? String(uri) : "";
-            this.uri = this.localName === "*" ? null : "";
+            this.uri = this.localName === "*" ? null : xmlScope.uri;
         } else {
             this.uri = uri == null ? null : String(uri);
             this.localName = String(localName);
@@ -1797,14 +1798,22 @@ function xmlView(nodes, kind = "XMLList") {
     const xmlns = "http://www.w3.org/2000/xmlns/";
     const matches = (node, name) => name instanceof QName ?
         (name.localName === "*" || node.localName === name.localName) && (name.uri === null || (node.namespaceURI ?? "") === name.uri) :
-        name === "*" || node.localName === String(name);
+        name === "*" || (node.localName === String(name) &&
+            (node.namespaceURI ?? "") === (node.nodeType === Node.ATTRIBUTE_NODE ? "" : xmlScope.uri));
     const children = (parent, name) => [...(parent.children ?? [])].filter(child => matches(child, name));
     const matching = name => nodes.flatMap(node => children(node, name));
     const attrs = name => nodes.flatMap(node => [...(node.attributes ?? [])].filter(attribute =>
         attribute.namespaceURI !== xmlns && matches(attribute, name)));
     const indexName = /^(0|[1-9]\d*)$/;
-    const property = key => indexName.test(key) ? (nodes[key] ? xmlView([nodes[key]], "XML") : undefined) :
-        key.startsWith("@") ? xmlView(attrs(key.slice(1))) : xmlView(matching(key));
+    const property = key => {
+        if (indexName.test(key)) return nodes[key] ? xmlView([nodes[key]], "XML") : undefined;
+        if (key.startsWith("@")) return xmlView(attrs(key.slice(1)));
+        // A public Multiname also searches the active default namespace. Keep
+        // both sets of children in document order, unlike an explicit QName.
+        if (!xmlScope.uri || key === "*") return xmlView(matching(key));
+        return xmlView(nodes.flatMap(parent => [...(parent.children ?? [])].filter(child =>
+            child.localName === key && (!child.namespaceURI || child.namespaceURI === xmlScope.uri))));
+    };
     const serialized = () => {
         const serializer = new XMLSerializer();
         return nodes.map(node => serializeXml(node, serializer)).join("\n");

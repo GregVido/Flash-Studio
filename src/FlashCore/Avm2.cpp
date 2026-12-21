@@ -1835,6 +1835,17 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 const auto& multiname = at(multinames_, arg(0));
                 if (multiname.ns && at(namespaces_, multiname.ns))
                     return std::string{};
+                if (!nested_methods)
+                {
+                    if (with_depth > 32) throw std::runtime_error("Trop de portées with imbriquées.");
+                    std::string choice = "this";
+                    for (std::size_t n = 0; n < with_depth; ++n)
+                    {
+                        const auto scope = std::format("{}[{}]", scopes, n);
+                        choice = '(' + quote(field.substr(1)) + " in " + scope + " ? " + scope + " : " + choice + ')';
+                    }
+                    return choice;
+                }
                 return "__flashstudioWithObject(" + scopes + ", " + quote(field.substr(1)) + ", this)";
             };
             if ((op == 0x5D || op == 0x5E) && i + 10 < last && instructions[i + 1].op == 0x2A &&
@@ -2392,11 +2403,6 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 emit(variable + " = undefined");
                 break;
             }
-            case 0x1C:
-                if (!flow) throw std::runtime_error("Portée with dynamique dans le corps.");
-                emit("__flashstudioPushWith(" + scopes + ", " + stack.pop() + ')');
-                ++with_depth;
-                break;
             case 0x1D:
                 if (with_depth)
                 {
@@ -2484,11 +2490,11 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 stack.push(std::move(right)); stack.push(std::move(left));
                 break;
             }
-            case 0x30:
+            case 0x1C: case 0x30:
             {
                 const auto value = stack.pop();
                 if (own_scope && i == push_scope && value == local(0)) break;
-                if (!flow_exceptions || uses_with)
+                if (!flow || (op == 0x30 && (!flow_exceptions || uses_with)))
                     throw std::runtime_error("Portée construite dynamiquement.");
                 if (nested_methods)
                     emit("__flashstudioPushWith(" + scopes + ", " + value + ')');
@@ -2682,7 +2688,10 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     const auto field = property();
                     if (const auto target = with_target(field); !target.empty())
                     {
-                        stack.push("__flashstudioWithGet(" + target + ", " + quote(field.substr(1)) + ')');
+                        if (nested_methods)
+                            stack.push("__flashstudioWithGet(" + target + ", " + quote(field.substr(1)) + ')');
+                        else
+                            stack.push(target + field);
                         break;
                     }
                 }

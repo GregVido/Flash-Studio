@@ -39,9 +39,16 @@
             check(list.length() == 2 && String(list[1]) == "34", "getdescendants");
             var dynamicList:XMLList = codeNamedDescendants(new XML("<r><v-a>ok</v-a><v>12</v></r>"), "v-a");
             check(dynamicList.length() == 1 && String(dynamicList[0]) == "ok", "Descendant XML dynamique");
-            return "XML · 2 nœuds";
+            var root:XML = new XML("<root xmlns:a='urn:first' xmlns:b='urn:second'><a:x>1</a:x><b:x>2</b:x><x>3</x></root>");
+            var first:XMLList = NamespaceMeasure.first(root);
+            var late:XMLList = NamespaceMeasure.lookup(root, "urn:second");
+            check(first.length() == 2 && String(first[0]) == "1" && String(first[1]) == "3", "Multiname constant et public");
+            check(late.length() == 2 && String(late[0]) == "2" && String(late[1]) == "3", "Multiname calculé et public");
+            check(String(root.x) == "3", "Restauration de l’espace de noms appelant");
+            return "XML · échappement, descendants et espaces de noms";
         }
 
+        private function codeWith(value:Object):* { return value.n; }
         private function codeXmlEscape(value:*):Array { return [value]; }
         private function codeDescendants(value:XML):XMLList { return value..v; }
         private function codeNamedDescendants(value:XML, key:String):XMLList { return value[key]; }
@@ -251,6 +258,7 @@
             check(values.length == 6 && values[0] === null && values[1] === undefined && values[2] === true &&
                 values[3] === false && isNaN(values[4]) && values[5] === this, "Une constante ou la portée a changé");
             var marker:Object = {n:12};
+            check(codeWith(marker) === 12 && codeWith({n:false}) === false, "Portée dynamique with");
             var registers:Array = codeReceiver(marker);
             check(registers[0] === marker && registers[1] === this, "Registre zéro et portée du receveur");
             return "Valeurs spéciales et objet receveur conservés";
