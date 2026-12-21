@@ -1,5 +1,6 @@
         private function addBytecodeJobs():void
         {
+            addProbe(1, "opcode-xml", "Instructions AVM2 · XML", "Échappement des attributs et des nœuds, descendants", exactXmlProbe);
             addProbe(1, "opcode-dispatch-base", "Instructions AVM2 · héritage", "Constructeur, classe de base et accesseurs", exactBaseProbe);
             addProbe(1, "opcode-types", "Instructions AVM2 · tests de type", "Conversion, classe lexicale et type dynamique", exactTypesProbe);
             addProbe(1, "opcode-object", "Instructions AVM2 · propriétés", "Écriture, lecture, suppression et appels sans résultat", exactObjectProbe);
@@ -25,6 +26,23 @@
             addProbe(1, "opcode-memory-float", "Instructions AVM2 · mémoire flottante", "Float32 et Float64 non alignés, sans déplacer le curseur", exactMemoryFloatProbe);
             addProbe(1, "opcode-memory-range", "Instructions AVM2 · limites du domaine", "Accès hors d’un ByteArray et taille minimale", exactMemoryRangeProbe);
         }
+
+        private function exactXmlProbe():String
+        {
+            var raw:String = "a&b<q>\"'\t\n\r";
+            var escaped:Array = codeXmlEscape(raw);
+            check(escaped[0] == "a&amp;b&lt;q&gt;\"'", "esc_xelem " + escaped[0]);
+            check(codeXmlEscape("  x & y ")[0] == "x &amp; y", "Espaces XML");
+            check(codeXmlEscape(new XML("<v>ok</v>"))[0] == "<v>ok</v>", "Balisage XML");
+            check(escaped[1] == "a&amp;b&lt;q>&quot;'&#x9;&#xA;&#xD;", "esc_xattr " + escaped[1]);
+            var list:XMLList = codeDescendants(new XML("<r><v>12</v><g><v>34</v></g></r>"));
+            check(list.length() == 2 && String(list[1]) == "34", "getdescendants");
+            return "XML · 2 nœuds";
+        }
+
+        private function codeXmlEscape(value:*):Array { return [value]; }
+        private function codeDescendants(value:XML):XMLList { return value..v; }
+        private function codeHasNext(value:*, index:int):int { return index; }
 
         private function exactArithmeticProbe():String
         {
@@ -263,6 +281,8 @@
 
         private function exactIterationProbe():String
         {
+            var cursor:int = codeHasNext([3], 0);
+            check(cursor > 0 && codeHasNext([3], cursor) == 0 && codeHasNext([], 0) == 0, "hasnext");
             check(codeSum({a:5, b:8}) == 15 && codeSum({}) == 0, "Itération incorrecte");
             var f:Function = codeClosure(17);
             check(f(5) == 22 && f(-1) == 21, "La fermeture a perdu son état");

@@ -56,6 +56,29 @@ returnvoid
 [opcode-object codeRecord]
 .compiled
 
+[opcode-xml codeXmlEscape]
+.stack 2
+getlocal1
+esc_xelem
+getlocal1
+esc_xattr
+newarray 2
+returnvalue
+
+[opcode-xml codeDescendants]
+.stack 1
+getlocal1
+getdescendants @getdescendants
+checkfilter
+returnvalue
+
+[opcode-iteration codeHasNext]
+.stack 2
+getlocal1
+getlocal2
+hasnext
+returnvalue
+
 [opcode-iteration codeSum]
 .compiled
 

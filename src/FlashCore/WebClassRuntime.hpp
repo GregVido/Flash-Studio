@@ -616,6 +616,14 @@ export class ConvertedClasses {
                 return value;
             },
             getIndex, setIndex, enumerable, enumerationNext,
+            hasNext: (object, index) => enumerationNext({}, object, index >>> 0),
+            escapeXml: (value, attribute) => {
+                if (!attribute && (this.isType(value,"XML") || this.isType(value,"XMLList"))) return value.toXMLString();
+                const raw = attribute ? String(value) : String(value).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "");
+                const s = raw.replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+                return attribute ? s.replaceAll('"', "&quot;").replaceAll("\t", "&#x9;")
+                    .replaceAll("\n", "&#xA;").replaceAll("\r", "&#xD;") : s.replaceAll(">", "&gt;");
+            },
             enumerationValue: (state, object, index, value) => value ? getIndex(object, state.keys[index - 1]) : state.keys[index - 1],
             deleteIndex: (object, key) => dictionaries.get(object)?.delete(key) ?? delete object[key],
             hasIndex: (key, object) => dictionaries.get(object)?.has(key) ?? (key in object),

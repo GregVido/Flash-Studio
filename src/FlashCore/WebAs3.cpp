@@ -483,6 +483,8 @@ class Compiler
         if (id.starts_with("__flashstudio") && peek() == "(")
         {
             if (id == "__flashstudioMultiplyInt") return {"clip.multiplyInt"};
+            if (id == "__flashstudioHasNext") return {"clip.hasNext"};
+            if (id == "__flashstudioEscapeXml") return {"clip.escapeXml"};
             if (id == "__flashstudioCoerceString") return {"clip.string"};
             if (id == "__flashstudioCoerceObject") return {"clip.coerceObject"};
             if (id == "__flashstudioNonNull") return {"clip.nonNull"};

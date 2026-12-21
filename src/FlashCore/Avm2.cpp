@@ -2401,6 +2401,16 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     (op == 0x23 ? ", true)" : ", false)"));
                 break;
             }
+            case 0x1F:
+            {
+                const auto index = stack.pop_as3_value(), object = stack.pop_as3_value();
+                if (nested_methods)
+                    stack.push("__flashstudioHasNext(" + object + ", " + index + ')');
+                else
+                    stack.push("(function(o:*, i:int):int { var n:int = 0; for (var k:* in o) "
+                               "if (++n > i) return n; return 0; })(" + object + ", " + index + ')');
+                break;
+            }
             case 0x20: stack.push("null"); break;
             case 0x21: stack.push("undefined"); break;
             case 0x22: case 0x2D: case 0x2E: case 0x2F: case 0x54:
@@ -2737,6 +2747,27 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     stack.push("null");
                 else
                     stack.push(value.starts_with('"') && value.ends_with('"') ? value : "String(" + value + ')');
+                break;
+            }
+            case 0x71: case 0x72:
+            {
+                // Both forms consume their input exactly once. Attribute whitespace
+                // must survive the XML parser's normalization on a round trip.
+                const auto value = stack.pop_as3_value();
+                const bool attribute = op == 0x72;
+                if (nested_methods)
+                    stack.push("__flashstudioEscapeXml(" + value + (attribute ? ", true)" : ", false)"));
+                else
+                {
+                    const std::string entities = R"(.split("&").join("&amp;").split("<").join("&lt;"))";
+                    if (attribute)
+                        stack.push("String(" + value + ')' + entities +
+                            R"(.split("\"").join("&quot;").split("\t").join("&#x9;").split("\n").join("&#xA;").split("\r").join("&#xD;"))");
+                    else
+                        stack.push("(function(v:*):String { return v is XML || v is XMLList ? v.toXMLString() : "
+                            R"(String(v).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, ""))" + entities +
+                            R"(.split(">").join("&gt;"); })" + std::string(")(") + value + ')');
+                }
                 break;
             }
             case 0x73: case 0x83: stack.push("int(" + stack.pop_as3_value() + ')'); break;
