@@ -10,3 +10,4 @@ __pycache__/
 !examples/web/OrbitHop.swf
 !examples/web/Prism.swf
 !examples/web/MenuActions.swf
+!benchmarks/performance/*.swf

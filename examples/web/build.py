@@ -43,10 +43,11 @@ def pcm(notes):
     return struct.pack(f"<{count}h", *(round(5400 * s) for s in samples))
 
 
-def compile_movie(name, tools, output):
+def compile_movie(name, tools, output, source=None):
     with tempfile.TemporaryDirectory(dir=output) as temp:
         work = Path(temp)
-        source = (HERE / (name + ".as")).read_text(encoding="utf-8")
+        if source is None:
+            source = (HERE / (name + ".as")).read_text(encoding="utf-8")
         cues = [cue for cue in CUES if f"new {cue}(" in source]
         for cue in cues:
             source += f"\npackage {{ import flash.media.Sound; public class {cue} extends Sound {{}} }}\n"

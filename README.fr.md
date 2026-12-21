@@ -8,6 +8,7 @@
   <a href="README.md">English</a>　·
   <a href="https://flash-studio.gregvido.com/#demos">Démos en ligne</a>　·
   <a href="docs/html5/README.md">Référence HTML5 (EN)</a>　·
+  <a href="#performance">Performances</a>　·
   <a href="#lab">AVM2 Lab</a>　·
   <a href="#build">Compilation et CLI</a>
 </p>
@@ -81,6 +82,18 @@ La langue et le thème se règlent dans **Paramètres**. Pour un projet HTML5 co
 Dans les deux démos, utilise **M** ou le bouton de son pour couper et réactiver les effets.
 
 Les deux démos partent d’un SWF compilé en ActionScript 3. [Reproduire la conversion avec FlashTool](examples/web/README.md).
+
+<a id="performance"></a>
+
+## Flash Player, WebAssembly et JavaScript à l’essai
+
+**Cinq SWF, 45 lancements.** Sur ce PC, l’export JavaScript exécute la boucle de gravité plus vite que WebAssembly. WebAssembly génère le bruit de Perlin en 70 ms contre 88 ms pour JavaScript. Flash Player arrive en tête sur les deux tests. Avec 3 072 sprites, les trois moteurs maintiennent une cadence proche de 60 Hz.
+
+[![Sur un Core Ultra 7 265KF, le calcul prend 30, 297 et 182 ms dans Flash Player, WebAssembly et JavaScript. Environ une seconde après la libération de 128 Mio de données, la mémoire privée dépasse le niveau initial de 4,6, 125,2 et 124,9 Mio.](docs/media/performance-fr.svg)](https://flash-studio.gregvido.com/?lang=fr#performance)
+
+La mémoire indique la variation de mémoire privée engagée sous Windows. Un moteur peut conserver de l’espace pour le réutiliser. La cadence mesure les événements ActionScript et peut différer du nombre d’images affichées à l’écran.
+
+[Explorer les mesures et les temps d’allocation](https://flash-studio.gregvido.com/?lang=fr#performance) · [Télécharger les SWF et reproduire les tests (EN)](benchmarks/performance/README.md) · [Données brutes](benchmarks/performance/results.json)
 
 <a id="lab"></a>
 
