@@ -630,6 +630,7 @@ package studio.lab
         public function BaseMeasure() { saved = 17; }
         public function get last():int { return saved; }
         public function set last(value:int):void { saved = value; }
+        public function write(value:int):void { saved = value; }
         public function increment(value:int):int { return value + 1; }
     }
 
@@ -637,6 +638,7 @@ package studio.lab
     {
         public static const OFFSET:int = 1;
         override public function increment(value:int):int { return super.increment(value) + OFFSET; }
+        override public function write(value:int):void { super.write(value); }
         public function record(value:int):int
         {
             super.last = increment(value);

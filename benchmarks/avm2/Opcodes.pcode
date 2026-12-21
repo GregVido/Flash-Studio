@@ -17,6 +17,15 @@ returnvalue
 [opcode-dispatch-base exactBaseProbe]
 .compiled
 
+[opcode-dispatch-base studio.lab.Measure.write]
+.stack 2
+getlocal0
+pushscope
+getlocal0
+getlocal1
+callsupervoid @callsuper 1
+returnvoid
+
 [opcode-dispatch-base studio.lab.Measure.record]
 .compiled
 
@@ -65,6 +74,13 @@ esc_xattr
 newarray 2
 returnvalue
 
+[opcode-xml codeNamedDescendants]
+.stack 2
+getlocal1
+getlocal2
+getdescendants @getproperty
+returnvalue
+
 [opcode-xml codeDescendants]
 .stack 1
 getlocal1
@@ -84,6 +100,24 @@ returnvalue
 
 [opcode-iteration codeClosure]
 .compiled
+
+[opcode-literals codeReceiver]
+.stack 2
+getlocal0
+pushscope
+getlocal1
+setlocal0
+getlocal0
+getscopeobject 0
+newarray 2
+returnvalue
+
+[opcode-pool codeExtraPool]
+.stack 2
+pushuint @unsignedLiteral
+pushnamespace @namespaceLiteral
+newarray 2
+returnvalue
 
 [opcode-pool codePool]
 .compiled

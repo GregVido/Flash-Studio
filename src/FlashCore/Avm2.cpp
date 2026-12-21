@@ -1106,10 +1106,12 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             if (!used_names.insert(name).second)
                 throw std::runtime_error("Paramètre masquant une variable capturée.");
     std::map<unsigned, std::string> local_names;
+    const auto original_receiver = static_owner.empty() ? std::string("this") : std::string(static_owner);
+    std::string register_zero;
     const auto local = [&](unsigned number)
     {
         if (number == 0)
-            return static_owner.empty() ? std::string("this") : std::string(static_owner);
+            return register_zero.empty() ? original_receiver : register_zero;
         if (number <= method.parameters.size())
             return method.parameters[number - 1];
         if (number == argument_count)
@@ -1167,6 +1169,20 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
         activation = store_register(instructions[scope_start + 2]);
         if (activation && (!*activation || *activation <= argument_count))
             throw std::runtime_error("Portée d’activation partagée avec un argument.");
+    }
+    // Register zero starts as the receiver but remains writable. A scope already
+    // pushed by the prologue retains the original object after a register store.
+    if (std::ranges::any_of(instructions, [](const Instruction& ins) {
+            switch (ins.op)
+            {
+            case 0x08: case 0x92: case 0x94: case 0xC2: case 0xC3: return ins.args[0] == 0;
+            case 0x32: return !ins.args[0] || !ins.args[1];
+            default: return store_register(ins) == 0u;
+            }
+        }))
+    {
+        register_zero = "local0";
+        while (!used_names.insert(register_zero).second) register_zero += '_';
     }
     const auto body_start = activation ? scope_start + 4 : 0;
     for (std::size_t i = 0; i < instructions.size(); ++i)
@@ -1868,7 +1884,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 if (entry.kind == 0x1B)
                 {
                     if (descendant)
-                        throw std::runtime_error("Nom de descendant XML calculé à l’exécution.");
+                        return ".descendants(" + stack.pop_as3_value() + ')';
                     const auto value = stack.pop();
                     if (value.size() > 2 && value.front() == '"' && value.back() == '"')
                         if (const auto key = identifier(std::string_view(value).substr(1, value.size() - 2), ""); !key.empty())
@@ -1891,7 +1907,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 if (descendant)
                 {
                     if (id.empty())
-                        throw std::runtime_error("Nom de descendant XML non représentable.");
+                        return ".descendants(" + quote(key) + ')';
                     return separator + id;
                 }
                 return id.empty() ? '[' + quote(key) + ']' : '.' + id;
@@ -1924,8 +1940,8 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             };
             const auto writable_local = [&](unsigned index)
             {
-                if (!index)
-                    throw std::runtime_error("L’écriture du registre this ne se traduit pas en ActionScript.");
+                if (!index && register_zero.empty())
+                    throw std::runtime_error("Registre du receveur non initialisé.");
                 if (activation == index)
                     throw std::runtime_error("Écriture dynamique du registre d’activation.");
                 return local(index);
@@ -2687,7 +2703,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 const auto local_scopes = static_cast<unsigned>(own_scope) + static_cast<unsigned>(activation.has_value());
                 const auto with_start = local_scopes + static_cast<unsigned>(caught.has_value());
                 if (own_scope && arg(0) == 0)
-                    stack.push(local(0));
+                    stack.push(original_receiver);
                 else if (activation && arg(0) == static_cast<unsigned>(own_scope))
                     stack.push(std::string(activation_scope));
                 else if (caught && arg(0) == local_scopes)
@@ -2977,6 +2993,8 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
         statement_block(statement_block, first_statement, instructions.size(), 1);
     if (emitted_try.size() != regions.size())
         throw unsupported_try();
+    if (!register_zero.empty())
+        output.add("    var " + register_zero + ":* = " + original_receiver + ";\n");
     for (const auto& [index, declaration] : local_declarations)
         output.add("    " + declaration + ";\n");
     const auto slots = std::move(slot_declarations).take();

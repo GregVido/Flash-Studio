@@ -176,7 +176,56 @@ def checked(args):
     return result.stdout.replace(b"\r\n", b"\n")
 
 
+def extend_fixture_pools(abc):
+    """ASC emits doubles for large uint literals. Append real uint and namespace
+    entries without renumbering any existing references in the compiled ABC."""
+    if abc[2:4] != b"\x2e\x00":
+        raise ValueError("The fixture compiler must emit ABC 46")
+    data = bytearray(abc)
+    pos = 4
+
+    def read():
+        nonlocal pos
+        value = 0
+        for offset in range(0, 35, 7):
+            byte = data[pos]
+            pos += 1
+            value |= (byte & 127) << offset
+            if byte < 128:
+                return value
+        raise ValueError("Malformed ABC fixture pool entry")
+
+    def extend(skip, payload):
+        nonlocal pos
+        start = pos
+        count = max(1, read())
+        entries = pos
+        for _ in range(count - 1):
+            skip()
+        prefix = opcode_checks.u30(count + 1)
+        data[pos:pos] = payload
+        data[start:entries] = prefix
+        pos += len(payload) + len(prefix) - (entries - start)
+        return count
+
+    def skip_string():
+        nonlocal pos
+        length = read()
+        pos += length
+
+    for _ in range(read() - 1):
+        read()
+    unsigned = extend(read, opcode_checks.u30(0xfedcba98))
+    doubles = max(0, read() - 1)
+    pos += doubles * 8
+    uri = b"urn:studio:measure"
+    string = extend(skip_string, opcode_checks.u30(len(uri)) + uri)
+    namespace = extend(lambda: (read(), read()), b"\x08" + opcode_checks.u30(string))
+    return bytes(data), {"unsignedLiteral": unsigned, "namespaceLiteral": namespace}
+
+
 def add_opcode_fixtures(cli, work, abc):
+    abc, constants = extend_fixture_pools(abc)
     sections = re.split(r"^\[([a-z0-9-]+) ([\w.]+)\][ \t]*$", (HERE / "Opcodes.pcode").read_text("utf-8"), flags=re.M)
     if len(sections) < 4 or sections[0].strip():
         raise ValueError("Invalid bytecode fixture list")
@@ -206,6 +255,8 @@ def add_opcode_fixtures(cli, work, abc):
         if body.strip() != ".compiled":
             # Use ASC's actual pool indices, which change when other probes are edited.
             def operand(match):
+                if match[1] in constants:
+                    return str(constants[match[1]])
                 keys = set(re.findall(r"^L\w+:\s+" + match[1] + r" (\d+)\b", baseline, re.M))
                 if len(keys) != 1:
                     raise ValueError(f"Expected one {match[1]} operand in {method}, found {keys}")

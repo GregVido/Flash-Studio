@@ -37,11 +37,14 @@
             check(escaped[1] == "a&amp;b&lt;q>&quot;'&#x9;&#xA;&#xD;", "esc_xattr " + escaped[1]);
             var list:XMLList = codeDescendants(new XML("<r><v>12</v><g><v>34</v></g></r>"));
             check(list.length() == 2 && String(list[1]) == "34", "getdescendants");
+            var dynamicList:XMLList = codeNamedDescendants(new XML("<r><v-a>ok</v-a><v>12</v></r>"), "v-a");
+            check(dynamicList.length() == 1 && String(dynamicList[0]) == "ok", "Descendant XML dynamique");
             return "XML · 2 nœuds";
         }
 
         private function codeXmlEscape(value:*):Array { return [value]; }
         private function codeDescendants(value:XML):XMLList { return value..v; }
+        private function codeNamedDescendants(value:XML, key:String):XMLList { return value[key]; }
         private function codeHasNext(value:*, index:int):int { return index; }
 
         private function exactArithmeticProbe():String
@@ -247,6 +250,9 @@
             var values:Array = codeLiterals();
             check(values.length == 6 && values[0] === null && values[1] === undefined && values[2] === true &&
                 values[3] === false && isNaN(values[4]) && values[5] === this, "Une constante ou la portée a changé");
+            var marker:Object = {n:12};
+            var registers:Array = codeReceiver(marker);
+            check(registers[0] === marker && registers[1] === this, "Registre zéro et portée du receveur");
             return "Valeurs spéciales et objet receveur conservés";
         }
 
@@ -257,6 +263,8 @@
                 "Échec de l’initialisation du script, de la classe ou du constructeur parent");
             check(receiver.record(7) == 9 && receiver.record(-3) == -1, "Appel hérité ou accesseur incorrect");
             check(codeLexCall({fn:function(n:int):int { return n * 3; }}) === 21, "Résultat de l’appel lexical incorrect");
+            receiver.write(51);
+            check(receiver.last == 51, "Appel parent sans valeur de retour");
             return "Appels à super et lecture après affectation";
         }
 
@@ -294,6 +302,9 @@
             var a:Array = codePool();
             check(a[0] === -1234567 && a[1] === 123.125 && a[2] === "café" && a[3] === 3,
                 "Constante ABC ou longueur du vecteur incorrecte");
+            var literals:Array = codeExtraPool();
+            check(literals[0] === 4275878552 && literals[1] is Namespace &&
+                literals[1].uri == "urn:studio:measure", "Constantes uint et Namespace");
             return "Constantes numériques, chaîne UTF-8 et vecteur typé";
         }
 
@@ -328,6 +339,8 @@
         }
 
         // Les autres sections remplacent le corps et réutilisent les références du compilateur.
+        private function codeReceiver(other:Object):Array { return [other, this]; }
+        private function codeExtraPool():Array { return []; }
         private function codeLexCall(receiver:Object):* { return receiver.fn(7); }
         private function codeTypes(a:*):Array { return [a is Array]; }
         private function codeAppend(a:Array, value:*):void { a.push(value); }
