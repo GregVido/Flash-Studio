@@ -2,22 +2,43 @@
   <img src="docs/media/studio-robot.gif" width="100%" alt="Flash Studio pour Windows 11. Le robot du studio salue dans son cadre de transformation.">
 </h1>
 
-<p align="center"><strong>Crée, décompile et modifie des animations SWF sous Windows. Porte-les sur le Web avec JavaScript ou WebAssembly.</strong></p>
+**Fais tourner tes SWF dans le navigateur.** Flash Studio convertit les animations et leur logique ActionScript en projets HTML5 interactifs. Tu peux aussi créer, décompiler et modifier tes SWF sous Windows.
 <p align="center">
   <a href="https://github.com/GregVido/Flash-Studio/releases/latest"><strong>↓ Télécharger pour Windows</strong></a>　·
   <a href="README.md">English</a>　·
   <a href="https://flash-studio.gregvido.com/#demos">Démos en ligne</a>　·
+  <a href="docs/html5/README.md">Référence HTML5 (EN)</a>　·
   <a href="#lab">AVM2 Lab</a>　·
   <a href="#build">Compilation et CLI</a>
 </p>
 
 ---
 
-<p align="center"><a href="#scripts">01　Scripts</a>　　 <a href="#editing">02　Édition</a>　　 <a href="#export">03　Export HTML5</a></p>
+<p align="center"><a href="#export">01　Export HTML5</a>　　 <a href="#scripts">02　Scripts</a>　　 <a href="#editing">03　Édition</a></p>
+
+<a id="export"></a>
+
+## 01　Du dossier de SWF au site interactif
+
+Ouvre un SWF ou sélectionne tout un dossier. **Exporter → HTML5** crée une page par film en conservant les chemins. Par exemple, `levels/forest.swf` devient `levels/forest.html`. Le visiteur ouvre le jeu sans installer Flash Player.
+
+[![Export WebAssembly, sélection du dossier Web, progression de la compilation et ouverture du Lab.](docs/media/studio-html5-loop-fr.gif)](docs/media/studio-backend.jpg)
+
+| WebAssembly | JavaScript |
+| --- | --- |
+| Un fichier `.wasm` par film regroupe les données et le code du film. Les calculs numériques compatibles et les filtres bitmap profitent de WASM. | Les scripts convertis restent dans des fichiers JS que tu peux examiner dans les outils du navigateur. |
+
+Les deux modes utilisent JavaScript pour les interactions avec le navigateur. Ils partagent le rendu, le son, les entrées et le réseau. Les actions AS3 du **clic droit** fonctionnent aussi. Essaie [le compteur interactif](examples/web/MenuActions.swf) et son [code source](examples/web/MenuActions.as).
+
+**Essaie l’export**　[Jouer à Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=fr)　·　[Explorer Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=fr)　·　[Tester ton propre SWF](examples/web/README.md)
+
+**279 scénarios réussis sur 279** dans chaque mode. Le [guide HTML5 en anglais](docs/html5/README.md) compare les [595 types](docs/html5/README.md#class-and-interface-index) du SDK à Flash Player et détaille les [4 827 membres](docs/html5/members.md) et les [192 formats de bytecode](docs/html5/opcodes.md).
+
+Pour tester en local, lance `py -3 serve.py` dans le dossier généré. Conserve les ressources et le dossier `__flashstudio/` au déploiement. Les projets connectés ont toujours besoin de leur serveur.
 
 <a id="scripts"></a>
 
-## 01　Du SWF au code source
+## 02　Du SWF au code source
 
 Ouvre [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) et choisis **Scripts → studio.lab → Lab**. Dans `animateRobot`, repère le sinus qui fait flotter le robot. Passe à **Instructions** pour retrouver l’appel `callproperty` correspondant.
 
@@ -27,25 +48,13 @@ Ouvre [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) et choisis **Sc
 
 <a id="editing"></a>
 
-## 02　Image par image
+## 03　Image par image
 
 Ouvre [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) et parcours les 60 images du clip `docs.StudioRobot`. Sélectionne un œil, ouvre la **forme nº 44** et déplace une poignée de Bézier. Les deux yeux partagent cette forme et changent ensemble.
 
 [![La tête de lecture suit le robot. L’éditeur de formes ouvre un œil du robot et une poignée de Bézier modifie son contour.](docs/media/studio-edit-loop-fr.gif)](docs/media/studio-timeline.jpg)
 
 **Dans l’éditeur**　[Clip](docs/media/studio-sprite.jpg)　·　[Timeline](docs/media/studio-timeline.jpg)　·　[Forme](docs/media/studio-shape.jpg)
-
-<a id="export"></a>
-
-## 03　Direction le navigateur
-
-Reviens au SWF du Lab. Choisis **Exporter → HTML5 → WebAssembly**. Sélectionne un dossier de destination, par exemple `Web`, puis confirme avec **Sélectionner un dossier**. Lance `py -3 serve.py` depuis le répertoire généré `FlashStudio-Lab-html5-wasm` et suis le lien local.
-
-[![Export WebAssembly, sélection du dossier Web, progression de la compilation et ouverture du Lab.](docs/media/studio-html5-loop-fr.gif)](docs/media/studio-backend.jpg)
-
-**À essayer**　[Fenêtre d’export](docs/media/studio-backend.jpg)　·　[Résultat web](docs/media/avm2-lab.jpg)　·　[Lancer le banc d’essai](benchmarks/avm2/README.md)
-
-Pour un export JS, choisis **JavaScript**. Si tu ouvres un dossier, filtre les SWF à convertir en conservant leur arborescence. Les trois GIF sont enregistrés dans Flash Studio sous Windows. Clique sur les liens sous chaque démo pour examiner les captures en taille réelle.
 
 <details>
 <summary><strong>Ressources, formats et raccourcis</strong></summary>
@@ -77,7 +86,7 @@ Les deux démos partent d’un SWF compilé en ActionScript 3. [Reproduire la co
 
 ## AVM2 Lab
 
-Les exports **JavaScript et WebAssembly** réussissent chacun **278 scénarios sur 278**. Flash Player en réussit 274. Quatre autres dépendent de l’environnement.
+Les exports **JavaScript et WebAssembly** réussissent chacun **279 scénarios sur 279**. Flash Player en réussit 275. Quatre autres dépendent de l’environnement.
 
 **Vidéo et streaming** compte désormais **1 392 entrées visibles sur 1 407** dans les exports, dont les 1 389 annoncées par Flash Player. Un [test du SDK](benchmarks/avm2/verify_runtime_sdk.py) exécute les 15 initialiseurs d’interface restants dans les deux exports.
 
@@ -91,7 +100,7 @@ Les exports **JavaScript et WebAssembly** réussissent chacun **278 scénarios s
 - **Catalogue.** `describeType` annonce 4 795 des 4 827 membres du SDK dans les deux exports. Le test du SDK exécute directement les 30 initialiseurs d’interface et les deux méthodes de bibliothèque partagée qui échappent à ce décompte. [Relevé complet](docs/avm2-snapshot.json).
 - **Comportement.** Le [banc d’essai](benchmarks/avm2/README.md) vérifie l’extraction PCM, le cadrage vidéo, les métadonnées des pistes et les états du lecteur. Le catalogue mesure la visibilité. Chaque scénario vérifie un comportement précis.
 - **Lecture.** Les codecs et les flux HLS lisibles dépendent du navigateur. La caméra et le micro nécessitent une autorisation. Les contenus protégés exigent un fournisseur de licences compatible configuré par l’hôte.
-- **Bytecode.** Les tests de comportement ciblent les 146 instructions émises par le Lab. Les 192 contrôles de format comprennent 177 allers-retours à l’octet près et 15 rejets attendus.
+- **Bytecode.** Les tests de comportement ciblent les 165 instructions émises par le Lab. Les 192 contrôles de format comprennent 177 allers-retours à l’octet près et 15 rejets attendus.
 - **Réseau.** Les pairs web partagent une même origine. Le RTMFP externe et le multicast IP nécessitent une passerelle. Les certificats TLS, installations et mises à jour restent sous le contrôle du navigateur ou de l’hôte.
 
 </details>

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="507" viewBox="0 0 1120 507" role="img" aria-labelledby="title description">
 <title id="title">Couverture AVM2</title>
-<desc id="description">WebAssembly / JavaScript · 4 795 / 30 / 2 · 278 / 278. Flash Player · 4 523 / 274 / 30 · 274 / 278.</desc>
+<desc id="description">WebAssembly / JavaScript · 4 795 / 30 / 2 · 279 / 279. Flash Player · 4 523 / 274 / 30 · 275 / 279.</desc>
 <g font-family="Segoe UI, system-ui, sans-serif">
 <rect x="0" y="0" width="1120" height="507" rx="22" fill="#0b1423" />
 <text x="38" y="63" fill="#f1f6ff" font-size="46" font-weight="720" text-anchor="start">Couverture AVM2</text>
@@ -23,15 +23,15 @@
 <rect x="1071.56" y="311" width="6.44" height="14" rx="2" fill="#4d6386" />
 <text x="1078" y="297" fill="#a8bcd4" font-size="19" font-weight="500" text-anchor="end">4 523 / 274 / 30</text>
 <rect x="42" y="373" width="244" height="104" rx="12" fill="#141f33" stroke="#2c405a" />
-<text x="60" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">278 / 278</text>
+<text x="60" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">279 / 279</text>
 <text x="60" y="451" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">Scénarios Web réussis</text>
 <rect x="306" y="373" width="244" height="104" rx="12" fill="#141f33" stroke="#2c405a" />
-<text x="324" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">274 / 278</text>
+<text x="324" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">275 / 279</text>
 <text x="324" y="451" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">Scénarios Flash Player</text>
 <rect x="570" y="373" width="244" height="104" rx="12" fill="#141f33" stroke="#2c405a" />
 <text x="588" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">192 / 192</text>
 <text x="588" y="451" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">Formats contrôlés</text>
 <rect x="834" y="373" width="244" height="104" rx="12" fill="#141f33" stroke="#2c405a" />
-<text x="852" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">146 / 146</text>
+<text x="852" y="418" fill="#53e8ce" font-size="31" font-weight="720" text-anchor="start">165 / 165</text>
 <text x="852" y="451" fill="#a8bcd4" font-size="19" font-weight="400" text-anchor="start">Ciblées / émises</text>
 </g></svg>

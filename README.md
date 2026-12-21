@@ -2,22 +2,43 @@
   <img src="docs/media/studio-robot.gif" width="100%" alt="Flash Studio for Windows 11. The studio robot waves inside its transform handles.">
 </h1>
 
-<p align="center"><strong>Create, inspect and edit SWF movies on Windows. Bring them to the web with JavaScript or WebAssembly.</strong></p>
+**Run your SWFs in a browser.** Flash Studio converts timelines and ActionScript into interactive HTML5 projects. Create, decompile and edit the original movies on Windows.
 <p align="center">
   <a href="https://github.com/GregVido/Flash-Studio/releases/latest"><strong>↓ Download for Windows</strong></a>　·
   <a href="README.fr.md">Français</a>　·
   <a href="https://flash-studio.gregvido.com/#demos">Live demos</a>　·
+  <a href="docs/html5/README.md">HTML5 reference</a>　·
   <a href="#lab">AVM2 Lab</a>　·
   <a href="#build">Build &amp; CLI</a>
 </p>
 
 ---
 
-<p align="center"><a href="#scripts">01　Scripts</a>　　 <a href="#editing">02　Editing</a>　　 <a href="#export">03　HTML5 export</a></p>
+<p align="center"><a href="#export">01　HTML5 export</a>　　 <a href="#scripts">02　Scripts</a>　　 <a href="#editing">03　Editing</a></p>
+
+<a id="export"></a>
+
+## 01　From a folder of SWFs to an interactive site
+
+Open a movie or select a whole folder. **Export → HTML5** creates a page for each movie and keeps the original layout. For example, `levels/forest.swf` becomes `levels/forest.html`. Visitors play directly in the browser without installing Flash Player.
+
+[![WebAssembly export, selection of the Web folder, build progress and the running Lab.](docs/media/studio-html5-loop.gif)](docs/media/studio-backend.jpg)
+
+| WebAssembly | JavaScript |
+| --- | --- |
+| One `.wasm` file per movie packages its data and code. Compatible numerical methods and bitmap filters run in WebAssembly. | Converted scripts remain in JS files you can inspect in browser developer tools. |
+
+Both targets use JavaScript to interact with browser APIs. They share rendering, sound, input and networking. **Right-click commands written in AS3** work in both. Try [the interactive counter](examples/web/MenuActions.swf) or [read its source](examples/web/MenuActions.as).
+
+**Try an export**　[Play Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=en)　·　[Explore Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=en)　·　[Run your own SWF](examples/web/README.md)
+
+**279 of 279 scenarios passed** in each target. The [HTML5 guide](docs/html5/README.md) compares [595 SDK types](docs/html5/README.md#class-and-interface-index) against Flash Player and lists [4,827 members](docs/html5/members.md) and [192 bytecode formats](docs/html5/opcodes.md).
+
+Run `py -3 serve.py` in the output directory to test locally. Deploy the assets and `__flashstudio/` together. Connected applications still need their server.
 
 <a id="scripts"></a>
 
-## 01　From SWF to source
+## 02　From SWF to source
 
 Open [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) and select **Scripts → studio.lab → Lab**. Inside `animateRobot`, follow the sine wave that makes the robot float. Switch to **Instructions** to find the corresponding `callproperty`.
 
@@ -27,25 +48,13 @@ Open [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) and select **Scr
 
 <a id="editing"></a>
 
-## 02　Frame by frame
+## 03　Frame by frame
 
 Open [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) and scrub through the 60 frames of `docs.StudioRobot`. Select an eye, open **Shape #44** and drag a Bézier handle. Both eyes use the same shape, so one edit changes both.
 
 [![A playhead follows the robot’s movement. The shape editor opens the left eye and a Bézier handle changes its outline.](docs/media/studio-edit-loop.gif)](docs/media/studio-timeline.jpg)
 
 **In the editor**　[MovieClip](docs/media/studio-sprite.jpg)　·　[Timeline](docs/media/studio-timeline.jpg)　·　[Shape](docs/media/studio-shape.jpg)
-
-<a id="export"></a>
-
-## 03　Ready for the web
-
-Return to the Lab SWF. Choose **Export → HTML5 → WebAssembly**. Pick a destination such as `Web` and confirm with **Select folder**. Run `py -3 serve.py` from the generated `FlashStudio-Lab-html5-wasm` directory and follow the local link.
-
-[![WebAssembly export, selection of the Web folder, build progress and the running Lab.](docs/media/studio-html5-loop.gif)](docs/media/studio-backend.jpg)
-
-**Try it**　[Export dialog](docs/media/studio-backend.jpg)　·　[Web result](docs/media/avm2-lab.jpg)　·　[Run the benchmark](benchmarks/avm2/README.md)
-
-Choose **JavaScript** for a JS export. For a folder, filter and select the movies to keep their relative paths. All three GIFs are recordings of Flash Studio on Windows. The links below each demo open full-size captures.
 
 <details>
 <summary><strong>Resources, output formats and shortcuts</strong></summary>
@@ -77,7 +86,7 @@ Both demos start as ActionScript 3 movies. [Reproduce the conversion with FlashT
 
 ## AVM2 Lab
 
-The **JavaScript and WebAssembly** exports each pass **278 of 278 scenarios**. Flash Player passes 274. Four depend on the test environment.
+The **JavaScript and WebAssembly** exports each pass **279 of 279 scenarios**. Flash Player passes 275. Four depend on the test environment.
 
 **Video & streaming** now reports **1,392 of 1,407** SDK entries on the web. All 1,389 members reported by Flash Player are present. A [separate SDK test](benchmarks/avm2/verify_runtime_sdk.py) runs the remaining 15 interface initializers in both exports.
 
@@ -91,7 +100,7 @@ The **JavaScript and WebAssembly** exports each pass **278 of 278 scenarios**. F
 - **Catalog.** Both exports report 4,795 of 4,827 SDK members through `describeType`. The SDK test directly executes the 30 interface initializers and two shared library methods outside this count. [Full snapshot](docs/avm2-snapshot.json).
 - **Behavior.** The [benchmark](benchmarks/avm2/README.md) checks PCM extraction, video placement, track metadata and player state. The catalog measures visibility. Each scenario exercises a specific behavior.
 - **Playback.** Browser support determines which codecs and HLS streams play. Camera and microphone access require permission. Protected media requires a host with a compatible license provider.
-- **Bytecode.** Behavioral tests target all 146 instructions emitted by the Lab. The 192 format checks cover 177 byte-exact round trips and 15 expected rejections.
+- **Bytecode.** Behavioral tests target all 165 instructions emitted by the Lab. The 192 format checks cover 177 byte-exact round trips and 15 expected rejections.
 - **Networking.** Web peers share an origin. External RTMFP and IP multicast require a bridge. TLS trust, installation and updates stay under browser or host control.
 
 </details>
