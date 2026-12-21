@@ -554,6 +554,11 @@ export class ConvertedClasses {
         let superView, staticView;
         context = {
             view, self: record.view,
+            numericLoop(index, mask) {
+                if (instrumentation.trace || registry.#depth >= 128 || Number !== originalNumber ||
+                    (mask && !nativeMathAvailable(mask))) return undefined;
+                return registry.#hooks.wasm?.[index];
+            },
             get superView() { return superView ??= registry.#proxy(record, base); },
             get staticView() {
                 if (staticView) return staticView;

@@ -3954,6 +3954,8 @@ class BitmapData {
         this.pristine = false;
         this.sample = null;
         this.sampleWords = null;
+        this.pixelTile = null;
+        this.tileMisses = 0;
         this.maskImage = null;
         this.linkedUrl = "";
         if (!this.locked) for (const observer of this.listeners) {
@@ -3966,9 +3968,26 @@ class BitmapData {
         x = Math.trunc(x); y = Math.trunc(y);
         const { pixelWidth: width, pixelHeight: height } = this;
         if (!(x >= 0 && y >= 0 && x < width && y < height)) return 0;
-        const data = this.sample ??= this.context.getImageData(0, 0, width, height).data;
-        const index = y * width + x;
-        if (littleEndianPixels) {
+        // Sparse hit tests should not duplicate the entire canvas. Promote to a full
+        // snapshot only for repeated scattered reads of the same bitmap revision.
+        let data = this.sample, index = y * width + x;
+        if (!data && width * height > 16384) {
+            let tile = this.pixelTile;
+            const left = x & ~31, top = y & ~31;
+            if ((!tile || tile.left !== left || tile.top !== top) && this.tileMisses++ < 12) {
+                const w = Math.min(32, width - left), h = Math.min(32, height - top);
+                tile = this.pixelTile = {left, top, w, data: this.context.getImageData(left, top, w, h).data};
+            }
+            if (tile && tile.left === left && tile.top === top) {
+                data = tile.data;
+                index = (y - top) * tile.w + x - left;
+            }
+        }
+        if (!data) {
+            this.pixelTile = null;
+            data = this.sample = this.context.getImageData(0, 0, width, height).data;
+        }
+        if (littleEndianPixels && data === this.sample) {
             const words = this.sampleWords ??= new Uint32Array(data.buffer, data.byteOffset, data.length / 4);
             const rgba = words[index];
             const rgb = ((rgba & 255) << 16) | (rgba & 0xff00) | ((rgba >>> 16) & 255);

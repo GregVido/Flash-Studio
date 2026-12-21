@@ -9,6 +9,7 @@ struct WasmFunction
     unsigned parameters{}, locals{};
     unsigned math{};
     Bytes code;
+    unsigned results{1}, integers{};
 };
 
 struct WasmProgram

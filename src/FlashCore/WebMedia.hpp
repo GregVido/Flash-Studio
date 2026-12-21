@@ -79,12 +79,14 @@ export const dynamicProperties = {
     },
 };
 let byteArrayEncoding = 3;
+const byteArrayTargets = new WeakMap();
 export class ByteArray {
     #bytes = new Uint8Array(32);
     #view = new DataView(this.#bytes.buffer);
     #length = 0;
     #position = 0;
     #shared = false;
+    #owned = true;
     #domains;
     endian = "bigEndian";
     static get defaultObjectEncoding() { return byteArrayEncoding; }
@@ -126,6 +128,7 @@ export class ByteArray {
             const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
             if (shared) {
                 if (bytes.byteLength > 0x10000000) throw new RangeError("Taille ByteArray invalide.");
+                this.#owned = false;
                 this.#bytes = bytes;
                 this.#view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
                 this.#length = bytes.byteLength;
@@ -134,7 +137,7 @@ export class ByteArray {
             } else this.append(bytes);
         }
         const methods = new Map();
-        return new Proxy(this, {
+        const proxy = new Proxy(this, {
             get: (target, key) => {
                 if (typeof key === "string" && byteIndex.test(key))
                     return Number(key) < target.length ? target.#bytes[Number(key)] : undefined;
@@ -155,6 +158,8 @@ export class ByteArray {
                 return Reflect.set(target, key, value, target);
             },
         });
+        byteArrayTargets.set(proxy, this);
+        return proxy;
     }
     #reserve(size) {
         if (!Number.isSafeInteger(size) || size < 0 || size > 0x10000000) throw new RangeError("Taille ByteArray invalide.");
@@ -167,14 +172,17 @@ export class ByteArray {
             this.#bytes = bytes;
             this.#view = new DataView(bytes.buffer);
             this.#shared = false;
+            this.#owned = !this.#shareable;
+            return true;
         }
+        return false;
     }
     get length() { return this.#length; }
     set length(size) {
         size = Number(size);
         this.#validateDomainLength(size);
-        this.#reserve(size);
-        if (size > this.#length) this.#bytes.fill(0, this.#length, size);
+        // A fresh typed array is already zeroed. Only reused capacity can contain old data.
+        if (!this.#reserve(size) && size > this.#length) this.#bytes.fill(0, this.#length, size);
         this.#length = size;
         this.#position = Math.min(this.#position, size);
     }
@@ -184,6 +192,15 @@ export class ByteArray {
     clear() {
         this.#validateDomainLength(0);
         this.#length = this.#position = 0;
+        // Keep small scratch buffers hot. Never detach a borrowed view or a worker's shared buffer.
+        if (this.#bytes.byteLength >= 65536 && !this.#shareable) {
+            const buffer = this.#bytes.buffer;
+            if (this.#owned && typeof buffer.transfer === "function") buffer.transfer(0);
+            this.#bytes = new Uint8Array(32);
+            this.#view = new DataView(this.#bytes.buffer);
+            this.#shared = false;
+            this.#owned = true;
+        }
     }
     #validateDomainLength(length) {
         if (length >= minDomainMemoryLength || !this.#domains) return;
@@ -211,8 +228,7 @@ export class ByteArray {
     bytes(offset = 0, end = this.#length) { return this.#bytes.slice(offset, end); }
     #out(data) {
         const end = this.#position + data.length;
-        this.#reserve(end);
-        if (this.#position > this.#length) this.#bytes.fill(0, this.#length, this.#position);
+        if (!this.#reserve(end) && this.#position > this.#length) this.#bytes.fill(0, this.#length, this.#position);
         this.#bytes.set(data, this.#position);
         this.#length = Math.max(this.#length, end);
         this.#position = end;
@@ -225,8 +241,7 @@ export class ByteArray {
     }
     #write(method, width, value) {
         const end = this.#position + width;
-        this.#reserve(end);
-        if (this.#position > this.#length) this.#bytes.fill(0, this.#length, this.#position);
+        if (!this.#reserve(end) && this.#position > this.#length) this.#bytes.fill(0, this.#length, this.#position);
         this.#view[method](this.#position, value, this.endian === "littleEndian");
         this.#length = Math.max(this.#length, end);
         this.#position = end;
@@ -271,7 +286,10 @@ export class ByteArray {
         offset = Number(offset) >>> 0;
         length = (Number(length) >>> 0) || value.length - offset;
         if (offset + length > value.length || length < 0) throw new RangeError("Plage ByteArray invalide.");
-        this.#out(value.bytes(offset, offset + length));
+        // TypedArray.set handles overlap. Externally visible bytes() still returns a copy.
+        const source = byteArrayTargets.get(value);
+        this.#out(source && source.bytes === ByteArray.prototype.bytes ?
+            source.#bytes.subarray(offset, offset + length) : value.bytes(offset, offset + length));
     }
     readBoolean() { return this.readUnsignedByte() !== 0; }
     readByte() { return this.#read("getInt8", 1); }
@@ -290,8 +308,11 @@ export class ByteArray {
         const data = this.#in((Number(length) >>> 0) || this.bytesAvailable);
         const previous = destination.position;
         destination.position = offset;
-        try { destination.writeBytes(new ByteArray(data)); }
-        finally { destination.position = previous; }
+        try {
+            const target = byteArrayTargets.get(destination);
+            if (target && target.writeBytes === ByteArray.prototype.writeBytes) target.#out(data);
+            else destination.writeBytes(new ByteArray(data));
+        } finally { destination.position = previous; }
     }
     #external;
     [externalStream](key, operation, call) {
@@ -321,6 +342,7 @@ export class ByteArray {
     }
     #replace(bytes, atEnd) {
         this.#validateDomainLength(bytes.length);
+        this.#owned = false;
         this.#bytes = bytes;
         this.#view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         this.#length = bytes.length;

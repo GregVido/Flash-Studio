@@ -1052,6 +1052,23 @@ def check(exe, folder, asc=None):
             return x;
         }
         public static function smaller(x:Number, y:Number):Number { return Math.min(x, y); }
+        public static function integrate(limit:int, seed:Number):Number {
+            var sum:Number = 0;
+            var index:int = 0;
+            while (index < limit) {
+                sum += Math.sqrt(((index + seed) & 255) + 1) / 8;
+                index++;
+            }
+            return sum;
+        }
+        public static function shiftLoop(limit:int, n:int):int {
+            var i:int = 0;
+            while (i < limit) {
+                n = (n + 1) ^ (n >> 5);
+                i++;
+            }
+            return n;
+        }
         public static function asObject(value:*):* { return Object(value); }
         public static function createObject():* { return new Object(); }
         public static function advance(cursor:Object):String {
@@ -1256,18 +1273,19 @@ def check(exe, folder, asc=None):
             javascript = (web_as3 / WEB_BUNDLE / "classes.js").read_text(encoding="utf-8")
             assert 'clip.superInit(5);' in javascript and 'console.log("Converted AS3");' in javascript, javascript
             assert '["ordered"]: { hidden: true, error: null' in javascript
-            assert '["sort"](' in javascript and 'function ($' in javascript
+            assert 'clip.indexMethod($numbers, "sort")' in javascript and 'function ($' in javascript
             scene = json.loads((web_as3 / WEB_BUNDLE / "scene.json").read_text(encoding="utf-8"))
             assert scene["clips"]["0"]["type"] == "demo.WebScene"
             assert scene["clips"]["78"]["type"] == "demo.WebBase"
-            assert 'clip.eventName("CLICK")' in javascript and 'clip.create("demo.WebHelper"' in javascript, javascript
+            assert 'clip.nativeSymbol("flash.events.MouseEvent")["CLICK"]' in javascript and 'clip.create("demo.WebHelper"' in javascript
             assert 'clip.native("Sprite")' in javascript and 'clip.native("Timer", 10, 1)' in javascript
             assert 'clip.native("SimpleButton"' in javascript
             assert 'clip.view["useHandCursor"] = false' in javascript
-            assert '["drawWithQuality"](' in javascript and 'clip.nativeSymbol("StageQuality")["LOW"]' in javascript
+            assert '["drawWithQuality"](' in javascript and 'clip.nativeSymbol("flash.display.StageQuality")["LOW"]' in javascript
             assert '["loadBytes"](' in javascript and 'clip.cast(' in javascript
             assert 'clip.asType(null, "TextEvent")' in javascript and 'clip.event("TextEvent", "onFatalAlert")' in javascript
-            assert 'clip.cast($arg1, "TextEvent")' in javascript and 'clip.eventName("LINK")' in javascript
+            assert 'clip.nativeSymbol("flash.events.TextEvent")($arg1)' in javascript
+            assert 'clip.nativeSymbol("flash.events.TextEvent")["LINK"]' in javascript
             assert all(f'clip.native("{api}"' in javascript for api in ["LocalConnection", "Loader", "Socket", "Sound", "URLLoader", "URLRequest"])
             assert scene["assets"]["24"]["html"] and scene["assets"]["24"]["text"].startswith("<p><b>Initial")
             dependency = scene["dependencies"]

@@ -5,6 +5,7 @@
 
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <format>
 #include <limits>
 
@@ -12,6 +13,9 @@ namespace flash::web
 {
 namespace
 {
+constexpr std::string_view loop_guard =
+    "if ((++loopCount & 4095) === 0 && performance.now() > loopDeadline) throw new Error(\"ActionScript: boucle trop longue\");";
+
 bool word_start(char c) { return std::isalpha(static_cast<unsigned char>(c)) || c == '_' || c == '$'; }
 bool digit(char c) { return c >= '0' && c <= '9'; }
 bool word_part(char c) { return word_start(c) || digit(c); }
@@ -781,7 +785,7 @@ class Compiler
         expect("{");
         line("{");
         ++indent_;
-        if (guarded) line("if ((++loopCount & 4095) === 0 && performance.now() > loopDeadline) throw new Error(\"ActionScript: boucle trop longue\");");
+        if (guarded) line(std::string(loop_guard));
         while (!eat("}")) statement();
         --indent_;
         line("}");
@@ -794,7 +798,7 @@ class Compiler
         expect("{");
         line("{");
         ++indent_;
-        line("if ((++loopCount & 4095) === 0 && performance.now() > loopDeadline) throw new Error(\"ActionScript: boucle trop longue\");");
+        line(std::string(loop_guard));
         line("var " + variable + " = " + convert(annotation, "entry") + ';');
         ++loops_;
         while (!eat("}")) statement();
@@ -1096,14 +1100,22 @@ class NumericCompiler
     };
     struct Operator { std::string_view text; unsigned priority; std::uint8_t opcode; };
     static constexpr Operator operators[]{
-        {"==", 1, 0x61}, {"===", 1, 0x61}, {"!=", 1, 0x62}, {"!==", 1, 0x62},
-        {"<", 2, 0x63}, {">", 2, 0x64}, {"<=", 2, 0x65}, {">=", 2, 0x66},
-        {"+", 3, 0xa0}, {"-", 3, 0xa1}, {"*", 4, 0xa2}, {"/", 4, 0xa3}
+        {"|", 1, 0x72}, {"^", 2, 0x73}, {"&", 3, 0x71},
+        {"==", 4, 0x61}, {"===", 4, 0x61}, {"!=", 4, 0x62}, {"!==", 4, 0x62},
+        {"<", 5, 0x63}, {">", 5, 0x64}, {"<=", 5, 0x65}, {">=", 5, 0x66},
+        {"<<", 6, 0x74}, {">>", 6, 0x75}, {">>>", 6, 0x76},
+        {"+", 7, 0xa0}, {"-", 7, 0xa1}, {"*", 8, 0xa2}, {"/", 8, 0xa3}
     };
     std::vector<std::string_view> tokens_;
     std::size_t cursor_{};
     unsigned depth_{}, operations_{};
     WasmFunction function_;
+    const WasmProgram* program_{};
+    const std::map<std::string, WebMethod>* methods_{};
+    std::set<unsigned> writes_, floating_writes_;
+    std::map<unsigned, unsigned> integers_;
+    std::size_t signed_end_{}, constant_end_{}, increment_end_{};
+    double constant_{};
     std::map<std::string_view, unsigned, std::less<>> locals_;
 
     std::string_view peek(std::size_t ahead = 0) const
@@ -1125,6 +1137,42 @@ class NumericCompiler
         wasm_uint(function_.code, index);
     }
     void require_number(bool condition) { if (condition) throw Unsupported{}; }
+
+    void signed_number()
+    {
+        emit(0xb7); // f64.convert_i32_s
+        signed_end_ = function_.code.size();
+    }
+
+    void as_integer()
+    {
+        if (signed_end_ && signed_end_ == function_.code.size())
+        {
+            function_.code.pop_back(); // consume a known signed integer without a round trip
+            signed_end_ = 0;
+        }
+        else if (increment_end_ && increment_end_ == function_.code.size())
+        {
+            // (signed i32 +/- small integer) is exact in f64. Once a bitwise
+            // operation consumes it, wrap in i32 directly, including overflow.
+            const auto operation = function_.code.back();
+            function_.code.resize(function_.code.size() - 11); // convert, f64.const, add/sub
+            emit(0x41); emit(static_cast<std::uint8_t>(static_cast<int>(constant_) & 127));
+            emit(operation == 0xa0 ? 0x6a : 0x6b);
+            increment_end_ = signed_end_ = constant_end_ = 0;
+        }
+        else emit(0xaa); // i32.trunc_f64_s
+    }
+
+    void read_local(unsigned index)
+    {
+        if (const auto it = integers_.find(index); it != integers_.end())
+        {
+            local(0x20, it->second);
+            signed_number();
+        }
+        else local(0x20, index);
+    }
 
     bool math()
     {
@@ -1190,15 +1238,49 @@ class NumericCompiler
             return false;
         }
         if (eat("Math")) return math();
+        if (program_ && eat("clip"))
+        {
+            // Only lexical private methods have a fixed target across subclasses.
+            expect("."); expect("view"); expect("[");
+            const auto quoted = take();
+            if (quoted.size() < 3 || quoted.front() != '"' || quoted.back() != '"' ||
+                quoted.find('\\') != std::string_view::npos) throw Unsupported{};
+            const auto found = methods_->find(std::string(quoted.substr(1, quoted.size() - 2)));
+            if (found == methods_->end() || !found->second.private_access || !found->second.wasm)
+                throw Unsupported{};
+            const auto index = *found->second.wasm;
+            const auto& callee = program_->functions.at(index);
+            expect("]"); expect("(");
+            for (unsigned i = 0; i < callee.parameters; ++i)
+            {
+                if (i) expect(",");
+                require_number(expression());
+            }
+            expect(")");
+            local(0x10, index); // Direct call to an already proven pure numeric leaf.
+            function_.math |= callee.math;
+            ++operations_;
+            return false;
+        }
         const auto token = take();
         if (const auto found = locals_.find(token); found != locals_.end())
         {
             if (eat("="))
             {
                 require_number(expression());
-                local(0x22, found->second); // local.tee
+                const auto index = found->second;
+                writes_.insert(index);
+                if (signed_end_ != function_.code.size()) floating_writes_.insert(index);
+                if (const auto it = integers_.find(index); it != integers_.end())
+                {
+                    if (floating_writes_.contains(index)) throw Unsupported{};
+                    as_integer();
+                    local(0x22, it->second);
+                    signed_number();
+                }
+                else local(0x22, index);
             }
-            else local(0x20, found->second); // local.get
+            else read_local(found->second);
             return false;
         }
         double value{};
@@ -1211,6 +1293,8 @@ class NumericCompiler
             if (parsed.ec != std::errc{} || parsed.ptr != end) throw Unsupported{};
         }
         wasm_number(function_.code, value);
+        constant_ = value;
+        constant_end_ = function_.code.size();
         return false;
     }
 
@@ -1224,10 +1308,40 @@ class NumericCompiler
             if (operation == std::end(operators) || operation->priority < priority) break;
             require_number(condition);
             ++cursor_;
+            const auto integer = operation->opcode >= 0x71 && operation->opcode <= 0x76;
+            // Checked truncation traps outside the signed range. Only a pure batch
+            // can be replayed by JS for the full ToInt32 wraparound semantics.
+            if (integer && !program_) throw Unsupported{};
+            if (integer) as_integer();
+            const auto rhs = function_.code.size();
             require_number(expression(operation->priority + 1));
-            emit(operation->opcode);
+            if (integer) as_integer();
+            auto opcode = operation->opcode;
+            if (constant_end_ == function_.code.size() && constant_end_ == rhs + 9 && opcode == 0xa3)
+            {
+                // Division by a normal power of two and multiplication by its
+                // exact normal reciprocal have identical IEEE-754 rounding.
+                int exponent{};
+                if (std::frexp(constant_, &exponent) == 0.5 && std::isnormal(constant_) &&
+                    std::isnormal(1 / constant_))
+                {
+                    function_.code.resize(rhs);
+                    wasm_number(function_.code, 1 / constant_);
+                    opcode = 0xa2;
+                }
+            }
+            const auto increment = (opcode == 0xa0 || opcode == 0xa1) && rhs == signed_end_ &&
+                constant_end_ == function_.code.size() && constant_end_ == rhs + 9 &&
+                constant_ >= -64 && constant_ < 64 && constant_ == std::trunc(constant_);
+            emit(opcode);
+            if (increment) increment_end_ = function_.code.size();
+            if (integer)
+            {
+                if (opcode == 0x76) emit(0xb8);
+                else signed_number();
+            }
             ++operations_;
-            condition = operation->opcode < 0xa0;
+            condition = operation->opcode < 0x71;
         }
         if (priority != 0 || !eat("?")) return condition;
         if (!condition) throw Unsupported{};
@@ -1303,6 +1417,92 @@ class NumericCompiler
     }
 
 public:
+    // Enter just after the existing loop guard, with the current condition
+    // already true. Return changed locals and unused fuel at the next guard.
+    std::string batch(std::string_view condition, std::string_view body,
+        const std::map<std::string, WebMethod>& methods, WasmProgram& wasm)
+    {
+        try
+        {
+            program_ = &wasm;
+            methods_ = &methods;
+            auto test = scan(condition);
+            tokens_ = scan(body);
+            if (test.empty() || tokens_.empty() || std::ranges::find(test, "=") != test.end()) return {};
+            std::vector<std::string_view> names;
+            for (const auto* part : {&test, &tokens_})
+                for (auto key : *part)
+                {
+                    if (key == "return" || key == "var" || key == "while") return {};
+                    if (key.starts_with('$') && locals_.emplace(key, static_cast<unsigned>(names.size())).second)
+                        names.push_back(key);
+                }
+            if (names.empty() || names.size() > 16) return {};
+            const auto fuel = static_cast<unsigned>(names.size());
+            function_.parameters = fuel + 1;
+            // Discover locals whose every assignment produces a signed i32.
+            // Only specialize when their incoming JS values are also exact i32s.
+            while (!peek().empty()) statement(true);
+            if (writes_.empty()) return {};
+            cursor_ = signed_end_ = constant_end_ = increment_end_ = 0;
+            function_.code.clear();
+            const auto remaining = function_.parameters;
+            function_.integers = 1;
+            local(0x20, fuel); emit(0xaa); local(0x21, remaining);
+            for (const auto index : writes_)
+            {
+                if (floating_writes_.contains(index)) continue;
+                const auto slot = function_.parameters + function_.integers++;
+                integers_.emplace(index, slot);
+                local(0x20, index); emit(0xaa); local(0x21, slot);
+            }
+            emit(0x03); emit(0x40); // loop
+            while (!peek().empty()) statement(true);
+            local(0x20, remaining);
+            emit(0x41); emit(1); emit(0x6b);
+            local(0x22, remaining);
+            emit(0x04); emit(0x40);
+            tokens_ = std::move(test);
+            cursor_ = 0;
+            if (!expression() || !peek().empty()) return {};
+            emit(0x0d); emit(1); // br_if loop
+            emit(0x0b); emit(0x0b);
+            for (const auto index : writes_) read_local(index);
+            local(0x20, remaining); signed_number();
+            function_.results = static_cast<unsigned>(writes_.size()) + 1;
+
+            std::string args, checks, stores;
+            for (const auto key : names)
+            {
+                checks += " && typeof " + std::string(key) + " === 'number'";
+                args += std::string(key) + ", ";
+            }
+            for (const auto& entry : integers_)
+            {
+                const auto key = names[entry.first];
+                checks += std::format(" && Object.is({}, {} | 0)", key, key);
+            }
+            unsigned result = 0;
+            for (const auto index : writes_)
+                stores += std::format("{} = batchResult[{}]; ", names[index], result++);
+            auto code = std::format(
+                "var batchFailed{};\n"
+                "const kernel = !batchFailed{} && clip.numericLoop({}, {});\n"
+                "if (kernel{}) {{\n"
+                "    const fuel = 4096 - (loopCount & 4095);\n"
+                "    let batchResult;\n"
+                "    try {{ batchResult = kernel({}fuel); }}\n"
+                "    catch (error) {{ if (!(error instanceof WebAssembly.RuntimeError)) throw error; batchFailed{} = true; }}\n"
+                "    if (batchResult) {{ {}loopCount += fuel - batchResult[{}] - 1; continue; }}\n"
+                "}}\n",
+                wasm.functions.size(), wasm.functions.size(), wasm.functions.size(), function_.math,
+                checks, args, wasm.functions.size(), stores, result);
+            wasm.functions.push_back(std::move(function_));
+            return code;
+        }
+        catch (const Unsupported&) { return {}; }
+    }
+
     std::optional<WasmFunction> run(const WebFunction& source)
     {
         try
@@ -1341,5 +1541,52 @@ std::optional<WasmFunction> compile_numeric_method(const WebFunction& function)
         function.body.find("loopDeadline") != std::string::npos)
         return std::nullopt;
     return NumericCompiler{}.run(function);
+}
+
+void compile_numeric_loops(WebClass& definition, WasmProgram& wasm)
+{
+    // Discover loops after all methods are known, independent of declaration order.
+    auto accelerate = [&](WebMethod& method, const std::map<std::string, WebMethod>& methods)
+    {
+        auto& body = method.function;
+        if (body.size() > 131072 || body.find("while (") == std::string::npos) return;
+        std::vector<std::string_view> tokens;
+        try { tokens = scan(body); }
+        catch (const std::runtime_error&) { return; }
+        std::vector<std::pair<std::size_t, std::string>> insertions;
+        std::vector<std::size_t> braces;
+        for (std::size_t i = 0; i < tokens.size() && wasm.functions.size() < 16384; ++i)
+        {
+            if (tokens[i] == "{") braces.push_back(i);
+            if (tokens[i] != "}" || braces.empty()) continue;
+            const auto open = braces.back();
+            braces.pop_back();
+            if (open < 3 || tokens[open - 1] != ")" || i - open > 2048) continue;
+            auto start = open - 1;
+            unsigned depth = 1;
+            while (start && depth)
+            {
+                --start;
+                if (tokens[start] == ")") ++depth;
+                else if (tokens[start] == "(") --depth;
+            }
+            if (!start || tokens[start - 1] != "while") continue;
+            const auto condition = tokens[start].data();
+            const auto guard = static_cast<std::size_t>(tokens[open + 1].data() - body.data());
+            if (!std::string_view(body).substr(guard).starts_with(loop_guard)) continue;
+            const auto position = guard + loop_guard.size();
+            auto code = NumericCompiler{}.batch(
+                std::string_view(condition, tokens[open].data()),
+                std::string_view(body.data() + position, tokens[i].data()), methods, wasm);
+            if (!code.empty()) insertions.emplace_back(position, "\n" + code);
+        }
+        // Inner loops are eligible even if their outer loop uses the display list.
+        std::ranges::sort(insertions, std::greater{});
+        for (const auto& [offset, code] : insertions) body.insert(offset, code);
+    };
+    accelerate(definition.constructor, definition.methods);
+    accelerate(definition.initialize, definition.statics);
+    for (auto& pair : definition.methods) accelerate(pair.second, definition.methods);
+    for (auto& pair : definition.statics) accelerate(pair.second, definition.statics);
 }
 }

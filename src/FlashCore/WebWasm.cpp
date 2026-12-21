@@ -60,20 +60,25 @@ Bytes WasmProgram::binary() const
     Bytes module{0, 'a', 's', 'm', 1, 0, 0, 0};
     if (functions.empty())
         return module;
-    std::map<unsigned, unsigned> types_by_arity;
-    std::vector<unsigned> arities;
+    using Signature = std::pair<unsigned, unsigned>;
+    std::map<Signature, unsigned> types_by_arity;
+    std::vector<Signature> arities;
     for (const auto& function : functions)
-        if (types_by_arity.emplace(function.parameters, static_cast<unsigned>(arities.size())).second)
-            arities.push_back(function.parameters);
+    {
+        const Signature signature{function.parameters, function.results};
+        if (types_by_arity.emplace(signature, static_cast<unsigned>(arities.size())).second)
+            arities.push_back(signature);
+    }
 
     Bytes types, declarations, exports, bodies;
     wasm_uint(types, arities.size());
-    for (const auto arity : arities)
+    for (const auto& [arity, results] : arities)
     {
         types.push_back(0x60); // function type
         wasm_uint(types, arity);
         types.insert(types.end(), arity, f64_type);
-        types.insert(types.end(), {1, f64_type});
+        wasm_uint(types, results);
+        types.insert(types.end(), results, f64_type);
     }
 
     wasm_uint(declarations, functions.size());
@@ -82,17 +87,22 @@ Bytes WasmProgram::binary() const
     for (std::size_t index = 0; index < functions.size(); ++index)
     {
         const auto& function = functions[index];
-        wasm_uint(declarations, types_by_arity.at(function.parameters));
+        wasm_uint(declarations, types_by_arity.at({function.parameters, function.results}));
         name(exports, std::to_string(index));
         exports.push_back(0); // function export
         wasm_uint(exports, index);
 
         Bytes body;
-        body.push_back(function.locals ? 1 : 0);
+        body.push_back(static_cast<std::uint8_t>((function.locals != 0) + (function.integers != 0)));
         if (function.locals)
         {
             wasm_uint(body, function.locals);
             body.push_back(f64_type);
+        }
+        if (function.integers)
+        {
+            wasm_uint(body, function.integers);
+            body.push_back(0x7f); // i32
         }
         body.insert(body.end(), function.code.begin(), function.code.end());
         body.push_back(0x0b); // end

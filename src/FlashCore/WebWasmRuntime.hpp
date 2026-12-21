@@ -146,14 +146,38 @@ export async function imageKernels() {
     };
     return {
         perlin(data, width, height, grid, lattice, passes, channels, grayscale, fractal) {
-            if (data.length < 32768 || !kernel.perlin) return false;
+            if (data.length < 32768 || !kernel.perlinRows) return false;
             const axis = Math.ceil(data.length / 8) * 8;
             const table = axis + grid.byteLength;
-            const scratch = reserve(table + lattice.byteLength);
+            const row = table + lattice.byteLength;
+            if (width > 65535) return false;
+            const scratch = reserve(row + (width + 1) * 8);
             if (!scratch) return false;
             scratch.set(new Uint8Array(grid), axis);
             scratch.set(new Uint8Array(lattice), table);
-            kernel.perlin(axis, width, height, passes, table, channels, Number(grayscale), Number(fractal));
+            // Within a lattice cell every column uses the same four gradients.
+            // Pack fractions, interpolation weights and runs once, for all rows
+            // and channels. The Y descriptors keep their original layout.
+            const indices = new Int32Array(grid), values = new Float64Array(grid);
+            const doubles = new Float64Array(scratch.buffer);
+            const descriptors = new Uint32Array(scratch.buffer);
+            for (let pass = 0; pass < passes; ++pass) {
+                const start = pass * (width + height);
+                const x = (axis >>> 3) + start * 3;
+                let run = 2 * (x + width * 2), cell = -1;
+                for (let i = 0; i < width; ++i) {
+                    const pos = (start + i) * 3;
+                    const next = indices[pos * 2] | indices[pos * 2 + 1] << 8;
+                    if (cell !== next) {
+                        if (i) descriptors[run++] = cell | i << 16;
+                        cell = next;
+                    }
+                    doubles[x + i] = values[pos + 1];
+                    doubles[x + width + i] = values[pos + 2];
+                }
+                descriptors[run] = cell | width << 16;
+            }
+            kernel.perlinRows(axis, width, height, passes, table, channels, Number(grayscale), Number(fractal), row);
             data.set(scratch.subarray(0, data.length));
             return true;
         },

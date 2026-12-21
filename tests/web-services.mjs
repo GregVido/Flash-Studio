@@ -86,6 +86,32 @@ if (!isMainThread) {
     });
     assert.equal(await signaled, true);
 
+    // clear must release owned storage without detaching a caller's array.
+    const borrowed = new Uint8Array(128 * 1024).fill(127);
+    const large = new ByteArray(borrowed, true);
+    large.clear();
+    assert.equal(borrowed.length, 128 * 1024);
+    large.length = borrowed.length;
+    assert.equal(large[0], 0);
+    large[65536] = 90;
+    assert.equal(borrowed[65536], 127);
+    large.length = 100;
+    large.length = 80000;
+    assert.equal(large[65536], 0);
+    large.clear();
+    assert.equal(large.position, 0);
+    large.position = 100000;
+    large.writeByte(5);
+    assert.equal(large[99999], 0);
+    assert.equal(large[100000], 5);
+    const overlap = new ByteArray(new Uint8Array([1, 2, 3, 4]));
+    overlap.position = 1;
+    overlap.writeBytes(overlap, 0, 3);
+    assert.deepEqual([...overlap.bytes()], [1, 1, 2, 3]);
+    overlap.position = 1;
+    overlap.readBytes(overlap, 0, 3);
+    assert.deepEqual([...overlap.bytes()], [1, 2, 3, 3]);
+    assert.equal(overlap.position, 4);
     const source = new Uint8Array([0,1,2,3,4,0]);
     const bytes = new ByteArray(source.subarray(1,5), true);
     bytes.shareable = true;

@@ -23,6 +23,7 @@ const execute = source => {
         console,
         Math,
         Number,
+        WebAssembly,
         performance,
     });
     return scripts;
@@ -96,6 +97,39 @@ for (const [transparent, stitch, fractal, channels, grayscale] of [
     assert.deepEqual(sampleNoise(fastNoise, transparent, args), sampleNoise(referenceNoise, transparent, args));
 }
 assert.equal(nativeNoiseRuns, 5);
+// Cover single-pixel cells, odd run lengths, stitched boundaries and empty octaves.
+for (const [x, y, passes] of [[0, 0, 0], [1, 0.125, 3], [3.7, 17.9, 8], [72, 0, 2]]) {
+    for (const channels of [1, 2, 4, 6, 7, 8, 11, 15]) {
+        const args = [x, y, passes, channels * 957, channels % 2, passes % 2, channels, false, [{x: 8, y: -4}]];
+        assert.deepEqual(sampleNoise(fastNoise, true, args), sampleNoise(referenceNoise, true, args));
+    }
+}
+assert.equal(nativeNoiseRuns, 37);
+
+// A few lookups in a large bitmap must not force a full RGBA readback.
+const bitmap = stage.slice(stage.indexOf("class BitmapData {"), stage.indexOf("    pixelRegion(rect)"));
+const bitmapClass = new Function("littleEndianPixels", "return " + bitmap + "}")(true);
+const sparse = Object.create(bitmapClass.prototype);
+let full = 0, reads = 0;
+Object.assign(sparse, {pixelWidth: 769, pixelHeight: 257, listeners: new Set(), context: {
+    getImageData(x, y, w, h) {
+        ++reads;
+        if (w === sparse.width && h === sparse.height) ++full;
+        const data = new Uint8ClampedArray(w*h*4);
+        for (let i=0; i<w*h; i++) data.set([(x+i%w)&255, (y+Math.floor(i/w))&255, 67, 200], i*4);
+        return {data};
+    }
+}});
+sparse.update();
+assert.equal(sparse.getPixel(768, 256), 67);
+assert.equal(sparse.getPixel32(768, 256), 0xc8000043);
+assert.equal(reads, 1);
+assert.equal(full, 0);
+for (let x=0; x<769; x+=32) assert.equal(sparse.getPixel(x, 123), ((x&255)<<16) | 0x7b43);
+assert.equal(full, 1);
+sparse.update();
+assert.equal(sparse.getPixel(39, 3), 0x270343);
+assert.equal(full, 1);
 
 if (process.argv[3] === "lab") {
     const {ConvertedClasses} = await load("as3.js");
@@ -183,6 +217,21 @@ if (process.argv[3] === "lab") {
         assert.equal(optimized.smaller(2, 3), 5);
         assert.equal(calls, 11);
     } finally { Math.min = min; }
+    const before = calls;
+    for (const limit of [0, 1, 4095, 4096, 4097, 15000]) {
+        assert.equal(optimized.integrate(limit, 3.75), legacy.integrate(limit, 3.75));
+        assert.equal(optimized.shiftLoop(limit, 2147483647), legacy.shiftLoop(limit, 2147483647));
+    }
+    assert(calls > before && calls - before < 50, "numeric loops must run in bounded batches");
+    // A speculative integer conversion may trap part way through a batch.
+    // The fallback must replay from the original locals with normal JS coercion.
+    for (const seed of [2147483620, NaN, -Infinity, 2 ** 48])
+        assert.equal(optimized.integrate(40, seed), legacy.integrate(40, seed));
+    const sqrt = Math.sqrt;
+    try {
+        Math.sqrt = x => x * 2;
+        assert.equal(optimized.integrate(200, 1), legacy.integrate(200, 1));
+    } finally { Math.sqrt = sqrt; }
 } else {
     const arithmetic = program?.[0];
     assert.equal(typeof arithmetic, "function");
