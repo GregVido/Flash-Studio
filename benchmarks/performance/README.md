@@ -2,11 +2,15 @@
 
 [Interactive charts](https://flash-studio.gregvido.com/?lang=en#performance) · [45 measured sessions](results.json) · [Per-launch values](../../docs/performance.json) · [AVM2 compatibility](../avm2/README.md)
 
-![Five SWFs in three runtimes. Flash Player leads the gravity and Perlin workloads. All three are near 60 script frames per second.](../../docs/media/performance-en.svg)
+![Five SWFs in three runtimes. The WebAssembly export leads the gravity and Perlin workloads. All three are near 60 script frames per second.](../../docs/media/performance-en.svg)
 
 ## What changed between the two exports?
 
-On this machine, the **JavaScript** export completed the call-heavy gravity loop in **182 ms**, compared with **297 ms** for the WebAssembly export. **WebAssembly** took **70 ms** to generate a Perlin field, compared with **88 ms** for JavaScript. Flash Player completed those workloads in **30 ms** and **37 ms**.
+Compared with the [previous run](https://github.com/GregVido/Flash-Studio/blob/1faa5b2/docs/performance.json) on the same five SWFs, WebAssembly cut the gravity batch from **297 ms to 14 ms** and the Perlin field from **70 ms to 12 ms**. Flash Player took **30 ms** and **36 ms** in this run.
+
+- The compiler batches pure numeric loops in WASM. It keeps the original timeout checks and falls back to JavaScript for dynamic values or unsafe conversions.
+- The Perlin kernel reuses lattice gradients across spans of pixels and evaluates two samples at a time with double-precision SIMD.
+- Both browser exports drop large private byte buffers on clear and read bitmap tiles on demand. The bitmap test's median peak above baseline fell from about 259 MiB to 129.5 MiB in WASM and 129.3 MiB in JavaScript.
 
 These are end-to-end results for Flash Studio's two export modes. The WebAssembly export still uses the shared browser runtime and JavaScript for parts of the program. These results include dispatch and browser API costs. They cannot predict which export will win for a particular game.
 
@@ -26,22 +30,24 @@ The signatures agreed across all launches. These checks cover sampled outputs. T
 
 ## Measurements
 
-**21 December 2026** · Windows 11 build 26220 · Intel Core Ultra 7 265KF · 32 GiB RAM · [Flash Studio 1.1.2](https://github.com/GregVido/Flash-Studio/tree/e02e8f0)
+**21 December 2026** · Windows 11 build 26220 · Intel Core Ultra 7 265KF · 32 GiB RAM · [Flash Studio d83c551](https://github.com/GregVido/Flash-Studio/tree/d83c551)
 
 Flash Player 32.0.0.465 ran in a hidden Electron 11.5.0 window with the Pepper plugin, direct mode and background throttling disabled. Both web exports ran in headless Microsoft Edge 160.0.4443.27. The hosts, compositors and memory allocators differ. Small differences near the 60 Hz target are within normal scheduling variation.
 
 | Median across three launches | Flash Player | WebAssembly | JavaScript |
 | --- | ---: | ---: | ---: |
-| Gravity batch | 30 ms | 297 ms | 182 ms |
-| Perlin field | 37 ms | 70 ms | 88 ms |
-| Script cadence | 60.0 Hz | 60.5 Hz | 60.4 Hz |
-| Frame interval, 95th percentile | 18 ms | 20 ms | 21 ms |
-| Buffer allocation, writes and reads | 33 ms | 38 ms | 38 ms |
-| Bitmap allocation, fills and reads | 65 ms | 78 ms | 77 ms |
-| Buffer test, process baseline | 226.9 MiB | 319.1 MiB | 321.2 MiB |
-| Buffer test, peak above baseline | 133.0 MiB | 129.8 MiB | 130.5 MiB |
-| Buffer test, held above baseline | 133.0 MiB | 128.0 MiB | 128.7 MiB |
-| Buffer test, about 1 s after clear, above baseline | 4.6 MiB | 125.2 MiB | 124.9 MiB |
+| Gravity batch | 30 ms | 14 ms | 183 ms |
+| Perlin field | 36 ms | 12 ms | 91 ms |
+| Script cadence | 60.0 Hz | 59.9 Hz | 60.0 Hz |
+| Frame interval, 95th percentile | 18 ms | 23 ms | 21 ms |
+| Buffer allocation, writes and reads | 36 ms | 23 ms | 23 ms |
+| Bitmap allocation, fills and reads | 69 ms | 44 ms | 46 ms |
+| Buffer test, process baseline | 226.9 MiB | 322.1 MiB | 318.9 MiB |
+| Buffer test, peak vs baseline | 133.0 MiB | 131.9 MiB | 131.5 MiB |
+| Buffer test, held vs baseline | 133.0 MiB | 129.9 MiB | 129.6 MiB |
+| Buffer test, about 1 s after clear, vs baseline | 4.6 MiB | -2.0 MiB | -2.8 MiB |
+
+After clearing the buffers, both web exports came back close to baseline. A negative delta reflects a drop in private commit elsewhere in the process tree during the observation window. The idle footprint of Edge remains higher than the Flash Player host.
 
 ### Reading the numbers
 

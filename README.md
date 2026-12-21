@@ -87,11 +87,11 @@ Both demos start as ActionScript 3 movies. [Reproduce the conversion with FlashT
 
 ## Flash Player vs. WebAssembly vs. JavaScript
 
-**Five SWFs, 45 launches.** The JavaScript export ran the gravity loop faster than WebAssembly on this PC. WebAssembly generated a Perlin field in 70 ms against 88 ms for JavaScript. Flash Player led both tests. All three kept the animation script close to 60 Hz with 3,072 sprites.
+**Five SWFs, 45 launches.** The WebAssembly export completed 4.2 million gravity calculations in **14 ms** and generated a Perlin field in **12 ms**. Flash Player took 30 and 36 ms on the same PC. All three kept the animation script close to 60 Hz with 3,072 sprites.
 
-[![On a Core Ultra 7 265KF, gravity took 30, 297 and 182 ms in Flash Player, WebAssembly and JavaScript. Roughly one second after clearing 128 MiB of buffers, private memory remained 4.6, 125.2 and 124.9 MiB above baseline.](docs/media/performance-en.svg)](https://flash-studio.gregvido.com/?lang=en#performance)
+[![Gravity took 30, 14 and 183 ms in Flash Player, WebAssembly and JavaScript. After clearing 128 MiB of buffers, the changes in private memory were 4.6, -2.0 and -2.8 MiB relative to idle.](docs/media/performance-en.svg)](https://flash-studio.gregvido.com/?lang=en#performance)
 
-Memory shows the change in Windows private commit. A runtime may keep freed space for reuse. The animation test measures ActionScript events, so the numbers can differ from the actual display refresh rate.
+Both exports returned close to their idle memory levels after releasing 128 MiB of buffers. Edge starts with a larger memory footprint. A negative change means the host also released memory it held before the test. The animation rates measure script events.
 
 [Explore all runs and allocation times](https://flash-studio.gregvido.com/?lang=en#performance) · [Download the SWFs and reproduce the tests](benchmarks/performance/README.md) · [Raw data](benchmarks/performance/results.json)
 

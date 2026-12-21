@@ -98,7 +98,10 @@ def chart(report, lang):
         unit = ({"fps": "i/s", "MiB": "Mio"}.get(unit, unit) if fr else unit)
         hint = ("plus élevé" if fr else "higher") if metric == "rate" else ("plus bas" if fr else "lower")
         label(x+23, y+68, movie + ".swf", 16)
-        label(x+501, y+68, ("↑ " if metric == "rate" else "↓ ") + hint, 16, right=True)
+        direction = ("↑ " if metric == "rate" else "↓ ") + hint
+        if metric == "heapAfter":
+            direction = "Δ au repos" if fr else "Δ vs idle"
+        label(x+501, y+68, direction, 16, right=True)
         items = {key: median(report["values"][metric][key]) for key in ENGINES}
         low, high = min(0, *items.values()), max(0, *items.values())
         scale = 216 / (high - low or 1)
@@ -114,6 +117,8 @@ def chart(report, lang):
             width = abs(value * scale)
             svg.append(f'<rect x="{zero+min(0,value*scale):.2f}" y="{mid-7}" width="{width:.2f}" '
                        f'height="14" rx="{min(5,width/2):.2f}" fill="{color}"/>')
+            if low < 0:
+                svg.append(f'<path d="M{zero:.2f} {mid-10}v20" stroke="#edf4ff" stroke-width="1.5"/>')
             label(x+501, mid+6, amount + " " + unit, 19, color, 650, True)
     label(35, 984, ("Mémoire privée par rapport au repos · 128 Mio de données · sans nettoyage forcé"
                     if fr else "Process private memory relative to baseline · 128 MiB of ByteArray buffers · no forced GC"), 18)

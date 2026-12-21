@@ -87,11 +87,11 @@ Les deux démos partent d’un SWF compilé en ActionScript 3. [Reproduire la co
 
 ## Flash Player, WebAssembly et JavaScript à l’essai
 
-**Cinq SWF, 45 lancements.** Sur ce PC, l’export JavaScript exécute la boucle de gravité plus vite que WebAssembly. WebAssembly génère le bruit de Perlin en 70 ms contre 88 ms pour JavaScript. Flash Player arrive en tête sur les deux tests. Avec 3 072 sprites, les trois moteurs maintiennent une cadence proche de 60 Hz.
+**Cinq SWF, 45 lancements.** L’export WebAssembly réalise 4,2 millions de calculs de gravité en **14 ms** et génère un champ de bruit de Perlin en **12 ms**. Flash Player prend 30 et 36 ms sur le même PC. Avec 3 072 sprites, les trois moteurs maintiennent une cadence proche de 60 Hz.
 
-[![Sur un Core Ultra 7 265KF, le calcul prend 30, 297 et 182 ms dans Flash Player, WebAssembly et JavaScript. Environ une seconde après la libération de 128 Mio de données, la mémoire privée dépasse le niveau initial de 4,6, 125,2 et 124,9 Mio.](docs/media/performance-fr.svg)](https://flash-studio.gregvido.com/?lang=fr#performance)
+[![Le calcul prend 30, 14 et 183 ms dans Flash Player, WebAssembly et JavaScript. Après la libération de 128 Mio de données, les écarts de mémoire privée par rapport au repos sont de 4,6, -2,0 et -2,8 Mio.](docs/media/performance-fr.svg)](https://flash-studio.gregvido.com/?lang=fr#performance)
 
-La mémoire indique la variation de mémoire privée engagée sous Windows. Un moteur peut conserver de l’espace pour le réutiliser. La cadence mesure les événements ActionScript et peut différer du nombre d’images affichées à l’écran.
+Les deux exports reviennent près de leur niveau initial après la libération de 128 Mio de données. Edge consomme davantage au repos. Un écart négatif indique que le processus a aussi libéré de la mémoire utilisée avant le test. La cadence mesure les événements ActionScript.
 
 [Explorer les mesures et les temps d’allocation](https://flash-studio.gregvido.com/?lang=fr#performance) · [Télécharger les SWF et reproduire les tests (EN)](benchmarks/performance/README.md) · [Données brutes](benchmarks/performance/results.json)
 
