@@ -14,3 +14,11 @@
 .release details svg{flex:none}
 .compat a{margin-left:10px;gap:4px}
 @media(max-width:770px){.releaseGrid{grid-template-columns:1fr}.releaseGrid article{padding-top:18px}.release .sectionTop{align-items:flex-start}.compat a{margin-left:0;display:flex;justify-content:flex-start;margin-top:8px}}
+
+.studioTour{display:grid;grid-template-columns:1.55fr 1fr;gap:clamp(20px,4vw,60px);align-items:center;margin-top:24px}
+.studioTour img{display:block;width:100%;height:auto;border-radius:12px;border:1px solid var(--rule)}
+.studioTour h3{display:flex;align-items:center;gap:12px;margin:0}
+.studioTour p+p{border-top:1px solid var(--rule);padding-top:14px}
+@media(max-width:850px){.studioTour{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:no-preference){.release details[open] .studioTour{animation:tourIn .32s ease-out}}
+@keyframes tourIn{from{opacity:0;transform:translateY(8px)}}
