@@ -107,6 +107,7 @@ fire_and_forget Workspace::show_settings()
     dialog.Title(box_value(tr(L"Paramètres")));
     dialog.CloseButtonText(tr(L"Fermer"));
     dialog.SecondaryButtonText(tr(L"À propos"));
+    if (!source_session_ && !busy_) dialog.PrimaryButtonText(tr(L"Visite guidée"));
 
     StackPanel preferences;
     preferences.Width(315);
@@ -175,8 +176,9 @@ fire_and_forget Workspace::show_settings()
     });
     try
     {
-        if (co_await dialog.ShowAsync() == ContentDialogResult::Secondary && !closed_)
-            show_about();
+        const auto result = co_await dialog.ShowAsync();
+        if (!closed_ && result == ContentDialogResult::Secondary) show_about();
+        if (!closed_ && result == ContentDialogResult::Primary) show_guide();
     }
     catch (const hresult_error& error) { if (!closed_) status(error.message(), true); }
 }

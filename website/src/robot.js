@@ -108,12 +108,36 @@ export function rig(canvas){
       aerial.rotation.z=.1*Math.sin(t*4)
       eyes.forEach(e=>{e.scale.y=1-.93*Math.pow(Math.max(Math.cos(t*2-2),0),150)})
       for(const {arm,elbow,hand,fingers,s} of hands){
+        arm.scale.y=mode==='raise'&&s===-1?1.58:1
         const lift=waving&&s===1
         arm.rotation.z=lift?1.05+.1*b:s*(.53+.15*b+(waving?0:.86))
         elbow.rotation.z=lift?1.22+.33*Math.sin(6*t):s*(.25+.14*b)
         elbow.rotation.x=lift?-.26:-.43
         hand.rotation.z=lift?.25*Math.sin(6*t):0
         fingers.forEach((f,i)=>{f.rotation.x=lift?-.12:-1.22; f.rotation.z=lift?(i-1)*.23:0})
+        fingers.forEach(f=>f.scale.y=1)
+        if(mode==='point'||mode==='raise'){
+          const up=mode==='raise'
+          bot.rotation.y=-.23+.035*b
+          bot.rotation.z=.03*b
+          head.rotation.y=-.18
+          head.rotation.x=up?-.23:.02
+          bot.position.x=up?.47:.58
+          if(s===-1){
+            // Reach around the visor and straighten only the index finger.
+            arm.rotation.z=up?-1.94:-1.36
+            elbow.rotation.z=up?-.46+.055*b:-.28+.07*b
+            elbow.rotation.x=-.34
+            hand.rotation.z=up?-.53:0
+            fingers.forEach((f,i)=>{
+              f.rotation.x=i===0?0:-1.85
+              f.scale.y=i===0?1.65:1
+            })
+          }else{
+            arm.rotation.z=.42+.05*b
+            elbow.rotation.z=.18
+          }
+        }
       }
       fins.forEach((f,i)=>f.rotation.z=(i-.5)*(.96+.32*b))
       flame.scale.y=.74+.25*Math.sin(8*t)

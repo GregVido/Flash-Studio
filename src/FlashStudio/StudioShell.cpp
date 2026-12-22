@@ -125,7 +125,17 @@ void Workspace::build_home()
     });
     home.Children().Append(actions);
     auto title = label(tr(L"Fichiers récents"), 19, primary, true);
-    home.Children().Append(title);
+    Grid recents;
+    title.VerticalAlignment(VerticalAlignment::Center);
+    recents.Children().Append(title);
+    Button tour;
+    tour.Content(icon_label(L'\uE8B2', tr(L"Visite guidée"), accent));
+    Automation::AutomationProperties::SetName(tour, tr(L"Visite guidée"));
+    tour.HorizontalAlignment(HorizontalAlignment::Right);
+    tour.CornerRadius({8,8,8,8});
+    tour.Click([this](auto&&, auto&&) { show_guide(); });
+    recents.Children().Append(tour);
+    home.Children().Append(recents);
     recent_rows_ = StackPanel();
     recent_rows_.Spacing(5);
     home.Children().Append(recent_rows_);

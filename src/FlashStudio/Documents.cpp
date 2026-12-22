@@ -210,7 +210,7 @@ void Workspace::refresh_access()
 }
 
 void Workspace::add_document(std::filesystem::path path, std::shared_ptr<const flash::Movie> movie, std::vector<Row> rows,
-    std::optional<std::size_t> initial_tag, bool read_only)
+    std::optional<std::size_t> initial_tag, bool read_only, std::wstring sample_name)
 {
     for (std::size_t i = 0; i < documents_.size(); ++i)
         if (!path.empty() && CompareStringOrdinal(documents_[i].path.c_str(), -1, path.c_str(), -1, TRUE) == CSTR_EQUAL)
@@ -221,11 +221,11 @@ void Workspace::add_document(std::filesystem::path path, std::shared_ptr<const f
     TabViewItem tab;
     tab.Header(box_value(hstring(path.filename().wstring())));
     const auto index = documents_.size();
-    const auto untitled = path.empty();
+    const auto untitled = path.empty() && sample_name.empty();
     const auto compression = untitled ? 'C' : movie->header().compression;
     documents_.push_back({std::move(path), std::move(movie), std::move(rows), tab,
         untitled ? Mode::stage : initial_tag ? Mode::tags : Mode::resources, View::details, initial_tag, {}, {}, {}, {},
-        compression, untitled, untitled ? format_message(L"Sans titre {}", ++untitled_sequence_) : std::wstring{}, read_only});
+        compression, untitled, untitled ? format_message(L"Sans titre {}", ++untitled_sequence_) : std::move(sample_name), read_only});
     {
         const UpdatingSelection updating(refreshing_);
         documents_bar_.TabItems().Append(tab);
@@ -499,6 +499,7 @@ fire_and_forget Workspace::request_quit()
     if (close_prompt_ || (busy_ && !source_session_) || source_save_in_progress())
         co_return;
     const auto lifetime = shared_from_this();
+    end_guide();
     close_prompt_ = true;
     const auto prior_busy = std::exchange(busy_, true);
     bool confirmed = false;
@@ -548,7 +549,10 @@ fire_and_forget Workspace::restore_session()
     {
         const auto file = settings_file(L"session.json");
         if (!std::filesystem::is_regular_file(file) || std::filesystem::file_size(file) > 4 * 1024 * 1024)
+        {
+            show_guide(true);
             co_return;
+        }
         const auto bytes = flash::read_file(file);
         const auto session = JsonObject::Parse(widen({reinterpret_cast<const char*>(bytes.data()), bytes.size()}));
         const auto active = session.GetNamedString(L"active", L"");
@@ -570,5 +574,6 @@ fire_and_forget Workspace::restore_session()
     }
     catch (const hresult_error&) {}
     catch (const std::exception&) {}
+    if (!closed_ && documents_.empty()) show_guide(true);
 }
 }

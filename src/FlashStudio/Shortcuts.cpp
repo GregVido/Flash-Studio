@@ -61,7 +61,7 @@ void Workspace::register_shortcuts()
 
 bool Workspace::run_shortcut(std::wstring_view action)
 {
-    if (closed_ || busy_)
+    if (closed_ || busy_ || guide_)
         return false;
     if (action == L"open")
         open_dialog();

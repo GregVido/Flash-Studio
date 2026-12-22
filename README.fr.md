@@ -18,6 +18,15 @@
 
 <p align="center"><a href="#export">01　Export HTML5</a>　　 <a href="#scripts">02　Scripts</a>　　 <a href="#editing">03　Édition</a></p>
 
+<details>
+<summary><b>Découvrir la visite guidée</b> · Aperçu de la prochaine version</summary>
+
+Choisis **Visite guidée** sur l’accueil ou dans **Paramètres**. Le robot te montre la bibliothèque, la scène, les scripts, la recherche et l’export avec deux SWF intégrés. Utilise **←** et **→** pour changer d’étape, ou **Échap** pour revenir à ton travail.
+
+![Le robot montre le bouton Scène dans la visite guidée de Flash Studio](docs/media/studio-guide-fr.png)
+
+</details>
+
 <a id="export"></a>
 
 ## 01　Du dossier de SWF au site interactif
@@ -68,7 +77,7 @@ Ouvre [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) et parcours les 60 im
 | Inspecter | [Grille de glyphes](docs/media/font-preview.jpg), [aperçu hexadécimal et texte](docs/media/binary-preview.jpg), images, sons et liaisons |
 | Créer et éditer | Scène et cadence du SWF, formes, remplacement de ressources, timelines et scripts liés |
 | Extraire | SVG, PNG, GIF, APNG, SVG animé, tags bruts et export du projet |
-| Naviguer | `Ctrl+O` ouvrir, `Ctrl+Maj+O` ouvrir un dossier, `Ctrl+Maj+F` rechercher dans le SWF, `F1` tous les raccourcis |
+| Naviguer | `Ctrl+O` ouvrir, `Ctrl+Maj+O` ouvrir un dossier, `Ctrl+Maj+F` rechercher dans les SWF ouverts, `F1` tous les raccourcis |
 
 La langue et le thème se règlent dans **Paramètres**. Pour un projet HTML5 connecté, garde `flashstudio-network.json` dans le dossier source. Le guide exporté et `export-html5.log` détaillent la configuration et les points de portage.
 

@@ -730,7 +730,7 @@ void Workspace::build()
         if (args.DataView().Contains(Windows::ApplicationModel::DataTransfer::StandardDataFormats::StorageItems()))
             args.AcceptedOperation(Windows::ApplicationModel::DataTransfer::DataPackageOperation::Copy);
     });
-    root_.Drop([this](auto&&, const DragEventArgs& args) { drop(args); });
+    root_.Drop([this](auto&&, const DragEventArgs& args) { if (!guide_) drop(args); });
     row(root_, 40, GridUnitType::Pixel);
     row(root_);
     row(root_, 1, GridUnitType::Star);
@@ -793,13 +793,13 @@ void Workspace::build()
     open_ = Button();
     open_.Content(icon_label(L'\uE838', tr(L"Ouvrir")));
     open_.Padding(pad(14, 8, 14, 8));
-    open_.Click([this](auto&&, auto&&) { open_dialog(); });
+    open_.Click([this](auto&&, auto&&) { if (!guide_) open_dialog(); });
     save_ = Button();
     save_.Content(glyph(L'\uE74E', 16));
     save_.Padding(pad(11, 8, 11, 8));
     Automation::AutomationProperties::SetName(save_, tr(L"Enregistrer"));
     ToolTipService::SetToolTip(save_, box_value(tr(L"Enregistrer")));
-    save_.Click([this](auto&&, auto&&) { save_movie(); });
+    save_.Click([this](auto&&, auto&&) { if (!guide_) save_movie(); });
     save_.IsEnabled(false);
     actions.Children().Append(open_);
     save_as_ = MenuFlyoutItem();
@@ -851,7 +851,7 @@ void Workspace::build()
     });
     Automation::AutomationProperties::SetName(global_search_, tr(L"Rechercher dans le SWF"));
     ToolTipService::SetToolTip(global_search_, box_value(tr(L"Rechercher dans le SWF (Ctrl+Maj+F)")));
-    global_search_.Click([this](auto&&, auto&&) { show_global_search(); });
+    global_search_.Click([this](auto&&, auto&&) { if (!guide_) show_global_search(); });
     utility_actions.Children().Append(global_search_);
     Button update_notice;
     update_notice.Visibility(Visibility::Collapsed);
@@ -881,7 +881,7 @@ void Workspace::build()
     save_as_shortcut.Modifiers(Windows::System::VirtualKeyModifiers::Control | Windows::System::VirtualKeyModifiers::Shift);
     save_as_shortcut.Invoked([this](auto&&, const KeyboardAcceleratorInvokedEventArgs& args)
     {
-        if (save_as_.IsEnabled())
+        if (!guide_ && save_as_.IsEnabled())
         {
             save_movie(true);
             args.Handled(true);
@@ -893,7 +893,7 @@ void Workspace::build()
     find_shortcut.Modifiers(Windows::System::VirtualKeyModifiers::Control);
     find_shortcut.Invoked([this](auto&&, const KeyboardAcceleratorInvokedEventArgs& args)
     {
-        if (!movie_ || source_session_)
+        if (guide_ || !movie_ || source_session_)
             return;
         if (mode_ == Mode::stage)
         {
@@ -918,6 +918,15 @@ void Workspace::build()
     global_shortcut.Modifiers(Windows::System::VirtualKeyModifiers::Control | Windows::System::VirtualKeyModifiers::Shift);
     global_search_.KeyboardAccelerators().Append(global_shortcut);
     register_shortcuts();
+    root_.PreviewKeyDown([this](auto&&, const KeyRoutedEventArgs& args)
+    {
+        if (!guide_) return;
+        using Windows::System::VirtualKey;
+        const auto key = args.Key();
+        if (key != VirtualKey::Tab && key != VirtualKey::Enter && key != VirtualKey::Space &&
+            key != VirtualKey::Escape && key != VirtualKey::Left && key != VirtualKey::Right)
+            args.Handled(true);
+    });
 
     Grid main;
     workarea_ = Border();

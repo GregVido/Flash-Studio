@@ -182,6 +182,10 @@ private:
     ScriptTab* current_script_tab();
     void show_recent();
     void build_home();
+    struct Guide;
+    std::shared_ptr<Guide> guide_;
+    void show_guide(bool first_run = false);
+    void end_guide();
     void populate_home();
     winrt::Microsoft::UI::Xaml::Controls::StackPanel recent_rows_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::Grid mode_content_{nullptr};
@@ -192,7 +196,7 @@ private:
     bool protected_destination(const std::filesystem::path& path) const;
     void refresh_access();
     void add_document(std::filesystem::path path, std::shared_ptr<const flash::Movie> movie, std::vector<Row> rows,
-        std::optional<std::size_t> initial_tag, bool read_only = false);
+        std::optional<std::size_t> initial_tag, bool read_only = false, std::wstring sample_name = {});
     void activate_document(std::size_t index);
     winrt::fire_and_forget close_document(std::size_t index);
     winrt::fire_and_forget request_quit();

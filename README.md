@@ -18,6 +18,15 @@
 
 <p align="center"><a href="#export">01　HTML5 export</a>　　 <a href="#scripts">02　Scripts</a>　　 <a href="#editing">03　Editing</a></p>
 
+<details>
+<summary><b>Take the guided tour</b> · Preview the next version</summary>
+
+Choose **Guided tour** on the home screen or in **Settings**. The studio robot shows you around the asset library, stage, scripts, search and export tools using two built-in movies. Use **←** and **→** to move between steps, or **Esc** to return to your work.
+
+![The robot points to the Stage button in the Flash Studio guided tour](docs/media/studio-guide.png)
+
+</details>
+
 <a id="export"></a>
 
 ## 01　From a folder of SWFs to an interactive site
@@ -68,7 +77,7 @@ Open [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) and scrub through the 
 | Inspect resources | [Glyph grid](docs/media/font-preview.jpg), [binary hex and text](docs/media/binary-preview.jpg), image and audio previews, symbol links |
 | Create and edit | SWF stage and FPS, shapes, resource replacement, timelines and linked scripts |
 | Extract assets | SVG, PNG, GIF, APNG, animated SVG, raw tags and project export |
-| Find and navigate | `Ctrl+O` open, `Ctrl+Shift+O` open a folder, `Ctrl+Shift+F` search a SWF, `F1` all shortcuts |
+| Find and navigate | `Ctrl+O` open, `Ctrl+Shift+O` open a folder, `Ctrl+Shift+F` search open SWFs, `F1` all shortcuts |
 
 Set language and theme in **Settings**. For connected HTML5 projects, keep `flashstudio-network.json` in the source folder. The export’s readme and `export-html5.log` describe setup and porting notes.
 

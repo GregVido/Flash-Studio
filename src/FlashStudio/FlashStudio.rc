@@ -2,3 +2,7 @@
 
 FLASH_STUDIO_ICON ICON "Assets\\FlashStudio.ico"
 FLASH_STUDIO_LOGO RCDATA "Assets\\FlashStudio.png"
+FLASH_STUDIO_POINT RCDATA "Assets\\point.gif"
+FLASH_STUDIO_RAISE RCDATA "Assets\\raise.gif"
+FLASH_STUDIO_EXAMPLE RCDATA "..\\..\\benchmarks\\avm2\\Studio-Robot.swf"
+FLASH_STUDIO_SCRIPT_EXAMPLE RCDATA "..\\..\\examples\\web\\OrbitHop.swf"

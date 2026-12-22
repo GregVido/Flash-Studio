@@ -57,6 +57,7 @@
     <ClCompile Include="Explorer.cpp" />
     <ClCompile Include="Documents.cpp" />
     <ClCompile Include="StudioShell.cpp" />
+    <ClCompile Include="Guide.cpp" />
     <ClCompile Include="FramePlayer.cpp" />
     <ClCompile Include="SearchWindow.cpp" />
     <ClCompile Include="SourceEditor.cpp" />
