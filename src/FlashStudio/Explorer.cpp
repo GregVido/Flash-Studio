@@ -163,6 +163,7 @@ void Workspace::build_script_browser(const Grid& sidebar)
     link_class_.Content(icon_label(L'\uE71B', tr(L"Lier une ressource…")));
     link_class_.Visibility(Visibility::Collapsed);
     link_class_.Click([this](auto&&, auto&&) { link_selected_class(); });
+    editing_controls_.push_back(link_class_);
     place(script_navigation_, link_class_, 4);
     scripts_ = TreeView();
     scripts_.SelectionMode(TreeViewSelectionMode::Single);
@@ -380,7 +381,7 @@ void Workspace::update_layout()
     categories_.Visibility(visibility(!script_mode && !stage_mode));
     script_navigation_.Visibility(visibility(script_mode));
     stage_workspace_.Visibility(visibility(stage_mode));
-    source_create_.IsEnabled(movie_ && (flash::supports_as3_class_creation(*movie_) || flash::supports_avm1_classes(*movie_)) && !source_session_);
+    source_create_.IsEnabled(can_edit() && movie_ && (flash::supports_as3_class_creation(*movie_) || flash::supports_avm1_classes(*movie_)) && !source_session_);
     outline_.Visibility(visibility(outline_open));
     toggle_outline_.Visibility(visibility(class_open));
     outline_column_.Width({outline_open ? (root_.ActualWidth() < 990 ? 173.0 : 233.0) : 0.0, GridUnitType::Pixel});

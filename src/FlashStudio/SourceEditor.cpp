@@ -472,6 +472,7 @@ bool Workspace::source_save_in_progress() const { return source_session_ && sour
 
 fire_and_forget Workspace::edit_class()
 {
+    if (!can_edit()) co_return;
     if (busy_ || source_preparing_ || !movie_ || !selected_script_)
         co_return;
     if (auto script = script_entries_[*selected_script_]; script.type)
@@ -480,6 +481,7 @@ fire_and_forget Workspace::edit_class()
 
 fire_and_forget Workspace::create_class(std::optional<unsigned> character)
 {
+    if (!can_edit()) co_return;
     if (busy_ || source_preparing_ || (!character && mode_ != Mode::scripts) || !movie_)
         co_return;
     const auto lifetime = shared_from_this();
@@ -582,6 +584,7 @@ fire_and_forget Workspace::create_class(std::optional<unsigned> character)
 
 fire_and_forget Workspace::create_legacy_class(std::string qualified, std::optional<unsigned> character)
 {
+    if (!can_edit()) co_return;
     const auto lifetime = shared_from_this();
     const auto movie = movie_;
     const apartment_context ui;
@@ -629,6 +632,7 @@ fire_and_forget Workspace::create_legacy_class(std::string qualified, std::optio
 
 fire_and_forget Workspace::begin_class_source(ScriptEntry script, std::string parent_type, std::optional<unsigned> character)
 {
+    if (!can_edit()) co_return;
     if (busy_ || source_preparing_ || !movie_)
         co_return;
     const auto lifetime = shared_from_this();
@@ -691,6 +695,7 @@ fire_and_forget Workspace::begin_class_source(ScriptEntry script, std::string pa
 
 fire_and_forget Workspace::begin_method_source(bool simplify)
 {
+    if (!can_edit()) co_return;
     if (busy_ || source_preparing_ || !movie_ || !selected_ || !abc_ || !abc_method_)
         co_return;
     const auto lifetime = shared_from_this();
@@ -857,6 +862,7 @@ fire_and_forget Workspace::initialize_code_view()
 
 fire_and_forget Workspace::save_editor_source(std::string source)
 {
+    if (!can_edit()) co_return;
     const auto session = source_session_;
     if (!session || session->saving || !session->dirty)
         co_return;

@@ -140,6 +140,7 @@ void Workspace::build_stage_workspace(const Grid& sidebar)
         else
             edit_shape(displayed_frame(), true);
     });
+    editing_controls_.insert(editing_controls_.end(), {properties, edit});
     stage_workspace_.Children().Append(edit);
     place(sidebar, stage_workspace_, 1);
 }
@@ -177,6 +178,7 @@ fire_and_forget Workspace::new_movie()
 
 fire_and_forget Workspace::edit_stage_settings()
 {
+    if (!can_edit()) co_return;
     if (!movie_ || busy_ || closed_ || source_session_)
         co_return;
     if (shape_session_)
@@ -211,6 +213,7 @@ fire_and_forget Workspace::edit_stage_settings()
 
 fire_and_forget Workspace::replace_raw_data()
 {
+    if (!can_edit()) co_return;
     if (!movie_ || !selected_ || mode_ != Mode::tags || busy_ || closed_ || source_session_ || shape_session_ ||
         !flash::can_replace_raw_data(movie_->tags()[*selected_].code))
         co_return;

@@ -103,6 +103,7 @@ private:
         char disk_compression = 'F';
         bool dirty = false;
         std::wstring unsaved_name;
+        bool read_only = false;
     };
     struct FramePlayback;
     struct ScriptTarget
@@ -181,8 +182,13 @@ private:
     ScriptTab* current_script_tab();
     void show_recent();
     void remember_recent(const std::filesystem::path& path);
+    winrt::Windows::Foundation::IAsyncOperation<bool> confirm_ownership(std::filesystem::path path, bool folder);
+    std::optional<bool> folder_permission(const std::filesystem::path& path) const;
+    bool can_edit() const;
+    bool protected_destination(const std::filesystem::path& path) const;
+    void refresh_access();
     void add_document(std::filesystem::path path, std::shared_ptr<const flash::Movie> movie, std::vector<Row> rows,
-        std::optional<std::size_t> initial_tag);
+        std::optional<std::size_t> initial_tag, bool read_only = false);
     void activate_document(std::size_t index);
     winrt::fire_and_forget close_document(std::size_t index);
     winrt::fire_and_forget request_quit();
@@ -340,6 +346,8 @@ private:
     winrt::Microsoft::UI::Xaml::Controls::TextBlock folder_title_{nullptr}, folder_count_{nullptr};
     struct FolderIndex;
     std::shared_ptr<const FolderIndex> folder_;
+    bool folder_read_only_ = false;
+    std::vector<winrt::Microsoft::UI::Xaml::Controls::Control> editing_controls_;
     std::vector<std::size_t> folder_visible_;
     winrt::Microsoft::UI::Xaml::Controls::TabView documents_bar_{nullptr}, script_tabs_bar_{nullptr};
     std::vector<OpenDocument> documents_;

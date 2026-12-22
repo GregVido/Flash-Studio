@@ -133,6 +133,7 @@ auto class_base_lookup(const auto& scripts)
 
 fire_and_forget Workspace::link_selected_class()
 {
+    if (!can_edit()) co_return;
     if (busy_ || source_preparing_ || !movie_ || mode_ != Mode::scripts || !selected_script_)
         co_return;
     const auto lifetime = shared_from_this();
@@ -192,6 +193,7 @@ fire_and_forget Workspace::link_selected_class()
 
 fire_and_forget Workspace::link_selected_resource()
 {
+    if (!can_edit()) co_return;
     if (busy_ || source_preparing_ || !movie_ || !selected_ || mode_ == Mode::scripts)
         co_return;
     const auto lifetime = shared_from_this();
@@ -284,6 +286,7 @@ fire_and_forget Workspace::link_selected_resource()
 
 fire_and_forget Workspace::edit_resource_link(unsigned character, std::optional<std::string> qualified)
 {
+    if (!can_edit()) co_return;
     if (busy_ || !movie_)
         co_return;
     const auto lifetime = shared_from_this();

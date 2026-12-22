@@ -334,6 +334,7 @@ bool Workspace::shape_editor_for(std::size_t index) const
 fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bool main_stage,
     std::shared_ptr<ShapeEdit> parent, unsigned character)
 {
+    if (!parent && !can_edit()) co_return;
     if (closed_ || busy_ || source_session_ || (!parent && (!movie_ || !active_document_ ||
         (main_stage ? (!timeline_frame || mode_ != Mode::stage) : !selected_))) ||
         (parent && (parent != shape_session_ || parent->saving || parent->closed)))

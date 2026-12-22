@@ -293,10 +293,39 @@ Windows::Foundation::IAsyncAction Workspace::open_folder(std::filesystem::path p
         status(tr(L"Impossible de parcourir ce dossier."), true);
         co_return;
     }
+    busy_ = true;
+    const auto owned = co_await confirm_ownership(indexed->root, true);
+    busy_ = false;
+    if (closed_) co_return;
+    if (!owned)
+    {
+        // Do not strand unsaved changes or invalidate a running editor.
+        for (std::size_t i = 0; i < documents_.size(); ++i)
+        {
+            const auto& document = documents_[i];
+            if ((document.dirty || shape_editor_for(i)) && !document.path.empty() &&
+                !indexed->exact(document.path.lexically_relative(indexed->root)).empty())
+            {
+                status(tr(L"Enregistrez vos modifications et fermez les éditeurs de ce dossier avant de l’ouvrir en lecture seule."), true);
+                co_return;
+            }
+        }
+        for (std::size_t i = 0; i < documents_.size(); ++i)
+        {
+            auto& document = documents_[i];
+            if (!document.path.empty() && !indexed->exact(document.path.lexically_relative(indexed->root)).empty())
+            {
+                document.read_only = true;
+                update_tab_label(i);
+            }
+        }
+        refresh_access();
+    }
     folder_ = std::move(indexed);
-    folder_export_.IsEnabled(true);
+    folder_read_only_ = !owned;
+    folder_export_.IsEnabled(owned);
     const auto name = folder_->root.filename();
-    folder_title_.Text(name.empty() ? folder_->root.wstring() : name.wstring());
+    folder_title_.Text((name.empty() ? folder_->root.wstring() : name.wstring()) + (owned ? L"" : tr(L" · Lecture seule")));
     ToolTipService::SetToolTip(folder_title_, box_value(hstring(folder_->root.wstring())));
     if (folder_search_.Text().empty())
         filter_folder();
@@ -306,6 +335,13 @@ Windows::Foundation::IAsyncAction Workspace::open_folder(std::filesystem::path p
     sync_folder_selection();
     folder_search_.Focus(FocusState::Programmatic);
     status(format_message(L"{} SWF dans l’espace de travail", folder_->files.size()));
+}
+
+std::optional<bool> Workspace::folder_permission(const std::filesystem::path& path) const
+{
+    if (!folder_ || path.empty() || folder_->exact(path.lexically_relative(folder_->root)).empty())
+        return std::nullopt;
+    return !folder_read_only_;
 }
 
 std::filesystem::path Workspace::folder_root() const

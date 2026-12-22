@@ -1,6 +1,7 @@
 #include "Workspace.hpp"
 #include "UiStyle.hpp"
 #include "../FlashCore/Avm1Editing.hpp"
+#include "../FlashCore/ClassEditing.hpp"
 
 #include <Windows.h>
 #include <shlobj.h>
@@ -110,8 +111,69 @@ void Workspace::remember_recent(const std::filesystem::path& path)
     catch (const std::exception&) {}
 }
 
+Windows::Foundation::IAsyncOperation<bool> Workspace::confirm_ownership(std::filesystem::path path, bool folder)
+{
+    try
+    {
+        ContentDialog prompt;
+        prompt.XamlRoot(root_.XamlRoot());
+        prompt.Title(box_value(tr(folder ? L"Êtes-vous propriétaire des SWF de ce dossier ?" :
+            L"Êtes-vous propriétaire de ce fichier ?")));
+        StackPanel content;
+        content.Spacing(12);
+        auto location = label(path.wstring(), 13, secondary);
+        location.TextWrapping(TextWrapping::Wrap);
+        location.TextTrimming(TextTrimming::None);
+        content.Children().Append(location);
+        auto detail = label(tr(L"En lecture seule, vous pouvez consulter les scripts et extraire des ressources. La modification, l’enregistrement et l’export HTML5 sont désactivés."));
+        detail.TextWrapping(TextWrapping::Wrap);
+        detail.TextTrimming(TextTrimming::None);
+        content.Children().Append(detail);
+        prompt.Content(content);
+        prompt.PrimaryButtonText(tr(L"Oui, autoriser l’édition"));
+        prompt.CloseButtonText(tr(L"Non, ouvrir en lecture seule"));
+        prompt.DefaultButton(ContentDialogButton::Close);
+        co_return co_await prompt.ShowAsync() == ContentDialogResult::Primary;
+    }
+    catch (const hresult_error& error) { if (!closed_) status(error.message(), true); }
+    co_return false;
+}
+
+bool Workspace::can_edit() const
+{
+    return active_document_ && !documents_[*active_document_].read_only;
+}
+
+bool Workspace::protected_destination(const std::filesystem::path& path) const
+{
+    if (folder_read_only_ && folder_permission(path) == false)
+        return true;
+    return std::ranges::any_of(documents_, [&](const OpenDocument& document)
+    {
+        std::error_code error;
+        return document.read_only && (CompareStringOrdinal(path.c_str(), -1, document.path.c_str(), -1, TRUE) == CSTR_EQUAL ||
+            std::filesystem::equivalent(path, document.path, error));
+    });
+}
+
+void Workspace::refresh_access()
+{
+    const bool enabled = can_edit() && !source_session_;
+    for (const auto& action : editing_controls_)
+        action.IsEnabled(enabled);
+    save_.IsEnabled(enabled);
+    save_as_.IsEnabled(enabled);
+    create_.IsEnabled(enabled);
+    if (!enabled)
+    {
+        edit_pcode_.IsEnabled(false);
+        edit_simplified_.IsEnabled(false);
+    }
+    source_create_.IsEnabled(enabled && (flash::supports_as3_class_creation(*movie_) || flash::supports_avm1_classes(*movie_)));
+}
+
 void Workspace::add_document(std::filesystem::path path, std::shared_ptr<const flash::Movie> movie, std::vector<Row> rows,
-    std::optional<std::size_t> initial_tag)
+    std::optional<std::size_t> initial_tag, bool read_only)
 {
     for (std::size_t i = 0; i < documents_.size(); ++i)
         if (!path.empty() && CompareStringOrdinal(documents_[i].path.c_str(), -1, path.c_str(), -1, TRUE) == CSTR_EQUAL)
@@ -126,7 +188,7 @@ void Workspace::add_document(std::filesystem::path path, std::shared_ptr<const f
     const auto compression = untitled ? 'C' : movie->header().compression;
     documents_.push_back({std::move(path), std::move(movie), std::move(rows), tab,
         untitled ? Mode::stage : initial_tag ? Mode::tags : Mode::resources, View::details, initial_tag, {}, {}, {}, {},
-        compression, untitled, untitled ? format_message(L"Sans titre {}", ++untitled_sequence_) : std::wstring{}});
+        compression, untitled, untitled ? format_message(L"Sans titre {}", ++untitled_sequence_) : std::wstring{}, read_only});
     {
         const UpdatingSelection updating(refreshing_);
         documents_bar_.TabItems().Append(tab);
@@ -196,14 +258,14 @@ void Workspace::activate_document(std::size_t index)
             select_tag(next.tag, next.view);
         refresh_gallery();
     }
-    save_.IsEnabled(true);
-    save_as_.IsEnabled(true);
+    refresh_access();
 }
 
 void Workspace::update_tab_label(std::size_t index)
 {
     const auto& document = documents_[index];
-    const auto caption = (document.path.empty() ? document.unsaved_name : document.path.filename().wstring()) + (document.dirty ? L" *" : L"");
+    const auto caption = (document.path.empty() ? document.unsaved_name : document.path.filename().wstring()) + (document.dirty ? L" *" : L"") +
+        (document.read_only ? tr(L" · Lecture seule") : L"");
     document.tab.Header(box_value(hstring(caption)));
     ToolTipService::SetToolTip(document.tab, box_value(hstring(document.path.wstring())));
     if (active_document_ == index)
@@ -218,7 +280,7 @@ bool Workspace::apply_document_edit(const std::shared_ptr<const flash::Movie>& p
     std::span<const std::size_t> insertions, std::span<const std::size_t> tag_positions)
 {
     const auto found = std::ranges::find(documents_, previous, &OpenDocument::movie);
-    if (found == documents_.end())
+    if (found == documents_.end() || found->read_only)
         return false;
     const auto index = static_cast<std::size_t>(found - documents_.begin());
     const auto remap = [&](std::size_t old)

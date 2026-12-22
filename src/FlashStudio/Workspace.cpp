@@ -694,17 +694,27 @@ void Workspace::start(const std::filesystem::path& initial_file, std::optional<s
     set_window_icon(window_);
     const auto app_window = window_.AppWindow();
     app_window.Resize({1320, 830});
-    window_.Activate();
-    if (!initial_file.empty())
+    // A small movie can finish parsing before the XAML tree is ready for dialogs.
+    auto open_initial = [weak = weak_from_this(), initial_file, initial_tag]
     {
+        const auto workspace = weak.lock();
+        if (!workspace || workspace->closed_) return;
         std::error_code error;
-        if (std::filesystem::is_directory(initial_file, error))
-            open_folder(initial_file);
+        if (initial_file.empty())
+            workspace->restore_session();
+        else if (std::filesystem::is_directory(initial_file, error))
+            workspace->open_folder(initial_file);
         else
-            open_file(initial_file, initial_tag);
-    }
+            workspace->open_file(initial_file, initial_tag);
+    };
+    if (root_.IsLoaded())
+        root_.DispatcherQueue().TryEnqueue(open_initial);
     else
-        restore_session();
+        root_.Loaded([open_initial, started = false](auto&&, auto&&) mutable
+        {
+            if (!std::exchange(started, true)) open_initial();
+        });
+    window_.Activate();
 }
 
 void Workspace::build()
@@ -1228,6 +1238,8 @@ void Workspace::build()
     replace_module.Text(tr(L"Remplacer le bloc ABC…"));
     replace_module.Click([this](auto&&, auto&&) { edit_abc(AbcEdit::import); });
     abc_menu.Items().Append(replace_module);
+    editing_controls_.insert(editing_controls_.end(), {html5, link_resource_, export_name_, replace_, raw_edit_,
+        shape_edit_, sprite_edit_, source_edit_, deobfuscate_, edit_class_, clean_movie, constant, replace_module});
     abc_actions.Flyout(abc_menu);
     place(abc_tools_, abc_actions, 0, 3);
     place(inspector_, abc_tools_, 3);
@@ -1472,25 +1484,33 @@ Windows::Foundation::IAsyncAction Workspace::open_file(std::filesystem::path pat
     co_await ui;
     if (closed_)
         co_return;
+    bool owned = false;
+    if (problem.empty())
+    {
+        if (const auto permission = folder_permission(path))
+            owned = *permission;
+        else
+            owned = co_await confirm_ownership(path, false);
+        if (closed_) co_return;
+    }
     busy_ = false;
     open_.IsEnabled(true);
     documents_bar_.IsEnabled(true);
-    replace_.IsEnabled(true);
     if (problem.empty())
     {
         remember_recent(path);
         if (initial_tag && *initial_tag >= movie->tags().size())
             problem = tr(L"Index du tag hors limites.");
-        add_document(std::move(path), std::move(movie), std::move(rows), problem.empty() ? initial_tag : std::nullopt);
-        status(tr(L"Fichier ouvert"));
+        add_document(std::move(path), std::move(movie), std::move(rows), problem.empty() ? initial_tag : std::nullopt, !owned);
+        status(tr(owned ? L"Fichier ouvert" : L"Fichier ouvert en lecture seule"));
     }
     if (!problem.empty())
     {
         sync_folder_selection(false);
         status(problem, true);
     }
-    save_.IsEnabled(static_cast<bool>(movie_));
-    if ((detection.methods || detection.identifiers) && problem.empty())
+    refresh_access();
+    if (owned && (detection.methods || detection.identifiers) && problem.empty())
         co_await prompt_deobfuscation(detection);
 }
 
@@ -1526,6 +1546,7 @@ Windows::Foundation::IAsyncAction Workspace::prompt_deobfuscation(flash::As3Obfu
 
 Windows::Foundation::IAsyncAction Workspace::deobfuscate_swf(bool whole_document)
 {
+    if (!can_edit()) co_return;
     if (!movie_ || busy_ || closed_ || (!whole_document && (!selected_ || !is_abc(movie_->tags()[*selected_].code))))
         co_return;
     const auto lifetime = shared_from_this();
@@ -1650,7 +1671,7 @@ void Workspace::update_document()
     empty_.Visibility(Visibility::Collapsed);
     workarea_.Visibility(Visibility::Visible);
     global_search_.IsEnabled(true);
-    create_.IsEnabled(!source_session_);
+    refresh_access();
     document_class_.Visibility(movie_->document_class() ? Visibility::Visible : Visibility::Collapsed);
     reset_explorer();
     if (active_document_)
@@ -1924,8 +1945,8 @@ void Workspace::update_abc_visibility()
     abc_method_list_.Visibility(class_open ? Visibility::Collapsed : Visibility::Visible);
     abc_owner_.IsEnabled(static_cast<bool>(abc_));
     abc_method_list_.IsEnabled(static_cast<bool>(abc_));
-    edit_pcode_.IsEnabled(has_body);
-    edit_simplified_.IsEnabled(has_body && abc_->methods()[*abc_method_].handlers == 0);
+    edit_pcode_.IsEnabled(can_edit() && has_body);
+    edit_simplified_.IsEnabled(can_edit() && has_body && abc_->methods()[*abc_method_].handlers == 0);
     export_pcode_.IsEnabled(has_body);
     export_graph_.IsEnabled(has_body);
     if (class_open)
@@ -2279,6 +2300,11 @@ fire_and_forget Workspace::export_tag(Export format)
         const auto destination = dialog(window_, true, extension, name);
         if (!destination)
             co_return;
+        if (protected_destination(*destination))
+        {
+            status(tr(L"Ce fichier est en lecture seule."), true);
+            co_return;
+        }
         co_await resume_background();
         try
         {
@@ -2350,6 +2376,11 @@ fire_and_forget Workspace::export_image()
     catch (const hresult_error& error) { status(error.message(), true); }
     if (!target)
         co_return;
+    if (protected_destination(*target))
+    {
+        status(tr(L"Ce fichier est en lecture seule."), true);
+        co_return;
+    }
     co_await resume_background();
     std::wstring failure;
     unsigned omitted = 0;
@@ -2383,6 +2414,11 @@ fire_and_forget Workspace::export_animation(flash::AnimationFormat format)
         auto path = dialog(window_, true, extension, std::format(L"sprite-{}", movie->tags()[index].character_id.value_or(0)));
         if (!path)
             co_return;
+        if (protected_destination(*path))
+        {
+            status(tr(L"Ce fichier est en lecture seule."), true);
+            co_return;
+        }
         if (lower(path->extension().wstring()) != extension)
         {
             status(format_message(L"Choisissez un nom de fichier avec l’extension {}.", extension), true);
@@ -2410,7 +2446,7 @@ fire_and_forget Workspace::export_animation(flash::AnimationFormat format)
 
 fire_and_forget Workspace::save_movie(bool choose_path)
 {
-    if (!active_document_ || busy_ || close_prompt_)
+    if (!can_edit() || busy_ || close_prompt_)
         co_return;
     const auto lifetime = shared_from_this();
     busy_ = true;
@@ -2422,6 +2458,7 @@ Windows::Foundation::IAsyncOperation<bool> Workspace::save_document(std::size_t 
 {
     const auto lifetime = shared_from_this();
     auto& document = documents_.at(index);
+    if (document.read_only) co_return false;
     choose_path |= document.path.empty();
     if (!choose_path && !document.dirty)
         co_return true;
@@ -2438,6 +2475,11 @@ Windows::Foundation::IAsyncOperation<bool> Workspace::save_document(std::size_t 
             if (!chosen)
                 co_return false;
             destination = *chosen;
+            if (protected_destination(destination))
+            {
+                status(tr(L"Ce fichier est en lecture seule."), true);
+                co_return false;
+            }
             for (std::size_t other = 0; other < documents_.size(); ++other)
             {
                 if (other == index)
@@ -2514,6 +2556,7 @@ fire_and_forget Workspace::export_folder_html5()
         show_html5_progress();
         co_return;
     }
+    if (folder_read_only_) co_return;
     const auto source = folder_root();
     if (source.empty())
         co_return;
@@ -2543,6 +2586,11 @@ fire_and_forget Workspace::export_folder_html5()
     co_await ui;
     if (closed_)
         co_return;
+    // Only export the confirmed inventory, excluding any already protected tabs.
+    std::erase_if(plan.movies, [this](const auto& item)
+    {
+        return folder_permission(item.path) != true || protected_destination(item.path);
+    });
     if (!failure.empty() || plan.movies.empty())
     {
         ready();
@@ -2758,6 +2806,7 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
 {
     if (!movie_ || busy_)
         co_return;
+    if (html5 && !can_edit()) co_return;
     if (html5 && html5_export_running())
     {
         show_html5_progress();
@@ -2865,6 +2914,7 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
 
 fire_and_forget Workspace::edit_abc(AbcEdit operation)
 {
+    if (!can_edit()) co_return;
     if (busy_ || !movie_ || !selected_ || !is_abc(movie_->tags()[*selected_].code))
         co_return;
     auto lifetime = shared_from_this();
@@ -2993,6 +3043,7 @@ fire_and_forget Workspace::edit_abc(AbcEdit operation)
 
 fire_and_forget Workspace::edit_tag()
 {
+    if (!can_edit()) co_return;
     if (!movie_ || !selected_ || busy_)
         co_return;
     auto lifetime = shared_from_this();

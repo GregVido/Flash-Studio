@@ -111,6 +111,7 @@ MenuFlyout Workspace::timeline_creation_menu()
 
 fire_and_forget Workspace::create_resource(Creation kind)
 {
+    if (!can_edit()) co_return;
     if (!movie_ || busy_ || source_session_ || source_preparing_ || shape_session_)
         co_return;
     const auto lifetime = shared_from_this();
@@ -349,6 +350,7 @@ fire_and_forget Workspace::create_resource(Creation kind)
 
 fire_and_forget Workspace::assign_export_name()
 {
+    if (!can_edit()) co_return;
     if (!selected_ || !movie_ || busy_ || source_session_ || shape_session_)
         co_return;
     const auto lifetime = shared_from_this();
@@ -387,6 +389,7 @@ fire_and_forget Workspace::apply_creation(std::shared_ptr<const flash::Movie> mo
     std::function<flash::ResourceEdit(const flash::Movie&)> operation, AfterCreation destination,
     std::optional<std::size_t> sprite, unsigned frame, unsigned appended)
 {
+    if (!can_edit()) co_return;
     if (busy_ || movie_ != movie || source_session_ || shape_session_ || closed_)
         co_return;
     const auto lifetime = shared_from_this();
