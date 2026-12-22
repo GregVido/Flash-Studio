@@ -104,7 +104,7 @@ def notes(repository, version, tag, previous):
                   "- **x64** for Intel and AMD PCs · **ARM64** for Windows on Arm.",
                   "- Choose **Setup.exe** to install Flash Studio or the **ZIP** for a portable copy.", ""])
     if previous:
-        lines.append(f"**[Full changelog · {previous} → {tag}]({repository}/compare/{previous}...{tag})")
+        lines.append(f"**[Full changelog · {previous} → {tag}]({repository}/compare/{previous}...{tag})**")
     return "\n".join(lines) + "\n"
 
 

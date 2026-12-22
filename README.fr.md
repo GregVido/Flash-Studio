@@ -10,6 +10,7 @@
   <a href="docs/html5/README.md">Référence HTML5 (EN)</a>　·
   <a href="#performance">Performances</a>　·
   <a href="#lab">AVM2 Lab</a>　·
+  <a href="#access">Droits et mises à jour</a>　·
   <a href="#build">Compilation et CLI</a>
 </p>
 
@@ -117,6 +118,30 @@ Les exports **JavaScript et WebAssembly** réussissent chacun **279 scénarios s
 - **Réseau.** Les pairs web partagent une même origine. Le RTMFP externe et le multicast IP nécessitent une passerelle. Les certificats TLS, installations et mises à jour restent sous le contrôle du navigateur ou de l’hôte.
 
 </details>
+
+<a id="access"></a>
+
+## 🔐 Ouverture des SWF
+
+Flash Studio te demande si tu es propriétaire du fichier que tu ouvres. Pour un dossier, une seule réponse couvre les SWF recensés lors de l’indexation. La mention **Lecture seule** apparaît dans le titre des onglets concernés.
+
+| Application Windows | Oui, autoriser l’édition | Non ou fermeture de la boîte de dialogue |
+| --- | :---: | :---: |
+| Prévisualiser, lire les scripts, rechercher, extraire des ressources et exporter les fichiers du projet | ✓ | ✓ |
+| Modifier le SWF, le désobfusquer ou enregistrer une copie | ✓ | — |
+| Exporter en HTML5 avec JavaScript ou WebAssembly | ✓ | — |
+
+L’application repose la question lorsqu’elle restaure des fichiers à la session suivante. Les nouveaux SWF que tu crées sont modifiables dès le départ. Ce choix concerne l’application WinUI. L’outil en ligne de commande FlashTool reste indépendant.
+
+**Tu utilises un fichier créé par quelqu’un d’autre ?** Vérifie les autorisations relatives au SWF, aux scripts et aux ressources avant de les utiliser ou de les diffuser. Flash Studio conserve ton choix pour le document ouvert. Cette déclaration ne prouve pas la propriété et n’accorde aucune autorisation.
+
+Flash Studio est distribué sous [licence GNU GPL version 3 uniquement](LICENSE). Les composants intégrés ont leurs [propres licences](third_party/README.md). Ouvrir un SWF dans Flash Studio ne change pas sa licence.
+
+## 🪟 Mises à jour sous Windows
+
+Ouvre **Paramètres → Rechercher des mises à jour**. Choisis l’**installateur Windows** ou l’**archive ZIP portable** pour ton architecture. Flash Studio place le paquet dans Téléchargements et vérifie sa taille et son empreinte SHA-256 à partir des informations de la [version GitHub](https://github.com/GregVido/Flash-Studio/releases/latest). Enregistre ton travail, puis lance l’installation ou extrais le ZIP dans un nouveau dossier.
+
+L’option **Vérifier au démarrage** est désactivée par défaut. Elle interroge GitHub et affiche une notification si une version stable plus récente existe. Tu choisis quand la télécharger et l’installer.
 
 <a id="build"></a>
 

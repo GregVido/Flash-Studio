@@ -10,6 +10,7 @@
   <a href="docs/html5/README.md">HTML5 reference</a>　·
   <a href="#performance">Performance</a>　·
   <a href="#lab">AVM2 Lab</a>　·
+  <a href="#access">Ownership &amp; updates</a>　·
   <a href="#build">Build &amp; CLI</a>
 </p>
 
@@ -117,6 +118,30 @@ The **JavaScript and WebAssembly** exports each pass **279 of 279 scenarios**. F
 - **Networking.** Web peers share an origin. External RTMFP and IP multicast require a bridge. TLS trust, installation and updates stay under browser or host control.
 
 </details>
+
+<a id="access"></a>
+
+## 🔐 Opening SWFs
+
+Flash Studio asks whether you own the file you open. For a folder, one answer covers the SWFs found during indexing. Check the tab title to see which files are **read-only**.
+
+| Desktop app | Yes, enable editing | No or close the dialog |
+| --- | :---: | :---: |
+| Preview, inspect scripts, search, extract assets and export project files | ✓ | ✓ |
+| Edit the movie, deobfuscate or save a copy | ✓ | — |
+| Export HTML5 with JavaScript or WebAssembly | ✓ | — |
+
+The app asks again when it restores files in a new session. New movies you create start editable. The prompt applies to the WinUI app. FlashTool remains a separate command-line tool.
+
+**Working with someone else’s files?** Check the permissions for the movie, scripts and assets before using or sharing them. This prompt records your choice for the open document. It cannot verify ownership or grant permission.
+
+Flash Studio is distributed under [GNU GPL version 3 only](LICENSE). See [third-party notices](third_party/README.md) for bundled components. Opening a SWF in Flash Studio does not change the license on that file.
+
+## 🪟 Updating on Windows
+
+Go to **Settings → Check for updates**. Choose the **Windows installer** or **portable ZIP** for your build. Flash Studio saves the package in your Downloads folder and checks its size and SHA-256 against the [GitHub release](https://github.com/GregVido/Flash-Studio/releases/latest). Save your work, then start the installer or unpack the ZIP in a new folder.
+
+**Check at startup** is optional and off by default. It checks GitHub for a stable release and shows a notice when a newer version is available. You choose when to download and install.
 
 <a id="build"></a>
 
