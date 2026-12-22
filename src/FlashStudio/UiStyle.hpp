@@ -13,17 +13,18 @@ using namespace Microsoft::UI::Xaml;
 using namespace Microsoft::UI::Xaml::Controls;
 using namespace Microsoft::UI::Xaml::Media;
 
-inline constexpr auto base = 0x14171Cu;
-inline constexpr auto panel = 0x1B1F26u;
-inline constexpr auto surface = 0x242A33u;
-inline constexpr auto stroke = 0x343D49u;
-inline constexpr auto primary = 0xF2F4F8u;
-inline constexpr auto secondary = 0xB0BAC9u;
-inline constexpr auto accent = 0x92D8EEu;
+inline constexpr auto base = 0x0C1220u;
+inline constexpr auto panel = 0x121C2Du;
+inline constexpr auto surface = 0x1D2A40u;
+inline constexpr auto stroke = 0x2A3A51u;
+inline constexpr auto primary = 0xF0F6FFu;
+inline constexpr auto secondary = 0xA2B5CDu;
+inline constexpr auto accent = 0x50E2C7u;
 inline constexpr auto danger = 0xFF9299u;
-inline constexpr auto selected_surface = 0x253946u;
-inline constexpr auto on_accent = 0x10272Fu;
+inline constexpr auto selected_surface = 0x163B40u;
+inline constexpr auto on_accent = 0x06282Au;
 
+void reveal(const FrameworkElement& target);
 void initialize_theme();
 bool light_theme();
 ElementTheme element_theme();

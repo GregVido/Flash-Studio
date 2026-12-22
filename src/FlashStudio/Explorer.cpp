@@ -96,21 +96,30 @@ struct Workspace::GalleryThumbnails
 
 void Workspace::build_modes(const Grid& workspace)
 {
-    auto tabs = horizontal(6);
-    tabs.Padding(pad(14, 8, 14, 8));
-    tabs.Spacing(6);
+    StackPanel tabs;
+    tabs.Padding(pad(6, 12, 6, 12));
+    tabs.Spacing(7);
     tabs.Background(brush(base));
-    const wchar_t* names[]{tr(L"Bibliothèque"), tr(L"Scène"), L"Scripts", tr(L"Tags SWF")};
-    static constexpr wchar_t icons[]{L'\uE8B7', L'\uE7F4', L'\uE943', L'\uE8A9'};
+    const wchar_t* names[]{tr(L"Ressources"), tr(L"Scène"), L"Scripts", tr(L"Tags SWF")};
+    static constexpr wchar_t icons[]{L'\uECA5', L'\uE7F4', L'\uE943', L'\uE8A9'};
     for (std::size_t i = 0; i < mode_tabs_.size(); ++i)
     {
         auto& tab = mode_tabs_[i];
-        tab.MinHeight(34);
-        tab.Padding(pad(12, 4, 12, 4));
-        tab.CornerRadius({8, 8, 8, 8});
-        tab.Content(icon_label(icons[i], names[i], primary, 13));
+        tab.HorizontalAlignment(HorizontalAlignment::Stretch);
+        tab.MinHeight(66);
+        for (auto key : {L"ToggleButtonBackgroundChecked", L"ToggleButtonBackgroundCheckedPointerOver",
+            L"ToggleButtonBackgroundCheckedPressed"})
+            tab.Resources().Insert(box_value(hstring(key)), brush(selected_surface));
+        tab.Resources().Insert(box_value(L"ToggleButtonBorderBrushChecked"), brush(accent));
+        tab.Padding(pad(2, 8, 2, 8));
+        tab.CornerRadius({11, 11, 11, 11});
+        StackPanel item;
+        item.Spacing(6);
+        item.Children().Append(glyph(icons[i], 20, primary));
+        item.Children().Append(label(names[i], 11, primary, true));
+        tab.Content(item);
         Automation::AutomationProperties::SetName(tab, names[i]);
-        ToolTipService::SetToolTip(tab, box_value(names[i]));
+        ToolTipService::SetToolTip(tab, box_value(hstring(std::format(L"{}   Ctrl+{}", names[i], i+1))));
         tab.IsEnabled(false);
         tab.Click([this, i](auto&&, auto&&)
         {
@@ -121,7 +130,11 @@ void Workspace::build_modes(const Grid& workspace)
         });
         tabs.Children().Append(tab);
     }
-    place(workspace, tabs, 0);
+    ScrollViewer rail;
+    rail.VerticalScrollBarVisibility(ScrollBarVisibility::Hidden);
+    rail.Content(tabs);
+    rail.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    place(workspace, rail, 0);
 }
 
 void Workspace::build_script_browser(const Grid& sidebar)
@@ -248,7 +261,8 @@ void Workspace::build_outline(const Grid& preview)
 void Workspace::build_gallery()
 {
     gallery_ = Grid();
-    gallery_.Background(brush(base));
+    gallery_.Background(brush(panel));
+    gallery_.CornerRadius({12,12,12,12});
     gallery_.Padding(pad(17, 16, 17, 9));
     gallery_.RowSpacing(11);
     row(gallery_);
@@ -407,6 +421,7 @@ void Workspace::switch_mode(Mode mode)
         previous_asset_ = selected_;
         previous_category_ = category_filter();
     }
+    if (mode_ != mode && mode_content_) reveal(mode_content_);
     mode_ = mode;
     if (mode != Mode::scripts)
         pending_script_target_.reset();

@@ -67,6 +67,43 @@ void Workspace::build_documents()
     recent_.Text(tr(L"Fichiers récents"));
 }
 
+void Workspace::populate_home()
+{
+    recent_rows_.Children().Clear();
+    try
+    {
+        for (const auto& path : read_recent(settings_file(L"recent.txt")))
+        {
+            if (recent_rows_.Children().Size() >= 5) break;
+            Button item;
+            item.HorizontalAlignment(HorizontalAlignment::Stretch);
+            item.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+            item.CornerRadius({9,9,9,9});
+            item.Padding(pad(14,9,14,9));
+            item.Background(brush(panel));
+            item.BorderThickness(pad(0));
+            Grid line;
+            column(line, 38);
+            column(line, 1, GridUnitType::Star);
+            column(line, 24);
+            place(line, glyph(L'\uE8A5', 18, accent), 0);
+            StackPanel name;
+            name.Children().Append(label(path.filename().wstring(), 14, primary, true));
+            name.Children().Append(label(path.parent_path().wstring(), 12, secondary));
+            place(line, name, 0, 1);
+            place(line, glyph(L'\uE76C', 12, secondary), 0, 2);
+            item.Content(line);
+            Automation::AutomationProperties::SetName(item, path.filename().wstring());
+            ToolTipService::SetToolTip(item, box_value(hstring(path.wstring())));
+            item.Click([this, path](auto&&, auto&&) { if (!busy_) open_file(path); });
+            recent_rows_.Children().Append(item);
+        }
+    }
+    catch (const std::exception&) {}
+    if (!recent_rows_.Children().Size())
+        recent_rows_.Children().Append(label(tr(L"Aucun fichier récent"), 14, secondary));
+}
+
 void Workspace::show_recent()
 {
     const auto items = recent_.Items();
@@ -443,7 +480,9 @@ fire_and_forget Workspace::close_document(std::size_t index)
     refresh_script_tabs();
     workarea_.Visibility(Visibility::Collapsed);
     create_.IsEnabled(false);
+    populate_home();
     empty_.Visibility(Visibility::Visible);
+    reveal(empty_);
     window_.Title(L"Flash Studio");
     file_name_.Text(tr(L"Explorateur SWF"));
     file_info_.Text(tr(L"Ouvrez une animation Flash"));

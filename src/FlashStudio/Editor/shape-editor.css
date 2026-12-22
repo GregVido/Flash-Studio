@@ -2,16 +2,16 @@
   color-scheme: dark;
   font: 13px "Segoe UI Variable", "Segoe UI", sans-serif;
   color: #eef4fa;
-  background: #171a20;
-  --panel: #1c2129;
-  --raised: #232a34;
+  background: #0c1220;
+  --panel: #121c2d;
+  --raised: #1d2a40;
   --control: #2a3340;
   --hover: #344152;
   --muted: #a5b1c2;
-  --border: #343e4c;
-  --accent: #92d8ee;
+  --border: #2a3a51;
+  --accent: #50e2c7;
   --accent-ink: #132d37;
-  --selected: #284354;
+  --selected: #163b40;
   --canvas-a: #222b36;
   --canvas-b: #26313e;
   --guide: #94e5f4;
@@ -143,4 +143,11 @@ dialog button + button { margin-left: 8px; }
   .toolset { grid-template-columns: 1fr; }
   .toolset h2, #tool-label, .document span, #cursor { display: none; }
   aside { position: absolute; z-index: 1; right: 0; top: 0; bottom: 0; width: min(230px, calc(100% - 77px)); box-shadow: -4px 0 16px #0003; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  button, select, input { transition: background-color .14s, border-color .14s, color .14s }
+  button:active:not(:disabled) { transform: scale(.97) }
+  dialog[open] { animation: studio-in .2s ease-out }
+  @keyframes studio-in { from { opacity: 0; translate: 0 7px } }
 }

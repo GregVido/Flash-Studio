@@ -181,6 +181,10 @@ private:
     void update_script_pin();
     ScriptTab* current_script_tab();
     void show_recent();
+    void build_home();
+    void populate_home();
+    winrt::Microsoft::UI::Xaml::Controls::StackPanel recent_rows_{nullptr};
+    winrt::Microsoft::UI::Xaml::Controls::Grid mode_content_{nullptr};
     void remember_recent(const std::filesystem::path& path);
     winrt::Windows::Foundation::IAsyncOperation<bool> confirm_ownership(std::filesystem::path path, bool folder);
     std::optional<bool> folder_permission(const std::filesystem::path& path) const;

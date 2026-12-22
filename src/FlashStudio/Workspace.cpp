@@ -768,8 +768,8 @@ void Workspace::build()
 
     Grid header;
     header.Background(brush(panel));
-    header.Padding(pad(12, 8, 12, 8));
-    header.ColumnSpacing(16);
+    header.Padding(pad(14, 10, 14, 10));
+    header.ColumnSpacing(14);
     column(header, 1, GridUnitType::Auto);
     column(header, 1, GridUnitType::Star);
     column(header, 1, GridUnitType::Auto);
@@ -834,6 +834,21 @@ void Workspace::build()
     global_search_.Content(glyph(L'\uE721', 16));
     global_search_.Padding(pad(11, 8, 11, 8));
     global_search_.IsEnabled(false);
+    global_search_.CornerRadius({8,8,8,8});
+    global_search_.Background(brush(surface));
+    root_.SizeChanged([this, create_movie, document](auto&&, const SizeChangedEventArgs& event)
+    {
+        const auto width = event.NewSize().Width;
+        const bool roomy = width > 1100;
+        if (roomy != (global_search_.Content().try_as<Grid>() != nullptr))
+        {
+            if (roomy)
+                global_search_.Content(icon_label(L'\uE721', tr(L"Recherche"), primary));
+            else global_search_.Content(glyph(L'\uE721', 16));
+        }
+        document.Visibility(width < 805 ? Visibility::Collapsed : Visibility::Visible);
+        create_movie.Visibility(width < 720 ? Visibility::Collapsed : Visibility::Visible);
+    });
     Automation::AutomationProperties::SetName(global_search_, tr(L"Rechercher dans le SWF"));
     ToolTipService::SetToolTip(global_search_, box_value(tr(L"Rechercher dans le SWF (Ctrl+Maj+F)")));
     global_search_.Click([this](auto&&, auto&&) { show_global_search(); });
@@ -909,25 +924,30 @@ void Workspace::build()
     workarea_.BorderThickness(pad(0, 1, 0, 1));
     workarea_.BorderBrush(brush(stroke));
     Grid workspace;
-    row(workspace);
-    row(workspace, 1, GridUnitType::Star);
+    workspace.Background(brush(base));
+    column(workspace, 94);
+    column(workspace, 1, GridUnitType::Star);
     build_modes(workspace);
     Grid content;
-    const auto side_column = column(content, 232);
+    mode_content_ = content;
+    content.ColumnSpacing(7);
+    content.Margin(pad(0, 7, 8, 7));
+    const auto side_column = column(content, 222);
     column(content, 0.65, GridUnitType::Star);
     column(content, 1, GridUnitType::Star);
     root_.SizeChanged([this, side_column](auto&&, const SizeChangedEventArgs& args)
     {
-        side_column.Width({args.NewSize().Width < 975 ? 184.0 : 232.0, GridUnitType::Pixel});
+        side_column.Width({args.NewSize().Width < 1100 ? 176.0 : 222.0, GridUnitType::Pixel});
         if (folder_pane_)
             folder_pane_.DisplayMode(args.NewSize().Width >= 1450 ? SplitViewDisplayMode::Inline : SplitViewDisplayMode::Overlay);
         update_layout();
     });
-    place(workspace, content, 1);
+    place(workspace, content, 0, 1);
     workarea_.Child(workspace);
     main.Children().Append(workarea_);
 
     Grid sidebar;
+    sidebar.CornerRadius({12,12,12,12});
     sidebar.Background(brush(panel));
     sidebar.Padding(pad(9, 16, 9, 10));
     row(sidebar);
@@ -954,7 +974,8 @@ void Workspace::build()
 
     listing_ = Border();
     listing_.BorderBrush(brush(stroke));
-    listing_.BorderThickness(pad(1, 0, 1, 0));
+    listing_.CornerRadius({12,12,12,12});
+    listing_.BorderThickness(pad(1));
     listing_.Background(brush(base));
     Grid results;
     row(results);
@@ -999,6 +1020,7 @@ void Workspace::build()
 
     inspector_ = Grid();
     row(inspector_);
+    inspector_.CornerRadius({12,12,12,12});
     inspector_.Background(brush(panel));
     row(inspector_);
     row(inspector_);
@@ -1089,7 +1111,11 @@ void Workspace::build()
     options.Items().Append(html5);
     export_.Flyout(options);
     export_.IsEnabled(false);
-    actions.Children().Append(export_);
+    export_.CornerRadius({8,8,8,8});
+    export_.Background(brush(selected_surface));
+    export_.BorderBrush(brush(accent));
+    export_.Foreground(brush(accent));
+    utility_actions.Children().InsertAt(0, export_);
     build_script_tabs();
     place(inspector_, detail, 1);
 
@@ -1104,6 +1130,7 @@ void Workspace::build()
     {
         auto& tab = tabs_[i];
         tab.Content(box_value(hstring(captions[i])));
+        tab.CornerRadius({7,7,7,7});
         tab.FontSize(12);
         tab.Padding(pad(9, 6, 9, 6));
         tab.IsChecked(i == 0);
@@ -1323,40 +1350,7 @@ void Workspace::build()
     empty_.Background(brush(base));
     empty_.BorderBrush(brush(stroke));
     empty_.BorderThickness(pad(0, 1, 0, 1));
-    StackPanel welcome;
-    welcome.Spacing(14);
-    welcome.HorizontalAlignment(HorizontalAlignment::Center);
-    welcome.VerticalAlignment(VerticalAlignment::Center);
-    Image emblem;
-    emblem.Width(84);
-    emblem.Height(84);
-    emblem.HorizontalAlignment(HorizontalAlignment::Center);
-    emblem.Source(logo);
-    welcome.Children().Append(emblem);
-    auto question = label(L"Flash Studio", 32, primary, true);
-    question.HorizontalAlignment(HorizontalAlignment::Center);
-    welcome.Children().Append(question);
-    auto instructions = label(tr(L"Glissez un fichier SWF ou un dossier dans cette fenêtre"), 14, secondary);
-    instructions.HorizontalAlignment(HorizontalAlignment::Center);
-    welcome.Children().Append(instructions);
-    Button choose;
-    choose.Content(icon_label(L'\uE838', tr(L"Parcourir les fichiers")));
-    choose.Click([this](auto&&, auto&&) { open_dialog(); });
-    Button choose_folder;
-    choose_folder.Content(icon_label(L'\uE8B7', tr(L"Ouvrir un dossier")));
-    choose_folder.Click([this](auto&&, auto&&) { open_folder_dialog(); });
-    auto welcome_actions = horizontal(8);
-    welcome_actions.HorizontalAlignment(HorizontalAlignment::Center);
-    welcome_actions.Margin(pad(0, 7, 0, 0));
-    Button blank_movie;
-    blank_movie.Content(icon_label(L'\uE710', tr(L"Créer un SWF"), on_accent));
-    blank_movie.Background(brush(accent));
-    blank_movie.Click([this](auto&&, auto&&) { new_movie(); });
-    welcome_actions.Children().Append(blank_movie);
-    welcome_actions.Children().Append(choose);
-    welcome_actions.Children().Append(choose_folder);
-    welcome.Children().Append(welcome_actions);
-    empty_.Child(welcome);
+    build_home();
     main.Children().Append(empty_);
     build_folder_panel(main);
     workarea_.Visibility(Visibility::Collapsed);
@@ -1906,6 +1900,7 @@ void Workspace::set_view(View view)
 {
     if (source_session_)
         return;
+    if (view_ != view && inspector_.Visibility() == Visibility::Visible) reveal(inspector_);
     view_ = view;
     convert_image_.IsEnabled(movie_ && (view == View::frame || (selected_ && flash::is_visual_tag(movie_->tags()[*selected_].code))));
     for (std::size_t i = 0; i < tabs_.size(); ++i)

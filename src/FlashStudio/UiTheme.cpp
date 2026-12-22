@@ -28,9 +28,9 @@ Windows::UI::Color color(unsigned rgb)
         case stroke: rgb = 0xD1DCE5; break;
         case primary: rgb = 0x17232D; break;
         case secondary: rgb = 0x4E6072; break;
-        case accent: rgb = 0x006784; break;
+        case accent: rgb = 0x006D64; break;
         case danger: rgb = 0xAB273D; break;
-        case selected_surface: rgb = 0xDCEEF6; break;
+        case selected_surface: rgb = 0xD3F2EF; break;
         case on_accent: rgb = 0xFFFFFF; break;
         case 0x83DCCC: rgb = 0x196F65; break;
         case 0xFFCA8D: rgb = 0x854A15; break;
