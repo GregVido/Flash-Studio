@@ -947,6 +947,10 @@ def check(exe, folder, asc=None):
     assert "1 strictement identiques" in run("abc-audit", path, "8")
     assert '3\tActionScript\tDoAction\t3\t8\ttrace("Bonjour' in run("search", path, "BONJOUR", "--source")
     assert not run("search", path, "BONJOUR", "--source", "--case")
+    assert "DoAction" in run("search", path, "trace", "--references")
+    assert not run("search", path, "Bonjour", "--references")
+    assert not run("search", path, "trac", "--references")
+    run("search", path, "tr.*", "--references", ok=False)
     assert "8\tInstructions\t" in run("search", path, r"pushbyte\s+42", "--pcode", "--regex")
     assert "10\tTextes et métadonnées\tMetadata\t" in run("search", path, "mETADATA", "--text")
     assert "8\tConstantes ABC\tConstante #1\t1\t1\tdemo" in run("search", path, "DEMO", "--constants")
@@ -1418,6 +1422,8 @@ def check(exe, folder, asc=None):
         assert declaration in class_source
     assert "Initialiseur statique" not in class_source
     assert "0\tActionScript\tdemo.Probe\t" in run("search", class_movie, "get read", "--source")
+    assert "demo.Probe" in run("search", class_movie, "Base", "--references")
+    assert not run("search", class_movie, "Probe", "--references")
     web_classes = folder / "classes-seules.js"
     run("export-html5-classes", class_movie, web_classes)
     assert '["demo.Probe"]:' in web_classes.read_text(encoding="utf-8")

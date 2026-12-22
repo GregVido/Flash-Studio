@@ -2019,7 +2019,9 @@ fire_and_forget Workspace::show_selection()
         co_return;
     }
     close_frame_player();
-    const auto target_line = std::exchange(next_code_line_, std::nullopt);
+    // Selection changes can start a second preview before the first decompilation
+    // completes. Only the winning preview consumes the requested source location.
+    if (view_ != View::source && view_ != View::instructions) next_code_line_.reset();
     try
     {
         picture_view_.Visibility(Visibility::Collapsed);
@@ -2150,6 +2152,7 @@ fire_and_forget Workspace::show_selection()
                 if (view == View::source || view == View::instructions)
                 {
                     member_ranges_ = std::move(member_ranges);
+                    const auto target_line = next_code_line_;
                     show_code(text, view == View::instructions);
                     root_.DispatcherQueue().TryEnqueue([this, lifetime, version, target_line, class_source = type && view == View::source]
                     {

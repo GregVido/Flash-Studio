@@ -6,7 +6,7 @@
 
 namespace flash
 {
-enum class SearchArea { all, source, instructions, text, constants, tags };
+enum class SearchArea { all, source, instructions, text, constants, tags, references };
 
 struct SearchOptions
 {

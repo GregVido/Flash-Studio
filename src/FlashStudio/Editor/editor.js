@@ -93,8 +93,8 @@ function save() {
 const workspaceKeys = [
     ["Mod-o", "open"], ["Mod-Shift-o", "folder"], ["Mod-Shift-e", "workspace"],
     ["Mod-w", "close"], ["Ctrl-Tab", "next"], ["Ctrl-Shift-Tab", "previous"],
-    ["Mod-1", "resources"], ["Mod-2", "scripts"], ["Mod-3", "tags"],
-    ["Mod-Shift-f", "search"], ["Mod-s", "save"], ["Mod-Shift-s", "saveAs"], ["F1", "about"]
+    ["Mod-1", "resources"], ["Mod-2", "stage"], ["Mod-3", "scripts"], ["Mod-4", "tags"],
+    ["Mod-s", "save"], ["Mod-Shift-s", "saveAs"], ["F1", "about"]
 ].map(([key, name]) => ({ key, run() { send("shortcut", { name }); return true; } }));
 
 function jump(view, line) {
@@ -126,6 +126,20 @@ function openPreview(message) {
             EditorView.contentAttributes.of({ tabindex: "0", "aria-label": document.title }),
             Prec.highest(keymap.of([
                 ...workspaceKeys,
+                { key: "Mod-Shift-f", run(editor) {
+                    const {from, to} = editor.state.selection.main;
+                    const token = to - from <= 256 ? editor.state.sliceDoc(from, to) : "";
+                    send("findInScripts", { token: /[\r\n]/.test(token) ? "" : token });
+                    return true;
+                }},
+                { key: "Shift-F12", run(editor) {
+                    const {from} = editor.state.selection.main;
+                    const line = editor.state.doc.lineAt(from);
+                    const symbol = [...line.text.matchAll(/[\p{L}_$][\p{L}\p{N}_$]*/gu)].find(
+                        m => m.index <= from - line.from && from - line.from <= m.index + m[0].length);
+                    send("references", { token: symbol?.[0] ?? "" });
+                    return true;
+                }},
                 { key: "Mod-Enter", run: editor => navigate(editor, editor.state.selection.main.from, true) }
             ])),
             EditorView.domEventHandlers({

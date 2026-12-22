@@ -141,7 +141,7 @@ void usage()
 
   FlashTool info <film.swf>
   FlashTool list <film.swf>
-  FlashTool search <film.swf> <motif> [--source|--pcode|--text|--constants|--tags] [--regex] [--case]
+  FlashTool search <film.swf> <motif> [--source|--references|--pcode|--text|--constants|--tags] [--regex] [--case]
   FlashTool inspect <film.swf> <index>
   FlashTool disasm <film.swf> <index>
   FlashTool decompile <film.swf> <index>
@@ -345,6 +345,7 @@ int wmain(int argc, wchar_t** argv)
                 if (option == L"--regex") options.regex = true;
                 else if (option == L"--case") options.match_case = true;
                 else if (option == L"--source") options.area = flash::SearchArea::source;
+                else if (option == L"--references") options.area = flash::SearchArea::references;
                 else if (option == L"--pcode") options.area = flash::SearchArea::instructions;
                 else if (option == L"--text") options.area = flash::SearchArea::text;
                 else if (option == L"--constants") options.area = flash::SearchArea::constants;

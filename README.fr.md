@@ -48,6 +48,8 @@ Ouvre [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) et choisis **Sc
 
 **Dans l’éditeur**　[ActionScript](docs/media/studio-scripts.jpg)　·　[P-code](docs/media/studio-pcode.jpg)　·　[Code original du robot](benchmarks/avm2/Mascot.as)
 
+**Recherche entre onglets** · Dans les versions de développement après la 1.2.0, utilise `Ctrl+Maj+F` et choisis **ActionScript** pour rechercher dans le code AS2 et AS3 du SWF actif ou de tous les SWF ouverts. Double-clique sur un résultat pour accéder à sa ligne. Dans l’aperçu d’un script, place le curseur sur un nom et appuie sur `Maj+F12` pour retrouver ses utilisations. La recherche ignore les commentaires et les chaînes entre guillemets. Des classes différentes peuvent employer le même nom.
+
 <a id="editing"></a>
 
 ## 03　Image par image

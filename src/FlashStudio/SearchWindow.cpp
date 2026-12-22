@@ -1,3 +1,4 @@
+#include "../FlashCore/Avm1Editing.hpp"
 #include "Workspace.hpp"
 #include "UiStyle.hpp"
 
@@ -5,6 +6,7 @@
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Documents.h>
 #include <format>
+#include <algorithm>
 
 namespace studio
 {
@@ -15,7 +17,7 @@ using winrt::Microsoft::UI::Xaml::Documents::Run;
 namespace
 {
 constexpr std::array areas{flash::SearchArea::all, flash::SearchArea::source, flash::SearchArea::instructions,
-    flash::SearchArea::text, flash::SearchArea::constants, flash::SearchArea::tags};
+    flash::SearchArea::text, flash::SearchArea::constants, flash::SearchArea::tags, flash::SearchArea::references};
 
 struct SearchPanel
 {
@@ -31,14 +33,34 @@ struct SearchPanel
     std::shared_ptr<const flash::Movie> movie;
     ContentDialog dialog;
     TextBox query;
-    ComboBox scope;
+    struct File
+    {
+        std::shared_ptr<const flash::Movie> movie;
+        std::wstring name, path;
+    };
+    std::vector<File> files;
+    std::vector<std::size_t> origins;
+    ComboBox scope, scope_files;
+    Button more;
+    bool open_intent = false;
+    void invalidate()
+    {
+        cancellation.request_stop();
+        report = {};
+        origins.clear();
+        results.Items().Clear();
+        dialog.IsPrimaryButtonEnabled(false);
+        progress.IsActive(false);
+        progress.Visibility(Visibility::Collapsed);
+        more.Visibility(Visibility::Collapsed);
+        summary.Text(L"");
+    }
     CheckBox match_case, regex;
     TextBlock summary;
     ListView results;
     ProgressRing progress;
     flash::SearchReport report;
     std::stop_source cancellation;
-    std::uint64_t version = 0;
     bool visible = true;
 };
 
@@ -56,9 +78,9 @@ void append_excerpt(TextBlock line, std::wstring_view text, bool highlighted)
     line.Inlines().Append(run);
 }
 
-ListViewItem result_row(const flash::SearchHit& hit)
+ListViewItem result_row(const flash::SearchHit& hit, const std::wstring& name)
 {
-    const auto location = hit.location + std::format(L"   ·   Tag {}", hit.tag);
+    const auto location = name + L"   /   " + hit.location + std::format(L"   ·   Tag {}", hit.tag);
     const auto detail = std::wstring(tr(flash::search_area_name(hit.area).data())) +
         (hit.area == flash::SearchArea::tags ? L"" : std::format(L"   ·   L. {}:{}", hit.line, hit.column));
     StackPanel rows;
@@ -79,53 +101,79 @@ ListViewItem result_row(const flash::SearchHit& hit)
     return item;
 }
 
-fire_and_forget run_search(std::shared_ptr<SearchPanel> search_view)
+void more_results(const std::shared_ptr<SearchPanel>& view)
 {
-    const auto query = std::wstring(search_view->query.Text());
-    if (query.empty())
-        co_return;
-    const auto options = search_view->options();
-    search_view->cancellation.request_stop();
-    search_view->cancellation = std::stop_source();
-    const auto token = search_view->cancellation.get_token();
-    const auto version = ++search_view->version;
-    search_view->results.Items().Clear();
-    search_view->dialog.IsPrimaryButtonEnabled(false);
-    search_view->summary.Text(tr(L"Recherche en cours…"));
-    search_view->summary.Foreground(brush(secondary));
-    search_view->progress.IsActive(true);
-    search_view->progress.Visibility(Visibility::Visible);
+    const auto first = view->results.Items().Size();
+    const auto end = (std::min)(view->report.hits.size(), static_cast<std::size_t>(first) + 60);
+    for (std::size_t i = first; i < end; ++i)
+    {
+        const auto& file = view->files[view->origins[i]];
+        auto item = result_row(view->report.hits[i], file.name);
+        ToolTipService::SetToolTip(item, box_value(hstring(file.path)));
+        view->results.Items().Append(item);
+    }
+    view->more.Visibility(end < view->report.hits.size() ? Visibility::Visible : Visibility::Collapsed);
+}
+
+fire_and_forget run_search(std::shared_ptr<SearchPanel> view)
+{
+    const auto query = std::wstring(view->query.Text());
+    if (query.empty()) co_return;
+    const auto options = view->options();
+    view->invalidate();
+    view->cancellation = std::stop_source();
+    const auto token = view->cancellation.get_token();
+    const std::size_t count = view->scope_files.SelectedIndex() == 1 ? view->files.size() : 1;
+    view->summary.Text(tr(L"Recherche en cours…"));
+    view->summary.Foreground(brush(secondary));
+    view->progress.IsActive(true);
+    view->progress.Visibility(Visibility::Visible);
     const apartment_context ui;
     try
     {
-        co_await resume_background();
-        flash::SearchReport report;
-        std::wstring failure;
-        try { report = flash::search_movie(*search_view->movie, query, options, token); }
-        catch (const std::exception& error) { failure = widen(error.what()); }
-        co_await ui;
-        if (!search_view->visible || version != search_view->version || token.stop_requested())
-            co_return;
-        search_view->progress.IsActive(false);
-        search_view->progress.Visibility(Visibility::Collapsed);
-        if (!failure.empty())
+        std::size_t matches = 0;
+        for (std::size_t i = 0; i < count; ++i)
         {
-            search_view->summary.Text(localized_error(failure));
-            search_view->summary.Foreground(brush(danger));
-            co_return;
+            if (count > 1)
+                view->summary.Text(format_message(L"SWF {} / {}   ·   {}", i+1, count, view->files[i].name));
+            const auto file = view->files[i].movie;
+            co_await resume_background();
+            flash::SearchReport report;
+            std::wstring failure;
+            try { report = flash::search_movie(*file, query, options, token); }
+            catch (const std::exception& error) { failure = widen(error.what()); }
+            co_await ui;
+            if (!view->visible || token.stop_requested()) co_return;
+            if (!failure.empty())
+            {
+                view->summary.Text(localized_error(failure));
+                view->summary.Foreground(brush(danger));
+                break;
+            }
+            if (!report.hits.empty()) ++matches;
+            view->report.truncated |= report.truncated;
+            view->report.skipped += report.skipped;
+            view->origins.insert(view->origins.end(), report.hits.size(), i);
+            for (auto& hit : report.hits) view->report.hits.emplace_back(std::move(hit));
+            if (!view->results.Items().Size() && !view->report.hits.empty())
+            {
+                more_results(view);
+                view->results.SelectedIndex(0);
+            }
+            if (i + 1 == count)
+            {
+                const auto n = view->report.hits.size();
+                auto status = n ? format_message(L"{} résultat{}", n, n == 1 ? L"" : L"s") : tr(L"Aucun résultat");
+                if (count > 1) status += std::format(L"  ·  {} / {} SWF", matches, count);
+                if (view->report.truncated) status += tr(L"  ·  limite atteinte");
+                if (view->report.skipped) status += format_message(L"  ·  {} non analysés", view->report.skipped);
+                view->summary.Text(status);
+            }
+            if (view->report.hits.size() > view->results.Items().Size())
+                view->more.Visibility(Visibility::Visible);
         }
-        search_view->report = std::move(report);
-        const auto count = search_view->report.hits.size();
-        auto status = count ? format_message(L"{} résultat{}", count, count == 1 ? L"" : L"s") : tr(L"Aucun résultat");
-        if (search_view->report.truncated)
-            status += tr(L"  ·  limite atteinte");
-        if (search_view->report.skipped)
-            status += format_message(L"  ·  {} non analysés", search_view->report.skipped);
-        search_view->summary.Text(status);
-        for (const auto& hit : search_view->report.hits)
-            search_view->results.Items().Append(result_row(hit));
-        if (count)
-            search_view->results.SelectedIndex(0);
+        view->progress.IsActive(false);
+        view->progress.Visibility(Visibility::Collapsed);
     }
     catch (const hresult_error&) {}
 }
@@ -133,28 +181,39 @@ fire_and_forget run_search(std::shared_ptr<SearchPanel> search_view)
 
 fire_and_forget Workspace::show_global_search(std::optional<flash::SearchArea> area)
 {
-    if (!movie_ || global_search_open_ || busy_)
+    if (!movie_ || !active_document_ || source_session_ || global_search_open_ || busy_)
         co_return;
     auto lifetime = shared_from_this();
     auto search_view = std::make_shared<SearchPanel>(movie_);
+    const auto add = [&](const OpenDocument& document)
+    {
+        const auto name = document.path.empty() ? document.unsaved_name : document.path.filename().wstring();
+        search_view->files.push_back({document.movie, name, document.path.empty() ? name : document.path.wstring()});
+    };
+    add(documents_[*active_document_]);
+    search_view->files.front().movie = movie_;
+    for (std::size_t i = 0; i < documents_.size(); ++i)
+        if (i != *active_document_) add(documents_[i]);
     const auto weak = std::weak_ptr<SearchPanel>(search_view);
     global_search_open_ = true;
     try
     {
         search_view->dialog.XamlRoot(root_.XamlRoot());
-        search_view->dialog.Title(box_value(tr(L"Rechercher dans le SWF")));
+        search_view->dialog.Title(box_value(tr(L"Recherche")));
         search_view->dialog.PrimaryButtonText(tr(L"Ouvrir le résultat"));
         search_view->dialog.CloseButtonText(tr(L"Fermer"));
         search_view->dialog.IsPrimaryButtonEnabled(false);
 
         Grid content;
-        content.Width(500);
-        content.Height(412);
+        content.Width((std::min)(482.0, (std::max)(280.0, root_.ActualWidth()-100)));
+        content.Height((std::min)(490.0, (std::max)(250.0, root_.ActualHeight()-230)));
         content.RowSpacing(9);
         row(content);
         row(content);
         row(content);
+        row(content);
         row(content, 1, GridUnitType::Star);
+        row(content);
 
         Grid entry;
         entry.ColumnSpacing(7);
@@ -181,20 +240,50 @@ fire_and_forget Workspace::show_global_search(std::optional<flash::SearchArea> a
         place(entry, search, 0, 1);
         place(content, entry, 0);
 
-        auto filters = horizontal(9);
-        search_view->scope.Width(184);
+        Grid scopes;
+        column(scopes, 1, GridUnitType::Star);
+        column(scopes, 1, GridUnitType::Star);
+        scopes.ColumnSpacing(8);
+        search_view->scope_files.Items().Append(box_value(tr(L"SWF actif")));
+        search_view->scope_files.Items().Append(box_value(hstring(format_message(L"Tous les SWF ouverts ({})", search_view->files.size()))));
+        search_view->scope_files.IsEnabled(search_view->files.size() > 1);
+        search_view->scope_files.SelectedIndex(search_view->files.size() > 1 ? 1 : 0);
+        Automation::AutomationProperties::SetName(search_view->scope_files, tr(L"Fichiers à analyser"));
+        search_view->scope_files.HorizontalAlignment(HorizontalAlignment::Stretch);
+        place(scopes, search_view->scope_files, 0);
+        auto filters = horizontal(16);
+        search_view->scope.HorizontalAlignment(HorizontalAlignment::Stretch);
         Automation::AutomationProperties::SetName(search_view->scope, tr(L"Champ de recherche"));
         for (const auto option : areas)
-            search_view->scope.Items().Append(box_value(tr(flash::search_area_name(option).data())));
+            search_view->scope.Items().Append(box_value(option == flash::SearchArea::source ?
+                L"ActionScript · AS2 / AS3" : tr(flash::search_area_name(option).data())));
         search_view->scope.SelectedIndex(static_cast<int>(area.value_or(global_search_options_.area)));
         search_view->match_case.Content(box_value(tr(L"Respecter la casse")));
         search_view->match_case.IsChecked(global_search_options_.match_case);
         search_view->regex.Content(box_value(tr(L"Expression régulière")));
         search_view->regex.IsChecked(global_search_options_.regex);
-        filters.Children().Append(search_view->scope);
+        place(scopes, search_view->scope, 0, 1);
+        place(content, scopes, 1);
         filters.Children().Append(search_view->match_case);
         filters.Children().Append(search_view->regex);
-        place(content, filters, 1);
+        place(content, filters, 2);
+        auto changed = [weak](auto&&, auto&&)
+        {
+            if (const auto view = weak.lock())
+            {
+                view->invalidate();
+                const bool refs = view->options().area == flash::SearchArea::references;
+                view->regex.IsEnabled(!refs);
+                if (refs) view->regex.IsChecked(false);
+                view->query.PlaceholderText(tr(refs ? L"Identifiant exact, par exemple addChild" : L"Texte, instruction, classe ou constante…"));
+            }
+        };
+        search_view->scope.SelectionChanged(changed);
+        search_view->scope_files.SelectionChanged(changed);
+        search_view->query.TextChanged(changed);
+        search_view->regex.Click(changed);
+        search_view->match_case.Click(changed);
+        changed(nullptr, nullptr);
 
         auto feedback = horizontal(6);
         search_view->progress.Width(16);
@@ -203,7 +292,7 @@ fire_and_forget Workspace::show_global_search(std::optional<flash::SearchArea> a
         search_view->summary = label(L"", 12, secondary);
         feedback.Children().Append(search_view->progress);
         feedback.Children().Append(search_view->summary);
-        place(content, feedback, 2);
+        place(content, feedback, 3);
 
         search_view->results.SelectionMode(ListViewSelectionMode::Single);
         search_view->results.SelectionChanged([weak](auto&&, auto&&)
@@ -212,7 +301,27 @@ fire_and_forget Workspace::show_global_search(std::optional<flash::SearchArea> a
                 live->dialog.IsPrimaryButtonEnabled(live->results.SelectedIndex() >= 0);
         });
         Automation::AutomationProperties::SetName(search_view->results, tr(L"Résultats de recherche"));
-        place(content, search_view->results, 3);
+        search_view->results.DoubleTapped([weak](auto&&, auto&&)
+        {
+            if (const auto view = weak.lock(); view && view->results.SelectedIndex() >= 0)
+            {
+                view->open_intent = true;
+                view->dialog.Hide();
+            }
+        });
+        place(content, search_view->results, 4);
+        search_view->more.Content(box_value(tr(L"Afficher plus de résultats")));
+        search_view->more.HorizontalAlignment(HorizontalAlignment::Stretch);
+        search_view->more.Click([weak](auto&&, auto&&) { if (auto view = weak.lock()) more_results(view); });
+        place(content, search_view->more, 5);
+        search_view->dialog.Opened([weak](auto&&, auto&&)
+        {
+            if (const auto view = weak.lock())
+            {
+                view->query.Focus(FocusState::Keyboard);
+                view->query.SelectAll();
+            }
+        });
         search_view->dialog.Content(content);
         if (!global_search_term_.empty())
             run_search(search_view);
@@ -224,14 +333,18 @@ fire_and_forget Workspace::show_global_search(std::optional<flash::SearchArea> a
             global_search_term_ = search_view->query.Text();
             global_search_options_ = search_view->options();
             const auto selection = search_view->results.SelectedIndex();
-            if (result == ContentDialogResult::Primary && selection >= 0 &&
+            if ((result == ContentDialogResult::Primary || search_view->open_intent) && selection >= 0 &&
                 static_cast<std::size_t>(selection) < search_view->report.hits.size())
             {
                 auto hit = std::move(search_view->report.hits[selection]);
-                root_.DispatcherQueue().TryEnqueue([this, lifetime, file = search_view->movie, hit = std::move(hit)]
+                auto file = search_view->files[search_view->origins[selection]].movie;
+                root_.DispatcherQueue().TryEnqueue([this, lifetime, file, hit = std::move(hit)]
                 {
-                    if (!closed_ && movie_ == file)
-                        open_search_hit(hit);
+                    if (closed_ || busy_ || source_session_) return;
+                    const auto it = std::ranges::find(documents_, file, &OpenDocument::movie);
+                    if (it == documents_.end()) return;
+                    activate_document(static_cast<std::size_t>(it - documents_.begin()));
+                    if (movie_ == file) open_search_hit(hit);
                 });
             }
         }
@@ -258,6 +371,12 @@ void Workspace::open_search_hit(const flash::SearchHit& hit)
     if (hit.type)
     {
         open_script_target({hit.tag, hit.type, {}, hit.method, hit.line, view});
+        return;
+    }
+    if ((view == View::source || view == View::instructions) && !hit.method &&
+        !flash::avm1_class_name(*movie_, hit.tag).empty())
+    {
+        open_script_target({hit.tag, {}, widen(flash::avm1_class_name(*movie_, hit.tag)), {}, hit.line, view});
         return;
     }
     if (mode_ != Mode::tags)

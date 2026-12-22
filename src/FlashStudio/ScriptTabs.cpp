@@ -25,7 +25,7 @@ void Workspace::build_script_tabs()
         const auto index = script_tabs_bar_.SelectedIndex();
         if (busy_)
             refresh_script_tabs();
-        else if (index >= 0 && static_cast<std::size_t>(index) < tabs.size())
+        else if (index >= 0 && static_cast<std::size_t>(index) < tabs.size() && current_script_tab() != &tabs[index])
             activate_script_tab(tabs[index]);
     });
     script_tabs_bar_.TabCloseRequested([this](auto&&, const TabViewTabCloseRequestedEventArgs& args)

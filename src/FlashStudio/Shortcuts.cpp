@@ -33,7 +33,8 @@ constexpr Shortcut shortcuts[]{
     {VirtualKey::Number3, ctrl, L"scripts", L"Ctrl+3", L"Scripts"},
     {VirtualKey::Number4, ctrl, L"tags", L"Ctrl+4", L"Tags SWF"},
     {VirtualKey::F, ctrl, L"", L"Ctrl+F", L"Rechercher dans la vue active"},
-    {VirtualKey::F, ctrl | shift, L"search", L"Ctrl+Maj+F", L"Rechercher dans le SWF"},
+    {VirtualKey::F, ctrl | shift, L"search", L"Ctrl+Maj+F", L"Rechercher dans les SWF ouverts"},
+    {VirtualKey::F12, shift, L"", L"Maj+F12", L"Références de l’identifiant dans le code"},
     {VirtualKey::S, ctrl, L"save", L"Ctrl+S", L"Enregistrer"},
     {VirtualKey::S, ctrl | shift, L"saveAs", L"Ctrl+Maj+S", L"Enregistrer sous"},
     {VirtualKey::F1, VirtualKeyModifiers::None, L"about", L"F1", L"À propos"}

@@ -48,6 +48,8 @@ Open [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) and select **Scr
 
 **In the editor**　[ActionScript](docs/media/studio-scripts.jpg)　·　[P-code](docs/media/studio-pcode.jpg)　·　[Original robot code](benchmarks/avm2/Mascot.as)
 
+**Search across tabs** · In development builds after 1.2.0, use `Ctrl+Shift+F` and choose **ActionScript** to search AS2 and AS3 source in the active SWF or all open movies. Double-click a match to jump to the line. In a script preview, place the caret on a name and press `Shift+F12` to find uses of that identifier. This lexical search skips comments and quoted strings. Different classes can still use the same name.
+
 <a id="editing"></a>
 
 ## 03　Frame by frame

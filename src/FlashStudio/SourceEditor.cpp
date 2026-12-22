@@ -299,7 +299,7 @@ void Workspace::show_code(std::string_view code, bool instructions)
 {
     code_text_ = widen(code);
     code_id_ = std::to_wstring(++source_revision_);
-    code_line_ = 1;
+    code_line_ = std::exchange(next_code_line_, std::nullopt).value_or(1);
     code_visible_ = true;
     code_instructions_ = instructions;
     preview_reference_ = instructions ? CodeReference{} : code_references(code_text_);
@@ -399,6 +399,15 @@ void Workspace::code_preview_message(std::wstring_view action, const JsonObject&
     }
     else if (action == L"shortcut")
         run_shortcut(message.GetNamedString(L"name", L""));
+    else if (action == L"references" || action == L"findInScripts")
+    {
+        const auto token = message.GetNamedString(L"token", L"");
+        if (token.size() > 256 || busy_ || source_session_) return;
+        global_search_term_ = token;
+        global_search_options_.regex = false;
+        global_search_options_.match_case = action == L"references";
+        show_global_search(action == L"references" ? flash::SearchArea::references : flash::SearchArea::source);
+    }
     else if (action == L"member")
     {
         const auto index = message.GetNamedNumber(L"index", -1);

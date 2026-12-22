@@ -20,6 +20,58 @@ std::wstring decode_utf8(std::string_view text)
     return wide;
 }
 
+// Scan source identifiers, ignoring literals and comments across line breaks.
+// Keep offsets in UTF-16 code units, as used by the WinUI and CodeMirror views.
+bool identifier_char(wchar_t c)
+{
+    return c == L'_' || c == L'$' || IsCharAlphaNumericW(c);
+}
+
+struct ReferenceScanner
+{
+    bool block = false;
+    bool declaration = false;
+    template<class Emit>
+    void scan(std::wstring_view line, std::wstring_view symbol, bool match_case, Emit emit)
+    {
+        for (std::size_t i = 0; i < line.size();)
+        {
+            if (block)
+            {
+                const auto end = line.find(L"*/", i);
+                if (end == line.npos) return;
+                block = false;
+                i = end + 2;
+                continue;
+            }
+            if (line.substr(i).starts_with(L"//")) return;
+            if (line.substr(i).starts_with(L"/*")) { block = true; i += 2; continue; }
+            const auto c = line[i++];
+            if (c == L' ' || c == L'\t') continue;
+            if (c == L'\'' || c == L'"')
+            {
+                while (i < line.size())
+                {
+                    if (line[i] == L'\\' && i + 1 < line.size()) i += 2;
+                    else if (line[i++] == c) break;
+                }
+                declaration = false;
+                continue;
+            }
+            if (!identifier_char(c)) { declaration = false; continue; }
+            const auto start = i - 1;
+            while (i < line.size() && identifier_char(line[i])) ++i;
+            const auto word = line.substr(start, i - start);
+            if (!declaration && word.size() == symbol.size() &&
+                CompareStringOrdinal(word.data(), static_cast<int>(word.size()), symbol.data(),
+                    static_cast<int>(symbol.size()), !match_case) == CSTR_EQUAL && !emit(start, word.size()))
+                return;
+            declaration = word == L"var" || word == L"const" || word == L"function" ||
+                word == L"class" || word == L"interface" || (declaration && (word == L"get" || word == L"set"));
+        }
+    }
+};
+
 class Search
 {
 public:
@@ -29,6 +81,8 @@ public:
         if (query.empty() || query.size() > 256 || query.find_first_of(L"\r\n") != std::wstring_view::npos)
             throw std::runtime_error("Saisissez un motif d’une ligne, limité à 256 caractères.");
         options_.limit = std::clamp<std::size_t>(options_.limit, 1, 1000);
+        if (options.area == SearchArea::references && (options.regex || !std::ranges::all_of(query, identifier_char)))
+            throw std::runtime_error("Indiquez un seul identifiant ActionScript sans expression régulière.");
         if (options.regex)
         {
             try
@@ -45,7 +99,8 @@ public:
     SearchReport run(const Movie& movie);
 
 private:
-    bool includes(SearchArea area) const { return options_.area == SearchArea::all || options_.area == area; }
+    bool includes(SearchArea area) const { return options_.area == SearchArea::all || options_.area == area ||
+        (options_.area == SearchArea::references && area == SearchArea::source); }
     bool done() const { return stop_.stop_requested() || report_.truncated; }
     void lines(std::wstring_view text, const SearchHit& origin);
     void abc(const Movie& movie, std::size_t index);
@@ -96,19 +151,19 @@ private:
 
 void Search::lines(std::wstring_view text, const SearchHit& origin)
 {
+    ReferenceScanner scanner;
     auto number = origin.line;
     while (!text.empty() && !done())
     {
         const auto end = text.find_first_of(L"\r\n");
         const auto line = text.substr(0, end);
-        if (const auto found = match(line))
+        auto emit = [&](std::size_t position, std::size_t length)
         {
             if (report_.hits.size() == options_.limit)
             {
                 report_.truncated = true;
-                return;
+                return false;
             }
-            const auto [position, length] = *found;
             const auto start = position > 75 ? position - 75 : 0;
             const auto width = std::min<std::size_t>(line.size() - start, 230);
             auto hit = origin;
@@ -125,7 +180,12 @@ void Search::lines(std::wstring_view text, const SearchHit& origin)
             hit.highlight = position - start + (start != 0);
             hit.length = std::min(length, width - (position - start));
             report_.hits.push_back(std::move(hit));
-        }
+            return true;
+        };
+        if (options_.area == SearchArea::references)
+            scanner.scan(line, query_, options_.match_case, emit);
+        else if (const auto found = match(line))
+            emit(found->first, found->second);
         if (end == std::wstring_view::npos)
             break;
         text.remove_prefix(end + (text.substr(end).starts_with(L"\r\n") ? 2 : 1));
@@ -151,7 +211,7 @@ void Search::abc(const Movie& movie, std::size_t index)
         {
             SearchHit hit{SearchArea::source, index, type, {}, {}};
             hit.location = decode_utf8(declaration.qualified);
-            lines(hit.location, hit);
+            if (options_.area != SearchArea::references) lines(hit.location, hit);
             scan(hit, [&] { return module.decompile_class(type).text; });
         }
     }
@@ -236,6 +296,7 @@ std::wstring_view search_area_name(SearchArea area)
     switch (area)
     {
     case SearchArea::all: return L"Tout le SWF";
+    case SearchArea::references: return L"Références";
     case SearchArea::source: return L"ActionScript";
     case SearchArea::instructions: return L"Instructions";
     case SearchArea::text: return L"Textes et métadonnées";
