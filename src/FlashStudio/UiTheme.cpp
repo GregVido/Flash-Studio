@@ -1,4 +1,5 @@
 #include "UiStyle.hpp"
+#include "Updates.hpp"
 
 #include <winrt/Microsoft.Web.WebView2.Core.h>
 #include <winrt/Windows.Data.Json.h>
@@ -132,7 +133,12 @@ fire_and_forget Workspace::show_settings()
     note.Visibility(Visibility::Collapsed);
     language_panel.Children().Append(note);
     preferences.Children().Append(language_panel);
-    dialog.Content(preferences);
+    updates::add_settings(preferences, dialog);
+    ScrollViewer settings_scroll;
+    settings_scroll.MaxHeight(510);
+    settings_scroll.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+    settings_scroll.Content(preferences);
+    dialog.Content(settings_scroll);
 
     const auto theme_changed = theme.SelectionChanged(auto_revoke, [this, dialog, theme, note](auto&&, auto&&)
     {

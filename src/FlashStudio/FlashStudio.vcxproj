@@ -60,6 +60,12 @@
     <ClCompile Include="SearchWindow.cpp" />
     <ClCompile Include="SourceEditor.cpp" />
     <ClCompile Include="CompilerTools.cpp" />
+    <ClCompile Include="Download.cpp" />
+    <ClCompile Include="Updates.cpp">
+      <PreprocessorDefinitions Condition="'$(FlashStudioVersion)' != ''">FLASH_STUDIO_VERSION=L&quot;$(FlashStudioVersion)&quot;;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClInclude Include="Updates.hpp" />
+    <ClInclude Include="Download.hpp" />
     <ClCompile Include="ScriptLinking.cpp" />
     <ClCompile Include="ResourceCreation.cpp" />
     <ClCompile Include="SceneEditing.cpp" />
@@ -102,6 +108,7 @@
   <Target Name="DeduplicateWindowsAppSdkInitializer" BeforeTargets="WarnCompileDuplicatedFilename">
     <ItemGroup>
       <_WindowsAppSdkInitializer Include="@(ClCompile->WithMetadataValue('Filename', 'WindowsAppRuntimeAutoInitializer')->Distinct())" />
+      <_WindowsAppSdkInitializer Include="@(ClCompile->WithMetadataValue('Filename', 'UndockedRegFreeWinRT-AutoInitializer')->Distinct())" />
       <ClCompile Remove="@(_WindowsAppSdkInitializer)" />
       <ClCompile Include="@(_WindowsAppSdkInitializer)" />
     </ItemGroup>

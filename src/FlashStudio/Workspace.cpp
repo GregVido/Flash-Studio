@@ -3,6 +3,7 @@
 #include "../FlashCore/ClassEditing.hpp"
 #include "../FlashCore/ShapeEditing.hpp"
 #include "UiStyle.hpp"
+#include "Updates.hpp"
 #include "ResourceIds.h"
 
 #include <Windows.h>
@@ -837,6 +838,11 @@ void Workspace::build()
     ToolTipService::SetToolTip(global_search_, box_value(tr(L"Rechercher dans le SWF (Ctrl+Maj+F)")));
     global_search_.Click([this](auto&&, auto&&) { show_global_search(); });
     utility_actions.Children().Append(global_search_);
+    Button update_notice;
+    update_notice.Visibility(Visibility::Collapsed);
+    update_notice.Click([this](auto&&, auto&&) { if (!busy_) show_settings(); });
+    utility_actions.Children().Append(update_notice);
+    updates::check_on_launch(update_notice);
     Button preferences;
     preferences.Content(glyph(L'\uE713', 16));
     preferences.Padding(pad(10, 8, 10, 8));
