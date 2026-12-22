@@ -92,6 +92,10 @@ jobs:
           New-Item -ItemType Directory -Force `
             dist, staging/FlashStudio, staging/FlashTool
 
+          Copy-Item LICENSE staging/LICENSE.txt
+          Copy-Item third_party/zlib/LICENSE staging/LICENSE-zlib.txt
+          Copy-Item third_party/lzma-js/LICENSE staging/LICENSE-lzma-js.txt
+
           Copy-Item "$base/FlashStudio/*" `
             staging/FlashStudio -Recurse -Force
 

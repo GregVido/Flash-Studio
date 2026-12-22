@@ -57,6 +57,7 @@ Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
+Source: "..\staging\LICENSE*.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\staging\FlashStudio\*"; DestDir: "{app}\FlashStudio"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\staging\FlashTool\*"; DestDir: "{app}\FlashTool"; Flags: ignoreversion recursesubdirs createallsubdirs
 
