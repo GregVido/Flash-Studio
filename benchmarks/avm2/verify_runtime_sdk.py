@@ -52,7 +52,7 @@ def main():
         movie.write_bytes(wrap_swf(tag(69, bytes([8, 0, 0, 0])) + b"".join(map(abc_tag, blocks)) + tag(1)))
         for backend in ("js", "wasm"):
             output = path / backend
-            subprocess.run([args.flash_tool, "export-html5", movie, output, "--" + backend], check=True)
+            subprocess.run([args.flash_tool, "--owner", "export-html5", movie, output, "--" + backend], check=True)
             subprocess.run(["node", ROOT / "tests/web-runtime-sdk.mjs", output, backend, *sorted(interfaces)],
                            check=True, timeout=20)
 

@@ -12,8 +12,8 @@ In Flash Studio, open a movie, choose **Export → HTML5 → WebAssembly** and s
 
 ```powershell
 $tool = ".\artifacts\bin\x64\Release\FlashTool\FlashTool.exe"
-& $tool export-html5 examples/web/OrbitHop.swf artifacts/OrbitHop-web --wasm
-& $tool export-html5 examples/web/Prism.swf artifacts/Prism-web --wasm
+& $tool --owner export-html5 examples/web/OrbitHop.swf artifacts/OrbitHop-web --wasm
+& $tool --owner export-html5 examples/web/Prism.swf artifacts/Prism-web --wasm
 Set-Location artifacts/OrbitHop-web
 py -3 serve.py
 ```
@@ -27,8 +27,8 @@ Open [MenuActions.swf](MenuActions.swf) and right-click the green card. **Increm
 The [browser test](../../tests/web-menu.cjs) uses Edge and Node with `playwright-core` installed. It exercises mouse and keyboard selection, event targets, cancellation, hidden and disabled items, submenu placement and zoom in both exports.
 
 ```powershell
-& $tool export-html5 examples/web/MenuActions.swf artifacts/menu-js --js
-& $tool export-html5 examples/web/MenuActions.swf artifacts/menu-wasm --wasm
+& $tool --owner export-html5 examples/web/MenuActions.swf artifacts/menu-js --js
+& $tool --owner export-html5 examples/web/MenuActions.swf artifacts/menu-wasm --wasm
 node tests/web-menu.cjs artifacts/menu-js artifacts/menu-wasm
 ```
 

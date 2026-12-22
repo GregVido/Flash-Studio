@@ -80,7 +80,7 @@ def main():
         movie = compile_probe(args.tools.resolve(), path)
         for backend in ("js", "wasm"):
             output = path / backend
-            subprocess.run([args.flash_tool, "export-html5", movie, output, "--" + backend], check=True)
+            subprocess.run([args.flash_tool, "--owner", "export-html5", movie, output, "--" + backend], check=True)
             verify(args.browser, output, path / ("profile-" + backend))
 
 

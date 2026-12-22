@@ -84,9 +84,60 @@ WebCommandOptions web_options(int argc, wchar_t** argv)
     return options;
 }
 
+// An explicit declaration is scoped to this invocation. Never interpret piped data
+// as consent, and keep prompts off stdout (JSON, lists and script output).
+bool confirm_ownership(std::wstring_view command, const wchar_t* source)
+{
+    DWORD mode{};
+    if (!GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) ||
+        !GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), &mode)) return false;
+    std::cerr << utf8(source) << '\n'
+              << (command == L"export-html5-workspace" ?
+                    "Êtes-vous propriétaire des SWF du dossier ? / Do you own the SWFs in this folder?" :
+                    "Êtes-vous propriétaire de ce fichier ? / Do you own this file?")
+              << " [oui/yes, non/no] (non/no) ";
+    std::string answer;
+    if (!std::getline(std::cin, answer)) return false;
+    std::ranges::transform(answer, answer.begin(), [](char c)
+    {
+        return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 'a' - 'A') : c;
+    });
+    return answer == "o" || answer == "oui" || answer == "y" || answer == "yes";
+}
+
+bool read_only_command(std::wstring_view command, int argc, wchar_t** argv)
+{
+    // New commands require ownership until deliberately classified as read-only.
+    static constexpr std::wstring_view inspection[]{
+        L"info", L"list", L"search", L"inspect", L"disasm", L"decompile", L"binary-preview",
+        L"abc-opcodes", L"abc-list", L"abc-classes", L"abc-class", L"abc-audit", L"abc-coverage",
+        L"abc-source", L"abc-pcode", L"abc-simplify", L"abc-graph", L"obfuscation-info",
+        L"export-project", L"export-visuals"
+    };
+    if (std::ranges::find(inspection, command) != std::end(inspection)) return true;
+
+    if (command == L"export-all" && argc == 4)
+        return !std::filesystem::exists(argv[3]) || (std::filesystem::is_directory(argv[3]) &&
+            std::filesystem::is_empty(argv[3]));
+    int output = 0;
+    if (command == L"export-xml") output = 3;
+    if (command == L"export" || command == L"raw" || command == L"image" || command == L"text-svg" ||
+        command == L"font-preview" || command == L"frame" || command == L"sprite-animation") output = 4;
+    if (command == L"sprite-frame") output = 5;
+    if (!output || argc <= output) return false;
+    // Refuse existing files, including hard links or aliases to the input SWF.
+    return !std::filesystem::exists(argv[output]);
+}
+
 void usage()
 {
     std::cout << R"(FlashTool — inspection de fichiers SWF
+
+  FlashTool [--owner | --read-only] <commande> ...
+  --owner      Je confirme être propriétaire du fichier ou des SWF du dossier.
+               I confirm that I own the file or all SWFs in the folder.
+  --read-only  Lecture seule / Read-only. Pas de modification ni d’export HTML5.
+  Sans console, lecture seule par défaut / Non-interactive default is read-only.
 
   FlashTool info <film.swf>
   FlashTool list <film.swf>
@@ -145,6 +196,16 @@ Les indices commencent à 0. La commande export écrit le format natif ou conver
 int wmain(int argc, wchar_t** argv)
 {
     SetConsoleOutputCP(CP_UTF8);
+    const std::wstring_view access_flag = argc > 1 ? argv[1] : L"";
+    const bool owner = access_flag == L"--owner";
+    const bool read_only = access_flag == L"--read-only";
+    if (owner || read_only)
+    {
+        --argc;
+        ++argv;
+        if (argc > 1 && (std::wstring_view(argv[1]) == L"--owner" || std::wstring_view(argv[1]) == L"--read-only"))
+            return 2;
+    }
     if (argc == 1 || std::wstring_view(argv[1]) == L"--help")
     {
         usage();
@@ -153,6 +214,13 @@ int wmain(int argc, wchar_t** argv)
     try
     {
         const std::wstring_view command = argv[1];
+        if (argc >= 3 && command != L"as3-api" && !owner &&
+            (read_only || !confirm_ownership(command, argv[2])) && !read_only_command(command, argc, argv))
+        {
+            std::cerr << "Lecture seule / Read-only. Action refusée ou destination existante. "
+                         "Confirmez la propriété avec FlashTool --owner <commande> ... si vous êtes propriétaire.\n";
+            return 3;
+        }
         if (argc == 4 && command == L"as3-api" && std::wstring_view(argv[3]) == L"--constants")
         {
             for (const auto& type : flash::read_as3_library(argv[2]))

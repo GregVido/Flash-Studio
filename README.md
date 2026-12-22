@@ -131,7 +131,7 @@ Flash Studio asks whether you own the file you open. For a folder, one answer co
 | Edit the movie, deobfuscate or save a copy | ✓ | — |
 | Export HTML5 with JavaScript or WebAssembly | ✓ | — |
 
-The app asks again when it restores files in a new session. New movies you create start editable. The prompt applies to the WinUI app. FlashTool remains a separate command-line tool.
+The app asks again when it restores files in a new session. New movies you create start editable. **FlashTool** also prompts in an interactive terminal in builds after 1.2.0. Automated commands default to read-only. Use `--read-only` to enforce it or put `--owner` before the command to confirm ownership of the file or all SWFs in the folder. Refused operations return exit code 3. Extract assets to new files in read-only mode.
 
 **Working with someone else’s files?** Check the permissions for the movie, scripts and assets before using or sharing them. This prompt records your choice for the open document. It cannot verify ownership or grant permission.
 
@@ -159,7 +159,7 @@ msbuild FlashStudio.slnx -restore -m -p:Configuration=Release -p:Platform=x64
 .\artifacts\bin\x64\Release\FlashStudio\FlashStudio.exe
 $flash = ".\artifacts\bin\x64\Release\FlashTool\FlashTool.exe"
 & $flash info movie.swf
-& $flash export-html5 movie.swf site --wasm
+& $flash --owner export-html5 movie.swf site --wasm
 & $flash --help
 ```
 

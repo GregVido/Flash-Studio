@@ -136,7 +136,7 @@ def check(exe, folder, asc=None):
     folder.mkdir(parents=True, exist_ok=True)
 
     def run(*args, ok=True):
-        result = subprocess.run([exe, *args], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        result = subprocess.run([exe, "--owner", *args], capture_output=True, text=True, encoding="utf-8", timeout=15)
         assert (result.returncode == 0) == ok, (args, result.returncode, result.stderr)
         return result.stdout
 
@@ -182,6 +182,18 @@ def check(exe, folder, asc=None):
         assert unpacked.read_bytes() == plain
 
     path = folder / "Démo.swf"
+    # Piped text is never an ownership declaration. Even an extraction must not replace its input.
+    protected = folder / "blocked"
+    for args in (["compress", path, protected], ["export-html5", path, protected],
+                 ["export-html5-classes", path, protected], ["export-html5-workspace", folder, protected],
+                 ["raw", path, "5", path], ["replace-tag", path, "5", path, protected]):
+        for flags in ([], ["--read-only"]):
+            result = subprocess.run([exe, *flags, *args], input=b"yes\n", capture_output=True, timeout=5)
+            assert result.returncode == 3 and b"Read-only" in result.stderr, (args, result.stderr)
+            assert not protected.exists() and path.read_bytes() == plain
+    assert subprocess.run([exe, "--read-only", "list", path], capture_output=True).returncode == 0
+    assert subprocess.run([exe, "--read-only", "--owner", "list", path], capture_output=True).returncode == 2
+
     animation = folder / "Sprite de test.swf"
     animation.write_bytes(animated_sprite())
     first_frame = folder / "sprite-01.svg"
@@ -206,7 +218,7 @@ def check(exe, folder, asc=None):
     commands, color, alpha = scene["assets"]["10"]["paths"][0]
     assert commands.startswith("M") and (color, alpha) == (0xffba72, 255)
     original = (web / WEB_BUNDLE / "scene.json").read_bytes()
-    refused = subprocess.run([exe, "export-html5", animation, web], capture_output=True,
+    refused = subprocess.run([exe, "--owner", "export-html5", animation, web], capture_output=True,
                              text=True, encoding="utf-8", timeout=15)
     assert refused.returncode == 1 and "Journal d’export : " in refused.stderr
     fallback = Path(refused.stderr.rsplit("Journal d’export : ", 1)[1].strip()).resolve()
@@ -1269,7 +1281,7 @@ def check(exe, folder, asc=None):
             web_movie = web_workspace / "pages" / "web-scene.swf"
             web_movie.write_bytes(swf(b"FWS", web_body, web_body))
             web_as3 = folder / "html5-as3"
-            result = subprocess.run([exe, "export-html5", web_movie, web_as3, web_workspace], capture_output=True, timeout=15)
+            result = subprocess.run([exe, "--owner", "export-html5", web_movie, web_as3, web_workspace], capture_output=True, timeout=15)
             assert result.returncode == 3, result.stderr
             javascript = (web_as3 / WEB_BUNDLE / "classes.js").read_text(encoding="utf-8")
             assert 'clip.superInit(5);' in javascript and 'console.log("Converted AS3");' in javascript, javascript

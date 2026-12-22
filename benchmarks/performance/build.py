@@ -35,7 +35,7 @@ def main():
             if dest.exists():
                 raise FileExistsError(f"Use a fresh --out directory for the exports ({dest})")
             dest.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run([args.cli, "export-html5", swf, dest, "--" + engine], check=True)
+            subprocess.run([args.cli, "--owner", "export-html5", swf, dest, "--" + engine], check=True)
             page = (dest / (name + ".html")).read_text(encoding="utf-8")
             if ('data-backend="wasm"' in page) != (engine == "wasm"):
                 raise RuntimeError(f"Unexpected export backend for {dest}")
