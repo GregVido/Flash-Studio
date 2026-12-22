@@ -1,0 +1,119 @@
+import {chromium} from "playwright-core"
+import assert from "node:assert/strict"
+import {readFileSync} from "node:fs"
+import {createHash} from "node:crypto"
+const audit=JSON.parse(readFileSync(new URL("./src/snapshot.json",import.meta.url)))
+const swf=readFileSync(new URL("./dist/FlashStudio-Lab.swf",import.meta.url))
+assert.equal(createHash("sha256").update(swf).digest("hex"),audit.benchmarkSwfSha256)
+import {fileURLToPath} from "node:url"
+const root=new URL("./dist/index.html",import.meta.url)
+const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
+const issues=[]
+try{
+  for(const [locale,animation] of [['fr-FR','wave'],['en-US','loop']]){
+    const page=await browser.newPage({locale,viewport:{width:1440,height:940}})
+    page.setDefaultTimeout(5000)
+    page.on("pageerror",err=>issues.push(err.message))
+    page.on("console",msg=>{if(msg.type()==='error') issues.push(msg.text())})
+    // Exercise both halves of the random draw without changing the shipped app.
+    await page.addInitScript(high=>{
+      const random=Math.random
+      Math.random=()=>random()*.5+(high ? .5 : 0)
+      const gl=WebGL2RenderingContext.prototype
+      const draw=gl.drawArrays
+      window.drawCount=0
+      gl.drawArrays=function(...args){
+        window.drawCount++
+        return draw.apply(this,args)
+      }
+    },animation==='loop')
+    await page.goto(root.href)
+    const preview=page.locator('.preview'), click=name=>page.getByRole('button',{name,exact:true}).click()
+    const language=async code=>{
+      await page.waitForFunction(lang=>document.documentElement.lang===lang,code)
+      assert.match(await page.locator('#release').innerText(),/1\.2\.0/)
+      assert.equal(await page.locator('#release h3').first().innerText(),code==='fr'?'Ouverture maîtrisée':'Choose how to open SWFs')
+      assert.match(await page.locator('#release a').last().getAttribute('href'),/LICENSE$/)
+      assert.equal(await page.locator('.languages [aria-pressed=true]').textContent(),code.toUpperCase())
+      assert.ok((await page.locator('a.primary').innerText()).includes(code==='fr'?'Télécharger':'Download'))
+      assert.ok((await page.locator('nav a').last().getAttribute('href')).endsWith(code==='fr'?'README.fr.md':'README.md'))
+    }
+    const french=locale.startsWith('fr')
+    await language(french?'fr':'en')
+    await page.waitForTimeout(1200)
+    assert.equal(await page.locator('.fallback,.hero button,.hero input,.hero .eyebrow,.timeline,.controls').count(),0)
+    assert.equal(await preview.getAttribute('data-animation'),animation)
+    const photo=()=>page.locator('canvas').screenshot()
+    const first=await photo()
+    await page.waitForTimeout(270)
+    assert.ok(!first.equals(await photo()),'Expected animated frames')
+    await preview.click()
+    assert.equal(await preview.getAttribute('data-animation'),animation)
+    await page.screenshot({path:french?'desktop.png':'desktop-en.png'})
+    for(const [name,file,still] of [['Scripts','code','scripts'],[french?'Export HTML5':'HTML5 export','html5','backend'],[french?'Édition':'Editing','edit','timeline']]){
+      await click(name)
+      const player=page.locator('.demoScreen video')
+      await player.scrollIntoViewIfNeeded()
+      await page.waitForFunction(()=>document.querySelector('.demoScreen video')?.currentTime>0.15)
+      assert.equal(await player.getAttribute('src'),'./studio-'+file+'-loop'+(french?'-fr':'')+'.mp4')
+      assert.equal(await player.evaluate(v=>v.videoWidth),1024)
+      await click(french?'Voir la capture':'View screenshot')
+      const img=page.locator('.demoScreen img')
+      assert.equal(await img.getAttribute('src'),'./studio-'+still+'.jpg')
+      await img.evaluate(i=>i.decode())
+      await click(french?'Voir la démo':'Watch demo')
+    }
+    const validateLab=async groups=>{
+      const media=groups.media
+      const mediaRow=page.locator('#lab .stat').nth(4)
+      assert.equal(await mediaRow.locator("span").textContent(),french?"Vidéo et streaming":"Video & streaming")
+      assert.equal((await mediaRow.locator("b").textContent()).replace(/\s/g,""),media.announced+"/"+Object.values(media).reduce((a,b)=>a+b,0))
+      const group=groups.runtime
+      const total=Object.values(group).reduce((a,b)=>a+b,0)
+      const row=page.locator('#lab .stat').last()
+      assert.equal((await row.locator("b").textContent()).replace(/\s/g,""),group.announced+"/"+total)
+      assert.equal(await row.locator("span").textContent(),french?"Données et services":"Data & runtime services")
+    }
+    await validateLab(audit.webGroups)
+    await click('Flash Player')
+    await validateLab(audit.nativeGroups)
+    await click(french?'English':'Français')
+    const second=french?'en':'fr'
+    await language(second)
+    assert.equal(await page.locator('#studio [aria-pressed=true]').textContent(),french?'Editing':'Édition')
+    assert.equal(await page.locator('#lab [aria-pressed=true]').textContent(),'Flash Player')
+    assert.equal(await preview.getAttribute('data-animation'),animation)
+    await page.reload()
+    await language(second)
+    if(!french){
+      for(const name of ['Édition','Export HTML5','Scripts','JavaScript','Flash Player','WebAssembly'])await click(name)
+      await page.waitForTimeout(700)
+      await page.screenshot({path:'full.png',fullPage:true})
+    }
+    await page.emulateMedia({reducedMotion:'reduce'})
+    await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}))
+    await page.waitForFunction(()=>matchMedia('(prefers-reduced-motion: reduce)').matches)
+    await page.waitForTimeout(450)
+    assert.equal(await page.locator('.demoScreen video').count(),0)
+    const draws=()=>page.evaluate(()=>window.drawCount)
+    const still=await draws()
+    assert.ok(still>0)
+    await page.waitForTimeout(350)
+    assert.equal(await draws(),still,'Mascot should respect reduced motion')
+    for(const width of [1024,901,810,390,320]){
+      await page.setViewportSize({width,height:880})
+      await page.waitForTimeout(140)
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width)
+      if(width===390) {
+        await page.screenshot({path:french?'mobile-en.png':'mobile.png'})
+        await click(french?'Open menu':'Ouvrir le menu')
+        await page.locator('nav a').first().click()
+        await page.evaluate(()=>window.scrollTo(0,0))
+      }
+    }
+    console.log(locale,animation,'OK')
+    await page.close()
+  }
+  assert.deepEqual(issues,[])
+  console.log('Site OK',fileURLToPath(root))
+}finally{await browser.close()}

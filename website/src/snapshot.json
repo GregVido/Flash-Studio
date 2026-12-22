@@ -1,0 +1,99 @@
+{
+  "measuredOn": "2026-12-21",
+  "benchmarkSwfSha256": "daa04bd4878e7de85e6e0777f023cd90a85d5d6f70c4c73189f718488e8deba5",
+  "sdk": "Flash Player 32",
+  "types": 595,
+  "members": 4827,
+  "functionalScenarios": 279,
+  "results": {
+    "JavaScript": {
+      "announced": 4795,
+      "gaps": 30,
+      "unavailable": 2,
+      "passed": 279,
+      "contextual": 0
+    },
+    "WebAssembly": {
+      "announced": 4795,
+      "gaps": 30,
+      "unavailable": 2,
+      "passed": 279,
+      "contextual": 0
+    },
+    "Flash Player": {
+      "announced": 4523,
+      "gaps": 274,
+      "unavailable": 30,
+      "passed": 275,
+      "contextual": 4
+    }
+  },
+  "opcodes": {
+    "known": 192,
+    "checked": 192,
+    "rejected": 15,
+    "present": 165,
+    "verified": 165
+  },
+  "webGroups": {
+    "media": {
+      "announced": 1392,
+      "gaps": 15,
+      "unavailable": 0
+    },
+    "display": {
+      "announced": 1734,
+      "gaps": 10,
+      "unavailable": 0
+    },
+    "network": {
+      "announced": 547,
+      "gaps": 2,
+      "unavailable": 0
+    },
+    "runtime": {
+      "announced": 739,
+      "gaps": 3,
+      "unavailable": 2
+    },
+    "gpu": {
+      "announced": 383,
+      "gaps": 0,
+      "unavailable": 0
+    }
+  },
+  "nativeGroups": {
+    "media": {
+      "announced": 1389,
+      "gaps": 18,
+      "unavailable": 0
+    },
+    "display": {
+      "announced": 1667,
+      "gaps": 52,
+      "unavailable": 25
+    },
+    "network": {
+      "announced": 544,
+      "gaps": 5,
+      "unavailable": 0
+    },
+    "runtime": {
+      "announced": 540,
+      "gaps": 199,
+      "unavailable": 5
+    },
+    "gpu": {
+      "announced": 383,
+      "gaps": 0,
+      "unavailable": 0
+    }
+  },
+  "announcedOnlyByFlashPlayer": {
+    "media": 0,
+    "display": 0,
+    "network": 0,
+    "runtime": 0,
+    "gpu": 0
+  }
+}
