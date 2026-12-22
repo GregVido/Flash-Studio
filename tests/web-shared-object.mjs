@@ -6,7 +6,8 @@ import {pathToFileURL} from "node:url";
 const [exportDirectory, nativeSol] = process.argv.slice(2);
 assert.ok(exportDirectory, "Usage: node tests/web-shared-object.mjs <export directory> [native .sol]");
 const moduleUrl = pathToFileURL(resolve(exportDirectory, "__flashstudio/media.js"));
-const {ByteArray, encodeSharedObject, decodeSharedObject} = await import(moduleUrl.href);
+const {ByteArray, encodeSharedObject, decodeSharedObject, registerClassAlias} = await import(moduleUrl.href);
+const {ConvertedClasses} = await import(new URL("as3.js", moduleUrl));
 
 assert.equal(encodeSharedObject("StudioLabAmfZero", {score: 8}, 0).length, 55);
 assert.equal(encodeSharedObject("StudioLabAmfNext", {score: 8}, 3).length, 47);
@@ -36,6 +37,50 @@ for (const encoding of [0, 3]) {
     assert.equal(restored.data.__proto__, "donnée");
     verifyGraph(restored.data);
     assert.throws(() => decodeSharedObject(encoded.subarray(0, -1)));
+}
+
+// A converted class exposes its declared state through a proxy, not Object.keys().
+// Compare the anonymous SharedObject record with the typed, aliased round trip.
+const classes = new ConvertedClasses({
+    Base: {
+        base: "Object", sealed: true, interfaces: [], staticSlots: {}, statics: {}, methods: {},
+        slots: {inherited: {type:"int"}, internal: {type:"int"}}, nonpublic: ["internal"],
+    },
+    Preferences: {
+        base: "Base", sealed: true, interfaces: [], staticSlots: {}, statics: {},
+        slots: {amount: {type:"Number", hidden:true}, revision: {type:"int", constant:true},
+            temporary: {type:"int"}, quality: {type:"int"}, link: {type:"Object"}},
+        metadata: {temporary: [["Transient", []]]},
+        methods: {
+            "get:volume": {call: clip => clip.view.amount},
+            "set:volume": {call: (clip, value) => { clip.view.amount = value; }},
+            "get:readOnly": {call: () => assert.fail("AMF must not evaluate read-only properties")},
+        },
+    },
+});
+const preferences = classes.create("Preferences");
+preferences.inherited = 5;
+preferences.quality = 2;
+preferences.volume = 0.35;
+preferences.link = preferences;
+assert.deepEqual(Object.keys(preferences), []);
+for (const alias of [false, true]) {
+    if (alias) registerClassAlias("test.Preferences", classes.definition("Preferences"));
+    for (const encoding of [0, 3]) {
+        const bytes = encodeSharedObject("Settings", {nested: {preferences}, again: preferences}, encoding);
+        const {nested, again} = decodeSharedObject(bytes).data;
+        assert.equal(nested.preferences, again);
+        assert.equal(again.link, again);
+        assert.equal(again.quality, 2);
+        assert.equal(again.volume, 0.35);
+        assert.equal(again.inherited, 5);
+        assert.equal(again instanceof classes.definition("Preferences"), alias);
+        if (alias) {
+            assert.deepEqual(Object.keys(again), []);
+            again.volume = 0;
+            assert.equal(again.volume, 0);
+        } else assert.deepEqual(Object.keys(again).sort(), ["inherited", "link", "quality", "volume"]);
+    }
 }
 
 if (nativeSol) {

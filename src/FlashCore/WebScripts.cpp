@@ -182,6 +182,7 @@ WebClass compile_class(const AbcModule& abc, const AbcClass& type, WebScope scop
             continue;
         const auto suffix = std::string_view(member.declaration).substr(colon + 1);
         WebSlot slot{std::string(suffix.substr(0, suffix.find_first_of(" ;"))), {}, is_private(member)};
+        slot.constant = std::string_view(member.declaration).substr(0, colon).find(" const ") != std::string_view::npos;
         if (const auto equal = suffix.find(" = "); equal != std::string_view::npos)
         {
             try

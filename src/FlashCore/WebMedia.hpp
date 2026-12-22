@@ -6,6 +6,7 @@ namespace flash::web
 {
 inline constexpr std::string_view media_runtime = R"JS(import { compressBytes, uncompressBytes, compressLzma, uncompressLzma } from "./compression.js";
 import { as3Date, as3Errors } from "./builtins.js";
+import { convertedStorageLayout } from "./as3.js";
 import { streamInfo, peerStream } from "./groups.js";
 import { flvPlayback, LegacyFlvCodec } from "./flv.js";
 import { flvMessages, openRtmpSession, sharedEvent } from "./rtmp.js";
@@ -35,6 +36,19 @@ export function getClassByAlias(alias) {
     const type = classAliases.get(String(alias));
     if (!type) throw new ReferenceError("Alias AMF inconnu : " + alias);
     return type;
+}
+function amfAlias(value) {
+    for (const [key, type] of classAliases) if (value instanceof type) return key;
+    return "";
+}
+function amfField(object, key, value) {
+    const layout = convertedStorageLayout(object);
+    if (layout?.fields.has(key)) {
+        // Restore through the AS3 slot or setter, not a shadow property on the JS proxy.
+        object[key] = value;
+    } else if (!layout || (layout.dynamic && !layout.declared.has(key))) {
+        Object.defineProperty(object, key, {value, writable: true, enumerable: true, configurable: true});
+    }
 }
 // Interface calls delegate to the registered AS3 object. Nested readObject/writeObject
 // must share the enclosing AMF stream's tables, including a reference to the record itself.
@@ -468,23 +482,29 @@ function writeAmf3(output, input, {strings = new Map(), values = new Map()} = {}
         values.set(value, values.size);
         if (tag === 8) { header(0, 1); output.writeDouble(Number(value)); return; }
         if (tag === 12) { header(value.length, 1); output.writeBytes(value); return; }
+        const layout = tag === 10 ? convertedStorageLayout(value) : null;
         if (tag === 9) header(value.length, 1);
         else {
-            let alias = "";
-            for (const [key, type] of classAliases) if (value instanceof type) { alias = key; break; }
+            const alias = amfAlias(value);
             if (alias && value instanceof IExternalizable) {
                 writeU29(output, 7); // Inline object, inline traits, external payload.
                 text(alias);
                 IExternalizable.writeExternal(value, output, nested => entry(nested, depth + 1));
                 return;
             }
-            writeU29(output, 0x0b);
+            // Inline object and traits. Declared values precede the optional dynamic tail.
+            writeU29(output, ((layout?.fields.size ?? 0) << 4) | (layout && !layout.dynamic ? 3 : 11));
             text(alias);
+            if (layout) {
+                for (const key of layout.fields) text(key);
+                for (const key of layout.fields) entry(value[key], depth + 1);
+                if (!layout.dynamic) return;
+            }
         }
         if (dynamicWriter && tag === 10)
             dynamicProperties.writeDynamicProperties(value, (name,item) => { text(name); entry(item, depth + 1); });
         else for (const key of Object.keys(value)) {
-            if (!key || (tag === 9 && byteIndex.test(key) && Number(key) < value.length)) continue;
+            if (!key || layout?.declared.has(key) || (tag === 9 && byteIndex.test(key) && Number(key) < value.length)) continue;
             text(key);
             entry(value[key], depth + 1);
         }
@@ -512,7 +532,7 @@ function readAmf3(input, {strings = [], objects = [], traits = []} = {}) {
     const text = () => readAmf3Text(input, strings);
     const field = (target, key, value) => {
         if (Array.isArray(target) && key === "length") throw new RangeError("Champ de tableau AMF3 invalide.");
-        Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
+        amfField(target, key, value);
     };
     const entry = depth => {
         if (depth > 256) throw new RangeError("Objet AMF3 trop imbriqué.");
@@ -600,9 +620,17 @@ function readAmf3(input, {strings = [], objects = [], traits = []} = {}) {
             for (const item of value) entry(item, depth + 1);
             return;
         }
-        output.writeByte(array ? 8 : 3);
+        const layout = array ? null : convertedStorageLayout(value);
+        const alias = array ? "" : amfAlias(value);
+        output.writeByte(array ? 8 : alias ? 16 : 3);
         if (array) output.writeUnsignedInt(value.length);
-        for (const key of Object.keys(value)) { output.writeUTF(key); entry(value[key], depth + 1); }
+        if (alias) output.writeUTF(alias);
+        if (layout) for (const key of layout.fields) { output.writeUTF(key); entry(value[key], depth + 1); }
+        if (!layout || layout.dynamic) for (const key of Object.keys(value)) {
+            if (layout?.declared.has(key)) continue;
+            output.writeUTF(key);
+            entry(value[key], depth + 1);
+        }
         output.writeShort(0);
         output.writeByte(9);
     };
@@ -631,7 +659,8 @@ function readAmf0(input, all = false, {references = [], amf3 = {strings: [], obj
         if (tag === 12) return input.readUTFBytes(input.readUnsignedInt());
         if (tag === 17) return readAmf3(input, amf3);
         if (![3, 8, 10, 16].includes(tag)) throw new RangeError("Marqueur AMF0 non pris en charge : " + tag);
-        const object = tag === 8 || tag === 10 ? [] : {};
+        const type = tag === 16 ? classAliases.get(input.readUTF()) : null;
+        const object = tag === 8 || tag === 10 ? [] : type ? new type() : {};
         references.push(object);
         if (tag === 10) {
             const count = input.readUnsignedInt();
@@ -640,12 +669,11 @@ function readAmf0(input, all = false, {references = [], amf3 = {strings: [], obj
             return object;
         }
         if (tag === 8) input.readUnsignedInt(); // Advisory count; the terminator delimits the fields.
-        if (tag === 16) input.readUTF(); // Decode unknown class aliases as dynamic objects.
         for (;;) {
             const name = input.readUTF(), kind = input.readUnsignedByte();
             if (name === "" && kind === 9) break;
             if (Array.isArray(object) && name === "length") throw new RangeError("Champ de tableau AMF0 invalide.");
-            Object.defineProperty(object, name, {value: entry(depth + 1, kind), writable: true, enumerable: true, configurable: true});
+            amfField(object, name, entry(depth + 1, kind));
         }
         return object;
     };
@@ -2564,23 +2592,35 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
             allowDomain(...hosts) { for (const host of hosts.flat()) domains.add(String(host).toLowerCase()); },
             allowInsecureDomain(...hosts) { for (const host of hosts.flat()) insecure.add(String(host).toLowerCase()); },
             connect(value) {
+                if (value == null) throw new as3Errors.TypeError("Nom LocalConnection manquant.", 2007);
                 value = String(value);
-                if (!value || value.includes(":") || name || openConnections.has(value) || lease(value)?.until > Date.now())
-                    throw new TypeError("Port LocalConnection déjà utilisé ou invalide : " + value);
+                if (!value) throw new as3Errors.ArgumentError("Nom LocalConnection vide.", 2085);
+                if (value.includes(":")) throw new as3Errors.ArgumentError("Nom LocalConnection invalide : " + value, 2004);
+                // AS3 clients use catch (error:ArgumentError) to negotiate with the existing listener.
+                if (name || openConnections.has(value) || lease(value)?.until > Date.now())
+                    throw new as3Errors.ArgumentError("Port LocalConnection déjà utilisé : " + value, 2082);
+                const channel = new BroadcastChannel(key(value));
+                listener = channel;
                 name = value;
                 openConnections.set(name, receive);
                 claim();
                 leaseTimer = setInterval(claim, 30000);
-                listener = new BroadcastChannel(key(name));
-                listener.onmessage = ({ data }) => {
-                    if (data?.id && Array.isArray(data.params))
-                        listener.postMessage({ reply: data.id, ok: receive(data.method, data.params) });
+                channel.onmessage = ({ data }) => {
+                    if (data?.id && Array.isArray(data.params)) {
+                        const ok = receive(data.method, data.params);
+                        channel.postMessage({ reply: data.id, ok });
+                    }
                 };
                 window.addEventListener("pagehide", view.close);
             },
             close() {
-                if (!name) return;
-                listener?.close();
+                if (!name) throw new as3Errors.ArgumentError("LocalConnection non connectée.", 2083);
+                // A receiver can close or reconnect from inside its own AS3 callback.
+                // Release the name now, but let the original channel acknowledge that call.
+                const channel = listener;
+                listener = null;
+                channel.onmessage = null;
+                queueMicrotask(() => channel.close());
                 clearInterval(leaseTimer);
                 if (lease(name)?.token === token) storage("removeItem", key(name));
                 openConnections.delete(name);

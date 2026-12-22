@@ -33,6 +33,98 @@ assert(WebAssembly.validate(readFileSync(moduleUrl)));
 assert.equal(scene.byteSize > 8, true);
 
 const stage = readFileSync(join(shared, "stage.js"), "utf8");
+{
+    // A reentrant change can instantiate, remove and replace an animated child
+    // within one call stack. Exercise the exported dispatcher and real AVM2 bindings.
+    const {ConvertedClasses, convertedMethodReceiver, boundMethodOn} = await load("as3.js");
+    const code = stage.slice(stage.indexOf("const eventListenersByNode"), stage.indexOf("function reconcileChildren"));
+    const harness = new Function("convertedMethodReceiver", "boundMethodOn", `
+        class SVGElement extends EventTarget {
+            contains(other) { return other.parentNode === this; }
+        }
+        const displayNodes = new WeakMap(), displayViews = new WeakMap(), displayOwners = new WeakMap();
+        const stage = null, pointerEvents = new Set(), domEvent = type => type;
+        const frameListeners = new Set(), frameReferences = new WeakMap();
+        ${code}
+        const parent = new SVGElement(), events = eventView(parent);
+        function mount(view, slot = 0) {
+            let node = displayNodes.get(view);
+            if (!node) {
+                node = new SVGElement();
+                displayViews.set(node, view);
+                displayNodes.set(view, node);
+                eventView(node).addEventListener("enterFrame", view.tick);
+            }
+            node.parentNode = parent;
+            resumePlacement(parent, node, slot);
+        }
+        function remove(view, slot = 0) {
+            const node = displayNodes.get(view);
+            rememberRemoval(parent, node, slot);
+            node.parentNode = null;
+        }
+        return {mount, remove, events, active: view => frameListeners.has(frameReferences.get(displayNodes.get(view))),
+            subscribed: fn => eventListenersByNode.get(parent).get(listenerKey("impact", false))?.has(fn)};
+    `)(convertedMethodReceiver, boundMethodOn);
+    const types = {Actor: {base: "Object", slots: {}, staticSlots: {}, statics: {}, methods: {
+        tick: {call() {}}, impact: {call() {}}, other: {call() {}},
+    }}};
+    const classes = new ConvertedClasses(types);
+    const spawn = () => classes.create("Actor");
+    const {mount, remove, events, active, subscribed} = harness;
+    const first = spawn(), second = spawn(), other = spawn();
+    mount(first);
+    events.addEventListener("impact", first.impact);
+    events.addEventListener("impact", first.other);
+    remove(first);
+    mount(other, 1);
+    events.addEventListener("impact", other.impact);
+    assert(active(first) && subscribed(first.impact));
+    mount(second);
+    events.addEventListener("impact", second.impact);
+    assert(!active(first) && !subscribed(first.impact));
+    assert(active(second) && subscribed(second.impact) && subscribed(first.other) && subscribed(other.impact));
+    mount(first, 2);
+    assert(active(first) && subscribed(first.impact));
+    remove(second);
+    const third = spawn();
+    mount(third);
+    events.addEventListener("impact", third.impact);
+    assert(!active(second));
+    events.removeEventListener("impact", second.impact);
+    mount(second, 3);
+    assert(active(second) && !subscribed(second.impact));
+    await Promise.resolve();
+    remove(third);
+    const fourth = spawn();
+    mount(fourth);
+    events.addEventListener("impact", fourth.impact);
+    assert(active(third) && subscribed(third.impact), "normal off-stage listeners must survive");
+}
+{
+    const {as3Errors} = await load("builtins.js");
+    const code = stage.slice(stage.indexOf("const timelineLayouts"), stage.indexOf("const emptyMovieTimeline"));
+    const createView = new Function("as3Errors", code + "\nreturn movieTimelineView;")(as3Errors);
+    const timeline = {
+        data: {frames: Array(8), scenes: [[0, "A"], [4, "B"]], frameLabels: [[1, "3"], [6, "pose"]]},
+        frame: 1,
+        jump(frame, play) { this.frame = frame; this.playing = play; },
+    };
+    const view = createView(timeline);
+    // Decimal strings take precedence over a label of the same name in Flash Player 32.
+    view.gotoAndStop("button_3".split("_").pop());
+    assert.equal(timeline.frame, 3);
+    assert.equal(view.isPlaying, false);
+    view.gotoAndPlay(" +03 ", "B");
+    assert.equal(timeline.frame, 7);
+    assert.equal(view.isPlaying, true);
+    view.gotoAndStop("pose");
+    assert.equal(timeline.frame, 6);
+    assert.throws(() => view.gotoAndStop(1, "missing"), {name: "ArgumentError", errorID: 2108});
+    for (const label of ["missing", "3.0", "2x", "0x02", "", "2e0"])
+        assert.throws(() => view.gotoAndPlay(label), {name: "ArgumentError", errorID: 2109});
+    assert.equal(timeline.frame, 6);
+}
 const filters = stage.slice(stage.indexOf("const displacementBuffers"), stage.indexOf("function rasterFilterPadding"));
 const reference = new Function("imageKernels", filters + "\nreturn {displacePixels, tintPixels};");
 let filtersRun = 0;

@@ -149,12 +149,44 @@ export function convertedDescription(value) {
     const record = classNames.get(value);
     return record?.registry.describe(record.name, record.staticAccess);
 }
+// AS3 slots live outside the proxy target. Keep them out of for..in and expose
+// a separate public trait layout for AMF, shared by instances of the same class.
+const storageLayouts = new WeakMap();
+export function convertedStorageLayout(value) {
+    const record = classNames.get(value);
+    if (!record || record.staticAccess) return null;
+    const prototype = Object.getPrototypeOf(record.view);
+    let layout = storageLayouts.get(prototype);
+    if (!layout) {
+        const fields = new Set(), declared = new Set();
+        const description = record.registry.describe(record.name, false);
+        for (const trait of description.traits) {
+            declared.add(trait.name);
+            if (trait.kind !== "variable" && trait.access !== "readwrite") continue;
+            if (!trait.metadata?.some(([name]) => name === "Transient")) fields.add(trait.name);
+        }
+        layout = {fields, declared, dynamic: !description.sealed};
+        storageLayouts.set(prototype, layout);
+    }
+    return layout;
+}
 export const convertedMethodReceiver = value => methodReceivers.get(value)?.deref();
+// Look up an existing closure for the same AVM2 method on a different
+// instance. Do not bind a new method or compare names across loader domains.
+export function boundMethodOn(callback, instance) {
+    const source = classNames.get(convertedMethodReceiver(callback));
+    const target = classNames.get(instance);
+    if (!source || !target || source.registry !== target.registry || source.name !== target.name) return;
+    for (const [definition, bound] of source.members)
+        if (bound === callback) return target.members.get(definition);
+}
 
 const objectMethods = {
     valueOf: Object.prototype.valueOf,
     isPrototypeOf: Object.prototype.isPrototypeOf,
-    hasOwnProperty: Object.prototype.hasOwnProperty,
+    hasOwnProperty(key) {
+        return Object.prototype.hasOwnProperty.call(this, key) || !!convertedStorageLayout(this)?.declared.has(String(key));
+    },
     propertyIsEnumerable: Object.prototype.propertyIsEnumerable,
     toString() {
         const name = convertedClassName(this);
@@ -759,7 +791,7 @@ export class ConvertedClasses {
             const metadata = key => definition.metadata?.[prefix + key];
             for (const [key, slot] of Object.entries(staticAccess ? definition.staticSlots : definition.slots))
                 if (!slot.hidden && exposed(key) && !traits.has(key))
-                    traits.set(key, {name: key, kind: "variable", type: slot.type, owner, metadata: metadata(key)});
+                    traits.set(key, {name: key, kind: slot.constant ? "constant" : "variable", type: slot.type, owner, metadata: metadata(key)});
             const members = staticAccess ? definition.statics : definition.methods;
             for (const [key, method] of Object.entries(members)) {
                 if (method?.hidden || !exposed(key)) continue;
@@ -768,7 +800,7 @@ export class ConvertedClasses {
                     const property = key.slice(4);
                     if (traits.has(property)) continue;
                     const opposite = (read ? "set:" : "get:") + property;
-                    const dual = owns(members, opposite) && exposed(opposite);
+                    const dual = owns(members, opposite) && !members[opposite]?.hidden && exposed(opposite);
                     traits.set(property, {name: property, kind: "accessor", owner, access: dual ? "readwrite" : read ? "readonly" : "writeonly",
                         metadata: [...(metadata(key) ?? []), ...(dual ? metadata(opposite) ?? [] : [])]});
                 } else if (!traits.has(key))

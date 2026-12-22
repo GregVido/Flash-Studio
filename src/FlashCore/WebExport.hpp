@@ -24,6 +24,7 @@ struct WebSlot
 {
     std::string type, value;
     bool private_access{};
+    bool constant{};
 };
 
 struct WebMethod

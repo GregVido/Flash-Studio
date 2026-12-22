@@ -549,6 +549,7 @@ def check(exe, folder, asc=None):
         subprocess.run([node, wasm_test, web_legacy_wasm], check=True, timeout=15)
         subprocess.run([node, Path(__file__).with_name("web-services.mjs"), web_legacy_wasm], check=True, timeout=15)
         subprocess.run([node, Path(__file__).with_name("web-network-services.mjs"), web_legacy_wasm], check=True, timeout=15)
+        subprocess.run([node, Path(__file__).with_name("web-shared-object.mjs"), web_legacy_wasm], check=True, timeout=15)
         script_result = subprocess.run([node, "--input-type=module", "-e", """
             import assert from "node:assert/strict";
             import {pathToFileURL} from "node:url";

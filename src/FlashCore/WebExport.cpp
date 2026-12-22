@@ -106,7 +106,7 @@ constexpr std::string_view page = R"HTML(<!doctype html>
 )HTML";
 
 constexpr std::string_view stage_script = R"JS(
-import { ConvertedClasses, convertedClassName, convertedDescription, convertedMethodReceiver, scriptDictionary, typedVector,
+import { ConvertedClasses, convertedClassName, convertedDescription, convertedMethodReceiver, boundMethodOn, scriptDictionary, typedVector,
     as3Array, as3Class, as3Object, as3Function, registerClass, integerTypes, instrumentation } from "./as3.js";
 import { runtimeServices, moviePermissions, serviceHost } from "./services.js";
 import { networkHost, networkPlatform, installSystem } from "./browser-platform.js";
@@ -1328,7 +1328,7 @@ function adaptEvent(event, type, node) {
 function eventView(node) {
     const listeners = new Map();
     eventListenersByNode.set(node, listeners);
-    return {
+    const dispatcher = {
         addEventListener(type, callback, capture = false, priority = 0) {
             const eventType = domEvent(type);
             const key = listenerKey(eventType, capture);
@@ -1336,6 +1336,8 @@ function eventView(node) {
             let byCallback = listeners.get(key);
             if (!byCallback) { byCallback = new Map(); listeners.set(key, byCallback); }
             if (byCallback.has(callback)) return;
+            if (byCallback.size && pendingRemovals.size)
+                suspendReplacedListener(node, dispatcher, byCallback, type, callback, capture);
             const transient = node === stage && (eventType === "mousemove" || eventType === "mouseup") ?
                 displayNodes.get(convertedMethodReceiver(callback)) : null;
             const attached = transient?.isConnected ? transient : null;
@@ -1373,6 +1375,7 @@ function eventView(node) {
             };
             const precedesListener = byCallback.size && (priority | 0) > (byCallback.lowestPriority ?? 0);
             handle.priority = priority | 0;
+            handle.type = type;
             byCallback.set(callback, handle);
             if (precedesListener) {
                 for (const listener of byCallback.values()) node.removeEventListener(eventType, listener, Boolean(capture));
@@ -1393,6 +1396,7 @@ function eventView(node) {
                     const reference = new WeakRef(node);
                     references.set(node, reference);
                     targets.add(reference);
+                    if (eventType === "enterFrame") trackNewFrameListener(node);
                 }
             }
         },
@@ -1414,6 +1418,12 @@ function eventView(node) {
                     targets.delete(references.get(node));
                     references.delete(node);
                 }
+            } else {
+                // An explicit unsubscribe while parked must survive reattachment.
+                const saved = suspendedBindings.get(displayNodes.get(convertedMethodReceiver(callback)));
+                const index = saved?.findIndex(item => item.callback === callback && item.target.deref() === dispatcher &&
+                    domEvent(item.type) === eventType && Boolean(item.capture) === Boolean(capture));
+                if (index >= 0) saved.splice(index, 1);
             }
         },
         dispatchEvent(event) {
@@ -1436,9 +1446,60 @@ function eventView(node) {
             return false;
         },
     };
+    return dispatcher;
 }
 
-)JS" R"JS(function reconcileChildren(container, nodes) {
+)JS" R"JS(// A nested setter can synchronously create, discard and replace a display
+// object before its first frame. Its bound methods on the old ancestors would
+// otherwise retain it indefinitely and keep driving the same model twice.
+// Only track the current turn. Off-stage clips normally receive ENTER_FRAME.
+const newFrameListeners = new Map(), pendingRemovals = new Map();
+const suspendedBindings = new WeakMap();
+function trackNewFrameListener(node) {
+    if (!newFrameListeners.size) queueMicrotask(() => {
+        newFrameListeners.clear();
+        pendingRemovals.clear();
+    });
+    newFrameListeners.set(node, null);
+}
+function rememberRemoval(container, node, index) {
+    if (!newFrameListeners.has(node)) return;
+    let slots = pendingRemovals.get(container);
+    if (!slots) pendingRemovals.set(container, slots = new Map());
+    slots.set(index, node);
+}
+function resumePlacement(container, node, index) {
+    const saved = suspendedBindings.get(node);
+    if (saved) {
+        suspendedBindings.delete(node);
+        const reference = frameReferences.get(node);
+        if (reference) frameListeners.add(reference);
+        for (const {target, type, callback, capture, priority} of saved)
+            target.deref()?.addEventListener(type, callback, capture, priority);
+    }
+    const slots = pendingRemovals.get(container);
+    const prior = slots?.get(index);
+    if (!prior) return;
+    slots.delete(index);
+    if (prior !== node && newFrameListeners.has(node)) newFrameListeners.set(node, prior);
+}
+function suspendReplacedListener(node, dispatcher, listeners, type, callback, capture) {
+    const receiver = displayNodes.get(convertedMethodReceiver(callback));
+    const prior = newFrameListeners.get(receiver);
+    if (!prior || prior.parentNode || displayOwners.has(prior) || !node.contains?.(receiver)) return;
+    const previous = boundMethodOn(callback, displayViews.get(prior));
+    const handle = listeners.get(previous);
+    if (!handle) return;
+    let saved = suspendedBindings.get(prior);
+    if (!saved) {
+        suspendedBindings.set(prior, saved = []);
+        frameListeners.delete(frameReferences.get(prior));
+    }
+    saved.push({target: new WeakRef(dispatcher), type: handle.type, callback: previous, capture, priority: handle.priority});
+    dispatcher.removeEventListener(type, previous, capture);
+}
+
+function reconcileChildren(container, nodes) {
     container = resizeGrids.get(container)?.source ?? container;
     if (container.childNodes.length === nodes.length) {
         let child = container.firstChild;
@@ -1499,6 +1560,7 @@ function displayChildren(container, owner, repaint) {
                 updateBlend();
             }
             if (previous !== list) {
+                resumePlacement(container, node, index);
                 const clip = authoredClips.get(node);
                 if (clip) {
                     trackScriptedNode(node);
@@ -1526,6 +1588,7 @@ function displayChildren(container, owner, repaint) {
             list.invalidateNames();
             if (timeline.has(view)) suppressed.add(view);
             if (displayOwners.get(node) === list) {
+                rememberRemoval(container, node, index);
                 node.remove();
                 untrackScriptedNode(node);
                 displayParents.delete(node);
@@ -3425,11 +3488,14 @@ function movieTimelineView(timeline) {
         scene.labels.map(([frame, name]) => frameLabel(name, frame)), scene.end - scene.offset));
     function goto(frame, name, play) {
         const scene = name == null ? current() : layout().scenes.find(scene => scene.name === String(name));
-        if (!scene) throw new as3Errors.ArgumentError("Scène ActionScript introuvable : " + name, 2109);
+        if (!scene) throw new as3Errors.ArgumentError("Scène ActionScript introuvable : " + name, 2108);
         let target;
-        if (typeof frame === "string") target = scene.labels.find(label => label[1] === frame)?.[0];
+        // Flash resolves signed decimal strings as frame numbers before looking up labels.
+        // Do not let Number() accept empty strings, hex, exponents or fractional labels.
+        if (typeof frame === "string" && !/^\s*[+-]?\d+\s*$/.test(frame))
+            target = scene.labels.find(label => label[1] === frame)?.[0];
         else target = Math.trunc(Number(frame));
-        if (!Number.isFinite(target)) throw new as3Errors.ArgumentError("Image ActionScript introuvable : " + frame, 2108);
+        if (!Number.isFinite(target)) throw new as3Errors.ArgumentError("Image ActionScript introuvable : " + frame, 2109);
         timeline.jump(scene.offset + target, play);
     }
     function moveScene(delta) {
@@ -7635,10 +7701,15 @@ function sharedObjectTypeFor(bundle) {
     return scopedSharedObjectTypes.get(bundle);
 }
 
-window.addEventListener("pagehide", () => {
+function saveLocalObjects() {
     for (const object of localObjects.values()) {
-        try { object.save(false); } catch { /* Data that cannot be serialized stays in memory. */ }
+        try { object.save(false); }
+        catch (error) { console.warn("SharedObject: échec de la sérialisation.", error); }
     }
+}
+window.addEventListener("pagehide", saveLocalObjects);
+document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") saveLocalObjects();
 });
 
 )JS" R"JS(let numLock = false, capsLock = false;
@@ -10288,7 +10359,7 @@ std::string class_modules(const web::WebProgram& program, bool packaged = false)
 {
     const auto slot_value = [](const web::WebSlot& slot)
     {
-        return std::format("{{ hidden: {}, type: {}, value: {} }}", slot.private_access, web::json_string(slot.type),
+        return std::format("{{ hidden: {}, {}type: {}, value: {} }}", slot.private_access, slot.constant ? "constant: true, " : "", web::json_string(slot.type),
             slot.value.empty() ? "null" : slot.value);
     };
     return (packaged ? "const definitions = " : "export const definitions = ") + class_entries(program.classes, [&](const web::WebClass& type)

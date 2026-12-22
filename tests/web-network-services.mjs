@@ -22,6 +22,42 @@ const host = {dispatcher, tag:value=>value, resolve:path=>new URL(path,location)
     emit:(value,type,fields)=>value.dispatchEvent(Object.assign(new Event(type),fields)),
     rtmpSessionEndpoint:()=>null};
 const media = host.media = mediaAdapters(host);
+{
+    // Independent movie contexts share the same origin's lease.
+    const {as3Errors} = await load("builtins.js");
+    const leases = new Map();
+    const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", {configurable: true, value: {
+        getItem: key => leases.get(key), setItem: (key, value) => leases.set(key, value), removeItem: key => leases.delete(key),
+    }});
+    globalThis.window = new EventTarget();
+    const receiver = media.localConnection(), sender = mediaAdapters(host).localConnection();
+    const address = "local-test-" + crypto.randomUUID();
+    const busy = error => error instanceof as3Errors.ArgumentError && error.errorID === 2082;
+    try {
+        assert.throws(() => sender.connect(null), {name:"TypeError", errorID:2007});
+        assert.throws(() => sender.connect(""), {name:"ArgumentError", errorID:2085});
+        assert.throws(() => sender.connect("bad:name"), {name:"ArgumentError", errorID:2004});
+        assert.throws(() => sender.close(), {name:"ArgumentError", errorID:2083});
+        receiver.connect(address);
+        assert.throws(() => receiver.connect(address + "-other"), busy);
+        assert.throws(() => media.localConnection().connect(address), busy);
+        assert.throws(() => sender.connect(address), busy);
+        let received;
+        receiver.client = {ping: value => { received = value; receiver.close(); }};
+        const status = event(sender, "status");
+        sender.send(address, "ping", 42);
+        assert.equal((await status).level, "status");
+        assert.equal(received, 42);
+        sender.connect(address);
+    } finally {
+        window.dispatchEvent(new Event("pagehide"));
+        delete globalThis.window;
+        if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+        else delete globalThis.localStorage;
+    }
+    assert.equal(leases.size, 0);
+}
 const groups = networkPlatform(host);
 const {GroupSpecifier,NetGroup} = groups["flash.net"];
 const {AuthorizedFeaturesLoader,SystemUpdater} = groups["flash.system"];
@@ -183,4 +219,4 @@ const completed = event(update,"complete");
 update.update("system");
 await completed;
 networkHost.updater = null;
-console.log("Network services: AMF3, peer routing, replication, certificates and host permissions passed");
+console.log("Network services: LocalConnection, AMF3, peer routing, replication, certificates and host permissions passed");
