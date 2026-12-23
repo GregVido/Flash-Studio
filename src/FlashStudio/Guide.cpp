@@ -6,8 +6,7 @@
 #include <winrt/Windows.Storage.Streams.h>
 #include <algorithm>
 #include <cmath>
-#undef GetCurrentTime
-#include <winrt/Microsoft.UI.Xaml.Media.Animation.h>
+#include <chrono>
 #include <format>
 
 namespace studio
@@ -73,12 +72,28 @@ struct Workspace::Guide : std::enable_shared_from_this<Guide>
     Button previous, skip, next;
     TextBlock count, title, description;
     ProgressBar progress;
-    Image robot;
+    // Fixed cell dimensions match website/render-guide.mjs. Only transforms
+    // change during flight, keeping the rest of the overlay out of layout.
+    static constexpr double cell_w = 312., cell_h = 266.;
+    Canvas robot;
+    Image idle, sheet;
+    BitmapImage point, raise, atlas;
     CompositeTransform pose;
-    Microsoft::UI::Xaml::Media::Animation::Storyboard flight{nullptr};
-    double robot_x = 0, robot_y = 0;
-    bool placed = false;
-    BitmapImage point, raise;
+    TranslateTransform offset, speech;
+    enum class Gesture { raise, point, bank };
+    struct Pose
+    {
+        double x, y, size;
+        bool mirror;
+        Gesture gesture;
+        double amount = 1., roll = 0.;
+    };
+    Pose shown{}, origin{}, destination{};
+    std::optional<std::size_t> placed_step;
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point start_time;
+    double seconds = 0., lift = 0.;
+    CompositionTarget::Rendering_revoker rendering;
     std::size_t current = 0;
     struct Step
     {
@@ -126,11 +141,32 @@ struct Workspace::Guide : std::enable_shared_from_this<Guide>
         raise.AutoPlay(motion);
         load_gesture(point, FLASH_STUDIO_POINT);
         load_gesture(raise, FLASH_STUDIO_RAISE);
+        robot.Width(cell_w);
+        robot.Height(cell_h);
+        robot.IsHitTestVisible(false);
+        Canvas::SetZIndex(robot, 1);
+        idle.Width(cell_w);
+        idle.Height(cell_h);
+        robot.Children().Append(idle);
+        if (motion)
+        {
+            RectangleGeometry crop;
+            crop.Rect({0, 0, static_cast<float>(cell_w), static_cast<float>(cell_h)});
+            robot.Clip(crop);
+            sheet.Width(8 * cell_w);
+            sheet.Height(8 * cell_h);
+            sheet.RenderTransform(offset);
+            sheet.Source(atlas);
+            sheet.Visibility(Visibility::Collapsed);
+            robot.Children().Append(sheet);
+            load_gesture(atlas, FLASH_STUDIO_FLIGHT);
+        }
         robot.RenderTransformOrigin({.5,.5});
         robot.RenderTransform(pose);
         Automation::AutomationProperties::SetName(robot, tr(L"Le robot du studio"));
         overlay.Children().Append(robot);
 
+        bubble.RenderTransform(speech);
         bubble.Background(brush(panel));
         bubble.BorderBrush(brush(stroke));
         bubble.BorderThickness(pad(1));
@@ -182,7 +218,10 @@ struct Workspace::Guide : std::enable_shared_from_this<Guide>
         tail.RenderTransformOrigin({.5,.5});
         RotateTransform rotate;
         rotate.Angle(45);
-        tail.RenderTransform(rotate);
+        TransformGroup pointer;
+        pointer.Children().Append(rotate);
+        pointer.Children().Append(speech);
+        tail.RenderTransform(pointer);
         overlay.Children().Append(tail);
 
         auto weak = weak_from_this();
@@ -204,43 +243,118 @@ struct Workspace::Guide : std::enable_shared_from_this<Guide>
         bubble.SizeChanged([weak](auto&&, auto&&) { if (auto g = weak.lock()) g->arrange(); });
         app.root_.Children().Append(overlay);
         go(0);
+        reveal(overlay);
     }
 
-    void move_robot(double x, double y)
+    // The atlas has a common forward-facing hover at the start of each strip.
+    // Turn the robot only there, so the pointing arm never flips across the screen.
+    void draw_robot(const Pose& p, bool flying)
     {
-        using namespace Microsoft::UI::Xaml::Media::Animation;
-        if (placed && x == robot_x && y == robot_y) return;
-        // Start at the current animated position even when steps change mid-flight.
-        const auto dx = robot_x + pose.TranslateX() - x;
-        const auto dy = robot_y + pose.TranslateY() - y;
-        const auto distance = std::hypot(dx, dy);
-        if (flight) { flight.Stop(); flight = nullptr; }
-        position(robot, x, y);
-        robot_x = x;
-        robot_y = y;
-        if (placed && motion && distance > 1)
+        shown = p;
+        pose.TranslateX(p.x - cell_w / 2);
+        pose.TranslateY(p.y - cell_h / 2);
+        pose.ScaleX((p.mirror ? -1 : 1) * p.size / cell_w);
+        pose.ScaleY(p.size / cell_w);
+        pose.Rotation(p.roll);
+        if (flying && atlas.PixelWidth() > 0)
         {
-            flight = Storyboard();
-            const auto duration = std::chrono::milliseconds(static_cast<int>(std::clamp(210. + distance * .24, 230., 520.)));
-            const auto slide = [&](const wchar_t* property, double offset)
-            {
-                DoubleAnimation move;
-                move.From(offset);
-                move.To(0.);
-                move.Duration(DurationHelper::FromTimeSpan(duration));
-                CubicEase ease;
-                ease.EasingMode(EasingMode::EaseInOut);
-                move.EasingFunction(ease);
-                Storyboard::SetTarget(move, pose);
-                Storyboard::SetTargetProperty(move, property);
-                flight.Children().Append(move);
-            };
-            slide(L"TranslateX", dx);
-            slide(L"TranslateY", dy);
-            flight.FillBehavior(FillBehavior::Stop);
-            flight.Begin();
+            const int strip = p.gesture == Gesture::raise ? 0 : p.gesture == Gesture::point ? 16 : 32;
+            const int frame = strip + static_cast<int>(std::round(p.amount * (strip == 32 ? 31 : 15)));
+            offset.X(-cell_w * (frame % 8));
+            offset.Y(-cell_h * (frame / 8));
+            sheet.Visibility(Visibility::Visible);
+            idle.Visibility(Visibility::Collapsed);
         }
-        placed = true;
+        else
+        {
+            const auto& image = p.gesture == Gesture::point ? point : raise;
+            if (idle.Source() != image) idle.Source(image);
+            sheet.Visibility(Visibility::Collapsed);
+            idle.Visibility(Visibility::Visible);
+        }
+    }
+
+    void show_message(double opacity)
+    {
+        speech.Y((1. - opacity) * 14.);
+        bubble.Opacity(opacity);
+        tail.Opacity(opacity);
+        bubble.IsHitTestVisible(opacity > .35);
+    }
+
+    void animate()
+    {
+        const double t = std::chrono::duration<double>(Clock::now() - start_time).count() / seconds;
+        if (t >= 1.)
+        {
+            rendering.revoke();
+            show_message(1.);
+            draw_robot(destination, false);
+            return;
+        }
+
+        const auto ease = [t](double a, double b)
+        {
+            const auto u = std::clamp((t - a) / (b - a), 0., 1.);
+            return u * u * (3. - 2. * u);
+        };
+        // Retract, fly, then point. Travel and gestures overlap, so the
+        // change of step remains visible even for neighbouring controls.
+        const auto travel = ease(.09, .91);
+        const auto bank = ease(.21, .46) - ease(.54, .79);
+        const auto dip = ease(0., .1) - ease(.1, .24) + ease(.78, .9) - ease(.9, 1.);
+        const auto arc = 4. * travel * (1. - travel);
+        const auto direction = destination.x < origin.x ? -1. : 1.;
+        Pose p = origin;
+        p.x = std::lerp(origin.x, destination.x, travel);
+        p.y = std::lerp(origin.y, destination.y, travel) - lift * arc + 6. * dip;
+        p.size = std::lerp(origin.size, destination.size, travel) * (1. - .07 * arc);
+        p.roll = origin.roll * (1. - ease(0., .22)) + direction * (8. * bank - 5. * dip);
+        if (t < .21) p.amount *= 1. - ease(0., .21);
+        else if (t < .79)
+        {
+            p.gesture = Gesture::bank;
+            p.mirror = direction < 0;
+            p.amount = bank;
+        }
+        else
+        {
+            p.gesture = destination.gesture;
+            p.mirror = destination.mirror;
+            p.amount = ease(.79, 1.);
+        }
+        draw_robot(p, true);
+        // Keep the new text clear of the flight path. Navigation via the
+        // overlay's arrow keys and Escape remains available throughout.
+        show_message(ease(.72, .95));
+    }
+
+    void move_robot(double x, double y, double size, bool mirror, Gesture gesture)
+    {
+        destination = {x + size / 2, y + size * cell_h / (2 * cell_w), size, mirror, gesture};
+        // Layout can run repeatedly while a document loads. Track its latest
+        // target without restarting the flight or delaying the controls.
+        if (placed_step == current)
+        {
+            if (!rendering) draw_robot(destination, false);
+            return;
+        }
+        const bool take_off = placed_step.has_value() && motion;
+        placed_step = current;
+        if (!take_off) return draw_robot(destination, false);
+
+        show_message(0.);
+        origin = shown;
+        const auto distance = std::hypot(origin.x - destination.x, origin.y - destination.y);
+        seconds = std::clamp(1.15 + distance * .00068, 1.2, 1.95);
+        const auto headroom = std::min(origin.y, destination.y) - .42 * std::max(origin.size, destination.size);
+        lift = std::clamp(32. + distance * .095, 0., std::max(0., std::min(86., headroom)));
+        start_time = Clock::now();
+        if (!rendering)
+            rendering = CompositionTarget::Rendering(auto_revoke, [weak = weak_from_this()](auto&&, auto&&)
+            {
+                if (auto self = weak.lock()) self->animate();
+            });
     }
 
     void arrange()
@@ -269,12 +383,7 @@ struct Workspace::Guide : std::enable_shared_from_this<Guide>
         const auto mid = (r+x)/2;
         const double rx = side ? r-20 : std::clamp(mid-(mirror ? .8 : .2)*size,0.,std::max(0.,w-size));
         const double ry = side ? std::max(0.,(y+b)/2-size*.51) : std::max(0.,b-22);
-        robot.Width(size);
-        robot.Height(size*.853);
-        const auto& gesture = side ? point : raise;
-        if (robot.Source() != gesture) robot.Source(gesture);
-        pose.ScaleX(mirror ? -1 : 1);
-        move_robot(rx, ry);
+        move_robot(rx, ry, size, mirror, side ? Gesture::point : Gesture::raise);
 
         const double left = compact ? (w-width)/2 : std::clamp(mirror ? rx-width+14 : rx+size-12,12.,w-width-12);
         const double top = std::max(6., std::min(h-height-10, compact ? ry+size*.87 : std::max(ry-10,94.)));
@@ -323,7 +432,6 @@ struct Workspace::Guide : std::enable_shared_from_this<Guide>
             next.Content(box_value(tr(index == 0 ? L"Commencer" : index+1 == steps.size() ? L"Terminer" : L"Suivant")));
             app.root_.UpdateLayout();
             arrange();
-            reveal(bubble);
             next.Focus(FocusState::Programmatic);
             app.root_.DispatcherQueue().TryEnqueue([weak=weak_from_this()] { if (auto g=weak.lock()) g->arrange(); });
         }
@@ -335,7 +443,7 @@ struct Workspace::Guide : std::enable_shared_from_this<Guide>
     {
         const auto lifetime = shared_from_this();
         if (app.guide_.get()!=this) return;
-        if (flight) flight.Stop();
+        rendering.revoke();
         uint32_t i{};
         if (app.root_.Children().IndexOf(overlay,i)) app.root_.Children().RemoveAt(i);
         if (original) app.activate_document(*original);

@@ -16,7 +16,22 @@ try {
   await page.setContent('<canvas style="width:312px;height:266px"></canvas>')
   await page.addScriptTag({content:code.outputFiles[0].text})
   await page.evaluate(()=>{window.bot=Studio.rig(document.querySelector('canvas'))})
-  for(const pose of ['point','raise']){
+  // One decode for all 64 poses. The native guide controls the motion
+  // clock, so a change of direction never has to wait for a GIF to loop.
+  const sheet=await page.evaluate(()=>{
+    const canvas=document.querySelector('canvas'), atlas=document.createElement('canvas')
+    atlas.width=canvas.width*8
+    atlas.height=canvas.height*8
+    const ctx=atlas.getContext('2d')
+    for(let i=0;i<64;i++){
+      const pose=i<16?'raise':i<32?'point':'bank'
+      bot.pose(0,pose,i<32?(i%16)/15:(i-32)/31)
+      ctx.drawImage(canvas,(i%8)*canvas.width,Math.floor(i/8)*canvas.height)
+    }
+    return atlas.toDataURL().split(',')[1]
+  })
+  await writeFile('../src/FlashStudio/Assets/flight.png',Buffer.from(sheet,'base64'))
+  if(!process.argv.includes('--flight-only')) for(const pose of ['point','raise']){
     for(let i=0;i<60;i++){
       const png=await page.evaluate(([i,pose])=>{
         bot.pose(i*3,pose)

@@ -100,7 +100,7 @@ export function rig(canvas){
   resize()
   return {
     resize,
-    pose(frame,mode){
+    pose(frame,mode,amount=1){
       const t=frame*Math.PI/90, b=Math.sin(t*2), waving=mode==='wave'
       bot.position.set(0,.12*b-.08,0)
       bot.rotation.set(-.04+.04*Math.cos(t*2),-.36+.13*Math.sin(t),.1+.05*b)
@@ -142,6 +142,29 @@ export function rig(canvas){
       fins.forEach((f,i)=>f.rotation.z=(i-.5)*(.96+.32*b))
       flame.scale.y=.74+.25*Math.sin(8*t)
       if(mode==='loop'){bot.rotation.z+=t; bot.scale.setScalar(.87)}else bot.scale.setScalar(1)
+      // The guide uses three strips sharing a neutral pose. Any gesture can
+      // fold back into hover before the next one, including during a turn.
+      if(mode==='bank'||amount!==1){
+        const flying=mode==='bank', a=amount
+        const blend=(rest,active)=>rest+(active-rest)*a
+        bot.position.set(flying?0:bot.position.x*a,-.08+(flying?.28*a:0),0)
+        bot.rotation.set(flying?.16*a:0,flying?.68*a:bot.rotation.y*a,flying?-.14*a:0)
+        head.rotation.set(flying?-.19*a:head.rotation.x*a,flying?.2*a:head.rotation.y*a,flying?0:head.rotation.z*a)
+        aerial.rotation.z=flying?.36*a:0
+        flame.scale.y=blend(.74,flying?1.37:.74)
+        for(const {arm,elbow,hand,fingers,s} of hands){
+          arm.scale.y=blend(1,arm.scale.y)
+          arm.rotation.z=blend(s*.53,flying?(s>0?1.34:-1.18):arm.rotation.z)
+          elbow.rotation.z=blend(s*.25,flying?s*.29:elbow.rotation.z)
+          elbow.rotation.x=blend(-.43,flying?-s*.68:elbow.rotation.x)
+          hand.rotation.z*=a
+          for(const finger of fingers){
+            finger.rotation.x=blend(-1.22,finger.rotation.x)
+            finger.scale.y=blend(1,finger.scale.y)
+          }
+        }
+        fins.forEach((f,i)=>f.rotation.z=(i-.5)*(.96+(flying?.8*a:0)))
+      }
       renderer.render(scene,camera)
     },
     dispose(){
