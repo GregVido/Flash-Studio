@@ -19,7 +19,7 @@
 <p align="center"><a href="#export">01　HTML5 export</a>　　 <a href="#scripts">02　Scripts</a>　　 <a href="#editing">03　Editing</a></p>
 
 <details>
-<summary><b>Take the guided tour</b> · Preview the next version</summary>
+<summary><b>Take the guided tour</b> · New in 1.3.0</summary>
 
 Choose **Guided tour** on the home screen or in **Settings**. The studio robot shows you around the asset library, stage, scripts, search and export tools using two built-in movies. Use **←** and **→** to move between steps, or **Esc** to return to your work.
 
@@ -157,7 +157,7 @@ Flash Studio asks whether you own the file you open. For a folder, one answer co
 | Edit the movie, deobfuscate or save a copy | ✓ | — |
 | Export HTML5 with JavaScript or WebAssembly | ✓ | — |
 
-**Remember my choice** is off by default. It saves either choice locally for the same file and content, or for the indexed folder and its file inventory. Clear saved choices in Settings. The CLI remains independent. New movies you create start editable. **FlashTool** also prompts in an interactive terminal in builds after 1.2.0. Automated commands default to read-only. Use `--read-only` to enforce it or put `--owner` before the command to confirm ownership of the file or all SWFs in the folder. Refused operations return exit code 3. Extract assets to new files in read-only mode.
+**Remember my choice** is off by default. It saves either choice locally for the same file and content, or for the indexed folder and its file inventory. Clear saved choices in Settings. The CLI remains independent. New movies you create start editable. **FlashTool** also prompts in an interactive terminal starting with version 1.3.0. Automated commands default to read-only. Use `--read-only` to enforce it or put `--owner` before the command to confirm ownership of the file or all SWFs in the folder. Refused operations return exit code 3. Extract assets to new files in read-only mode.
 
 **Working with someone else’s files?** Check the permissions for the movie, scripts and assets before using or sharing them. This prompt records your choice for the open document. It cannot verify ownership or grant permission.
 
