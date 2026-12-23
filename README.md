@@ -99,13 +99,26 @@ Both demos start as ActionScript 3 movies. [Reproduce the conversion with FlashT
 
 ## Flash Player vs. WebAssembly vs. JavaScript
 
-**Five SWFs, 45 launches.** The WebAssembly export completed 4.2 million gravity calculations in **14 ms** and generated a Perlin field in **12 ms**. Flash Player took 30 and 36 ms on the same PC. All three kept the animation script close to 60 Hz with 3,072 sprites.
+**Five SWFs, 45 launches per version.** On the same PC, the JavaScript gravity batch went from **173 to 27 ms**. Perlin noise went from **86 to 19 ms** in JavaScript and from **11 to 10 ms** in WebAssembly.
 
-[![Gravity took 30, 14 and 183 ms in Flash Player, WebAssembly and JavaScript. After clearing 128 MiB of buffers, the changes in private memory were 4.6, -2.0 and -2.8 MiB relative to idle.](docs/media/performance-en.svg)](https://flash-studio.gregvido.com/?lang=en#performance)
+[![The gravity batch took 29 ms in Flash Player, 13 ms in WebAssembly and 27 ms in JavaScript. All three delivered about 60 script events per second with 3,072 sprites.](docs/media/performance-en.svg)](benchmarks/performance/README.md)
 
-Both exports returned close to their idle memory levels after releasing 128 MiB of buffers. Edge starts with a larger memory footprint. A negative change means the host also released memory it held before the test. The animation rates measure script events.
+<details>
+<summary>Compare the two versions of the JS and WASM exports</summary>
 
-[Explore all runs and allocation times](https://flash-studio.gregvido.com/?lang=en#performance) · [Download the SWFs and reproduce the tests](benchmarks/performance/README.md) · [Raw data](benchmarks/performance/results.json)
+![Before and after comparison of compute time, frame intervals, allocation time and peak private memory](docs/media/changes-en.svg)
+
+JS and WASM produced identical pixels on these [four AS3 scenes](benchmarks/rendering). The chart shows mean absolute error per RGB channel against Flash Player 32 before and after the fixes. Lower is closer to Flash Player.
+
+![Flash Player 32 · RGB MAE](docs/media/rendering.svg)
+
+Inspecting all 4,827 API entries went from 67.2 to **54.4 ms** in JS and from 67.5 to **52.8 ms** in WASM.
+
+Peak private memory stayed close to the previous measurements in the 128 MiB buffer test. Bitmap operations went from 41 to 44 ms in JS and from 42 to 43 ms in WASM. The frame rate measures ActionScript events.
+
+</details>
+
+[Method and SWF downloads](benchmarks/performance/README.md) · [Before](benchmarks/performance/before.json) · [After](benchmarks/performance/results.json)
 
 <a id="lab"></a>
 

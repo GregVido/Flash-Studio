@@ -220,12 +220,25 @@
             (br_if $pixels (i32.lt_u (local.get $i) (local.get $end))))))
       (br_if $cells (i32.lt_u (local.get $i) (local.get $width8)))))
 
+  ;; Scale and round in the same order as the scalar tail. Saturating
+  ;; conversion maps NaN and negative samples to zero before the byte clamp.
+  (func $channel_pair (param $addr i32) (param $fractal i32) (result v128)
+    (local $v v128)
+    (local.set $v (f64x2.mul (v128.load (local.get $addr)) (f64x2.splat (f64.const 255))))
+    (if (local.get $fractal)
+      (then (local.set $v (f64x2.add (local.get $v) (f64x2.splat (f64.const 255))))))
+    (local.set $v (f64x2.add (local.get $v) (f64x2.splat (f64.const 0.5))))
+    (if (local.get $fractal)
+      (then (local.set $v (f64x2.mul (local.get $v) (f64x2.splat (f64.const 0.5))))))
+    (i32x4.trunc_sat_f64x2_u_zero (local.get $v)))
+
   (func (export "perlinRows") (param $axis i32) (param $width i32) (param $height i32)
     (param $passes i32) (param $table i32) (param $channels i32) (param $grayscale i32) (param $fractal i32)
     (param $row i32)
     (local $width8 i32) (local $stride i32) (local $y i32) (local $base i32) (local $target i32)
     (local $ch i32) (local $gradient i32) (local $p i32) (local $amp f64)
     (local $i i32) (local $value f64) (local $color i32) (local $active i32)
+    (local $pixels v128) (local $factor v128)
     (local.set $width8 (i32.shl (local.get $width) (i32.const 3)))
     (local.set $stride (i32.mul (i32.add (local.get $width) (local.get $height)) (i32.const 24)))
     (local.set $y (i32.add (local.get $axis) (i32.mul (local.get $width) (i32.const 24))))
@@ -252,21 +265,48 @@
             (local.set $gradient (i32.add (local.get $gradient) (i32.const 4096)))))
         (local.set $color (select (i32.const 255) (i32.const 0) (i32.eq (local.get $ch) (i32.const 3))))
         (local.set $i (i32.const 0))
-        (local.set $target (i32.add (local.get $base) (local.get $ch)))
-        (loop $pack
-          (if (local.get $active)
-            (then
-              (local.set $value (f64.mul (f64.load (i32.add (local.get $row) (local.get $i))) (f64.const 255)))
-              (local.set $value (if (result f64) (local.get $fractal)
-                (then (f64.mul (f64.add (f64.add (local.get $value) (f64.const 255)) (f64.const 0.5)) (f64.const 0.5)))
-                (else (f64.add (local.get $value) (f64.const 0.5)))))
-              (local.set $color (i32.trunc_sat_f64_u (f64.min (f64.const 255) (local.get $value))))))
-          (if (i32.and (local.get $grayscale) (i32.eqz (local.get $ch)))
-            (then (i32.store (local.get $target) (i32.mul (local.get $color) (i32.const 0x10101))))
-            (else (i32.store8 (local.get $target) (local.get $color))))
-          (local.set $target (i32.add (local.get $target) (i32.const 4)))
-          (local.set $i (i32.add (local.get $i) (i32.const 8)))
-          (br_if $pack (i32.lt_u (local.get $i) (local.get $width8))))
+        ;; Assemble four RGBA pixels together. Channel zero replaces all
+        ;; four words, so unselected channels never inherit old scratch data.
+        (block $packed
+          (block $tail
+            (br_if $tail (i32.lt_u (local.get $width) (i32.const 4)))
+            (local.set $factor (i32x4.splat
+              (select (i32.const 0x10101)
+                (i32.shl (i32.const 1) (i32.shl (local.get $ch) (i32.const 3)))
+                (i32.and (local.get $grayscale) (i32.eqz (local.get $ch))))))
+            (local.set $target (local.get $base))
+            (loop $groups
+              (local.set $pixels (i32x4.splat (local.get $color)))
+              (if (local.get $active)
+                (then
+                  (local.set $pixels
+                    (i32x4.min_u (i32x4.splat (i32.const 255))
+                      (i8x16.shuffle 0 1 2 3 4 5 6 7 16 17 18 19 20 21 22 23
+                        (call $channel_pair (i32.add (local.get $row) (local.get $i)) (local.get $fractal))
+                        (call $channel_pair (i32.add (i32.add (local.get $row) (local.get $i)) (i32.const 16)) (local.get $fractal)))))))
+              (local.set $pixels (i32x4.mul (local.get $pixels) (local.get $factor)))
+              (if (local.get $ch)
+                (then (local.set $pixels (v128.or (local.get $pixels) (v128.load (local.get $target))))))
+              (v128.store (local.get $target) (local.get $pixels))
+              (local.set $target (i32.add (local.get $target) (i32.const 16)))
+              (local.set $i (i32.add (local.get $i) (i32.const 32)))
+              (br_if $groups (i32.le_u (i32.add (local.get $i) (i32.const 32)) (local.get $width8))))
+            (br_if $packed (i32.eq (local.get $i) (local.get $width8))))
+          (local.set $target (i32.add (i32.add (local.get $base) (local.get $ch)) (i32.shr_u (local.get $i) (i32.const 1))))
+          (loop $pack
+            (if (local.get $active)
+              (then
+                (local.set $value (f64.mul (f64.load (i32.add (local.get $row) (local.get $i))) (f64.const 255)))
+                (local.set $value (if (result f64) (local.get $fractal)
+                  (then (f64.mul (f64.add (f64.add (local.get $value) (f64.const 255)) (f64.const 0.5)) (f64.const 0.5)))
+                  (else (f64.add (local.get $value) (f64.const 0.5)))))
+                (local.set $color (i32.trunc_sat_f64_u (f64.min (f64.const 255) (local.get $value))))))
+            (if (i32.and (local.get $grayscale) (i32.eqz (local.get $ch)))
+              (then (i32.store (local.get $target) (i32.mul (local.get $color) (i32.const 0x10101))))
+              (else (i32.store8 (local.get $target) (local.get $color))))
+            (local.set $target (i32.add (local.get $target) (i32.const 4)))
+            (local.set $i (i32.add (local.get $i) (i32.const 8)))
+            (br_if $pack (i32.lt_u (local.get $i) (local.get $width8)))))
         (local.set $ch (i32.add (local.get $ch) (select (i32.const 3) (i32.const 1) (local.get $grayscale))))
         (br_if $channels_loop (i32.lt_u (local.get $ch) (i32.const 4))))
       (local.set $base (i32.add (local.get $base) (i32.shl (local.get $width) (i32.const 2))))

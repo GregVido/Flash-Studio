@@ -153,7 +153,7 @@ export async function imageKernels() {
             if (width > 65535) return false;
             const scratch = reserve(row + (width + 1) * 8);
             if (!scratch) return false;
-            scratch.set(new Uint8Array(grid), axis);
+            // X is repacked below. Copy only the Y descriptors that stay in their original layout.
             scratch.set(new Uint8Array(lattice), table);
             // Within a lattice cell every column uses the same four gradients.
             // Pack fractions, interpolation weights and runs once, for all rows
@@ -163,6 +163,8 @@ export async function imageKernels() {
             const descriptors = new Uint32Array(scratch.buffer);
             for (let pass = 0; pass < passes; ++pass) {
                 const start = pass * (width + height);
+                const y = (start + width) * 24;
+                scratch.set(new Uint8Array(grid, y, height * 24), axis + y);
                 const x = (axis >>> 3) + start * 3;
                 let run = 2 * (x + width * 2), cell = -1;
                 for (let i = 0; i < width; ++i) {

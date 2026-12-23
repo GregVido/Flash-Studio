@@ -162,8 +162,9 @@ std::string texture_tiles(const Paint& paint, unsigned shape, const EmbeddedBitm
     const auto image = texture_id(shape, texture.bitmap);
     for (auto y = top; y < bottom; ++y)
         for (auto x = left; x < right; ++x)
-            output += std::format("<use xlink:href=\"#{}\" x=\"{}\" y=\"{}\"/>\n", image,
-                std::int64_t{x} * bitmap.width, std::int64_t{y} * bitmap.height);
+            output += std::format("<use xlink:href=\"#{}\" x=\"{}\" y=\"{}\"{}/>\n", image,
+                std::int64_t{x} * bitmap.width, std::int64_t{y} * bitmap.height,
+                texture.smooth ? "" : " image-rendering=\"pixelated\"");
     return output + "</g></g>\n";
 }
 
@@ -235,6 +236,71 @@ Asset export_shape(unsigned code, ByteView payload, const Movie* movie)
 
 namespace
 {
+// A browser can antialias both sides of a shared clip independently, exposing
+// the backdrop. Assemble full, pixel-aligned bitmap tiles before scaling.
+// Keep actual masks, overlaps, strokes, resampling and vector art as SVG.
+std::optional<Asset> joined_texture(const Movie& movie, const std::vector<Fill>& fills,
+    const std::array<std::int32_t, 4>& bounds, std::vector<BitmapEdge>& borders)
+{
+    const auto [left, right, top, bottom] = bounds;
+    const auto w = std::int64_t{right} - left, h = std::int64_t{bottom} - top;
+    if (w <= 0 || h <= 0 || w % 20 || h % 20 || w / 20 > 4096 || h / 20 > 4096 ||
+        w / 20 * (h / 20) > 4 * 1024 * 1024) return std::nullopt;
+    std::vector<BitmapTile> tiles;
+    bool shared = false;
+    for (const auto& fill : fills)
+    {
+        if (fill.edges.empty()) continue;
+        const auto& texture = fill.paint.texture;
+        if (!texture || texture->repeat || texture->smooth || tiles.size() >= 128 ||
+            fill.edges.size() != 4) return std::nullopt;
+        const auto& m = texture->matrix;
+        if (m.scale_x != 20 || m.scale_y != 20 || m.skew_x || m.skew_y ||
+            m.x < left || m.x >= right || m.y < top || m.y >= bottom ||
+            (m.x - left) % 20 || (m.y - top) % 20) return std::nullopt;
+        const auto index = movie.character(texture->bitmap);
+        if (!index) return std::nullopt;
+        const auto code = movie.tags().at(*index).code;
+        if (code != 6 && code != 20 && code != 21 && code != 35 && code != 36 && code != 90)
+            return std::nullopt;
+        // Each side must connect the next pair of corners, in either winding.
+        std::int64_t x2 = m.x, y2 = m.y;
+        for (const auto& edge : fill.edges)
+        {
+            if (edge.bezier) return std::nullopt;
+            x2 = (std::max)({x2, edge.from.x, edge.to.x});
+            y2 = (std::max)({y2, edge.from.y, edge.to.y});
+        }
+        if (x2 <= m.x || y2 <= m.y || x2 > right || y2 > bottom ||
+            (x2 - m.x) % 20 || (y2 - m.y) % 20) return std::nullopt;
+        const Point corners[]{{m.x, m.y}, {x2, m.y}, {x2, y2}, {m.x, y2}};
+        unsigned sides = 0;
+        for (const auto& edge : fill.edges)
+            for (unsigned i = 0; i < 4; ++i)
+            {
+                const auto& a = corners[i];
+                const auto& b = corners[(i + 1) % 4];
+                if (edge.from == a && edge.to == b) sides |= 1u << i;
+                if (edge.from == b && edge.to == a) sides |= 16u << i;
+            }
+        if (sides != 15 && sides != 240) return std::nullopt;
+        const BitmapTile tile{*index, static_cast<unsigned>((m.x - left) / 20),
+            static_cast<unsigned>((m.y - top) / 20), static_cast<unsigned>((x2 - m.x) / 20),
+            static_cast<unsigned>((y2 - m.y) / 20)};
+        for (const auto& other : tiles)
+        {
+            const auto dx = (std::min)(tile.x + tile.width, other.x + other.width);
+            const auto dy = (std::min)(tile.y + tile.height, other.y + other.height);
+            const auto x = (std::max)(tile.x, other.x), y = (std::max)(tile.y, other.y);
+            if (dx > x && dy > y) return std::nullopt;
+            if ((dx == x && dy > y) || (dy == y && dx > x)) shared = true;
+        }
+        tiles.push_back(tile);
+    }
+    if (!shared && tiles.size() != 1) return std::nullopt;
+    return join_bitmap_tiles(movie, static_cast<unsigned>(w / 20), static_cast<unsigned>(h / 20), tiles, borders);
+}
+
 Asset render_shape_svg(const ShapeDrawing& drawing, const Movie* movie, bool patterns, std::string* paths = nullptr)
 {
     const auto character = drawing.character;
@@ -320,6 +386,24 @@ Asset render_shape_svg(const ShapeDrawing& drawing, const Movie* movie, bool pat
     {
         return (paint.color.r << 16) | (paint.color.g << 8) | paint.color.b;
     };
+    if (patterns && movie && serial && lines.size() == 1)
+    {
+        std::vector<BitmapEdge> borders;
+        if (const auto png = joined_texture(*movie, fills, bounds, borders);
+            png && png->bytes.size() <= (svg_limit - svg.size() - 256) / 4 * 3)
+        {
+            if (paths && !borders.empty())
+            {
+                *paths = ",\"tileEdges\":[";
+                for (const auto& edge : borders)
+                    *paths += std::format("[{},{},{},{}],", edge.side, edge.position, edge.start, edge.end);
+                paths->back() = ']';
+            }
+            append_path(std::format(R"(<image x="{}" y="{}" width="{}" height="{}" image-rendering="pixelated" xlink:href="data:image/png;base64,{}"/></svg>)",
+                bounds[0], bounds[2], width, height, encode_base64(png->bytes)));
+            return {L".svg", Bytes(svg.begin(), svg.end())};
+        }
+    }
     if (serial)
     {
         append_path("<defs>\n");

@@ -123,7 +123,7 @@ import { tvQoS } from "./tvqos.js";
 import { disposeXML } from "./text.js";
 import { ObjectEncoding, dynamicProperties, DynamicPropertyOutput, recordResponseUrl } from "./media.js";
 import { as3Date, as3RegExp, as3Errors, initializeError } from "./builtins.js";
-import { createTextField, loadFonts, StyleSheet, TextFormat, TextRun, TextRenderer, TextLineMetrics, isEmbeddedTextFont, QName, Namespace, scriptXml, isXml, xmlProperty, xmlScope,
+import { createTextField, paintTextField, loadFonts, StyleSheet, TextFormat, TextRun, TextRenderer, TextLineMetrics, isEmbeddedTextFont, QName, Namespace, scriptXml, isXml, xmlProperty, xmlScope,
     xmlMethods, installXmlSettings, XMLNode, XMLDocument, resolveTextFont, deviceFontCompatible, isCffFont, embeddedFontHasGlyphs, embeddedGlyphIndex } from "./text.js";
 import { textEngine } from "./text-engine.js";
 import { mediaAdapters, soundChannelView, syncTimelineAudio, ByteArray, createDomainMemory, minDomainMemoryLength,
@@ -238,6 +238,24 @@ symbols.append(stageClip);
 art.setAttribute("clip-path", "url(#stage-bounds)");
 art.before(background);
 
+// The SVG is measured in twips. Flash still draws a visible one-pixel
+// hairline for positive subpixel widths. Keep the original attributes for
+// readGraphicsData, hit testing and BitmapData.draw.
+function displayStroke(node, pixels, square) {
+    if (pixels > 0 && pixels < 1) {
+        node.style.strokeWidth = "1";
+        node.style.vectorEffect = "non-scaling-stroke";
+    }
+    if (square && pixels <= 1) node.setAttribute("shape-rendering", "crispEdges");
+}
+
+function rectangularStroke(d) {
+    if (d.length > 150 || !/^M-?\d+ -?\d+(?:L-?\d+ -?\d+){4}Z$/.test(d)) return false;
+    const [x0,y0,x1,y1,x2,y2,x3,y3,x4,y4] = d.match(/-?\d+/g).map(Number);
+    return x0 === x4 && y0 === y4 && ((x0 === x1 && y1 === y2 && x2 === x3 && y3 === y0) ||
+        (y0 === y1 && x1 === x2 && y2 === y3 && x3 === x0));
+}
+
 function asset(id, bundle) {
     const definition = bundle.scene.assets[id];
     if (!definition) return element("g");
@@ -261,6 +279,7 @@ function asset(id, bundle) {
                 element("path", {d, fill:"none", stroke:paint, "stroke-opacity":alpha / 255, "stroke-width":width || 1,
                     "stroke-linecap":cap, "stroke-linejoin":join, "stroke-miterlimit":miter,
                     ...(width ? {} : {"vector-effect":"non-scaling-stroke"})});
+            if (width <= 20) displayStroke(path, width / 20, rectangularStroke(d));
             if (width === undefined && alpha === 255) solidAssetColors.set(path, rgb);
             node.append(path);
         }
@@ -363,10 +382,6 @@ function appendColorTransfer(filter, input, transform, result) {
 
 function appendFilterEffects(filter, transform, effects, units = 20) {
     let input = "SourceGraphic";
-    if (transform) {
-        input = appendColorTransfer(filter, input, transform, "colored");
-        if (transform[7] > 0) input = preserveCoverage(filter, input);
-    }
     for (const [index, effect] of effects.entries()) {
         const result = "effect" + index;
         const [kind, x, y, a, b, color, alpha, flags, passes] = effect;
@@ -428,11 +443,16 @@ function appendFilterEffects(filter, transform, effects, units = 20) {
         }
         input = result;
     }
-    return input;
+    // Flash applies the display object's color transform to the filtered
+    // surface. A knockout, shadow or glow must receive the same tint and
+    // alpha as the original pixels.
+    if (!transform) return input;
+    const colored = appendColorTransfer(filter, input, transform, "colored");
+    return transform[7] > 0 ? preserveCoverage(filter, colored, input) : colored;
 }
 
-function preserveCoverage(filter, input) {
-    const coverage = element("feComponentTransfer", { in: "SourceAlpha", result: "coverage" });
+function preserveCoverage(filter, input, source = "SourceAlpha") {
+    const coverage = element("feComponentTransfer", { in: source, result: "coverage" });
     coverage.append(element("feFuncA", { type: "linear", slope: 255 }));
     filter.append(coverage, element("feComposite", { in: input, in2: "coverage", operator: "in", result: "covered" }));
     return "covered";
@@ -1300,7 +1320,18 @@ function property(layer, name) {
 
 let nextFocus;
 const eventListenersByNode = new WeakMap();
-const listenerKey = (type, capture) => JSON.stringify([type, Boolean(capture)]);
+// Reuse the serialized keys for common event names. Keep the original key
+// semantics for coerced values and bound storage for custom event names.
+const listenerKeys = [new Map(), new Map()];
+function listenerKey(type, capture) {
+    if (typeof type !== "string" || type.length > 64) return JSON.stringify([type, Boolean(capture)]);
+    const cache = listenerKeys[capture ? 1 : 0];
+    const known = cache.get(type);
+    if (known !== undefined) return known;
+    const key = JSON.stringify([type, Boolean(capture)]);
+    if (cache.size < 128) cache.set(type, key);
+    return key;
+}
 const isObserved = (listeners, type) => Boolean(listeners?.get(listenerKey(type, false))?.size ||
     listeners?.get(listenerKey(type, true))?.size);
 function adaptEvent(event, type, node) {
@@ -1407,10 +1438,10 @@ function eventView(node) {
             if (handle) {
                 node.removeEventListener(eventType, handle, Boolean(capture));
                 byCallback.delete(callback);
-                if (eventType === "click" && !listeners.get('["click",false]')?.size && !listeners.get('["click",true]')?.size)
+                if (eventType === "click" && !isObserved(listeners, eventType))
                     clickTargets.delete(node);
                 if (pointerEvents.has(eventType) && node instanceof SVGElement &&
-                    ![...pointerEvents].some(type => listeners.get(JSON.stringify([type, false]))?.size || listeners.get(JSON.stringify([type, true]))?.size))
+                    ![...pointerEvents].some(type => isObserved(listeners, type)))
                     node.removeAttribute("data-flash-pointer-listener");
                 if ((eventType === "enterFrame" || eventType === "render") && !isObserved(listeners, eventType)) {
                     const references = eventType === "render" ? renderReferences : frameReferences;
@@ -1918,6 +1949,8 @@ function watchTexturedMesh(surface, mesh) {
         ...(stroke !== "none" && (!strokeWidth || !scaleStroke) ? {"vector-effect":"non-scaling-stroke"} : {}) });
     const add = (kind, values = {}) => {
         const node = element(kind, { ...attributes(), ...values });
+        if (stroke !== "none" && strokeWidth <= 1)
+            displayStroke(node, strokeWidth, kind === "rect" && !values.rx && !values.ry);
         if (fill.startsWith("#") && Number(fillAlpha) === 1 && stroke === "none")
             solidAssetColors.set(node, Number.parseInt(fill.slice(1), 16));
         container.append(node);
@@ -2604,6 +2637,34 @@ function refreshColorScopes() {
             node.style.setProperty("--flash-color-filter", value);
         if (!composedNodes.has(node)) node.setAttribute("data-flash-composed-color", "");
     };
+    // A nested SVG filter can invalidate only the moving child's geometric
+    // bounds, leaving the previous shadow on screen. Keep the shadow and
+    // the outer RGB transfer in one filter, in Flash drawing order.
+    const mergeChildEffect = (node, transform) => {
+        let part = node;
+        while (part.localName === "g" && !part.hasAttribute("mask") && !part.hasAttribute("clip-path") &&
+            !part.hasAttribute("data-flash-composite") && !part.style.mixBlendMode) {
+            // Display containers often have an empty graphics group alongside
+            // the timeline. Only skip it while it has no drawable children.
+            let child = null;
+            for (const candidate of part.children) {
+                if (candidate.localName === "g" && !candidate.childElementCount && !priorUrl(candidate)) continue;
+                if (child) return false;
+                child = candidate;
+            }
+            if (!child || active.has(child) || child.hasAttribute("mask") || child.hasAttribute("clip-path") ||
+                child.hasAttribute("data-flash-composite") || child.style.mixBlendMode) return false;
+            const url = priorUrl(child), plan = filterPlan(url);
+            if (plan?.effects.length) {
+                apply(node, "");
+                apply(child, colorUrl(plan.transform ? {transform: plan.transform} : null, plan.effects, true, transform));
+                return true;
+            }
+            if (url || Number(child.getAttribute("opacity") ?? 1) !== 1) return false;
+            part = child;
+        }
+        return false;
+    };
     const visit = (node, outer) => {
         const own = scopes.get(node);
         const combined = composeRgb(outer, own);
@@ -2611,36 +2672,23 @@ function refreshColorScopes() {
         const plan = filterPlan(previous);
         if (split.has(node)) {
             if (own || plan?.effects.length)
-                apply(node, colorUrl(null, effectColors(plan?.effects ?? [], outer), false));
+                apply(node, colorUrl(null, effectColors(plan?.effects ?? [], combined), false));
             for (const child of node.children)
                 if (child instanceof SVGGraphicsElement && !child.hasAttribute("data-flash-hit"))
                     visit(child, combined);
         } else if (outer) {
             const merge = canSplit(node, own);
-            const effects = merge ? effectColors(plan?.effects ?? [], outer) : [];
-            const tint = colorUrl(combined, effects, effectOutsets(node) || (!merge && Boolean(previous)));
+            const effects = merge ? plan?.effects ?? [] : [];
+            const expanded = effectOutsets(node);
+            if (expanded && merge && !effects.length && mergeChildEffect(node, combined.transform)) return;
+            const tint = colorUrl(combined, effects, expanded || (!merge && Boolean(previous)));
             apply(node, [merge ? "" : previous, tint].filter(value => value && value !== "none").join(" "));
         }
     };
     for (const node of roots) if (!split.has(node.parentElement)) visit(node, null);
     for (const [node, {transform}] of scopes) {
         if (active.has(node) || filterPlan(priorUrl(node))?.effects.length || !effectOutsets(node)) continue;
-        // A separate color filter on a wrapper can crop its only child's glow to the geometric bounds.
-        // Put both operations in one filter and apply the wrapper's tint after the child's effects.
-        let part = node;
-        while (part.childElementCount === 1 && part.localName === "g" &&
-            !part.hasAttribute("mask") && !part.hasAttribute("clip-path") &&
-            !part.hasAttribute("data-flash-composite") && !part.style.mixBlendMode &&
-            (part === node || (!active.has(part) && !priorUrl(part) && Number(part.getAttribute("opacity") ?? 1) === 1))) {
-            part = part.firstElementChild;
-            const plan = filterPlan(priorUrl(part));
-            if (!active.has(part) && plan?.effects.length && !part.hasAttribute("mask") && !part.hasAttribute("clip-path") &&
-                !part.hasAttribute("data-flash-composite") && !part.style.mixBlendMode) {
-                apply(node, "");
-                apply(part, colorUrl(plan.transform ? {transform: plan.transform} : null, plan.effects, true, transform));
-                break;
-            }
-        }
+        mergeChildEffect(node, transform);
     }
     for (const node of composedNodes) if (!active.has(node)) {
         node.style.removeProperty("--flash-color-filter");
@@ -2711,7 +2759,7 @@ function displayTransform(node, effects = () => [], writeMatrix = value => setDi
         if (live.layout !== layout) {
             live.filter.replaceChildren();
             appendFilterEffects(live.filter, transform, rendered);
-            live.channels = [...live.filter.firstElementChild.children];
+            live.channels = [...live.filter.querySelector('[result="colored"]').children];
             live.layout = layout;
         } else {
             live.channels.forEach((channel, index) => {
@@ -3591,8 +3639,10 @@ function dynamicMovieTimeline(node) {
                 -Math.sin(angle + skew) * scaleY, Math.cos(angle + skew) * scaleY, x, y));
             return;
         }
-        node.setAttribute("transform", "translate(" + x * 20 + " " + y * 20 + ") rotate(" + rotation +
-            ") scale(" + scaleX + " " + scaleY + ")");
+        // Keep writes synchronous for hit testing, masks and localToGlobal.
+        const position = "translate(" + x * 20 + " " + y * 20 + ")";
+        node.setAttribute("transform", rotation === 0 && scaleX === 1 && scaleY === 1 ? position :
+            position + " rotate(" + rotation + ") scale(" + scaleX + " " + scaleY + ")");
     });
     for (const key of Object.keys(transform))
         Object.defineProperty(view, key, {
@@ -3709,7 +3759,8 @@ function scriptTimer(initialDelay, initialRepeats = 0) {
 }
 
 )JS" R"JS(function rgba(value, opaque = false) {
-    return "rgba(" + [value >>> 16 & 255, value >>> 8 & 255, value & 255, opaque ? 1 : (value >>> 24) / 255].join(",") + ")";
+    return "rgba(" + (value >>> 16 & 255) + "," + (value >>> 8 & 255) + "," + (value & 255) +
+        "," + (opaque ? 1 : (value >>> 24) / 255) + ")";
 }
 
 
@@ -3765,7 +3816,9 @@ function noiseAxes(width, height, baseX, baseY, passes, stitch, offsets, permuta
             const wrap = 4096 + period;
             for (let index = 0; index < size; ++index, ++entry) {
                 const coordinate = (index + shift) * frequency * ratio + 4096;
-                const cell = Math.trunc(coordinate), fraction = coordinate - cell;
+                // Large negative offsets (or later octaves) can cross the 4096
+                // bias. The sample must stay inside its cell, with 0 <= t < 1.
+                const cell = Math.floor(coordinate), fraction = coordinate - cell;
                 const first = (cell - (period && cell >= wrap ? period : 0)) & 255;
                 const second = (cell + 1 - (period && cell + 1 >= wrap ? period : 0)) & 255;
                 indices[entry * 6] = axis === 0 ? permutation[first] : first;
@@ -3779,40 +3832,62 @@ function noiseAxes(width, height, baseX, baseY, passes, stitch, offsets, permuta
 }
 
 function fillPerlin(data, width, height, grid, lattice, passes, channels, grayscale, fractal) {
-    const order = new Int8Array(4).fill(-1);
-    for (let channel = 0, next = 0; channel < 4; ++channel)
-        if (channels & 1 << channel) order[channel] = grayscale ? (channel === 3 ? 1 : 0) : next++;
+    // All pixels in one horizontal lattice cell use the same four gradients.
+    // Accumulate in octave order, with the original double-precision dot products.
     const indices = new Int32Array(grid), values = new Float64Array(grid);
     const { permutation, gradients } = lattice;
-    const dot = (gradient, x, y) => gradients[gradient] * x + gradients[gradient + 1] * y;
-    const sample = (x, y, channel) => {
-        let sum = 0;
-        const base = channel * 512;
-        for (let octave = 0, weight = 1; octave < passes; ++octave, weight *= 0.5) {
-            const left = indices[x * 6], right = indices[x * 6 + 1];
-            const top = indices[y * 6], bottom = indices[y * 6 + 1];
-            const dx = values[x * 3 + 1], dy = values[y * 3 + 1], fx = values[x * 3 + 2];
-            const tl = dot(base + 2 * permutation[left + top], dx, dy);
-            const tr = dot(base + 2 * permutation[right + top], dx - 1, dy);
-            const bl = dot(base + 2 * permutation[left + bottom], dx, dy - 1);
-            const br = dot(base + 2 * permutation[right + bottom], dx - 1, dy - 1);
-            const a = tl + fx * (tr - tl), b = bl + fx * (br - bl);
-            const noise = a + values[y * 3 + 2] * (b - a);
-            sum += weight * (fractal ? noise : Math.abs(noise));
-            x += width + height;
-            y += width + height;
-        }
-        return Math.trunc(fractal ? ((sum * 255 + 255) + 0.5) * 0.5 : sum * 255 + 0.5);
-    };
-    for (let y = 0, index = 0; y < height; ++y) {
-        for (let x = 0; x < width; ++x, index += 4) {
-            const row = y + width;
-            if (grayscale) data[index] = data[index + 1] = data[index + 2] = sample(x, row, 0);
-            else for (let channel = 0; channel < 3; ++channel)
-                if (order[channel] >= 0) data[index + channel] = sample(x, row, order[channel]);
-            data[index + 3] = order[3] < 0 ? 255 : sample(x, row, order[3]);
+    const stride = width + height;
+    const sums = new Float64Array(width);
+    const ends = new Uint32Array(width * passes);
+    for (let octave = 0; octave < passes; ++octave) {
+        const base = octave * stride;
+        for (let x = 0; x < width;) {
+            const start = x, p = (base + x) * 6;
+            do { ++x; } while (x < width && indices[(base + x) * 6] === indices[p] &&
+                indices[(base + x) * 6 + 1] === indices[p + 1]);
+            ends[octave * width + start] = x;
         }
     }
+    let component = 0;
+    for (let channel = 0; channel < 4; ++channel) {
+        if (!(channels & (1 << channel)) || (grayscale && channel !== 0 && channel !== 3)) continue;
+        const base = component++ * 512;
+        for (let y = 0; y < height; ++y) {
+            sums.fill(0);
+            for (let octave = 0, weight = 1; octave < passes; ++octave, weight *= 0.5) {
+                const row = octave * stride + width + y;
+                const top = indices[row * 6], bottom = indices[row * 6 + 1];
+                const dy = values[row * 3 + 1], fy = values[row * 3 + 2];
+                for (let x = 0; x < width;) {
+                    const end = ends[octave * width + x];
+                    const cell = (octave * stride + x) * 6;
+                    const left = indices[cell], right = indices[cell + 1];
+                    const tl = base + 2 * permutation[left + top], tr = base + 2 * permutation[right + top];
+                    const bl = base + 2 * permutation[left + bottom], br = base + 2 * permutation[right + bottom];
+                    const ax = gradients[tl], ay = gradients[tl + 1] * dy;
+                    const bx = gradients[tr], by = gradients[tr + 1] * dy;
+                    const cx = gradients[bl], cy = gradients[bl + 1] * (dy - 1);
+                    const ex = gradients[br], ey = gradients[br + 1] * (dy - 1);
+                    for (let pos = cell / 2; x < end; ++x, pos += 3) {
+                        const dx = values[pos + 1], fx = values[pos + 2];
+                        const a = ax * dx + ay, b = bx * (dx - 1) + by;
+                        const c = cx * dx + cy, d = ex * (dx - 1) + ey;
+                        const upper = a + fx * (b - a), lower = c + fx * (d - c);
+                        const noise = upper + fy * (lower - upper);
+                        sums[x] += weight * (fractal ? noise : Math.abs(noise));
+                    }
+                }
+            }
+            for (let x = 0, p = y * width * 4 + channel; x < width; ++x, p += 4) {
+                const scaled = sums[x] * 255;
+                data[p] = Math.trunc(fractal ? ((scaled + 255) + 0.5) * 0.5 : scaled + 0.5);
+            }
+        }
+    }
+    if (grayscale)
+        for (let p = 0; p < data.length; p += 4) data[p + 1] = data[p + 2] = data[p];
+    if (!(channels & 8))
+        for (let p = 3; p < data.length; p += 4) data[p] = 255;
 }
 
 )JS" R"JS(function argbPixel(data, offset) {
@@ -4359,7 +4434,11 @@ class BitmapData {
     }
     fillRect(rect, color) {
         const {x, y, width, height} = rect;
-        this.context.clearRect(x, y, width, height);
+        // An opaque, pixel-aligned source-over fill replaces the entire covered area.
+        // Leave the two operations intact for partial edge coverage and alpha.
+        if (typeof color !== "number" || (this.transparent && color >>> 24 !== 255) ||
+            !Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(width) || !Number.isInteger(height))
+            this.context.clearRect(x, y, width, height);
         this.context.fillStyle = rgba(color, !this.transparent);
         this.context.fillRect(x, y, width, height);
         this.update();
@@ -4756,9 +4835,9 @@ function paintLayerSurface(node, context, tint, resources, crisp = false, effect
         paint.setTransform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e - left, matrix.f - top);
         paintDisplayContents(node, paint, resources);
         context.resetTransform();
-        if (tint) tintPixels(paint, width, height, tint, solid, crisp);
         if (kernels) applyShaderLayer(surface, kernels);
-        if (effects) context.filter = svgFilter(null, effects, 1);
+        if (effects) context.filter = svgFilter(tint, effects, 1);
+        else if (tint) tintPixels(paint, width, height, tint, solid, crisp);
         context.drawImage(surface, left, top);
     } finally {
         if (width * height <= 262144 && pool.length < 4) pool.push(surface);
@@ -4859,6 +4938,107 @@ function bitmapPaintBrush(context, pattern) {
     return brush ?? "transparent";
 }
 
+)JS" R"JS(// CanvasGradient only supports padded sRGB stops. Flash samples a 256-entry
+// ramp, including byte quantization before and after linear-light interpolation.
+function gradientRamp({stops, interpolation}) {
+    const linear = interpolation === "linearRGB";
+    const encode = i => {
+        const c = i / 255;
+        return Math.floor(255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055) + 1e-8);
+    };
+    const decode = i => {
+        const c = i / 255;
+        return Math.floor(255 * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4) + 1e-8);
+    };
+    const points = stops.map(([ratio, hex, alpha]) => {
+        const rgb = Number.parseInt(hex.slice(1), 16);
+        const channels = [rgb >> 16, rgb >> 8 & 255, rgb & 255];
+        return {offset: Math.round(ratio * 255), color: [...(linear ? channels.map(decode) : channels), alpha * 255]};
+    });
+    const data = new Uint8ClampedArray(1024);
+    for (let i = 0, index = 0; i < 256; ++i) {
+        while (index + 1 < points.length && points[index + 1].offset <= i) ++index;
+        const a = points[index], b = points[index + 1] ?? a;
+        const t = i <= a.offset || a === b ? 0 : (i - a.offset) / (b.offset - a.offset);
+        for (let channel = 0; channel < 4; ++channel) {
+            const v = a.color[channel] + t * (b.color[channel] - a.color[channel]);
+            data[4 * i + channel] = linear && channel !== 3 ? encode(Math.round(v)) : v;
+        }
+    }
+    return new Uint32Array(data.buffer);
+}
+
+function sampleGradientTile(pixels, pitch, width, height, matrix, gradient) {
+    const {radial, axis, spread} = gradient;
+    const table = gradient.ramp ??= gradientRamp(gradient);
+    const f = radial ? Math.min(0.99999, Math.max(-0.99999, axis.fx / axis.r)) : 0;
+    const k = 1 - f * f, radius = radial ? axis.r : axis.x2 - axis.x1;
+    const a = matrix.a / radius, b = matrix.b / radius;
+    const c = matrix.c / radius, d = matrix.d / radius;
+    // A quarter-pixel sample matches the high-quality Flash raster grid.
+    const x0 = (matrix.e - (radial ? f * axis.r : axis.x1)) / radius + (a + c) * 0.25;
+    const y0 = matrix.f / radius + (b + d) * 0.25;
+    for (let y = 0; y < height; ++y) {
+        let u = x0 + c * y, v = y0 + d * y;
+        for (let x = 0, index = y * pitch; x < width; ++x, ++index, u += a, v += b) {
+            // The focal point is the center at t=0. Solve for the expanding
+            // circle that passes through this pixel in gradient coordinates.
+            let t = radial ? (f * u + Math.sqrt(u * u + k * v * v)) / k : u;
+            if (spread === "repeat") t -= Math.floor(t);
+            else if (spread === "reflect") t = 1 - Math.abs(t - 2 * Math.floor(t / 2) - 1);
+            pixels[index] = table[Math.min(255, Math.max(0, Math.floor(t * 256)))];
+        }
+    }
+}
+
+let gradientTile;
+function paintSpreadGradient(node, context, shape, gradient, stroke) {
+    if (gradient.spread === "pad" && gradient.interpolation !== "linearRGB") return false;
+    const {m} = gradient;
+    const world = context.getTransform();
+    const inverse = world.inverse();
+    const toGradient = world.multiply(new DOMMatrix([m.a * 20, m.b * 20, m.c * 20, m.d * 20,
+        m.tx * 20, m.ty * 20])).inverse();
+    if (!Number.isFinite(toGradient.a)) return false;
+    const box = transformedBounds(localDisplayBounds(node), world);
+    const padding = stroke ? 1 + Math.ceil(context.lineWidth * Math.hypot(world.a, world.b, world.c, world.d) *
+        (context.lineJoin === "miter" ? context.miterLimit : 1)) : 1;
+    const left = Math.max(0, Math.floor(box.left) - padding), top = Math.max(0, Math.floor(box.top) - padding);
+    const right = Math.min(context.canvas.width, Math.ceil(box.right) + padding);
+    const bottom = Math.min(context.canvas.height, Math.ceil(box.bottom) + padding);
+    if (left >= right || top >= bottom) return true;
+    // Keep temporary storage bounded even for very large targets or tiny
+    // gradient periods. Canvas handles the original path, clip and blending.
+    const size = 256;
+    if (!gradientTile) {
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = size;
+        const paint = canvas.getContext("2d"), image = paint.createImageData(size, size);
+        gradientTile = {canvas, paint, image, pixels: new Uint32Array(image.data.buffer)};
+    }
+    const {canvas, paint, image, pixels} = gradientTile;
+    const rule = node.getAttribute("fill-rule") === "evenodd" ? "evenodd" : "nonzero";
+    for (let y = top; y < bottom; y += size) for (let x = left; x < right; x += size) {
+        const width = Math.min(size, right - x), height = Math.min(size, bottom - y);
+        sampleGradientTile(pixels, size, width, height, toGradient.translate(x, y), gradient);
+        paint.putImageData(image, 0, 0, 0, 0, width, height);
+        context.save();
+        try {
+            context.resetTransform();
+            const tile = new Path2D();
+            tile.rect(x, y, width, height);
+            context.clip(tile);
+            context.setTransform(world);
+            const brush = context.createPattern(canvas, "no-repeat");
+            brush.setTransform(inverse.translate(x, y));
+            context.imageSmoothingEnabled = false;
+            if (stroke) { context.strokeStyle = brush; context.stroke(shape); }
+            else { context.fillStyle = brush; context.fill(shape, rule); }
+        } finally { context.restore(); }
+    }
+    return true;
+}
+
 function colorGradient(brush, stops) {
     for (const [offset, color, opacity] of stops)
         brush.addColorStop(offset, color + Math.round(opacity * 255).toString(16).padStart(2, "0"));
@@ -4866,6 +5046,7 @@ function colorGradient(brush, stops) {
 }
 
 function paintGradientStroke(node, context, shape, gradient) {
+    if (paintSpreadGradient(node, context, shape, gradient, true)) return;
     const {radial, axis, m, stops} = gradient;
     const determinant = m.a * m.d - m.b * m.c;
     if (Math.abs(determinant) <= Number.EPSILON) {
@@ -5072,6 +5253,7 @@ function paintTexturedMesh(context, {bitmap, repeat, smooth, triangles, bounds})
             break;
         }
         case "foreignObject": {
+            if (node.hasAttribute("data-flash-text")) { paintTextField(node, context); break; }
             const mesh = texturedMeshes.get(node);
             if (mesh) { paintTexturedMesh(context, mesh); break; }
             const video = cameraVideos.get(node);
@@ -5115,29 +5297,31 @@ function paintTexturedMesh(context, {bitmap, repeat, smooth, triangles, bounds})
                 const definition = graphicsPaintDefinition(node.parentElement, fill);
                 const pattern = definition && bitmapPatterns.get(definition);
                 const gradient = definition && scriptGradients.get(definition);
-                let brush = fill;
-                let fillPath = shape, gradientMatrix;
-                if (pattern) {
-                    brush = bitmapPaintBrush(context, pattern);
-                } else if (gradient) {
-                    const { radial, axis, m, stops } = gradient;
-                    if (Math.abs(m.a * m.d - m.b * m.c) > Number.EPSILON) {
-                        gradientMatrix = new DOMMatrix([m.a * 20, m.b * 20, m.c * 20, m.d * 20, m.tx * 20, m.ty * 20]);
-                        fillPath = new Path2D();
-                        // Keep the fill in gradient coordinates and compensate the path.
-                        // Canvas applies its current transform when it paints the gradient.
-                        fillPath.addPath(shape, gradientMatrix.inverse());
-                        brush = radial ? context.createRadialGradient(axis.fx, axis.fy, 0, axis.cx, axis.cy, axis.r) :
-                            context.createLinearGradient(axis.x1, axis.y1, axis.x2, axis.y2);
-                        colorGradient(brush, stops);
-                    } else brush = stops.at(-1)[1];
-                }
-                if (gradientMatrix) { context.save(); context.transform(gradientMatrix.a, gradientMatrix.b, gradientMatrix.c,
-                    gradientMatrix.d, gradientMatrix.e, gradientMatrix.f); }
-                context.fillStyle = brush ?? "transparent";
                 context.globalAlpha = alpha * Math.min(1, Number(node.getAttribute("fill-opacity") ?? 1));
-                context.fill(fillPath, node.getAttribute("fill-rule") === "evenodd" ? "evenodd" : "nonzero");
-                if (gradientMatrix) context.restore();
+                if (!gradient || !paintSpreadGradient(node, context, shape, gradient, false)) {
+                    let brush = fill;
+                    let fillPath = shape, gradientMatrix;
+                    if (pattern) {
+                        brush = bitmapPaintBrush(context, pattern);
+                    } else if (gradient) {
+                        const { radial, axis, m, stops } = gradient;
+                        if (Math.abs(m.a * m.d - m.b * m.c) > Number.EPSILON) {
+                            gradientMatrix = new DOMMatrix([m.a * 20, m.b * 20, m.c * 20, m.d * 20, m.tx * 20, m.ty * 20]);
+                            fillPath = new Path2D();
+                            // Keep the fill in gradient coordinates and compensate the path.
+                            // Canvas applies its current transform when it paints the gradient.
+                            fillPath.addPath(shape, gradientMatrix.inverse());
+                            brush = radial ? context.createRadialGradient(axis.fx, axis.fy, 0, axis.cx, axis.cy, axis.r) :
+                                context.createLinearGradient(axis.x1, axis.y1, axis.x2, axis.y2);
+                            colorGradient(brush, stops);
+                        } else brush = stops.at(-1)[1];
+                    }
+                    if (gradientMatrix) { context.save(); context.transform(gradientMatrix.a, gradientMatrix.b, gradientMatrix.c,
+                        gradientMatrix.d, gradientMatrix.e, gradientMatrix.f); }
+                    context.fillStyle = brush ?? "transparent";
+                    context.fill(fillPath, node.getAttribute("fill-rule") === "evenodd" ? "evenodd" : "nonzero");
+                    if (gradientMatrix) context.restore();
+                }
             }
             if (stroke && stroke !== "none") {
                 context.globalAlpha = alpha * Math.min(1, Number(node.getAttribute("stroke-opacity") ?? 1));
@@ -8191,7 +8375,8 @@ function platformHasDefinition(key) {
 }
 
 function platformDefinition(key) {
-    if (platformDefinitions.has(key)) return platformDefinitions.get(key);
+    const existing = platformDefinitions.get(key);
+    if (existing !== undefined) return existing;
     let value;
     if (platformTypes.has(key)) value = classHooks.nativeClass(platformTypes.get(key));
     else if (languageTypes.has(key)) value = languageTypes.get(key);
@@ -8445,6 +8630,10 @@ const classHooks = {
     },
     nativeSymbol(name) {
         if (name === "SharedObject") return platformDefinition("flash.net.SharedObject");
+        // The platform registry is shared by all movies. Do not retain
+        // per-bundle symbols (domain, policy or navigation functions) here.
+        const existing = platformDefinitions.get(name);
+        if (existing !== undefined) return existing;
         const qualified = platformHasDefinition(name) ? name : qualifiedStaticSymbols.get(name);
         return qualified ? platformDefinition(qualified) : nativeSymbols[name];
     },
@@ -9468,6 +9657,65 @@ function dispatchLegacyClipPointer(event, type) {
     }
 }
 
+// SVG rasterizes separate display objects independently. At fractional scale
+// two solid, touching edges can both receive partial coverage. Paint one
+// narrow strip behind their common span without changing either object's bounds.
+function tileBacking(layers) {
+    const runs = new Map(), owners = new Set();
+    let backing = null, count = 0;
+    const plain = layer => {
+        const {row, node} = layer;
+        const [a, b, c, d] = row[2];
+        return layer.maskKey === "" && row[3] === 1 && !row[4] && row[6] && row.length <= 8 &&
+            a === 1 && !b && !c && d === 1 && !Object.keys(layer.overrides).length &&
+            !node.style.filter && !node.style.mixBlendMode && !scriptColors.has(node);
+    };
+    for (const layer of layers) {
+        if ((!layer.tile && !layer.tileWrapper) || !plain(layer)) continue;
+        // A strip can be tiled by placing identical, single-frame symbols
+        // inside a moving clip. Fold translations only, without flattening
+        // alpha, filters, masks, script-controlled or animated children.
+        let leaf = layer, x = layer.row[2][4], y = layer.row[2][5];
+        while (leaf.tileWrapper && leaf.child.layers.size === 1 && leaf.node.childElementCount === 1) {
+            const inner = leaf.child.layers.values().next().value;
+            if (inner.node !== leaf.node.firstElementChild || !plain(inner)) break;
+            x += inner.row[2][4];
+            y += inner.row[2][5];
+            leaf = inner;
+        }
+        const {tile, asset} = leaf;
+        if (!tile) continue;
+        const ox = tile.bounds[0] + x, oy = tile.bounds[1] + y;
+        for (const [side, pos, start, end] of tile.tileEdges) {
+            if (++count > 256) return null;
+            const horizontal = side >= 2;
+            const at = (horizontal ? oy : ox) + pos * 20;
+            const from = (horizontal ? ox : oy) + start * 20;
+            const to = from + (end - start) * 20;
+            const key = side + ":" + at;
+            for (const other of runs.get((side ^ 1) + ":" + at) ?? []) {
+                if (other.layer === layer) continue;
+                const lo = Math.max(from, other.from), hi = Math.min(to, other.to);
+                if (hi - lo < 40 || (lo - from) % 20 || (lo - other.from) % 20) continue;
+                const left = horizontal ? lo : at - 20, top = horizontal ? at - 20 : lo;
+                const width = horizontal ? hi - lo : 40, height = horizontal ? 40 : hi - lo;
+                const offset = (side & 1) ? -20 : 20;
+                const viewBox = [left - x + (horizontal ? 0 : offset), top - y + (horizontal ? offset : 0), width, height];
+                const strip = element("svg", {x:left, y:top, width, height, viewBox:viewBox.join(" "), overflow:"hidden"});
+                strip.append(asset.cloneNode(false));
+                backing ??= element("g", {"pointer-events":"none"});
+                backing.append(strip);
+                if (backing.childElementCount > 32) return null;
+                owners.add(layer);
+                owners.add(other.layer);
+            }
+            if (!runs.has(key)) runs.set(key, []);
+            runs.get(key).push({layer, from, to});
+        }
+    }
+    return backing && {node:backing, owners};
+}
+
 class Clip {
     constructor(id, node, ancestors = [], parent, layer, bindType = true, bundle = parent?.bundle ?? mainBundle) {
         this.id = id;
@@ -9766,6 +10014,11 @@ class Clip {
                 layer.child = new Clip(id, node, ancestry, this, layer);
                 layer.view = layer.child.view;
                 layer.child.seek(1, false);
+                if (this.data.frames.length === 1 && layer.child.hasTileEdges &&
+                    layer.child.layers.size === 1 && !layer.child.data.type) {
+                    layer.tileWrapper = true;
+                    this.hasTileEdges = true;
+                }
             } else if (data.buttons[id]) {
                 layer.button = makeButton(data.buttons[id], node, this, [...ancestry, id]);
             } else {
@@ -9777,6 +10030,10 @@ class Clip {
                     }
                     layer.assetId = timelineAsset(row, data);
                     layer.asset = asset(layer.assetId, this.bundle);
+                    if (definition?.tileEdges && this.data.frames.length === 1) {
+                        layer.tile = definition;
+                        this.hasTileEdges = true;
+                    }
                     node.setAttribute("data-flash-static", "");
                     node.append(layer.asset);
                 }
@@ -9796,7 +10053,16 @@ class Clip {
         return layer;
     }
 
+    invalidateTileBacking(layer) {
+        if (this.backing?.owners.has(layer)) {
+            this.backing.node.remove();
+            this.backing = null;
+        }
+        if (this.parentLayer?.tileWrapper) this.parent.invalidateTileBacking(this.parentLayer);
+    }
+
     update(layer, geometryOnly = false) {
+        if (this.backing || this.parentLayer?.tileWrapper) this.invalidateTileBacking(layer);
         const { row, node, overrides } = layer;
         let [a, b, c, d, x, y] = overrides.matrix ?? row[2];
         if (overrides.x !== undefined) x = Number(overrides.x) * 20;
@@ -9872,6 +10138,7 @@ class Clip {
     }
 
 )JS" R"JS(    refreshMasks() {
+        if (this.parentLayer?.tileWrapper) this.parent.invalidateTileBacking(this.parentLayer);
         const items = new Map(), masksByLayer = new Map();
         const layers = [...this.layers].sort((a, b) => a[0] - b[0]);
         this.childList.synchronize(layers.map(([, layer]) => layer.view));
@@ -9912,6 +10179,10 @@ class Clip {
         this.maskNodes = masksByLayer;
         this.animated = this.data.frames.length > 1 || this.timelineChildren.length > 0;
         const ordered = this.childList.order.map(view => items.has(view) ? items.get(view) : displayNodes.get(view)).filter(Boolean);
+        if (this.hasTileEdges) {
+            this.backing = tileBacking(layers.map(([, layer]) => layer).filter(layer => visibleLayers.has(layer.view)));
+            if (this.backing) ordered.unshift(this.backing.node);
+        }
         if (this.drawing) ordered.unshift(this.drawing);
         reconcileChildren(this.node, ordered);
     }
@@ -10083,9 +10354,144 @@ const frameEventMethods = {
 };
 const frameDispatch = [];
 
+// The browser may deliver the release in a different tab. Do not leave an
+// ActionScript movement key latched while the background clock is running.
+const heldKeys = new Map();
+stage.addEventListener("keydown", event => {
+    if (!event.repeat && event.keyCode && !event.isComposing)
+        heldKeys.set(event.code || event.keyCode, {code:event.code, key:event.key,
+            keyCode:event.keyCode, location:event.location, bubbles:true});
+}, true);
+window.addEventListener("keyup", event => heldKeys.delete(event.code || event.keyCode), true);
+function releaseStageKeys() {
+    if (!heldKeys.size) return;
+    const pending = [...heldKeys.values()];
+    heldKeys.clear();
+    for (const key of pending) stage.dispatchEvent(new KeyboardEvent("keyup", key));
+}
+window.addEventListener("blur", releaseStageKeys);
+
+// Browsers stop requestAnimationFrame in a background tab, but Flash keeps
+// dispatching ENTER_FRAME. Keep the simulation on the same monotonic clock
+// when the browser groups timer callbacks. Never replay a hidden queue on paint.
+// Batch background ticks. A request/response clock avoids a queue of
+// stale messages if the main thread is suspended. Only create a worker
+// while hidden; fall back to a normal timer under restrictive CSPs.
+let hiddenClock = null, useTimer = false;
+function stopHiddenClock() {
+    hiddenClock?.terminate();
+    hiddenClock = null;
+}
+function requestBackgroundFrame(delay) {
+    if (!useTimer) {
+        try {
+            if (!hiddenClock) {
+                const code = "onmessage = e => setTimeout(() => postMessage(0), e.data)";
+                const url = URL.createObjectURL(new Blob([code], {type:"text/javascript"}));
+                try { hiddenClock = new Worker(url); }
+                finally { URL.revokeObjectURL(url); }
+                const clock = hiddenClock;
+                clock.onmessage = () => { if (clock === hiddenClock) backgroundFrame(); };
+                clock.onerror = () => {
+                    if (clock !== hiddenClock) return;
+                    stopHiddenClock();
+                    useTimer = true;
+                    if (document.hidden) scheduleFrame();
+                };
+            }
+            hiddenClock.postMessage(delay);
+            return;
+        } catch {
+            stopHiddenClock();
+            useTimer = true;
+        }
+    }
+    hiddenTimer = setTimeout(backgroundFrame, delay);
+}
+let paintFrame = null, hiddenTimer = null;
+function scheduleFrame() {
+    if (document.hidden) {
+        const delay = Math.min(1000, Math.max(200, 1000 / stageView.frameRate - accumulated));
+        requestBackgroundFrame(delay);
+    } else {
+        paintFrame = requestAnimationFrame(animate);
+    }
+}
+function backgroundFrame() {
+    hiddenTimer = null;
+    if (document.hidden) animate(performance.now());
+}
+function switchFrameDriver() {
+    stopHiddenClock();
+    if (paintFrame !== null) cancelAnimationFrame(paintFrame);
+    if (hiddenTimer !== null) clearTimeout(hiddenTimer);
+    paintFrame = hiddenTimer = null;
+    const now = performance.now();
+    // Complete the last partial timer interval before accepting new input.
+    try {
+        if (document.hidden) releaseStageKeys();
+        else if (running && !systemPaused && previous !== undefined) advanceTimeline(now, true);
+    } finally {
+        previous = now;
+        accumulated %= 1000 / stageView.frameRate;
+        scheduleFrame();
+    }
+}
+
+function advanceTimeline(time, hidden) {
+    const movieStep = 1000 / data.fps;
+    const interval = 1000 / stageView.frameRate;
+    const elapsed = Math.max(0, time - (previous ?? time));
+    const limit = hidden ? 1250 : 100;
+    accumulated = Math.min(accumulated + Math.min(elapsed, limit), Math.max(limit, interval));
+    // Hidden timers commonly arrive once per second. Bound the work in
+    // either mode so a sleeping machine cannot trigger an unbounded loop.
+    const workLimit = accumulated >= 2 * interval ? performance.now() + (hidden ? 32 : 8) : Infinity;
+    while (accumulated >= interval) {
+        for (const reference of frameListeners) frameDispatch.push(reference);
+        for (const reference of frameDispatch) {
+            const node = reference.deref();
+            if (node) node.dispatchEvent(frameEvent);
+            else frameListeners.delete(reference);
+        }
+        frameDispatch.length = 0;
+        legacy.tick();
+        if (legacyFrameActions.size)
+            for (const clip of [...legacyFrameActions]) if (clip.node.isConnected) clip.runLegacyClipEvent(legacyClipEvent.enterFrame);
+        if (root.node.isConnected) root.tick();
+        for (const reference of scriptedNodes) {
+            const node = reference.deref();
+            if (!node) { scriptedNodes.delete(reference); continue; }
+            const clip = authoredClips.get(node);
+            if (!clip) { untrackScriptedNode(node); continue; }
+            if (!node.isConnected) {
+                if (clip.started && !clip.detached) clip.detach();
+                continue;
+            }
+            if (!clip.started || clip.detached) clip.start();
+            if (clip?.animated) {
+                const movieInterval = 1000 / clip.bundle.scene.fps;
+                clip.time = (clip.time ?? 0) + movieStep;
+                while (clip.time + 0.01 >= movieInterval) {
+                    clip.tick();
+                    clip.time -= movieInterval;
+                }
+            }
+        }
+        accumulated -= interval;
+        if (accumulated >= interval && performance.now() >= workLimit) break;
+    }
+}
+
 function animate(time) {
-    requestAnimationFrame(animate);
+    paintFrame = null;
+    scheduleFrame();
     if (systemPaused) { previous = time; return; }
+    if (document.hidden) {
+        if (running) advanceTimeline(time, true);
+        previous = time;
+        return;
+    }
     if (pendingViewports.size) {
         for (const node of pendingViewports) updateViewport(node);
         pendingViewports.clear();
@@ -10096,47 +10502,7 @@ function animate(time) {
         else if (node.isConnected) updateHitArea(node);
     }
     invalidateViewport();
-    if (running) {
-        const movieStep = 1000 / data.fps;
-        const interval = 1000 / stageView.frameRate;
-        accumulated = Math.min(accumulated + Math.min(time - (previous ?? time), 100), Math.max(100, interval));
-        // Spread catch-up work across paints after a long main-thread task.
-        const workLimit = accumulated >= 2 * interval ? performance.now() + 8 : Infinity;
-        while (accumulated >= interval) {
-            for (const reference of frameListeners) frameDispatch.push(reference);
-            for (const reference of frameDispatch) {
-                const node = reference.deref();
-                if (node) node.dispatchEvent(frameEvent);
-                else frameListeners.delete(reference);
-            }
-            frameDispatch.length = 0;
-            legacy.tick();
-            if (legacyFrameActions.size)
-                for (const clip of [...legacyFrameActions]) if (clip.node.isConnected) clip.runLegacyClipEvent(legacyClipEvent.enterFrame);
-            if (root.node.isConnected) root.tick();
-            for (const reference of scriptedNodes) {
-                const node = reference.deref();
-                if (!node) { scriptedNodes.delete(reference); continue; }
-                const clip = authoredClips.get(node);
-                if (!clip) { untrackScriptedNode(node); continue; }
-                if (!node.isConnected) {
-                    if (clip.started && !clip.detached) clip.detach();
-                    continue;
-                }
-                if (!clip.started || clip.detached) clip.start();
-                if (clip?.animated) {
-                    const movieInterval = 1000 / clip.bundle.scene.fps;
-                    clip.time = (clip.time ?? 0) + movieStep;
-                    while (clip.time + 0.01 >= movieInterval) {
-                        clip.tick();
-                        clip.time -= movieInterval;
-                    }
-                }
-            }
-            accumulated -= interval;
-            if (accumulated >= interval && performance.now() >= workLimit) break;
-        }
-    }
+    if (running) advanceTimeline(time, false);
     previous = time;
     if (renderRequested) {
         renderRequested = false;
@@ -10286,7 +10652,9 @@ try {
         });
         window.addEventListener("blur", () => legacy.clearKeys());
     }
-    requestAnimationFrame(animate);
+    document.addEventListener("visibilitychange", switchFrameDriver);
+    if (document.hidden) previous = performance.now();
+    scheduleFrame();
 } catch (error) {
     console.error(error);
     if (location.protocol === "file:") console.error(document.documentElement.lang === "en" ?

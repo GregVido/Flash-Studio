@@ -1,18 +1,32 @@
 # Flash Player, WebAssembly and JavaScript performance
 
-[Interactive charts](https://flash-studio.gregvido.com/?lang=en#performance) · [45 measured sessions](results.json) · [Per-launch values](../../docs/performance.json) · [AVM2 compatibility](../avm2/README.md)
+[45 baseline sessions](before.json) · [45 new sessions](results.json) · [Per-launch values](../../docs/performance.json) · [AVM2 compatibility](../avm2/README.md)
 
 ![Five SWFs in three runtimes. The WebAssembly export leads the gravity and Perlin workloads. All three are near 60 script frames per second.](../../docs/media/performance-en.svg)
 
 ## What changed between the two exports?
 
-Compared with the [previous run](https://github.com/GregVido/Flash-Studio/blob/1faa5b2/docs/performance.json) on the same five SWFs, WebAssembly cut the gravity batch from **297 ms to 14 ms** and the Perlin field from **70 ms to 12 ms**. Flash Player took **30 ms** and **36 ms** in this run.
+![Paired medians for JavaScript and WebAssembly across five workloads and the SDK inventory](../../docs/media/changes-en.svg)
 
-- The compiler batches pure numeric loops in WASM. It keeps the original timeout checks and falls back to JavaScript for dynamic values or unsafe conversions.
-- The Perlin kernel reuses lattice gradients across spans of pixels and evaluates two samples at a time with double-precision SIMD.
-- Both browser exports drop large private byte buffers on clear and read bitmap tiles on demand. The bitmap test's median peak above baseline fell from about 259 MiB to 129.5 MiB in WASM and 129.3 MiB in JavaScript.
+The [baseline](before.json) and [new run](results.json) use the same SWFs, machine and host versions. The five result signatures matched in all 90 launches.
 
-These are end-to-end results for Flash Studio's two export modes. The WebAssembly export still uses the shared browser runtime and JavaScript for parts of the program. These results include dispatch and browser API costs. They cannot predict which export will win for a particular game.
+- **Gravity.** The compiler can reuse bound private methods inside loops. It resolves them on first use and leaves virtual lookups and accessors dynamic. The JavaScript median fell from 173 to 27 ms. WASM already batches this loop and stayed at 13 ms.
+- **Perlin noise.** JavaScript reuses gradients across neighboring pixels in the same lattice cell. WASM packs four pixels at a time and handles the remaining pixels separately. Medians went from 86 to 19 ms in JS and from 11 to 10 ms in WASM.
+- **Animation and memory.** Both exports stayed near 60 script events per second. The buffer workload peaked at 128.0 MiB in JS and 131.2 MiB in WASM above idle, compared with 129.2 and 128.9 MiB previously. Bitmap time went from 41 to 44 ms in JS and 42 to 43 ms in WASM. Three launches per configuration give limited evidence for small changes.
+
+These measurements include the shared browser runtime, dispatch and browser API costs. The WASM export still executes parts of the program in JavaScript. Results depend on the workload. The [API inventory](../../docs/html5/members.md) measures availability separately.
+
+## SDK inventory and behavior checks
+
+[Raw inventory timings](reflection.json) · [Inspection script](inspect.cjs) · [Functional results](../../docs/avm2-snapshot.json)
+
+Reading all 4,827 entries across 595 types went from 67.2 to **54.4 ms** in JS and from 67.5 to **52.8 ms** in WASM. The runtime skips allocations for unused E4X operations and walks only XML nodes affected by filtering. All four exports returned matching status and XML signatures.
+
+The inventory measurement covers definition lookup, `describeType`, E4X traversal and member checks. It excludes the cost of invoking each API. The harness serves the local exports with additional module exports in memory so it can call the runtime directly. Each of three browser contexts per configuration runs two warm-ups and five timed scans. The chart uses the median of the three page medians. A separate untimed scan serializes the metadata and checks that mutating one XML result leaves the next result unchanged. The harness also compares opaque, translucent, clipped, reversed and fractional bitmap fills with a reference canvas.
+
+- The Lab passed 279 scenarios in each web export. Flash Player passed 275 and skipped four context-dependent tests. Both web exports still reported 4,795 members. The 30 internal initializers and two RSL entries are tested [separately](../avm2/verify_runtime_sdk.py).
+- Across nine AS2 and AS3 movies, 72 before/after screenshots matched exactly at four virtual times per export. We ran OrbitHop, Prism, MenuActions, Studio-Robot, flyguy, marvin_spectrum, wasted_sky, moteur and alien_hominid. The test compares text, SVG structure, navigation requests and errors as well. It uses software rendering with fixed input and timing. It does not measure live GPU performance.
+- Across 144 Perlin configurations, all 10,413,408 pixels per path matched before and after. The tests cover all channel masks, stitched noise, offsets, zero octaves and scalar tails.
 
 ## Five standalone ActionScript programs
 
@@ -30,22 +44,23 @@ The signatures agreed across all launches. These checks cover sampled outputs. T
 
 ## Measurements
 
-**21 December 2026** · Windows 11 build 26220 · Intel Core Ultra 7 265KF · 32 GiB RAM · [Flash Studio d83c551](https://github.com/GregVido/Flash-Studio/tree/d83c551)
+**22 December 2026** · Windows 11 build 26220 · Intel Core Ultra 7 265KF · 32 GiB RAM · [Baseline cc1c10d](https://github.com/GregVido/Flash-Studio/tree/cc1c10d)
 
 Flash Player 32.0.0.465 ran in a hidden Electron 11.5.0 window with the Pepper plugin, direct mode and background throttling disabled. Both web exports ran in headless Microsoft Edge 160.0.4443.27. The hosts, compositors and memory allocators differ. Small differences near the 60 Hz target are within normal scheduling variation.
 
 | Median across three launches | Flash Player | WebAssembly | JavaScript |
 | --- | ---: | ---: | ---: |
-| Gravity batch | 30 ms | 14 ms | 183 ms |
-| Perlin field | 36 ms | 12 ms | 91 ms |
-| Script cadence | 60.0 Hz | 59.9 Hz | 60.0 Hz |
-| Frame interval, 95th percentile | 18 ms | 23 ms | 21 ms |
-| Buffer allocation, writes and reads | 36 ms | 23 ms | 23 ms |
-| Bitmap allocation, fills and reads | 69 ms | 44 ms | 46 ms |
-| Buffer test, process baseline | 226.9 MiB | 322.1 MiB | 318.9 MiB |
-| Buffer test, peak vs baseline | 133.0 MiB | 131.9 MiB | 131.5 MiB |
-| Buffer test, held vs baseline | 133.0 MiB | 129.9 MiB | 129.6 MiB |
-| Buffer test, about 1 s after clear, vs baseline | 4.6 MiB | -2.0 MiB | -2.8 MiB |
+| Gravity batch | 29 ms | 13 ms | 27 ms |
+| Perlin field | 37 ms | 10 ms | 19 ms |
+| Script cadence | 60.0 Hz | 59.4 Hz | 59.8 Hz |
+| Frame interval, 95th percentile | 18 ms | 21 ms | 21 ms |
+| Buffer allocation, writes and reads | 34 ms | 21 ms | 22 ms |
+| Bitmap allocation, fills and reads | 67 ms | 43 ms | 44 ms |
+| Buffer test, process baseline | 228.3 MiB | 318.5 MiB | 322.4 MiB |
+| Buffer test, peak vs baseline | 139.4 MiB | 131.2 MiB | 128.0 MiB |
+| Buffer test, held vs baseline | 139.4 MiB | 129.4 MiB | 126.3 MiB |
+| Buffer test, about 1 s after clear, vs baseline | 11.1 MiB | -1.7 MiB | -5.5 MiB |
+| Bitmap test, peak vs baseline | 8.1 MiB | 127.3 MiB | 130.0 MiB |
 
 After clearing the buffers, both web exports came back close to baseline. A negative delta reflects a drop in private commit elsewhere in the process tree during the observation window. The idle footprint of Edge remains higher than the Flash Player host.
 
@@ -75,4 +90,14 @@ python benchmarks/performance/publish.py --input "$trial/samples.json" --out "$t
 
 Add `--compile` to the first command to rebuild the SWFs from AS3 with Java, `asc.jar` and `playerglobal.swc`. Use `--tools` and `--cli` to override the build paths. A fresh export is required after changing a SWF. For a quick diagnostic, `measure.py --movies HeapArena --rounds 1` restricts the run when added to the same host and export arguments.
 
-The [collector](measure.py) saves each completed launch. The [publisher](publish.py) checks the SWF digests, host consistency, round completeness, timing counts and matching workload signatures before writing both SVGs and the website dataset. To regenerate the committed figures from [results.json](results.json), run `python benchmarks/performance/publish.py` with no arguments. This last step works without Windows or Flash Player.
+The [collector](measure.py) saves each completed launch. The [publisher](publish.py) checks the SWF digests, host consistency, round completeness, timing counts and matching workload signatures before writing the SVGs and the summary under `docs/`. Use `--baseline path/to/previous.json` with a custom input to compare matching campaigns. To regenerate all four charts from [before.json](before.json), [results.json](results.json) and [reflection.json](reflection.json), run `python benchmarks/performance/publish.py` with no arguments. This last step works without Windows or Flash Player.
+
+### Reproduce the comparisons
+
+Export the [Lab SWF](../avm2/FlashStudio-Lab.swf) with each build and backend. Run the SDK inventory in the baseline Lab and save its catalogue JSON. Pass the four project directories to the harness in the order shown. Use matching before and after directories for the Perlin check. For screenshots, put each exported example in `<version>/<js-or-wasm>/<name>/<name>.html` and supply the movie names without extensions. The test records attempted navigations and blocks outbound requests.
+
+```powershell
+node benchmarks/performance/inspect.cjs flash-studio-catalogue-avm2.json timings.json before/js/Lab before/wasm/Lab after/js/Lab after/wasm/Lab
+node tests/compare-perlin.mjs before/wasm/PerlinField after/wasm/PerlinField
+node tests/compare-web-exports.cjs before after artifacts/frames OrbitHop Prism MenuActions Studio-Robot
+```

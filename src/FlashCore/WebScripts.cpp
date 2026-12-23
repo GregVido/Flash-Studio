@@ -198,7 +198,7 @@ WebClass compile_class(const AbcModule& abc, const AbcClass& type, WebScope scop
         }
         (is_static(member) ? output.static_slots : output.slots).emplace(member.name, std::move(slot));
     }
-    if (wasm) compile_numeric_loops(output, *wasm);
+    optimize_loops(output, wasm);
     return output;
 }
 }

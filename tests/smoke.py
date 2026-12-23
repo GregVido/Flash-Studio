@@ -1,6 +1,7 @@
 """Generate small SWFs and exercise the native CLI with Python's standard library."""
 
 import argparse
+import base64
 from hashlib import sha256
 import json
 import lzma
@@ -37,7 +38,7 @@ def tag(code, payload=b""):
     return header + payload
 
 
-def shape(character=10, gradient=False, texture=None, repeat=False):
+def shape(character=10, gradient=False, texture=None, repeat=False, smooth=True):
     records = [(1, 4), (0, 4), (2, 6), (1, 1)]
     for vertical, move in [(0, 880), (1, 880), (0, -880), (1, -880)]:
         records.extend([(1, 1), (1, 1), (9, 4), (0, 1), (vertical, 1), (move, 11)])
@@ -45,13 +46,28 @@ def shape(character=10, gradient=False, texture=None, repeat=False):
     payload = struct.pack("<H", character) + rectangle(880, 880)
     if texture is not None:
         matrix = bits((1, 1), (24, 5), (20 * 65536, 24), (20 * 65536, 24), (0, 1), (0, 5)) if repeat else b"\0"
-        payload += bytes([1, 0x40 if repeat else 0x41]) + struct.pack("<H", texture) + matrix + b"\0"
+        fill_type = (0x40 if repeat else 0x41) + (0 if smooth else 2)
+        payload += bytes([1, fill_type]) + struct.pack("<H", texture) + matrix + b"\0"
     elif gradient:
         payload += bytes([1, 0x10, 0, 2, 0, 255, 186, 114, 255, 64, 128, 255, 0])
     else:
         payload += bytes([1, 0, 255, 186, 114, 0])
     payload += bits(*records)
     return tag(2, payload)
+
+
+def bitmap_pair(character, gap=0, smooth=False):
+    # Two 2 x 1 pixel tiles. Each rectangle has its own bitmap fill.
+    styles = b""
+    records = [(2, 4), (0, 4)]
+    for index, x in enumerate([0, 40 + gap]):
+        matrix = bits((1, 1), (24, 5), (20 * 65536, 24), (20 * 65536, 24), (0, 1), (8, 5), (x, 8), (0, 8))
+        styles += struct.pack("<BH", 0x41 if smooth else 0x43, [9, 23][index]) + matrix
+        records.extend([(3, 6), (8, 5), (x, 8), (0, 8), (index + 1, 2)])
+        for vertical, distance in ((0, 40), (1, 20), (0, -40), (1, -20)):
+            records.extend([(1, 1), (1, 1), (6, 4), (0, 1), (vertical, 1), (distance, 8)])
+    records.append((0, 6))
+    return tag(2, struct.pack("<H", character) + rectangle(80 + gap, 20) + b"\x02" + styles + b"\0" + bits(*records))
 
 
 def shape_with_shared_fill_edge(character, texture, far_fill=2):
@@ -251,32 +267,32 @@ def check(exe, folder, asc=None):
 
     web_folder = folder / "site-source"
     web_root = web_folder / "htdocs"
-    (web_root / "data" / "fx").mkdir(parents=True)
-    (web_root / "data" / "skin" / "7").mkdir(parents=True)
-    (web_root / "chat").mkdir()
-    deployed = web_root / "chat" / "app_original.swf"
+    (web_root / "data" / "motion").mkdir(parents=True)
+    (web_root / "data" / "icons" / "7").mkdir(parents=True)
+    (web_root / "gallery").mkdir()
+    deployed = web_root / "gallery" / "showcase.swf"
     deployed.write_bytes(animation.read_bytes())
-    (web_root / "data" / "fx" / "asset.swf").write_bytes(animation.read_bytes())
-    (web_root / "data" / "skin" / "7" / "peau & #.swf").write_bytes(animation.read_bytes())
+    (web_root / "data" / "motion" / "asset.swf").write_bytes(animation.read_bytes())
+    (web_root / "data" / "icons" / "7" / "étoile & #.swf").write_bytes(animation.read_bytes())
     (web_folder / "app.js").write_text(
-        'app.get("/chat/app.swf", (req, res) => {\n'
+        'app.get("/gallery/app.swf", (req, res) => {\n'
         f'  res.sendFile(path.join({json.dumps(str(deployed))}));\n'
         '});\napp.listen(config.webServerPort);\n', encoding="utf-8")
     (web_root / "params.xml").write_text("<config/>", encoding="utf-8")
     (web_folder / "config.json").write_text('{"webServerPort":36000,"secret":"must stay private"}', encoding="utf-8")
     network = {"backendPort": 36000, "sockets": {"localhost:9000": "ws://localhost:9000/"},
-               "parameters": {"preview": "true"}, "lazyAssetPaths": ["/data/fx/"]}
+               "parameters": {"preview": "true"}, "lazyAssetPaths": ["/data/motion/"]}
     (web_folder / "flashstudio-network.json").write_text(json.dumps(network), encoding="utf-8")
-    routes = {"/chat/app.swf": {"/data/fx/asset.swf": "/data/skin/7/peau & #.swf"}}
+    routes = {"/gallery/app.swf": {"/data/motion/asset.swf": "/data/icons/7/étoile & #.swf"}}
     (web_folder / "flashstudio-movie-routes.json").write_text(json.dumps(routes), encoding="utf-8")
     web_batch = folder / "html5-workspace"
     run("export-html5-workspace", web_folder, web_batch)
     assert not list(web_batch.rglob("*.wasm"))
     web_index = json.loads((web_batch / "__flashstudio" / "catalog.json").read_text("utf-8"))
-    assert web_index["entry"] == web_index["movies"]["/chat/app.swf"] == "/htdocs/chat/app_original.html"
-    assert web_index["movies"]["/chat/app_original.swf"] == web_index["entry"]
+    assert web_index["entry"] == web_index["movies"]["/gallery/app.swf"] == "/htdocs/gallery/showcase.html"
+    assert web_index["movies"]["/gallery/showcase.swf"] == web_index["entry"]
     assert set(file.relative_to(web_batch).as_posix() for file in web_batch.rglob("*.html")) == {
-        "htdocs/chat/app_original.html", "htdocs/data/fx/asset.html", "htdocs/data/skin/7/peau & #.html"}
+        "htdocs/gallery/showcase.html", "htdocs/data/motion/asset.html", "htdocs/data/icons/7/étoile & #.html"}
     shared_shapes = set()
     for url, page in web_index["movies"].items():
         player = web_batch / unquote(page.lstrip("/"))
@@ -301,21 +317,21 @@ def check(exe, folder, asc=None):
     properties, payload = lzma_payload[:5], lzma_payload[13:]
     assert unpack_movie(swf(b"ZWS", body, struct.pack("<I", len(payload)) + properties + payload)) == raw
     assert sorted(web_folder.rglob("*.swf")) == sorted([
-        deployed, web_root / "data" / "fx" / "asset.swf", web_root / "data" / "skin" / "7" / "peau & #.swf"
+        deployed, web_root / "data" / "motion" / "asset.swf", web_root / "data" / "icons" / "7" / "étoile & #.swf"
     ])
     previous_export = web_root / "test" / "htdocs-html5"
     (previous_export / "__flashstudio").mkdir(parents=True)
     (previous_export / "__flashstudio" / "catalog.json").write_text("{}", encoding="utf-8")
     (previous_export / "old.css").write_text("body {}", encoding="utf-8")
     direct_batch = folder / "html5-direct-htdocs"
-    preferred = web_root / "data" / "fx" / "asset.swf"
+    preferred = web_root / "data" / "motion" / "asset.swf"
     run("export-html5-workspace", web_root, direct_batch, preferred)
     direct_index = json.loads((direct_batch / "__flashstudio" / "catalog.json").read_text("utf-8"))
-    assert direct_index["entry"] == "/data/fx/asset.html"
-    assert direct_index["movies"]["/chat/app.swf"] == "/chat/app_original.html"
+    assert direct_index["entry"] == "/data/motion/asset.html"
+    assert direct_index["movies"]["/gallery/app.swf"] == "/gallery/showcase.html"
     assert direct_index["projectMovieRoutes"]
-    assert direct_index["movies"]["/data/fx/asset.swf"] == "/data/fx/asset.html"
-    assert unquote(direct_index["movies"]["/data/skin/7/peau & #.swf"]) == "/data/skin/7/peau & #.html"
+    assert direct_index["movies"]["/data/motion/asset.swf"] == "/data/motion/asset.html"
+    assert unquote(direct_index["movies"]["/data/icons/7/étoile & #.swf"]) == "/data/icons/7/étoile & #.html"
     direct_network = json.loads((direct_batch / "__flashstudio" / "network.json").read_text("utf-8"))
     assert direct_network == network
     assert not (direct_batch / "flashstudio-network.json").exists()
@@ -840,7 +856,11 @@ def check(exe, folder, asc=None):
     visual_body = (rectangle(880, 880) + struct.pack("<HH", 24 * 256, 1) +
                    tag(36, bitmap) + tag(75, device_font) + tag(37, field) +
                    shape(texture=9, repeat=True) + shape_with_shared_fill_edge(18, 9) +
-                   shape_with_shared_fill_edge(19, 9, 3) + tag(1) + tag(0))
+                   shape_with_shared_fill_edge(19, 9, 3) +
+                   shape(20, texture=9, smooth=False) + shape(21, texture=9) +
+                   shape(22, texture=9, repeat=True, smooth=False) +
+                   tag(36, struct.pack("<HBHH", 23, 5, 2, 1) + zlib.compress(bytes([255, 0, 80, 160] * 2))) +
+                   bitmap_pair(24) + bitmap_pair(25, gap=20) + bitmap_pair(26, smooth=True) + tag(1) + tag(0))
     visual_movie = folder / "Motif et police.swf"
     visual_movie.write_bytes(swf(b"FWS", visual_body, visual_body))
     web_visual = folder / "html5-motif"
@@ -850,6 +870,19 @@ def check(exe, folder, asc=None):
     assert visual_scene["assets"]["16"]["indent"] == 20 and visual_scene["assets"]["16"]["leading"] == -10
     tiled_svg = (web_visual / WEB_BUNDLE / visual_scene["assets"]["10"]["url"]).read_text("utf-8")
     assert 'patternUnits="userSpaceOnUse"' in tiled_svg and tiled_svg.count("<use ") == 1
+    for symbol in ("10", "20", "21", "22"):
+        svg = (web_visual / WEB_BUNDLE / visual_scene["assets"][symbol]["url"]).read_text("utf-8")
+        assert ('image-rendering="pixelated"' in svg) == (symbol in ("20", "22"))
+    for symbol in ("24", "25", "26"):
+        svg = (web_visual / WEB_BUNDLE / visual_scene["assets"][symbol]["url"]).read_text("utf-8")
+        if symbol != "24":
+            assert svg.count("<clipPath ") == 2  # Never cover a gap or change a smoothed boundary.
+            continue
+        assert "<clipPath " not in svg and svg.count("<image ") == 1
+        data = base64.b64decode(etree.fromstring(svg)[0].attrib["{http://www.w3.org/1999/xlink}href"].split(",")[1])
+        assert struct.unpack_from(">II", data, 16) == (4, 1)
+        assert zlib.decompress(data[data.index(b"IDAT") + 4:]) == (
+            b"\0" + bytes([240, 100, 60, 255] * 2 + [0, 80, 160, 255] * 2))
     for symbol in ("18", "19"):
         joined_svg = (web_visual / WEB_BUNDLE / visual_scene["assets"][symbol]["url"]).read_text("utf-8")
         outline = etree.fromstring(joined_svg).find("{http://www.w3.org/2000/svg}path")
@@ -1060,6 +1093,15 @@ def check(exe, folder, asc=None):
         private var value:int;
         public function WebHelper(value:int) { this.value = value; }
         public function result():int { return value * factor; }
+        private function accumulate(step:int):void { value += step; }
+        public function repeat(count:int):int {
+            var i:int = 0;
+            while (i < count) {
+                i++;
+                accumulate(i);
+            }
+            return value;
+        }
         public static function energy(x:Number, y:Number):Number {
             var sum:Number = x * x + y * y;
             return sum / 4;
@@ -2278,6 +2320,39 @@ fin:
         converted = png.with_suffix(suffix)
         run("image", path, "7", converted)
         assert converted.read_bytes().startswith(signature)
+
+    # A uniform grey JPEG with a separate opacity ramp. In Flash Player the
+    # red samples on black are 0, 8, 32, 64, 64, 64, 64, 64 for both tags.
+    # Generate the JPEG with the CLI so the suite needs no imaging library.
+    alpha_movie = folder / "alpha.swf"
+    alpha_png = folder / "alpha.png"
+    alpha_jpeg = folder / "grey.jpg"
+
+    def bitmap_movie(bitmap_tag):
+        body = rectangle(160, 160) + struct.pack("<HH", 25 * 256, 1) + bitmap_tag + tag(1) + tag(0)
+        alpha_movie.write_bytes(swf(b"FWS", body, body))
+
+    grey = struct.pack("<HBHH", 1, 5, 8, 8) + zlib.compress(bytes([255, 64, 64, 64]) * 64)
+    bitmap_movie(tag(36, grey))
+    run("image", alpha_movie, "0", alpha_jpeg)
+    jpeg = alpha_jpeg.read_bytes()
+    ramp = bytes([0, 8, 32, 64, 100, 128, 220, 255])
+    for code, deblock in [(35, b""), (90, b"\x00\x00")]:
+        payload = struct.pack("<HI", 1, len(jpeg) + len(deblock)) + deblock + jpeg
+        bitmap_movie(tag(code, payload + zlib.compress(ramp * 8)))
+        run("export", alpha_movie, "0", alpha_png)
+        encoded = alpha_png.read_bytes()
+        start = encoded.index(b"IDAT") + 4
+        length, = struct.unpack_from(">I", encoded, start - 8)
+        scanlines = zlib.decompress(encoded[start:start + length])
+        assert len(scanlines) == 8 * 33
+        for y in range(8):
+            assert scanlines[33 * y] == 0
+            for x, opacity in enumerate(ramp):
+                offset = 33 * y + 1 + x * 4
+                r, g, b, a = scanlines[offset:offset + 4]
+                assert a == opacity and (a or r == g == b == 0)
+                assert all(abs(round(c * a / 255) - min(64, a)) <= 1 for c in (r, g, b))
 
     image_edit, imported_bitmap = folder / "Image remplacée.swf", folder / "Image réextraite.png"
     run("replace-image", path, "7", png, image_edit)

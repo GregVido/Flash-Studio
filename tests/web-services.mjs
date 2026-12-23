@@ -7,6 +7,18 @@ const folder = isMainThread ? process.argv[2] : workerData.folder;
 const load = name => import(pathToFileURL(resolve(folder, "__flashstudio", name)));
 const {runtimeServices} = await load("services.js");
 const {ByteArray, registerClassAlias, getClassByAlias} = await load("media.js");
+{
+    const first = new ByteArray(), second = new ByteArray();
+    const write = first.writeByte;
+    assert.equal(first.writeByte, write);
+    assert.notEqual(second.writeByte, write);
+    write.call(second, 57);
+    assert.equal(first[0], 57);
+    assert.equal(second.length, 0);
+    first.clear();
+    write(3);
+    assert.equal(first[0], 3);
+}
 const events = [], hooks = {};
 function dispatcher() {
     const target = new EventTarget(), listeners = new Set();

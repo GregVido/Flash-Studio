@@ -732,11 +732,99 @@ function strokeBias(format) {
     return a.bias + (b.bias - a.bias) * (format.size - a.size) / (b.size - a.size);
 }
 
-export function createTextField(definition = {}, emit = () => {}, face, rectangle, loadInlineImage) {
+)JS" R"JS(// BitmapData.draw is synchronous, even for text fields outside the stage.
+// Resolve line breaks on a detached copy at its local size, then issue Canvas
+// commands so the caller's transform, masks and alpha still apply.
+const bitmapTextPlans = new WeakMap();
+function bitmapTextRuns(body, width, height) {
+    const sample = body.cloneNode(true), content = sample.firstElementChild;
+    Object.assign(sample.style, {position:"fixed", top:"0", left:"0", width:width + "px",
+        height:height + "px", visibility:"hidden", pointerEvents:"none"});
+    sample.inert = true;
+    content.removeAttribute("contenteditable");
+    const password = content.querySelector('input[type="password"]');
+    if (password) content.textContent = visibleText(password.value, true);
+    document.body.append(sample);
+    try {
+        const runs = [], origin = sample.getBoundingClientRect();
+        const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+        for (let text; (text = walker.nextNode());) {
+            if (!text.length) continue;
+            const style = getComputedStyle(text.parentElement);
+            const font = fontSpec(style), [ascent] = verticalTextMetrics(style);
+            const measure = (from, to) => {
+                range.setStart(text, from);
+                range.setEnd(text, to);
+                return range.getBoundingClientRect();
+            };
+            for (let first = 0; first < text.length;) {
+                const start = measure(first, first + 1);
+                let end = text.length;
+                // Split only at rendered line breaks, preserving kerning and
+                // surrogate pairs within each run instead of painting glyphs.
+                if (measure(end - 1, end).top > start.top) {
+                    let lo = first + 1;
+                    while (lo < end) {
+                        const mid = (lo + end) >>> 1;
+                        if (measure(mid, mid + 1).top > start.top) end = mid;
+                        else lo = mid + 1;
+                    }
+                    end = lo;
+                }
+                const box = measure(first, end);
+                const value = text.data.slice(first, end).replace(/[\r\n]+$/g, "");
+                if (value && box.width) runs.push({value, font, color:style.color, kerning:style.fontKerning,
+                    spacing:style.letterSpacing, underline:style.textDecorationLine.includes("underline"),
+                    x:box.left - origin.left, y:box.top - origin.top + ascent, width:box.width});
+                first = end;
+            }
+        }
+        return runs;
+    } finally { sample.remove(); }
+}
+
+export function paintTextField(node, context) {
+    const width = Number(node.getAttribute("width")), height = Number(node.getAttribute("height"));
+    if (!(width > 0 && height > 0)) return;
+    const body = node.firstElementChild, content = body.firstElementChild;
+    let runs = bitmapTextPlans.get(node);
+    if (!runs) {
+        runs = bitmapTextRuns(body, width, height);
+        bitmapTextPlans.set(node, runs);
+    }
+    context.translate(Number(node.getAttribute("x")), Number(node.getAttribute("y")));
+    const clip = new Path2D();
+    clip.rect(0, 0, width, height);
+    context.clip(clip);
+    if (body.style.backgroundColor && body.style.backgroundColor !== "transparent") {
+        context.fillStyle = body.style.backgroundColor;
+        context.fillRect(0, 0, width, height);
+    }
+    if (node.hasAttribute("data-flash-border")) {
+        context.strokeStyle = node.getAttribute("data-flash-border");
+        context.lineWidth = 1;
+        context.strokeRect(0.5, 0.5, width - 1, height - 1);
+    }
+    context.translate(-body.scrollLeft, -body.scrollTop);
+    context.globalAlpha *= Number(content.style.opacity || 1);
+    context.textBaseline = "alphabetic";
+    for (const run of runs) {
+        context.font = run.font;
+        context.fontKerning = run.kerning;
+        context.letterSpacing = run.spacing === "normal" ? "0px" : run.spacing;
+        context.fillStyle = run.color;
+        context.fillText(run.value, run.x, run.y);
+        if (run.underline) context.fillRect(run.x, run.y + 1, run.width, 1);
+    }
+}
+
+)JS" R"JS(export function createTextField(definition = {}, emit = () => {}, face, rectangle, loadInlineImage) {
     const [x, y, width, height] = (definition.bounds ?? [0, 0, 2000, 2000]).map(value => value / 20);
     const node = document.createElementNS(NS, "foreignObject");
     // Let the browser lay out text at its real font size inside a scene measured in twips.
     node.setAttribute("transform", "scale(20)");
+    node.setAttribute("data-flash-text", "");
     for (const [key, value] of Object.entries({ x, y, width, height })) node.setAttribute(key, value);
     const body = document.createElement("div"), content = document.createElement("div");
     const size = (definition.height ?? 240) / 20;
@@ -921,7 +1009,10 @@ export function createTextField(definition = {}, emit = () => {}, face, rectangl
                 Number(baseFormat.leftMargin) - Number(baseFormat.blockIndent)) + "px";
             line.style.marginInlineEnd = (Number(format.rightMargin) - Number(baseFormat.rightMargin)) + "px";
             line.style.textIndent = Number(format.indent) + "px";
-            line.style.lineHeight = Math.max(1, fontHeight(content.style) + Number(format.leading)) + "px";
+            const leading = Number(format.leading) || 0;
+            line.style.lineHeight = Math.max(1, fontHeight(content.style) + leading) + "px";
+            const shift = ((Number(baseFormat.leading) || 0) - leading) / 2;
+            if (shift) Object.assign(line.style, {position:"relative", top:shift + "px"});
             if (format.bullet) {
                 line.style.display = "list-item";
                 line.style.listStylePosition = "inside";
@@ -965,7 +1056,8 @@ export function createTextField(definition = {}, emit = () => {}, face, rectangl
         if (passwordInput()) sample.textContent = visibleText(text, true);
         document.body.append(sample);
         try {
-            return layout = {text, available, ...measureTextRows(sample, text, paragraphs(text), paddingLeft(), gutter,
+            return layout = {text, available, ...measureTextRows(sample, text, paragraphs(text), paddingLeft(),
+                gutter + (parseFloat(content.style.top) || 0),
                 values.wordWrap, includeCharacters)};
         } finally { sample.remove(); }
     }
@@ -1050,6 +1142,7 @@ export function createTextField(definition = {}, emit = () => {}, face, rectangl
     }
 
     function updateBounds() {
+        bitmapTextPlans.delete(node);
         const mode = values.autoSize;
         const automatic = mode === "left" || mode === "center" || mode === "right";
         const [textWidth, textHeight] = automatic ? measure() : [0, 0];
@@ -1119,6 +1212,8 @@ export function createTextField(definition = {}, emit = () => {}, face, rectangl
             (values.multiline || values.wordWrap ? "pre-wrap" : "pre");
         content.style.overflowWrap = values.wordWrap ? "anywhere" : "normal";
         body.style.userSelect = values.selectable || values.type === "input" ? "text" : "none";
+        if (values.border) node.setAttribute("data-flash-border", color(values.borderColor));
+        else node.removeAttribute("data-flash-border");
         body.style.boxShadow = values.border ? "inset 0 0 0 1px " + color(values.borderColor) : "none";
         body.style.backgroundColor = values.background ? color(values.backgroundColor) : "transparent";
         body.style.padding = `${gutter}px ${paddingRight()}px ${gutter}px ${paddingLeft()}px`;
@@ -1127,8 +1222,11 @@ export function createTextField(definition = {}, emit = () => {}, face, rectangl
         formatting(content, baseFormat, resolveFont);
         updateRendering();
         const leading = Number(baseFormat.leading) || 0;
-        const lineHeight = values.multiline || values.wordWrap ? fontHeight(content.style) : parseFloat(content.style.fontSize) * 1.12;
-        content.style.lineHeight = Math.max(0.05, lineHeight + leading) + "px";
+        // Flash places leading after the glyphs. CSS centers it above and
+        // below the baseline, so move the ink back without changing the advance.
+        content.style.lineHeight = Math.max(0.05, fontHeight(content.style) + leading) + "px";
+        content.style.position = leading ? "relative" : "";
+        content.style.top = leading ? -leading / 2 + "px" : "";
         renderContent();
     }
     content.addEventListener("beforeinput", () => {
@@ -1566,21 +1664,20 @@ export function scriptXml(value, kind = "XML") {
         return xmlView([document.createTextNode(plain)], kind);
     }
     const fragment = parseXmlDocument(wrapped ? "<entries>" + source + "</entries>" : source.trim());
-    const root = fragment.documentElement, pending = [root];
-    while (pending.length) {
-        for (const node of [...pending.pop().childNodes]) {
-            switch (node.nodeType) {
-                case Node.ELEMENT_NODE: pending.push(node); break;
-                case Node.COMMENT_NODE: if (xmlSettings.ignoreComments) node.remove(); break;
-                case Node.PROCESSING_INSTRUCTION_NODE: if (xmlSettings.ignoreProcessingInstructions) node.remove(); break;
-                case Node.TEXT_NODE:
-                    if (xmlSettings.ignoreWhitespace) {
-                        const text = node.data.trim();
-                        if (text) node.data = text;
-                        else node.remove();
-                    }
-                    break;
+    const root = fragment.documentElement;
+    // Visit only nodes subject to E4X filtering. NodeIterator tracks removals,
+    // including adjacent comments and text, without copying each child list.
+    const mask = (xmlSettings.ignoreComments ? NodeFilter.SHOW_COMMENT : 0) |
+        (xmlSettings.ignoreProcessingInstructions ? NodeFilter.SHOW_PROCESSING_INSTRUCTION : 0) |
+        (xmlSettings.ignoreWhitespace ? NodeFilter.SHOW_TEXT : 0);
+    if (mask) {
+        const iterator = fragment.createNodeIterator(root, mask);
+        for (let node; (node = iterator.nextNode());) {
+            if (node.nodeType === Node.TEXT_NODE) {
+                const text = node.data.trim();
+                if (text) { if (text !== node.data) node.data = text; continue; }
             }
+            node.remove();
         }
     }
     return xmlView(wrapped ? [...root.childNodes] : [root], kind);
@@ -1920,8 +2017,13 @@ function xmlView(nodes, kind = "XMLList") {
     const filteredChildren = (type, name = "*") => xmlView(nodes.flatMap(node =>
         [...(node.childNodes ?? [])].filter(child => child.nodeType === type &&
             (type !== Node.PROCESSING_INSTRUCTION_NODE || name === "*" || child.target === String(name)))));
-    const api = {
-        length: () => nodes.length,
+    // Indexed XMLList access, text and attribute reads dominate E4X walks.
+    // Avoid constructing the mutation and namespace closures for each leaf.
+    let api;
+    const length = () => nodes.length;
+    const attribute = name => xmlView(attrs(name));
+    const methods = () => api ??= ({
+        length,
         toString: text, toXMLString: serialized, valueOf: () => view, toJSON: () => kind,
         children: () => xmlView(nodes.flatMap(node => [...(node.childNodes ?? [])])),
         elements: (name = "*") => xmlView(matching(name)),
@@ -1947,7 +2049,7 @@ function xmlView(nodes, kind = "XMLList") {
         },
         propertyIsEnumerable: key => indexName.test(String(key)) && Number(key) < nodes.length,
         hasOwnProperty: key => key in view,
-        attribute: name => xmlView(attrs(name)),
+        attribute,
         attributes: () => xmlView(attrs("*")),
         descendants: (name = "*") => xmlView(nodes.flatMap(node => [...(node.getElementsByTagName?.("*") ?? [])]
             .filter(child => matches(child, name)))),
@@ -2028,13 +2130,20 @@ function xmlView(nodes, kind = "XMLList") {
             for (const node of nodes) node.normalize();
             return view;
         },
-    };
+    });
     const view = new Proxy(Object.create(null), {
         get(_, key) {
             resolve();
             if (key === Symbol.toPrimitive) return text;
             if (typeof key !== "string") return undefined;
-            if (Object.hasOwn(api, key)) return api[key];
+            if (!api) {
+                if (key === "length") return length;
+                if (key === "attribute") return attribute;
+                if (key === "toString") return text;
+                if (key === "toXMLString") return serialized;
+                if (indexName.test(key)) return property(key);
+            }
+            if (Object.hasOwn(methods(), key)) return api[key];
             const value = property(key);
             if (Object.hasOwn(String.prototype, key) && typeof String.prototype[key] === "function" && !value.length() &&
                 !nodes.some(node => node.children?.length))
@@ -2063,14 +2172,14 @@ function xmlView(nodes, kind = "XMLList") {
         has(_, key) {
             if (typeof key !== "string") return false;
             if (indexName.test(key)) return Number(key) < nodes.length;
-            return Object.hasOwn(api, key) || (key.startsWith("@") ? attrs(key.slice(1)) : matching(key)).length > 0;
+            return Object.hasOwn(methods(), key) || (key.startsWith("@") ? attrs(key.slice(1)) : matching(key)).length > 0;
         },
         ownKeys: () => nodes.map((_, index) => String(index)),
         getOwnPropertyDescriptor: (_, key) => typeof key === "string" && indexName.test(key) && Number(key) < nodes.length ?
             {configurable: true, enumerable: true, value: property(key)} : undefined,
     });
     xmlObjects.set(view, {kind, get nodes() { resolve(); return nodes; },
-        property(key) { resolve(); return property(key); }, api});
+        property(key) { resolve(); return property(key); }, get api() { return methods(); }});
     return view;
 }
 )JS";

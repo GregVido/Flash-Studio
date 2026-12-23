@@ -34,16 +34,215 @@ assert.equal(scene.byteSize > 8, true);
 
 const stage = readFileSync(join(shared, "stage.js"), "utf8");
 {
+    const body = stage.slice(stage.indexOf("function gradientRamp("), stage.indexOf("let gradientTile;"));
+    const sample = new Function(body + "return sampleGradientTile;")();
+    // Sample on both sides of the gradient origin, including the wrap boundary.
+    const row = (spread, radial = false, interpolation = "rgb") => {
+        const data = new Uint32Array(14);
+        sample(data, 14, 14, 1, {a:1, b:0, c:0, d:1, e:-4.25, f:-0.25}, {
+            radial, axis:{x1:0, x2:4, fx:0, r:4}, spread, interpolation,
+            stops:[[0, "#000000", 1], [1, "#ffffff", 1]]
+        });
+        return Array.from(new Uint8Array(data.buffer).filter((_, i) => i % 4 === 0));
+    };
+    assert.deepEqual(row("repeat").slice(0, 8), [0,64,128,192,0,64,128,192]);
+    assert.deepEqual(row("reflect").slice(0, 9), [255,192,128,64,0,64,128,192,255]);
+    assert.deepEqual(row("reflect", true), row("reflect"));
+    assert.equal(row("pad", false, "linearRGB")[6], 187);
+}
+{
+    const body = stage.slice(stage.indexOf("function displayStroke("), stage.indexOf("function asset("));
+    const {displayStroke, rectangularStroke} = new Function(body + "return {displayStroke, rectangularStroke};")();
+    const path = {style:{}, setAttribute(key, value) { this[key] = value; }};
+    displayStroke(path, 1 / 20, rectangularStroke("M-1 0L10 0L10 10L-1 10L-1 0Z"));
+    assert.equal(path.style.strokeWidth, "1");
+    assert.equal(path.style.vectorEffect, "non-scaling-stroke");
+    assert.equal(path["shape-rendering"], "crispEdges");
+    assert.equal(rectangularStroke("M0 0L10 1L10 10L0 10L0 0Z"), false);
+    const thick = {style:{}};
+    displayStroke(thick, 2, true);
+    assert.deepEqual(thick.style, {});
+}
+{
+    const body = stage.slice(stage.indexOf("function appendColorTransfer("), stage.indexOf("const gradientFilterTables"));
+    const element = (type, attrs) => ({type, attrs, children:[], append(...nodes) { this.children.push(...nodes); }});
+    const effects = new Function("element", body + "return appendFilterEffects;")(element);
+    const filter = element("filter");
+    const tint = [256, 200, 80, 256, 0, 0, 0, 42];
+    assert.equal(effects(filter, tint, [[2, 4, 4, 0, 0, "#ffeedd", 1, 32, 1]]), "covered");
+    const [shadow, transfer, mask] = filter.children;
+    assert.equal(shadow.type, "feDropShadow");
+    assert.equal(shadow.attrs.in, "SourceGraphic");
+    assert.equal(transfer.attrs.in, shadow.attrs.result);
+    assert.equal(mask.attrs.in, shadow.attrs.result);
+}
+{
+    // Replay a tab switch without waiting for the browser to throttle its timers.
+    const body = stage.slice(stage.indexOf("const heldKeys = "), stage.indexOf("function animate(time)"));
+    const display = new EventTarget(), host = new EventTarget(), doc = {hidden:false};
+    let time = 0, id = 0;
+    const paints = new Map(), timers = new Map();
+    const queue = events => fn => { events.set(++id, fn); return id; };
+    const fire = (events, delta) => {
+        assert.equal(events.size, 1);
+        const [key, fn] = events.entries().next().value;
+        events.delete(key);
+        time += delta;
+        fn(time);
+    };
+    class Key extends Event {
+        constructor(type, data) { super(type); this.keyCode = data.keyCode; this.code = data.code; }
+    }
+    const makeClock = new Function("stage", "window", "document", "KeyboardEvent", "performance", "Worker",
+        "requestAnimationFrame", "cancelAnimationFrame", "setTimeout", "clearTimeout", `
+        const data = {fps:25}, stageView = {frameRate:25};
+        const root = {node:{isConnected:true}, tick(){ ticks++; }};
+        const frameListeners = [], frameDispatch = [], legacy = {tick(){}}, legacyFrameActions = new Set(), scriptedNodes = [];
+        let previous = 0, accumulated = 0, ticks = 0, running = true, systemPaused = false;
+        function animate(now) {
+            scheduleFrame();
+            if (!systemPaused) advanceTimeline(now, document.hidden);
+            previous = now;
+        }
+        ${body}
+        scheduleFrame();
+        return {switchFrameDriver, pause(value) { systemPaused = value; }, get ticks() { return ticks; }};
+    `);
+    const start = Worker => makeClock(display, host, doc, Key, {now:() => time}, Worker,
+        queue(paints), key => paints.delete(key), queue(timers), key => timers.delete(key));
+    const clock = start(undefined);
+    const released = [];
+    display.addEventListener("keyup", event => released.push(event.keyCode));
+    display.dispatchEvent(new Key("keydown", {code:"ArrowRight", keyCode:39}));
+    host.dispatchEvent(new Event("blur"));
+    doc.hidden = true;
+    clock.switchFrameDriver();
+    assert.deepEqual(released, [39]);
+    assert.equal(paints.size, 0);
+    for (let i = 0; i < 180; ++i) fire(timers, 1000);
+    assert.equal(clock.ticks, 4500);
+    clock.pause(true);
+    fire(timers, 1000);
+    assert.equal(clock.ticks, 4500);
+    clock.pause(false);
+    time += 200;
+    doc.hidden = false;
+    clock.switchFrameDriver();
+    assert.equal(timers.size, 0);
+    assert.equal(clock.ticks, 4505);
+    fire(paints, 40);
+    assert.equal(clock.ticks, 4506);
+    paints.clear();
+    time = 0;
+    let active;
+    class TestWorker {
+        constructor() { active = this; }
+        postMessage(delay) { this.delay = delay; }
+        terminate() { active = null; }
+    }
+    const workerClock = start(TestWorker);
+    doc.hidden = true;
+    workerClock.switchFrameDriver();
+    const worker = active;
+    for (let i = 0; i < 10; ++i) {
+        time += worker.delay;
+        worker.onmessage();
+    }
+    assert.equal(workerClock.ticks, Math.floor(time / 40));
+    assert.equal(timers.size + paints.size, 0);
+    doc.hidden = false;
+    workerClock.switchFrameDriver();
+    assert.equal(active, null);
+    worker.onmessage();
+    assert.equal(paints.size, 1);
+    doc.hidden = true;
+    workerClock.switchFrameDriver();
+    active.onerror();
+    assert.equal(active, null);
+    assert.equal(timers.size, 1);
+}
+{
+    const body = stage.slice(stage.indexOf("function tileBacking("), stage.indexOf("class Clip {"));
+    const element = (type, attrs) => ({type, attrs, children: [], append(node) { this.children.push(node); }});
+    const backing = new Function("element", "scriptColors", body + "return tileBacking;")(element, new WeakMap());
+    const layer = (x, y, side) => ({
+        tile: {bounds:[0, 0, 80, 80], tileEdges:[[side, side & 1 ? 4 : 0, 0, 4]]},
+        node: {style:{}}, asset: {cloneNode: () => ({})}, maskKey:"", overrides:{},
+        row:[1, 1, [1, 0, 0, 1, x, y], 1, "", 0, true, 1],
+    });
+    const top = layer(0, 0, 3), bottom = layer(20, 80, 2);
+    const joined = backing([top, bottom]);
+    assert.deepEqual(joined.owners, new Set([top, bottom]));
+    assert.equal(joined.node.attrs["pointer-events"], "none");
+    assert.deepEqual(joined.node.children[0].attrs,
+        {x:20, y:60, width:60, height:40, viewBox:"0 0 60 40", overflow:"hidden"});
+    assert.equal(backing([layer(0, 0, 1), layer(80, 0, 0)]).node.children[0].attrs.x, 60);
+    assert.equal(backing([top, layer(0, 81, 2)]), null);
+    assert.equal(backing([top, layer(1, 80, 2)]), null);
+    assert.equal(backing([top, {...bottom, maskKey:"clip"}]), null);
+    const wrapped = (inner, x, y) => ({
+        ...layer(x, y, 0), tile:undefined, tileWrapper:true, child:{layers:new Map([[1, inner]])},
+        node:{style:{}, childElementCount:1, firstElementChild:inner.node}
+    });
+    const nested = wrapped(wrapped(layer(-20, 10, 2), 20, 20), 20, 50);
+    const seam = backing([top, nested]);
+    assert.deepEqual(seam.owners, new Set([top, nested]));
+    assert.deepEqual(seam.node.children[0].attrs, joined.node.children[0].attrs);
+    nested.child.layers.get(1).overrides.alpha = 0.6;
+    assert.equal(backing([top, nested]), null);
+    assert.equal(backing([top, wrapped({...bottom, maskKey:"inner"}, 0, 0)]), null);
+    assert.equal(backing([top, wrapped({...bottom, node:{style:{filter:"blur(2px)"}}}, 0, 0)]), null);
+    assert.equal(backing([top, {...bottom, overrides:{visible:false}}]), null);
+}
+{
+    // A movie clip can place a filtered symbol next to an empty graphics
+    // container. Keep its shadow inside the inherited RGB transfer.
+    const body = stage.slice(stage.indexOf("    const mergeChildEffect = "), stage.indexOf("    const visit = (node, outer)"));
+    const active = new Set(), applied = new Map(), shadow = [[0, 0x112233]];
+    const merge = new Function("active", "priorUrl", "filterPlan", "apply", "colorUrl",
+        body + "return mergeChildEffect;")(active, node => node.style.filter,
+        url => url === "shadow" ? {effects: shadow} : null, (node, filter) => applied.set(node, filter),
+        (...args) => args);
+    const group = (...children) => ({
+        localName: "g", children, get childElementCount() { return this.children.length; },
+        style: {}, hasAttribute(key) { return key in this; }, getAttribute(key) { return this[key]; },
+    });
+    const symbol = group();
+    symbol.style.filter = "shadow";
+    const wrapper = group(symbol), graphics = group(), parent = group(graphics, wrapper);
+    const rgb = [128, 128, 128, 256, 0, 0, 0, 0];
+    assert(merge(parent, rgb));
+    assert.equal(applied.get(parent), "");
+    assert.deepEqual(applied.get(symbol), [null, shadow, true, rgb]);
+    applied.clear();
+    graphics.children.push({localName: "path", style: {}});
+    assert(!merge(parent, rgb));
+    graphics.children.pop();
+    for (const [attribute, value] of [["mask","url(#mask)"], ["clip-path","url(#clip)"], ["opacity","0.5"]]) {
+        wrapper[attribute] = value;
+        assert(!merge(parent, rgb));
+        delete wrapper[attribute];
+    }
+    active.add(symbol);
+    assert(!merge(parent, rgb));
+    assert.equal(applied.size, 0);
+}
+{
     // A reentrant change can instantiate, remove and replace an animated child
     // within one call stack. Exercise the exported dispatcher and real AVM2 bindings.
     const {ConvertedClasses, convertedMethodReceiver, boundMethodOn} = await load("as3.js");
     const code = stage.slice(stage.indexOf("const eventListenersByNode"), stage.indexOf("function reconcileChildren"));
     const harness = new Function("convertedMethodReceiver", "boundMethodOn", `
         class SVGElement extends EventTarget {
+            attributes = new Set();
+            hasAttribute(key) { return this.attributes.has(key); }
+            setAttribute(key) { this.attributes.add(key); }
+            removeAttribute(key) { this.attributes.delete(key); }
             contains(other) { return other.parentNode === this; }
         }
         const displayNodes = new WeakMap(), displayViews = new WeakMap(), displayOwners = new WeakMap();
-        const stage = null, pointerEvents = new Set(), domEvent = type => type;
+        const stage = null, pointerEvents = new Set(["click","mouseover"]), domEvent = type => type;
+        const clickTargets = new WeakSet();
         const frameListeners = new Set(), frameReferences = new WeakMap();
         ${code}
         const parent = new SVGElement(), events = eventView(parent);
@@ -63,7 +262,8 @@ const stage = readFileSync(join(shared, "stage.js"), "utf8");
             rememberRemoval(parent, node, slot);
             node.parentNode = null;
         }
-        return {mount, remove, events, active: view => frameListeners.has(frameReferences.get(displayNodes.get(view))),
+        return {mount, remove, events, clickable: () => clickTargets.has(parent),
+            pointer: () => parent.hasAttribute("data-flash-pointer-listener"), active: view => frameListeners.has(frameReferences.get(displayNodes.get(view))),
             subscribed: fn => eventListenersByNode.get(parent).get(listenerKey("impact", false))?.has(fn)};
     `)(convertedMethodReceiver, boundMethodOn);
     const types = {Actor: {base: "Object", slots: {}, staticSlots: {}, statics: {}, methods: {
@@ -73,6 +273,16 @@ const stage = readFileSync(join(shared, "stage.js"), "utf8");
     const spawn = () => classes.create("Actor");
     const {mount, remove, events, active, subscribed} = harness;
     const first = spawn(), second = spawn(), other = spawn();
+    const noop = () => {};
+    events.addEventListener("click", noop);
+    events.addEventListener("click", noop, true);
+    events.addEventListener("mouseover", noop);
+    events.removeEventListener("click", noop);
+    assert(harness.clickable() && harness.pointer(), "capture still observes clicks");
+    events.removeEventListener("click", noop, true);
+    assert(!harness.clickable() && harness.pointer(), "other pointer listeners remain");
+    events.removeEventListener("mouseover", noop);
+    assert(!harness.pointer());
     mount(first);
     events.addEventListener("impact", first.impact);
     events.addEventListener("impact", first.other);
@@ -169,9 +379,9 @@ const perlin = stage.slice(stage.indexOf("    perlinNoise("), stage.indexOf("   
 const lattice = stage.slice(stage.indexOf("let perlinSeed"), stage.indexOf("class BitmapData {"));
 const noise = new Function("imageKernels", lattice + "\nreturn ({" + perlin + "}).perlinNoise");
 let nativeNoiseRuns = 0;
-const sampleNoise = (method, transparent, args) => {
+const sampleNoise = (method, transparent, args, width = 173, height = 118) => {
     let output;
-    method.call({width: 173, height: 118, transparent, update() {},
+    method.call({width, height, transparent, update() {},
         context: {createImageData, putImageData: image => { output = image.data; }}}, ...args);
     return output;
 };
@@ -197,6 +407,66 @@ for (const [x, y, passes] of [[0, 0, 0], [1, 0.125, 3], [3.7, 17.9, 8], [72, 0, 
     }
 }
 assert.equal(nativeNoiseRuns, 37);
+// Reuse the same kernel memory with every possible SIMD tail and channel mask.
+for (const width of [127, 128, 129, 130]) {
+    for (let mask = 0; mask <= 15; ++mask) {
+        const args = [7.75, 4.5, 3, 701, mask % 2, mask & 2, mask, (width + mask) % 2, [{x:-2, y:7}]];
+        const sample = method => sampleNoise(method, true, args, width, 75);
+        assert.deepEqual(sample(fastNoise), sample(referenceNoise));
+    }
+}
+assert.equal(nativeNoiseRuns, 101);
+
+// Flash Player samples at x=30, y=0..9. Unstitched noise is independent of
+// bitmap size. Exercise the same coordinates on both sides of the SIMD threshold.
+for (const [args, expected] of [
+    [[22, 14, 1, 100, false, true, 7, true, [{x:0, y:-1048576.25}]],
+        [106, 112, 118, 123, 128, 132, 137, 141, 145, 147]],
+    [[3, 15, 2, 507, false, true, 7, true, [{x:-32771.7, y:300}]],
+        [115, 115, 110, 103, 96, 90, 87, 88, 92, 96]],
+    [[30, 30, 1, 330, false, true, 8, false, [{x:-21, y:-970033797}]],
+        [148, 149, 150, 149, 149, 148, 146, 145, 143, 141]],
+    [[30, 30, 1, 410, false, false, 7, true, [{x:-21, y:-970033797}]],
+        [17, 13, 10, 6, 3, 1, 4, 7, 10, 13]],
+]) {
+    const alpha = args[6] === 8;
+    for (const width of [60, 160]) {
+        const pixels = sampleNoise(fastNoise, alpha, args, width, 60);
+        assert.deepEqual(pixels, sampleNoise(referenceNoise, alpha, args, width, 60));
+        assert.deepEqual(expected.map((_, y) => pixels[4 * (y * width + 30) + (alpha ? 3 : 0)]), expected);
+    }
+}
+assert.equal(nativeNoiseRuns, 105);
+
+{
+    const {ConvertedClasses, instrumentation, typedVector} = await load("as3.js");
+    const methods = {
+        echo: {call: (clip, value) => [clip.view, value]},
+        recurse: {call: (clip, depth) => depth ? clip.view.recurse(depth - 1) : 0}
+    };
+    const types = {Counter: {base:"Object", slots:{}, staticSlots:{}, statics:{}, methods}};
+    const classes = new ConvertedClasses(types);
+    const a = classes.create("Counter"), b = classes.create("Counter");
+    const echo = a.echo, obj = {n: 9};
+    assert.equal(echo, a.echo);
+    assert.notEqual(echo, b.echo);
+    assert.deepEqual(echo.call(b, obj), [a, obj]);
+    const trace = [];
+    try {
+        instrumentation.trace = (owner, {name}, args) => trace.push([owner, name, args]);
+        assert.deepEqual(echo(0), [a, 0]);
+        assert.deepEqual(trace, [["Counter", "echo", [0]]]);
+    } finally { instrumentation.trace = null; }
+    assert.throws(() => a.recurse(128), RangeError);
+    assert.equal(a.recurse(2), 0);
+    methods.echo.call = (_, value) => value;
+    assert.equal(echo(obj), obj);
+    const vector = typedVector("int", 2, true);
+    assert.equal(vector[1], 0);
+    assert.throws(() => vector[2], RangeError);
+    assert.throws(() => vector.push(3), RangeError);
+    assert.equal(vector.push, vector.push);
+}
 
 // A few lookups in a large bitmap must not force a full RGBA readback.
 const bitmap = stage.slice(stage.indexOf("class BitmapData {"), stage.indexOf("    pixelRegion(rect)"));
@@ -264,6 +534,10 @@ if (process.argv[3] === "lab") {
 } else if (process.argv[3]) {
     const {ConvertedClasses, scriptDictionary} = await load("as3.js");
     const legacy = new ConvertedClasses(definitions).definition("demo.WebHelper");
+    const counter = new ConvertedClasses(definitions).create("demo.WebHelper", [2]);
+    assert.equal(counter.repeat(0), 2);
+    assert.equal(counter.repeat(4), 12);
+    assert.equal(counter.repeat(2), 15);
     const object = {marker: 17};
     assert.deepEqual(legacy.asObject(null), {});
     assert.deepEqual(legacy.asObject(undefined), {});

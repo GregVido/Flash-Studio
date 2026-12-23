@@ -1,6 +1,6 @@
 # AVM2 members by type
 
-Flash Player 32 SDK · 2026-12-21 · [Machine-readable results](../avm2-snapshot.json)
+Flash Player 32 SDK · 2026-12-22 · [Machine-readable results](../avm2-snapshot.json)
 
 [Back to the type index](README.md#class-and-interface-index) · [Bytecode checks](opcodes.md)
 

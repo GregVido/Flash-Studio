@@ -99,13 +99,26 @@ Les deux démos partent d’un SWF compilé en ActionScript 3. [Reproduire la co
 
 ## Flash Player, WebAssembly et JavaScript à l’essai
 
-**Cinq SWF, 45 lancements.** L’export WebAssembly réalise 4,2 millions de calculs de gravité en **14 ms** et génère un champ de bruit de Perlin en **12 ms**. Flash Player prend 30 et 36 ms sur le même PC. Avec 3 072 sprites, les trois moteurs maintiennent une cadence proche de 60 Hz.
+**Cinq SWF, 45 lancements par version.** Sur le même PC, le calcul de gravité passe de **173 à 27 ms** en JavaScript. Le bruit de Perlin passe de **86 à 19 ms** en JavaScript et de **11 à 10 ms** en WebAssembly.
 
-[![Le calcul prend 30, 14 et 183 ms dans Flash Player, WebAssembly et JavaScript. Après la libération de 128 Mio de données, les écarts de mémoire privée par rapport au repos sont de 4,6, -2,0 et -2,8 Mio.](docs/media/performance-fr.svg)](https://flash-studio.gregvido.com/?lang=fr#performance)
+[![Le calcul de gravité prend 29 ms dans Flash Player, 13 ms en WebAssembly et 27 ms en JavaScript. Les trois moteurs délivrent environ 60 événements par seconde avec 3 072 sprites.](docs/media/performance-fr.svg)](benchmarks/performance/README.md)
 
-Les deux exports reviennent près de leur niveau initial après la libération de 128 Mio de données. Edge consomme davantage au repos. Un écart négatif indique que le processus a aussi libéré de la mémoire utilisée avant le test. La cadence mesure les événements ActionScript.
+<details>
+<summary>Comparer les deux versions des exports JS et WASM</summary>
 
-[Explorer les mesures et les temps d’allocation](https://flash-studio.gregvido.com/?lang=fr#performance) · [Télécharger les SWF et reproduire les tests (EN)](benchmarks/performance/README.md) · [Données brutes](benchmarks/performance/results.json)
+![Avant et après, temps des calculs, du rendu et des allocations, intervalle entre images et pic de mémoire privée](docs/media/changes-fr.svg)
+
+Sur ces [quatre scènes AS3](benchmarks/rendering), JS et WASM produisent les mêmes pixels. Le graphique mesure l’écart moyen absolu par canal RVB avec Flash Player 32, avant et après correction. Plus on se rapproche de zéro, plus le rendu est fidèle.
+
+![Flash Player 32 · RGB MAE](docs/media/rendering.svg)
+
+Le parcours des 4 827 entrées du catalogue passe de 67,2 à **54,4 ms** en JS et de 67,5 à **52,8 ms** en WASM.
+
+Les pics de mémoire privée restent proches sur le test de 128 Mio de données. Le traitement des bitmaps passe de 41 à 44 ms en JS et de 42 à 43 ms en WASM. La cadence mesure les événements ActionScript.
+
+</details>
+
+[Protocole et SWF à télécharger (EN)](benchmarks/performance/README.md) · [Données avant](benchmarks/performance/before.json) · [Données après](benchmarks/performance/results.json)
 
 <a id="lab"></a>
 

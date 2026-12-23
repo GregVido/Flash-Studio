@@ -22,6 +22,17 @@ struct EmbeddedBitmap
 };
 
 EmbeddedBitmap embedded_bitmap(const Movie& movie, std::size_t index);
+struct BitmapTile
+{
+    std::size_t tag;
+    unsigned x, y, width, height;
+};
+struct BitmapEdge
+{
+    unsigned side, position, start, end;
+};
+std::optional<Asset> join_bitmap_tiles(const Movie& movie, unsigned width, unsigned height,
+    std::span<const BitmapTile> tiles, std::vector<BitmapEdge>& borders);
 std::pair<unsigned, unsigned> bitmap_dimensions(const Asset& image);
 Asset pcm_audio(unsigned settings, ByteView samples);
 

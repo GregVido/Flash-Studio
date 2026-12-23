@@ -242,13 +242,16 @@ export function typedVector(type, initial, fixed) {
         items.length = size;
         items.fill(keyType === "Number" ? 0 : defaultValue(keyType));
     } else for (const value of initial ?? []) append(value);
-    const oldMethods = new Map();
+    let oldMethods;
     const view = new Proxy(items, {
         get(target, key, receiver) {
             if (key === "fixed") return fixed;
-            if (typeof key === "string" && vectorIndex.test(key) && Number(key) >= items.length)
-                throw new RangeError("Indice de Vector hors limites.");
-            if (["push", "pop", "shift", "unshift", "splice"].includes(key)) {
+            if (typeof key === "string" && key.charCodeAt(0) <= 57 && vectorIndex.test(key)) {
+                if (Number(key) >= items.length) throw new RangeError("Indice de Vector hors limites.");
+                return Reflect.get(target, key, receiver);
+            }
+            if (key === "push" || key === "pop" || key === "shift" || key === "unshift" || key === "splice") {
+                oldMethods ??= new Map();
                 if (!oldMethods.has(key)) oldMethods.set(key, (...args) => {
                     if (key === "push" || key === "unshift") args = args.map(value => coerce(keyType, value));
                     if (key === "splice") {
@@ -378,7 +381,8 @@ export class ConvertedClasses {
     }
 
     #lineage(name) {
-        if (this.#parents.has(name)) return this.#parents.get(name);
+        const known = this.#parents.get(name);
+        if (known) return known;
         const chain = [], seen = new Set();
         for (let current = name; owns(this.#definitions, current); current = this.#definition(current).base) {
             if (seen.has(current) || chain.length >= 128) throw new Error("Héritage ActionScript invalide : " + name);
@@ -488,6 +492,29 @@ export class ConvertedClasses {
         }
     }
 
+    #bind(record, owner, method) {
+        const call = method.call;
+        if (method.wasm !== undefined || !call || method.error)
+            return (...args) => this.#invoke(record, owner, method, args);
+        // Keep the receiver's lexical context on the bound method. It is
+        // immutable for this receiver, including calls made via an event.
+        let context;
+        return (...args) => {
+            if (instrumentation.trace || this.#depth >= 128 || method.error || method.call !== call || method.wasm !== undefined)
+                return this.#invoke(record, owner, method, args);
+            const previousOwner = this.#activeOwner;
+            try {
+                ++this.#depth;
+                this.#activeOwner = owner;
+                context ??= this.#context(record, owner);
+                return call(context, ...args);
+            } finally {
+                this.#activeOwner = previousOwner;
+                --this.#depth;
+            }
+        };
+    }
+
     #proxy(record, start, lexical = "") {
         const registry = this;
         const scope = (record.staticAccess ? "s:" : "i:") + start;
@@ -537,7 +564,7 @@ export class ConvertedClasses {
                 if (entry?.method) {
                     let method = record.members.get(entry.method);
                     if (!method) {
-                        method = (...args) => this.#invoke(record, entry.owner, entry.method, args);
+                        method = this.#bind(record, entry.owner, entry.method);
                         record.members.set(entry.method, method);
                         if (!record.staticAccess) methodReceivers.set(method, new WeakRef(record.view));
                     }

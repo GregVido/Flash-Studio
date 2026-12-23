@@ -3,7 +3,7 @@ import json
 import unittest
 from xml.etree import ElementTree
 
-from publish import HERE, ROOT, summarize, chart
+from publish import HERE, ROOT, summarize, chart, compare, comparison_chart, reflection_medians
 
 
 class PerformanceReport(unittest.TestCase):
@@ -18,6 +18,28 @@ class PerformanceReport(unittest.TestCase):
             svg = chart(summary, language)
             ElementTree.fromstring(svg)
             self.assertEqual(svg, (docs / "media" / f"performance-{language}.svg").read_text(encoding="utf8"))
+
+    def test_comparison(self):
+        baseline = json.loads((HERE / "before.json").read_text(encoding="utf8"))
+        before, after = compare(baseline, self.data)
+        timings = json.loads((HERE / "reflection.json").read_text(encoding="utf8"))
+        reflection = reflection_medians(timings, after)
+        for language in ("fr", "en"):
+            svg = comparison_chart(before, after, language, reflection)
+            root = ElementTree.fromstring(svg)
+            self.assertEqual(root.find("{*}rect").get("height"), root.get("height"))
+            self.assertEqual(svg, (ROOT / "docs" / "media" / f"changes-{language}.svg").read_text(encoding="utf8"))
+        timings["after"]["js"][0].pop()
+        with self.assertRaisesRegex(ValueError, "reflection samples"):
+            reflection_medians(timings, after)
+        baseline["cpu"] += " changed"
+        with self.assertRaisesRegex(ValueError, "Different cpu"):
+            compare(baseline, self.data)
+        baseline["cpu"] = self.data["cpu"]
+        for run in baseline["runs"]:
+            run["signature"] += "!"
+        with self.assertRaisesRegex(ValueError, "signatures changed"):
+            compare(baseline, self.data)
 
     def test_reject_incomplete_or_duplicate_rounds(self):
         last = self.data["runs"].pop()

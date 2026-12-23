@@ -102,6 +102,33 @@ export class ByteArray {
     #shared = false;
     #owned = true;
     #domains;
+    #methods;
+    // The proxy traps do not capture an instance. Only allocate a per-object
+    // method cache when AS3 actually retrieves a bound function.
+    static #handler = {
+        get: (target, key) => {
+            if (typeof key === "string" && key.charCodeAt(0) <= 57 && byteIndex.test(key)) {
+                const index = Number(key);
+                return index < target.length ? target.#bytes[index] : undefined;
+            }
+            const value = Reflect.get(target, key, target);
+            if (typeof value !== "function") return value;
+            const methods = target.#methods ??= new Map();
+            let bound = methods.get(value);
+            if (!bound) { bound = value.bind(target); methods.set(value, bound); }
+            return bound;
+        },
+        set: (target, key, value) => {
+            if (typeof key === "string" && key.charCodeAt(0) <= 57 && byteIndex.test(key)) {
+                const index = Number(key);
+                target.#reserve(index + 1);
+                if (index >= target.#length) target.length = index + 1;
+                target.#bytes[index] = value;
+                return true;
+            }
+            return Reflect.set(target, key, value, target);
+        },
+    };
     endian = "bigEndian";
     static get defaultObjectEncoding() { return byteArrayEncoding; }
     static set defaultObjectEncoding(value) {
@@ -150,28 +177,7 @@ export class ByteArray {
                 this.#shared = !this.#shareable;
             } else this.append(bytes);
         }
-        const methods = new Map();
-        const proxy = new Proxy(this, {
-            get: (target, key) => {
-                if (typeof key === "string" && byteIndex.test(key))
-                    return Number(key) < target.length ? target.#bytes[Number(key)] : undefined;
-                const value = Reflect.get(target, key, target);
-                if (typeof value !== "function") return value;
-                let bound = methods.get(value);
-                if (!bound) { bound = value.bind(target); methods.set(value, bound); }
-                return bound;
-            },
-            set: (target, key, value) => {
-                if (typeof key === "string" && byteIndex.test(key)) {
-                    const index = Number(key);
-                    target.#reserve(index + 1);
-                    if (index >= target.#length) target.length = index + 1;
-                    target.#bytes[index] = value;
-                    return true;
-                }
-                return Reflect.set(target, key, value, target);
-            },
-        });
+        const proxy = new Proxy(this, ByteArray.#handler);
         byteArrayTargets.set(proxy, this);
         return proxy;
     }

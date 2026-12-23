@@ -1,6 +1,6 @@
 # AVM2 instruction checks
 
-Flash Player 32 SDK · 2026-12-21 · [Machine-readable results](../avm2-snapshot.json)
+Flash Player 32 SDK · 2026-12-22 · [Machine-readable results](../avm2-snapshot.json)
 
 [Class index](README.md#class-and-interface-index) · [P-code fixtures](../../benchmarks/avm2/Opcodes.pcode) · [Format tests](../../benchmarks/avm2/opcode_checks.py)
 

@@ -73,7 +73,7 @@ function moveCard(event:ContextMenuEvent):void {
 
 ## Class and interface index
 
-Flash Player 32 SDK · 2026-12-21 · [Machine-readable results](../avm2-snapshot.json)
+Flash Player 32 SDK · 2026-12-22 · [Machine-readable results](../avm2-snapshot.json)
 
 Counts show members reported by `describeType` out of those declared in the SDK. A dash means the SDK lists no members for that type. Select a type for its static and instance members.
 

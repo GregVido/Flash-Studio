@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="823" viewBox="0 0 1120 823"
+ role="img" aria-labelledby="title description">
+<title id="title">Web exports · before and after</title><desc id="description">Median per workload · shorter is better</desc>
+<rect width="1120" height="823" rx="26" fill="#080c16"/>
+<g font-family="Segoe UI,Arial,sans-serif">
+<text x="35" y="54" font-size="33" fill="#f5f8ff" font-weight="700">Web exports · before and after</text>
+<text x="35" y="88" font-size="18" fill="#afbed5" font-weight="400">Median per workload · shorter is better</text>
+<text x="35" y="141" font-size="18" fill="#afbed5" font-weight="650">SWF</text>
+<text x="316" y="141" font-size="23" fill="#8faaff" font-weight="650">JavaScript</text>
+<text x="710" y="141" font-size="23" fill="#44f5d2" font-weight="650">WebAssembly</text>
+<rect x="22" y="158" width="1076" height="82" rx="14" fill="#101a2b"/>
+<text x="36" y="193" font-size="19" fill="#e0eafe" font-weight="600">Gravity</text>
+<text x="36" y="218" font-size="15" fill="#afbed5" font-weight="400">OrbitMath.swf</text>
+<text x="316" y="193" font-size="15" fill="#8a9db8" font-weight="400">Before</text>
+<rect x="378" y="182" width="200.00" height="12" rx="4" fill="#8a9db8"/>
+<text x="593" y="194" font-size="17" fill="#8a9db8" font-weight="650">173 ms</text>
+<text x="316" y="219" font-size="15" fill="#8faaff" font-weight="400">After</text>
+<rect x="378" y="208" width="31.21" height="12" rx="4" fill="#8faaff"/>
+<text x="593" y="220" font-size="17" fill="#8faaff" font-weight="650">27 ms</text>
+<text x="710" y="193" font-size="15" fill="#8a9db8" font-weight="400">Before</text>
+<rect x="772" y="182" width="15.03" height="12" rx="4" fill="#8a9db8"/>
+<text x="987" y="194" font-size="17" fill="#8a9db8" font-weight="650">13 ms</text>
+<text x="710" y="219" font-size="15" fill="#44f5d2" font-weight="400">After</text>
+<rect x="772" y="208" width="15.03" height="12" rx="4" fill="#44f5d2"/>
+<text x="987" y="220" font-size="17" fill="#44f5d2" font-weight="650">13 ms</text>
+<rect x="22" y="249" width="1076" height="82" rx="14" fill="#101a2b"/>
+<text x="36" y="284" font-size="19" fill="#e0eafe" font-weight="600">Perlin noise</text>
+<text x="36" y="309" font-size="15" fill="#afbed5" font-weight="400">PerlinField.swf</text>
+<text x="316" y="284" font-size="15" fill="#8a9db8" font-weight="400">Before</text>
+<rect x="378" y="273" width="200.00" height="12" rx="4" fill="#8a9db8"/>
+<text x="593" y="285" font-size="17" fill="#8a9db8" font-weight="650">86 ms</text>
+<text x="316" y="310" font-size="15" fill="#8faaff" font-weight="400">After</text>
+<rect x="378" y="299" width="44.19" height="12" rx="4" fill="#8faaff"/>
+<text x="593" y="311" font-size="17" fill="#8faaff" font-weight="650">19 ms</text>
+<text x="710" y="284" font-size="15" fill="#8a9db8" font-weight="400">Before</text>
+<rect x="772" y="273" width="25.58" height="12" rx="4" fill="#8a9db8"/>
+<text x="987" y="285" font-size="17" fill="#8a9db8" font-weight="650">11 ms</text>
+<text x="710" y="310" font-size="15" fill="#44f5d2" font-weight="400">After</text>
+<rect x="772" y="299" width="23.26" height="12" rx="4" fill="#44f5d2"/>
+<text x="987" y="311" font-size="17" fill="#44f5d2" font-weight="650">10 ms</text>
+<rect x="22" y="340" width="1076" height="82" rx="14" fill="#101a2b"/>
+<text x="36" y="375" font-size="19" fill="#e0eafe" font-weight="600">API inventory</text>
+<text x="36" y="400" font-size="15" fill="#afbed5" font-weight="400">FlashStudio-Lab.swf</text>
+<text x="316" y="375" font-size="15" fill="#8a9db8" font-weight="400">Before</text>
+<rect x="378" y="364" width="199.11" height="12" rx="4" fill="#8a9db8"/>
+<text x="593" y="376" font-size="17" fill="#8a9db8" font-weight="650">67.2 ms</text>
+<text x="316" y="401" font-size="15" fill="#8faaff" font-weight="400">After</text>
+<rect x="378" y="390" width="161.19" height="12" rx="4" fill="#8faaff"/>
+<text x="593" y="402" font-size="17" fill="#8faaff" font-weight="650">54.4 ms</text>
+<text x="710" y="375" font-size="15" fill="#8a9db8" font-weight="400">Before</text>
+<rect x="772" y="364" width="200.00" height="12" rx="4" fill="#8a9db8"/>
+<text x="987" y="376" font-size="17" fill="#8a9db8" font-weight="650">67.5 ms</text>
+<text x="710" y="401" font-size="15" fill="#44f5d2" font-weight="400">After</text>
+<rect x="772" y="390" width="156.44" height="12" rx="4" fill="#44f5d2"/>
+<text x="987" y="402" font-size="17" fill="#44f5d2" font-weight="650">52.8 ms</text>
+<rect x="22" y="431" width="1076" height="82" rx="14" fill="#101a2b"/>
+<text x="36" y="466" font-size="19" fill="#e0eafe" font-weight="600">Frame interval · P95</text>
+<text x="36" y="491" font-size="15" fill="#afbed5" font-weight="400">VectorFlow.swf</text>
+<text x="316" y="466" font-size="15" fill="#8a9db8" font-weight="400">Before</text>
+<rect x="378" y="455" width="200.00" height="12" rx="4" fill="#8a9db8"/>
+<text x="593" y="467" font-size="17" fill="#8a9db8" font-weight="650">21 ms</text>
+<text x="316" y="492" font-size="15" fill="#8faaff" font-weight="400">After</text>
+<rect x="378" y="481" width="200.00" height="12" rx="4" fill="#8faaff"/>
+<text x="593" y="493" font-size="17" fill="#8faaff" font-weight="650">21 ms</text>
+<text x="710" y="466" font-size="15" fill="#8a9db8" font-weight="400">Before</text>
+<rect x="772" y="455" width="200.00" height="12" rx="4" fill="#8a9db8"/>
+<text x="987" y="467" font-size="17" fill="#8a9db8" font-weight="650">21 ms</text>
+<text x="710" y="492" font-size="15" fill="#44f5d2" font-weight="400">After</text>
+<rect x="772" y="481" width="200.00" height="12" rx="4" fill="#44f5d2"/>
+<text x="987" y="493" font-size="17" fill="#44f5d2" font-weight="650">21 ms</text>
+<rect x="22" y="522" width="1076" height="82" rx="14" fill="#101a2b"/>
+<text x="36" y="557" font-size="19" fill="#e0eafe" font-weight="600">Buffer operations</text>
+<text x="36" y="582" font-size="15" fill="#afbed5" font-weight="400">HeapArena.swf</text>
+<text x="316" y="557" font-size="15" fill="#8a9db8" font-weight="400">Before</text>
+<rect x="378" y="546" width="200.00" height="12" rx="4" fill="#8a9db8"/>
+<text x="593" y="558" font-size="17" fill="#8a9db8" font-weight="650">22 ms</text>
+<text x="316" y="583" font-size="15" fill="#8faaff" font-weight="400">After</text>
+<rect x="378" y="572" width="200.00" height="12" rx="4" fill="#8faaff"/>
+<text x="593" y="584" font-size="17" fill="#8faaff" font-weight="650">22 ms</text>
+<text x="710" y="557" font-size="15" fill="#8a9db8" font-weight="400">Before</text>
+<rect x="772" y="546" width="190.91" height="12" rx="4" fill="#8a9db8"/>
+<text x="987" y="558" font-size="17" fill="#8a9db8" font-weight="650">21 ms</text>
+<text x="710" y="583" font-size="15" fill="#44f5d2" font-weight="400">After</text>
+<rect x="772" y="572" width="190.91" height="12" rx="4" fill="#44f5d2"/>
+<text x="987" y="584" font-size="17" fill="#44f5d2" font-weight="650">21 ms</text>
+<rect x="22" y="613" width="1076" height="82" rx="14" fill="#101a2b"/>
+<text x="36" y="648" font-size="19" fill="#e0eafe" font-weight="600">Bitmap operations</text>
+<text x="36" y="673" font-size="15" fill="#afbed5" font-weight="400">AtlasMemory.swf</text>
+<text x="316" y="648" font-size="15" fill="#8a9db8" font-weight="400">Before</text>
+<rect x="378" y="637" width="186.36" height="12" rx="4" fill="#8a9db8"/>
+<text x="593" y="649" font-size="17" fill="#8a9db8" font-weight="650">41 ms</text>
+<text x="316" y="674" font-size="15" fill="#8faaff" font-weight="400">After</text>
+<rect x="378" y="663" width="200.00" height="12" rx="4" fill="#8faaff"/>
+<text x="593" y="675" font-size="17" fill="#8faaff" font-weight="650">44 ms</text>
+<text x="710" y="648" font-size="15" fill="#8a9db8" font-weight="400">Before</text>
+<rect x="772" y="637" width="190.91" height="12" rx="4" fill="#8a9db8"/>
+<text x="987" y="649" font-size="17" fill="#8a9db8" font-weight="650">42 ms</text>
+<text x="710" y="674" font-size="15" fill="#44f5d2" font-weight="400">After</text>
+<rect x="772" y="663" width="195.45" height="12" rx="4" fill="#44f5d2"/>
+<text x="987" y="675" font-size="17" fill="#44f5d2" font-weight="650">43 ms</text>
+<rect x="22" y="704" width="1076" height="82" rx="14" fill="#101a2b"/>
+<text x="36" y="739" font-size="19" fill="#e0eafe" font-weight="600">Peak vs. idle</text>
+<text x="36" y="764" font-size="15" fill="#afbed5" font-weight="400">HeapArena.swf</text>
+<text x="316" y="739" font-size="15" fill="#8a9db8" font-weight="400">Before</text>
+<rect x="378" y="728" width="196.95" height="12" rx="4" fill="#8a9db8"/>
+<text x="593" y="740" font-size="17" fill="#8a9db8" font-weight="650">129.2 MiB</text>
+<text x="316" y="765" font-size="15" fill="#8faaff" font-weight="400">After</text>
+<rect x="378" y="754" width="195.15" height="12" rx="4" fill="#8faaff"/>
+<text x="593" y="766" font-size="17" fill="#8faaff" font-weight="650">128.0 MiB</text>
+<text x="710" y="739" font-size="15" fill="#8a9db8" font-weight="400">Before</text>
+<rect x="772" y="728" width="196.49" height="12" rx="4" fill="#8a9db8"/>
+<text x="987" y="740" font-size="17" fill="#8a9db8" font-weight="650">128.9 MiB</text>
+<text x="710" y="765" font-size="15" fill="#44f5d2" font-weight="400">After</text>
+<rect x="772" y="754" width="200.00" height="12" rx="4" fill="#44f5d2"/>
+<text x="987" y="766" font-size="17" fill="#44f5d2" font-weight="650">131.2 MiB</text>
+</g></svg>

@@ -592,8 +592,19 @@ Asset bitmap_with_alpha(Bytes image, ByteView compressed_alpha)
         WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom));
     Bytes rgba(count * 4);
     check_image(converter->CopyPixels(nullptr, width * 4, static_cast<UINT>(rgba.size()), rgba.data()));
+    // DefineBitsJPEG3/4 store premultiplied RGB in the JPEG and alpha in a
+    // separate plane. PNG expects straight RGB. Undo the premultiplication
+    // once, clamping JPEG ringing near transparent edges.
     for (std::size_t i = 0; i < count; ++i)
-        rgba[i * 4 + 3] = alpha[i];
+    {
+        const auto opacity = alpha[i];
+        if (opacity == 255)
+            continue;
+        auto* pixel = rgba.data() + i * 4;
+        for (unsigned channel = 0; channel < 3; ++channel)
+            pixel[channel] = unpremultiply(pixel[channel], opacity);
+        pixel[3] = opacity;
+    }
     return png_from_rgba(width, height, rgba);
 }
 
@@ -749,9 +760,16 @@ std::optional<Asset> extract(const Movie& movie, std::size_t index)
     case 35: case 90:
     {
         input.skip(2);
-        const auto offset = input.u32();
+        auto offset = input.u32();
         if (code == 90)
+        {
+            // AlphaDataOffset starts immediately after the offset field,
+            // so JPEG4 includes the two-byte DeblockParam in the distance.
+            if (offset < 2)
+                throw std::runtime_error("Décalage alpha JPEG4 invalide.");
             input.skip(2);
+            offset -= 2;
+        }
         auto image = encoded_bitmap(input.take(offset));
         if (!input.remaining() || image.extension != L".jpg")
             return image;
@@ -1189,6 +1207,62 @@ std::pair<unsigned, unsigned> bitmap_dimensions(const Asset& image)
     check_image(frame->GetSize(&width, &height));
     pixel_count(width, height);
     return {width, height};
+}
+
+std::optional<Asset> join_bitmap_tiles(const Movie& movie, unsigned width, unsigned height,
+    std::span<const BitmapTile> tiles, std::vector<BitmapEdge>& borders)
+{
+    const ImageApartment apartment;
+    const auto factory = image_factory();
+    Bytes pixels(pixel_count(width, height) * 4);
+    for (const auto& tile : tiles)
+    {
+        if (tile.x >= width || tile.y >= height || tile.width > width - tile.x || tile.height > height - tile.y)
+            return std::nullopt;
+        const auto asset = extract(movie, tile.tag);
+        if (!asset) return std::nullopt;
+        const auto frame = image_frame(*factory.Get(), asset->bytes);
+        UINT w{}, h{};
+        check_image(frame->GetSize(&w, &h));
+        if (w != tile.width || h != tile.height) return std::nullopt;
+        ComPtr<IWICFormatConverter> converter;
+        check_image(factory->CreateFormatConverter(&converter));
+        check_image(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA,
+            WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom));
+        const auto offset = (tile.y * width + tile.x) * 4;
+        check_image(converter->CopyPixels(nullptr, width * 4,
+            static_cast<UINT>(pixels.size() - offset), pixels.data() + offset));
+    }
+    // Expose only straight runs with two fully opaque texels on the inside
+    // and transparent space outside. Other display objects may abut these.
+    const auto alpha = [&](unsigned x, unsigned y)
+    {
+        return x < width && y < height ? pixels[(y * width + x) * 4 + 3] : 0;
+    };
+    for (const auto& tile : tiles)
+        for (unsigned side = 0; side < 4; ++side)
+        {
+            const bool horizontal = side >= 2, far_side = side & 1;
+            const auto depth = horizontal ? tile.height : tile.width;
+            if (depth < 2) continue;
+            const auto boundary = (horizontal ? tile.y : tile.x) + (far_side ? depth : 0);
+            const auto begin = horizontal ? tile.x : tile.y;
+            const auto end = begin + (horizontal ? tile.width : tile.height);
+            auto start = begin;
+            for (auto i = begin; i <= end; ++i)
+            {
+                const auto sample = [&](int delta)
+                {
+                    const auto pos = far_side ? boundary - 1 - delta : boundary + delta;
+                    return horizontal ? alpha(i, pos) : alpha(pos, i);
+                };
+                if (i < end && !sample(-1) && sample(0) == 255 && sample(1) == 255) continue;
+                if (i - start >= 2 && borders.size() < 64)
+                    borders.push_back({side, boundary, start, i});
+                start = i + 1;
+            }
+        }
+    return png_from_rgba(width, height, pixels);
 }
 
 EmbeddedBitmap embedded_bitmap(const Movie& movie, std::size_t index)

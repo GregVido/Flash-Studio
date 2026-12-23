@@ -68,7 +68,7 @@ struct WebScope
 
 WebFunction compile_as3(std::string_view source, const WebScope& scope);
 std::optional<WasmFunction> compile_numeric_method(const WebFunction& function);
-void compile_numeric_loops(WebClass& definition, WasmProgram& wasm);
+void optimize_loops(WebClass& definition, WasmProgram* wasm);
 struct FontAsset
 {
     Asset file;

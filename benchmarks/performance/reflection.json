@@ -1,0 +1,159 @@
+{
+  "browser": "160.0.4443.27",
+  "types": 595,
+  "members": 4827,
+  "before": {
+    "js": [
+      [
+        66.5,
+        96.8,
+        74.6,
+        75.9,
+        98.6
+      ],
+      [
+        63.2,
+        88.4,
+        67.2,
+        66.8,
+        92.8
+      ],
+      [
+        67.2,
+        86.3,
+        65.4,
+        64.8,
+        105.2
+      ]
+    ],
+    "wasm": [
+      [
+        64,
+        87.9,
+        65,
+        66.8,
+        89.4
+      ],
+      [
+        66.9,
+        92.6,
+        68.2,
+        71.9,
+        103.8
+      ],
+      [
+        63.9,
+        88.6,
+        67.2,
+        67.5,
+        96.2
+      ]
+    ]
+  },
+  "after": {
+    "js": [
+      [
+        65.7,
+        51.5,
+        48.7,
+        80.4,
+        48.9
+      ],
+      [
+        67.4,
+        54.5,
+        52,
+        81.7,
+        49.2
+      ],
+      [
+        64.9,
+        52,
+        53,
+        83.7,
+        54.4
+      ]
+    ],
+    "wasm": [
+      [
+        64.5,
+        51.2,
+        52.3,
+        81.4,
+        49.3
+      ],
+      [
+        69.6,
+        55.7,
+        54,
+        88.3,
+        54.1
+      ],
+      [
+        63.3,
+        52.5,
+        52.8,
+        80.1,
+        47.9
+      ]
+    ]
+  },
+  "signature": {
+    "unavailable": [
+      {
+        "type": "__AS3__.vec.Vector",
+        "members": 0
+      },
+      {
+        "type": "_a9cc1a79c1cc31d376b106554ba746f831f8bf11ed1209adbff562fc5a3f663c_flash_display_Sprite",
+        "members": 2
+      },
+      {
+        "type": "com.adobe.tvsdk.mediacore.utils.DATTokenDataLoader",
+        "members": 0
+      },
+      {
+        "type": "com.adobe.tvsdk.mediacore.utils.SWFTokenDataLoader",
+        "members": 0
+      },
+      {
+        "type": "flash.display.MorphShape",
+        "members": 0
+      },
+      {
+        "type": "flash.display.NativeMenu",
+        "members": 0
+      },
+      {
+        "type": "flash.display.ShaderData",
+        "members": 0
+      },
+      {
+        "type": "flash.errors.IllegalOperationError",
+        "members": 0
+      },
+      {
+        "type": "flash.errors.InvalidSWFError",
+        "members": 0
+      },
+      {
+        "type": "flash.errors.MemoryError",
+        "members": 0
+      },
+      {
+        "type": "flash.errors.ScriptTimeoutError",
+        "members": 0
+      },
+      {
+        "type": "flash.errors.StackOverflowError",
+        "members": 0
+      },
+      {
+        "type": "flash.utils.Proxy",
+        "members": 0
+      }
+    ],
+    "status": "ba64a6f5b4f5c0e6b461453b15b98b51808a254fc2b11a5fbf80389d86ca072a",
+    "metadata": "db1d812f1d773d5986c8572a15189b214ddf9074c5e0d188bc45f3caeba50bd3"
+  }
+}

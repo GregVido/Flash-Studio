@@ -1543,10 +1543,12 @@ std::optional<WasmFunction> compile_numeric_method(const WebFunction& function)
     return NumericCompiler{}.run(function);
 }
 
-void compile_numeric_loops(WebClass& definition, WasmProgram& wasm)
+// A lexical private method has a stable, already bound receiver. Save the bound
+// function on first use in a loop, without moving any evaluation before the guard.
+// Do not cache virtual lookups, computed keys, slots or accessors.
+void optimize_loops(WebClass& definition, WasmProgram* wasm)
 {
-    // Discover loops after all methods are known, independent of declaration order.
-    auto accelerate = [&](WebMethod& method, const std::map<std::string, WebMethod>& methods)
+    auto accelerate = [&](WebMethod& method, const auto& methods, const auto& slots)
     {
         auto& body = method.function;
         if (body.size() > 131072 || body.find("while (") == std::string::npos) return;
@@ -1555,13 +1557,15 @@ void compile_numeric_loops(WebClass& definition, WasmProgram& wasm)
         catch (const std::runtime_error&) { return; }
         std::vector<std::pair<std::size_t, std::string>> insertions;
         std::vector<std::size_t> braces;
-        for (std::size_t i = 0; i < tokens.size() && wasm.functions.size() < 16384; ++i)
+        std::map<std::string, std::string> bindings;
+        std::size_t covered = 0;
+        for (std::size_t i = 0; i < tokens.size(); ++i)
         {
             if (tokens[i] == "{") braces.push_back(i);
             if (tokens[i] != "}" || braces.empty()) continue;
             const auto open = braces.back();
             braces.pop_back();
-            if (open < 3 || tokens[open - 1] != ")" || i - open > 2048) continue;
+            if (open < 3 || tokens[open - 1] != ")") continue;
             auto start = open - 1;
             unsigned depth = 1;
             while (start && depth)
@@ -1575,18 +1579,43 @@ void compile_numeric_loops(WebClass& definition, WasmProgram& wasm)
             const auto guard = static_cast<std::size_t>(tokens[open + 1].data() - body.data());
             if (!std::string_view(body).substr(guard).starts_with(loop_guard)) continue;
             const auto position = guard + loop_guard.size();
-            auto code = NumericCompiler{}.batch(
-                std::string_view(condition, tokens[open].data()),
-                std::string_view(body.data() + position, tokens[i].data()), methods, wasm);
-            if (!code.empty()) insertions.emplace_back(position, "\n" + code);
+            if (wasm && wasm->functions.size() < 16384 && i - open <= 2048)
+            {
+                auto code = NumericCompiler{}.batch(
+                    std::string_view(condition, tokens[open].data()),
+                    std::string_view(body.data() + position, tokens[i].data()), methods, *wasm);
+                if (!code.empty()) insertions.emplace_back(position, "\n" + code);
+            }
+            for (auto k = std::max(open + 1, covered); k + 6 < i; ++k)
+            {
+                if (tokens[k] != "clip" || tokens[k + 1] != "." || tokens[k + 2] != "view" ||
+                    tokens[k + 3] != "[" || tokens[k + 5] != "]" || tokens[k + 6] != "(" ||
+                    tokens[k - 1] == "new" || tokens[k - 1] == ".") continue;
+                const auto quoted = tokens[k + 4];
+                if (quoted.size() < 3 || quoted.front() != '"' || quoted.back() != '"' ||
+                    quoted.find('\\') != std::string_view::npos) continue;
+                const std::string name(quoted.substr(1, quoted.size() - 2));
+                const auto found = methods.find(name);
+                if (found == methods.end() || !found->second.private_access || slots.contains(name) ||
+                    methods.contains("get:" + name) || methods.contains("set:" + name)) continue;
+                const auto& binding = bindings.try_emplace(name, std::format("boundCall{}", bindings.size())).first->second;
+                insertions.emplace_back(tokens[k].data() - body.data(), "(" + binding + " ?" "?= ");
+                insertions.emplace_back(tokens[k + 6].data() - body.data(), ")");
+            }
+            covered = i + 1;
         }
-        // Inner loops are eligible even if their outer loop uses the display list.
+        if (!bindings.empty())
+        {
+            std::string locals;
+            for (const auto& pair : bindings) locals += "let " + pair.second + ";\n";
+            insertions.emplace_back(body.find('\n') + 1, std::move(locals));
+        }
         std::ranges::sort(insertions, std::greater{});
         for (const auto& [offset, code] : insertions) body.insert(offset, code);
     };
-    accelerate(definition.constructor, definition.methods);
-    accelerate(definition.initialize, definition.statics);
-    for (auto& pair : definition.methods) accelerate(pair.second, definition.methods);
-    for (auto& pair : definition.statics) accelerate(pair.second, definition.statics);
+    accelerate(definition.constructor, definition.methods, definition.slots);
+    accelerate(definition.initialize, definition.statics, definition.static_slots);
+    for (auto& pair : definition.methods) accelerate(pair.second, definition.methods, definition.slots);
+    for (auto& pair : definition.statics) accelerate(pair.second, definition.statics, definition.static_slots);
 }
 }
