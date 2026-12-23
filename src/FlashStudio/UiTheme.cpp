@@ -134,6 +134,20 @@ fire_and_forget Workspace::show_settings()
     note.Visibility(Visibility::Collapsed);
     language_panel.Children().Append(note);
     preferences.Children().Append(language_panel);
+    Button clear_choices;
+    clear_choices.Content(box_value(tr(L"Effacer les choix d’ouverture mémorisés")));
+    clear_choices.Click([](const auto& sender, auto&&)
+    {
+        auto button = sender.template as<Button>();
+        try
+        {
+            Workspace::reset_ownership();
+            button.IsEnabled(false);
+            button.Content(box_value(tr(L"Choix effacés pour les prochaines ouvertures")));
+        }
+        catch (...) { button.Content(box_value(tr(L"Échec de la réinitialisation"))); }
+    });
+    preferences.Children().Append(clear_choices);
     updates::add_settings(preferences, dialog);
     ScrollViewer settings_scroll;
     settings_scroll.MaxHeight(510);

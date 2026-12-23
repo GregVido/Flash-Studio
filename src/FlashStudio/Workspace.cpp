@@ -1480,12 +1480,14 @@ Windows::Foundation::IAsyncAction Workspace::open_file(std::filesystem::path pat
     std::vector<Row> rows;
     std::wstring problem;
     flash::As3Obfuscation detection;
+    std::string trust_key;
     try
     {
         const auto extension = lower(path.extension().wstring());
         movie = std::make_shared<flash::Movie>(extension == L".xml" ?
             flash::Movie::import_xml(flash::read_file(path)) : flash::Movie::open(path));
         rows = index_rows(*movie);
+        trust_key = ownership_key(path, movie->uncompressed());
         if (offer_cleanup)
             detection = flash::detect_as3_obfuscation(*movie);
     }
@@ -1499,7 +1501,7 @@ Windows::Foundation::IAsyncAction Workspace::open_file(std::filesystem::path pat
         if (const auto permission = folder_permission(path))
             owned = *permission;
         else
-            owned = co_await confirm_ownership(path, false);
+            owned = co_await confirm_ownership(path, false, std::move(trust_key));
         if (closed_) co_return;
     }
     busy_ = false;

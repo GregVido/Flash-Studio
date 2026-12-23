@@ -11,7 +11,7 @@ namespace studio::downloads
 using namespace ui;
 using InternetHandle = std::unique_ptr<void, decltype(&WinHttpCloseHandle)>;
 
-std::wstring sha256(const flash::Bytes& data)
+std::wstring sha256(flash::ByteView data)
 {
     BCRYPT_ALG_HANDLE raw{};
     if (BCryptOpenAlgorithmProvider(&raw, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0)

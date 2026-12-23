@@ -1,4 +1,6 @@
 #include "Workspace.hpp"
+#include "Download.hpp"
+#include <sstream>
 #include "UiStyle.hpp"
 #include "../FlashCore/Avm1Editing.hpp"
 #include "../FlashCore/ClassEditing.hpp"
@@ -148,8 +150,43 @@ void Workspace::remember_recent(const std::filesystem::path& path)
     catch (const std::exception&) {}
 }
 
-Windows::Foundation::IAsyncOperation<bool> Workspace::confirm_ownership(std::filesystem::path path, bool folder)
+std::string Workspace::ownership_key(const std::filesystem::path& path, flash::ByteView fingerprint)
 {
+    try
+    {
+        const auto identity = std::filesystem::canonical(path).wstring() + L"|" + downloads::sha256(fingerprint);
+        return to_string(hstring(downloads::sha256({reinterpret_cast<const std::uint8_t*>(identity.data()),
+            identity.size() * sizeof(wchar_t)})));
+    }
+    catch (...) { return {}; } // Failure to identify the file must always prompt.
+}
+
+void Workspace::reset_ownership()
+{
+    const auto path = settings_file(L"ownership.txt");
+    if (std::filesystem::exists(path)) flash::write_text(path, "");
+}
+
+Windows::Foundation::IAsyncOperation<bool> Workspace::confirm_ownership(std::filesystem::path path, bool folder, std::string key)
+{
+    std::string saved;
+    std::filesystem::path file;
+    try
+    {
+        file = settings_file(L"ownership.txt");
+        if (!key.empty() && std::filesystem::exists(file) && std::filesystem::file_size(file) <= 1024 * 1024)
+        {
+            const auto bytes = flash::read_file(file);
+            saved.assign(bytes.begin(), bytes.end());
+            std::istringstream input(saved);
+            for (std::string line; std::getline(input, line);)
+            {
+                if (line == key + " edit") co_return true;
+                if (line == key + " read") co_return false;
+            }
+        }
+    }
+    catch (...) { key.clear(); }
     try
     {
         ContentDialog prompt;
@@ -166,11 +203,28 @@ Windows::Foundation::IAsyncOperation<bool> Workspace::confirm_ownership(std::fil
         detail.TextWrapping(TextWrapping::Wrap);
         detail.TextTrimming(TextTrimming::None);
         content.Children().Append(detail);
+        CheckBox remember;
+        remember.Content(box_value(tr(L"Mémoriser mon choix")));
+        remember.IsChecked(false);
+        remember.IsEnabled(!key.empty());
+        content.Children().Append(remember);
         prompt.Content(content);
         prompt.PrimaryButtonText(tr(L"Oui, autoriser l’édition"));
-        prompt.CloseButtonText(tr(L"Non, ouvrir en lecture seule"));
-        prompt.DefaultButton(ContentDialogButton::Close);
-        co_return co_await prompt.ShowAsync() == ContentDialogResult::Primary;
+        prompt.SecondaryButtonText(tr(L"Non, ouvrir en lecture seule"));
+        prompt.DefaultButton(ContentDialogButton::Secondary);
+        const auto result = co_await prompt.ShowAsync();
+        const bool edit = result == ContentDialogResult::Primary;
+        if (result != ContentDialogResult::None && !key.empty() && remember.IsChecked().Value())
+        {
+            try
+            {
+                if (saved.size() > 1024 * 1024 - 80) saved.clear();
+                std::filesystem::create_directories(file.parent_path());
+                flash::write_text(file, saved + key + (edit ? " edit\n" : " read\n"));
+            }
+            catch (...) { status(tr(L"Impossible de mémoriser le choix."), true); }
+        }
+        co_return edit;
     }
     catch (const hresult_error& error) { if (!closed_) status(error.message(), true); }
     co_return false;

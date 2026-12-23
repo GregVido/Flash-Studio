@@ -5,6 +5,9 @@
 #include <winrt/Windows.UI.ViewManagement.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <algorithm>
+#include <cmath>
+#undef GetCurrentTime
+#include <winrt/Microsoft.UI.Xaml.Media.Animation.h>
 #include <format>
 
 namespace studio
@@ -71,6 +74,10 @@ struct Workspace::Guide : std::enable_shared_from_this<Guide>
     TextBlock count, title, description;
     ProgressBar progress;
     Image robot;
+    CompositeTransform pose;
+    Microsoft::UI::Xaml::Media::Animation::Storyboard flight{nullptr};
+    double robot_x = 0, robot_y = 0;
+    bool placed = false;
     BitmapImage point, raise;
     std::size_t current = 0;
     struct Step
@@ -120,6 +127,7 @@ struct Workspace::Guide : std::enable_shared_from_this<Guide>
         load_gesture(point, FLASH_STUDIO_POINT);
         load_gesture(raise, FLASH_STUDIO_RAISE);
         robot.RenderTransformOrigin({.5,.5});
+        robot.RenderTransform(pose);
         Automation::AutomationProperties::SetName(robot, tr(L"Le robot du studio"));
         overlay.Children().Append(robot);
 
@@ -198,6 +206,43 @@ struct Workspace::Guide : std::enable_shared_from_this<Guide>
         go(0);
     }
 
+    void move_robot(double x, double y)
+    {
+        using namespace Microsoft::UI::Xaml::Media::Animation;
+        if (placed && x == robot_x && y == robot_y) return;
+        // Start at the current animated position even when steps change mid-flight.
+        const auto dx = robot_x + pose.TranslateX() - x;
+        const auto dy = robot_y + pose.TranslateY() - y;
+        const auto distance = std::hypot(dx, dy);
+        if (flight) { flight.Stop(); flight = nullptr; }
+        position(robot, x, y);
+        robot_x = x;
+        robot_y = y;
+        if (placed && motion && distance > 1)
+        {
+            flight = Storyboard();
+            const auto duration = std::chrono::milliseconds(static_cast<int>(std::clamp(210. + distance * .24, 230., 520.)));
+            const auto slide = [&](const wchar_t* property, double offset)
+            {
+                DoubleAnimation move;
+                move.From(offset);
+                move.To(0.);
+                move.Duration(DurationHelper::FromTimeSpan(duration));
+                CubicEase ease;
+                ease.EasingMode(EasingMode::EaseInOut);
+                move.EasingFunction(ease);
+                Storyboard::SetTarget(move, pose);
+                Storyboard::SetTargetProperty(move, property);
+                flight.Children().Append(move);
+            };
+            slide(L"TranslateX", dx);
+            slide(L"TranslateY", dy);
+            flight.FillBehavior(FillBehavior::Stop);
+            flight.Begin();
+        }
+        placed = true;
+    }
+
     void arrange()
     {
         if (app.closed_ || app.guide_.get() != this) return;
@@ -228,10 +273,8 @@ struct Workspace::Guide : std::enable_shared_from_this<Guide>
         robot.Height(size*.853);
         const auto& gesture = side ? point : raise;
         if (robot.Source() != gesture) robot.Source(gesture);
-        ScaleTransform flip;
-        flip.ScaleX(mirror ? -1 : 1);
-        robot.RenderTransform(flip);
-        position(robot,rx,ry);
+        pose.ScaleX(mirror ? -1 : 1);
+        move_robot(rx, ry);
 
         const double left = compact ? (w-width)/2 : std::clamp(mirror ? rx-width+14 : rx+size-12,12.,w-width-12);
         const double top = std::max(6., std::min(h-height-10, compact ? ry+size*.87 : std::max(ry-10,94.)));
@@ -292,6 +335,7 @@ struct Workspace::Guide : std::enable_shared_from_this<Guide>
     {
         const auto lifetime = shared_from_this();
         if (app.guide_.get()!=this) return;
+        if (flight) flight.Stop();
         uint32_t i{};
         if (app.root_.Children().IndexOf(overlay,i)) app.root_.Children().RemoveAt(i);
         if (original) app.activate_document(*original);

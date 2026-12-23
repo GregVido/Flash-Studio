@@ -52,6 +52,7 @@ struct Workspace::FolderIndex
     struct File { std::wstring relative, key; };
     std::filesystem::path root;
     std::vector<File> files;
+    std::string trust_key;
 
     explicit FolderIndex(const std::filesystem::path& path)
     {
@@ -79,6 +80,19 @@ struct Workspace::FolderIndex
                 throw std::filesystem::filesystem_error("Index du dossier", root, error);
         }
         std::ranges::sort(files, {}, &File::key);
+        // A saved choice applies to this inventory, never to newly added SWFs.
+        std::wstring inventory = L"folder:";
+        for (const auto& file : files)
+        {
+            const auto full = root / file.relative;
+            const auto modified = std::filesystem::last_write_time(full, error);
+            if (error) return;
+            const auto size = std::filesystem::file_size(full, error);
+            if (error) return;
+            inventory += std::format(L"{}:{}:{}\n", file.relative, size, modified.time_since_epoch().count());
+        }
+        trust_key = Workspace::ownership_key(root, {reinterpret_cast<const std::uint8_t*>(inventory.data()),
+            inventory.size() * sizeof(wchar_t)});
     }
 
     std::filesystem::path exact(const std::filesystem::path& relative) const
@@ -294,7 +308,7 @@ Windows::Foundation::IAsyncAction Workspace::open_folder(std::filesystem::path p
         co_return;
     }
     busy_ = true;
-    const auto owned = co_await confirm_ownership(indexed->root, true);
+    const auto owned = co_await confirm_ownership(indexed->root, true, indexed->trust_key);
     busy_ = false;
     if (closed_) co_return;
     if (!owned)
