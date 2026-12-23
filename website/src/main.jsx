@@ -7,7 +7,7 @@ import {languages, initialLanguage, saveLanguage} from './strings'
 import audit from './snapshot.json'
 import './style.css'
 import Performance from './Performance'
-import Release from './Release'
+import Release, {version} from './Release'
 
 const repo='https://github.com/GregVido/Flash-Studio'
 const releases=repo+'/releases/latest'
@@ -102,7 +102,7 @@ function Hero({t}){
         <a className="primary" href={releases}><Windows/> {t.download} <ArrowDownToLine size={18}/></a>
         <a className="more" href="#studio">{t.explore} <ArrowDown size={18}/></a>
       </div>
-      <div className="compat">{t.compatibility} <a href="#release">v1.2.0 · GPL-3.0 <ArrowDown size={13}/></a></div>
+      <div className="compat">{t.compatibility} <a href="#release">v{version} · GPL-3.0 <ArrowDown size={13}/></a></div>
     </div>
     <Preview label={t.robot}/>
   </div></section>

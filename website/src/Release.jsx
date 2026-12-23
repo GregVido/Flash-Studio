@@ -1,30 +1,33 @@
 import React from 'react'
-import {ArrowUpRight, FileLock2, RefreshCw, Terminal, ScanSearch, Bot} from 'lucide-react'
+import {ArrowUpRight, Bot, FileLock2, MemoryStick, ScanSearch, Terminal} from 'lucide-react'
 import tourFr from '../../docs/media/studio-guide-fr.png?inline'
 import tourEn from '../../docs/media/studio-guide.png?inline'
 import './release.css'
 
+export const version='1.3.0'
 const project='https://github.com/GregVido/Flash-Studio'
 const copy={
   fr:{
-    notes:'Notes de version', title:'Nouveautés', next:'En développement',
-    files:'Ouverture maîtrisée', detail:'Un choix par fichier ou dossier. En lecture seule, inspectez le code et extrayez les ressources. La modification et l’export HTML5 restent désactivés.',
-    updates:'Mises à jour intégrées', check:'Dans Paramètres, recherchez une version, puis choisissez l’installateur ou le ZIP portable. Flash Studio vérifie son empreinte SHA-256 avant de vous proposer de l’ouvrir.',
-    license:'Licence libre', rights:'Le code de Flash Studio est publié sous GNU GPL version 3 uniquement. Vos SWF et leurs ressources conservent leurs licences.',
-    cli:'FlashTool en lecture seule par défaut en mode automatisé. Utilisez --owner uniquement pour vos fichiers.',
-    search:'Recherche de texte et de références AS2 et AS3 dans les SWF ouverts.',
-    tour:'La nouvelle interface en neuf étapes', alt:'Dans Flash Studio, le robot désigne le bouton Scène.',
-    steps:'Dans Paramètres, ouvrez Visite guidée. Le robot vous montre comment explorer deux exemples, lire leurs scripts et préparer un export. Appuyez sur Échap pour revenir à votre projet.'
+    notes:'Notes de version', title:'Nouveautés', preview:'Voir le robot en action',
+    guide:'Visite guidée', flight:'Le robot décolle, se tourne et pointe le prochain outil. Les bulles apparaissent à son arrivée. La visite respecte le réglage des animations de Windows.',
+    search:'Recherche et renommage', symbols:'Recherchez du texte dans les scripts AS2 et AS3 de tous les SWF ouverts. En AS3, retrouvez les références avec Maj + F12 et renommez un symbole dans le SWF actif avec F2.',
+    wasm:'Mémoire WebAssembly', buffers:'Les filtres réutilisent de petits blocs de mémoire. Les objets ActionScript créent leurs méthodes liées à la première utilisation.',
+    tour:'Le studio en neuf étapes', alt:'Visite de Flash Studio, de la bibliothèque de ressources à la scène.',
+    steps:'Ouvrez Visite guidée sur l’accueil ou dans Paramètres. Suivez le robot dans deux exemples intégrés. Utilisez les flèches pour changer d’étape et Échap pour revenir à votre projet.',
+    files:'À l’ouverture, vous pouvez mémoriser votre choix pour un fichier ou un dossier. La case est décochée par défaut.',
+    cli:'En mode automatisé, FlashTool ouvre les fichiers en lecture seule. Utilisez --owner uniquement pour vos propres SWF.',
+    license:'Le logiciel est sous licence GPL-3.0 uniquement. Vos SWF conservent leurs licences.'
   },
   en:{
-    notes:'Release notes', title:'What’s new', next:'In development',
-    files:'Choose how to open SWFs', detail:'One choice per file or folder. In read-only mode, inspect code and extract assets while editing and HTML5 export stay disabled.',
-    updates:'Built-in updates', check:'Check for updates in Settings, then choose the installer or portable ZIP. Flash Studio checks its SHA-256 digest before offering to open it.',
-    license:'Free software', rights:'Flash Studio’s code is available under GNU GPL version 3 only. Your SWFs and their assets keep their own licenses.',
+    notes:'Release notes', title:'What’s new', preview:'Watch the robot in action',
+    guide:'Guided tour', flight:'The robot lifts off, turns and points to the next tool. Speech bubbles appear as it lands. The tour respects your Windows animation settings.',
+    search:'Search and rename', symbols:'Search AS2 and AS3 scripts across open SWFs. In AS3, press Shift + F12 to find references and F2 to rename a symbol in the active movie.',
+    wasm:'WebAssembly memory', buffers:'Filters reuse small blocks of memory. ActionScript objects now bind methods on first use.',
+    tour:'The studio in nine steps', alt:'Flash Studio guided tour from the asset library to the stage.',
+    steps:'Choose Guided tour on the home screen or in Settings. Follow the robot through two built-in examples. Use the arrow keys to change steps and Esc to return to your project.',
+    files:'When opening a file or folder, you can ask Flash Studio to remember your choice. The box is unchecked by default.',
     cli:'Automated FlashTool commands default to read-only. Use --owner only for files you own.',
-    search:'Find text and AS2 or AS3 references across open SWFs.',
-    tour:'The new workspace in nine steps', alt:'The robot points to the Stage button in Flash Studio.',
-    steps:'Open Settings and choose Guided tour. The robot walks you through two sample movies, their scripts and export options. Press Esc to return to your project.'
+    license:'The software is licensed under GPL-3.0 only. Your SWFs keep their own licenses.'
   }
 }
 
@@ -32,24 +35,29 @@ export default function Release({lang}){
   const t=copy[lang]
   return <section id="release" className="wrap release">
     <div className="sectionTop">
-      <h2>{t.title} <span>1.2.0</span></h2>
-      <a className="source" href={project+'/releases/tag/1.2.0'}>{t.notes}<ArrowUpRight size={16}/></a>
+      <h2>{t.title} <span>{version}</span></h2>
+      <a className="source" href={project+'/releases/tag/'+version}>{t.notes}<ArrowUpRight size={16}/></a>
     </div>
     <div className="releaseGrid">
-      <article><FileLock2/><h3>{t.files}</h3><p>{t.detail}</p></article>
-      <article><RefreshCw/><h3>{t.updates}</h3><p>{t.check}</p></article>
-      <article><a href={project+'/blob/main/LICENSE'}>GPL-3.0-only <ArrowUpRight size={16}/></a><h3>{t.license}</h3><p>{t.rights}</p></article>
+      <article><Bot/><h3>{t.guide}</h3><p>{t.flight}</p></article>
+      <article><ScanSearch/><h3>{t.search}</h3><p>{t.symbols}</p></article>
+      <article><MemoryStick/><h3>{t.wasm}</h3><p>{t.buffers}</p></article>
     </div>
-    <details><summary>{t.next}</summary>
+    <details onToggle={event=>{
+      if(!event.currentTarget.open) event.currentTarget.querySelector('video').pause()
+    }}>
+      <summary>{t.preview}</summary>
       <div className="studioTour">
-        <img src={lang==='fr'?tourFr:tourEn} alt={t.alt} loading="lazy" width="1320" height="830"/>
+        <video key={lang} src={'./tour-'+lang+'.mp4'} poster={lang==='fr'?tourFr:tourEn}
+          aria-label={t.alt} controls muted playsInline preload="none" width="1300" height="820"/>
         <div>
-          <h3><Bot size={24}/>{t.tour}</h3>
+          <h3>{t.tour}</h3>
           <p>{t.steps}</p>
-          <p><ScanSearch size={20}/>{t.search}</p>
+          <p><FileLock2 size={20}/>{t.files}</p>
           <p><Terminal size={20}/>{t.cli}</p>
         </div>
       </div>
     </details>
+    <p className="license"><a href={project+'/blob/main/LICENSE'}>GPL-3.0-only <ArrowUpRight size={16}/></a> {t.license}</p>
   </section>
 }
