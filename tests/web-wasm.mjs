@@ -11,7 +11,20 @@ globalThis.fetch = async url => new Response(readFileSync(url), {
     headers: {"Content-Type": "application/wasm"},
 });
 const {imageKernels, loadWasmMovie} = await load("wasm.js");
-const kernels = await imageKernels();
+// Observe the real exported memory, without exposing test hooks in the runtime.
+const instantiate = WebAssembly.instantiateStreaming;
+let scratch, kernels;
+try {
+    WebAssembly.instantiateStreaming = async (...args) => {
+        const result = await instantiate(...args);
+        scratch = result.instance.exports.memory;
+        return result;
+    };
+    kernels = await imageKernels();
+} finally {
+    WebAssembly.instantiateStreaming = instantiate;
+}
+assert(scratch instanceof WebAssembly.Memory);
 assert(kernels);
 const catalog = JSON.parse(readFileSync(join(shared, "catalog.json"), "utf8"));
 const moduleUrl = pathToFileURL(join(root, decodeURIComponent(catalog.entry).replace(/\.html$/i, ".wasm")));
@@ -438,8 +451,48 @@ for (const [args, expected] of [
 }
 assert.equal(nativeNoiseRuns, 105);
 
+// Exceed a scratch band with an odd width, multiple complete bands and a
+// short tail. Compare all bytes including transparent pixels at the seams.
 {
-    const {ConvertedClasses, instrumentation, typedVector} = await load("as3.js");
+    const src = pixels(533, 419), offsets = pixels(453, 281);
+    const crop = {x: 17, y: 9, width: 513, height: 407};
+    for (const [mode, y] of [["wrap", -51], ["clamp", 60], ["color", 245], ["ignore", -330]]) {
+        const effect = {mapBitmap: offsets, mapPoint: {x: 25, y}, componentX: 1, componentY: 4,
+            scaleX: -172.25, scaleY: 547, mode, color: 0x126599, alpha: 0.6};
+        assert.deepEqual(wasm.displacePixels({createImageData}, src, crop, effect),
+            js.displacePixels({createImageData}, src, crop, effect));
+    }
+    for (const color of [fill, tint]) {
+        const render = runtime => {
+            const image = {data: src.sample.slice()};
+            runtime.tintPixels({getImageData: () => image, putImageData() {}}, src.width, src.height, color, false, true);
+            return image.data;
+        };
+        assert.deepEqual(render(wasm), render(js));
+    }
+    assert.equal(filtersRun, 12);
+    for (const passes of [0, 1, 5]) {
+        const args = [38, 17.25, passes, 271, true, true, 15, false, [{x: 12.5, y: -3.25}]];
+        const sample = method => sampleNoise(method, true, args, 513, 407);
+        assert.deepEqual(sample(fastNoise), sample(referenceNoise));
+    }
+    assert.equal(nativeNoiseRuns, 108);
+    // Keeping a full map and a full output next to this source took 35 pages.
+    // Once grown, the WebAssembly memory cannot shrink between frames.
+    const pages = Math.ceil(src.sample.byteLength / 65536) + 4;
+    assert(scratch.buffer.byteLength <= pages * 65536);
+    const capacity = scratch.buffer.byteLength;
+    const large = pixels(1031, 773).sample;
+    const expected = large.slice();
+    assert(kernels.tint(large, tint, false));
+    js.tintPixels({getImageData: () => ({data: expected}), putImageData() {}}, 1031, 773, tint, false, false);
+    assert.deepEqual(large, expected);
+    assert.equal(scratch.buffer.byteLength, capacity);
+}
+
+
+{
+    const {ConvertedClasses, instrumentation, typedVector, boundMethodOn} = await load("as3.js");
     const methods = {
         echo: {call: (clip, value) => [clip.view, value]},
         recurse: {call: (clip, depth) => depth ? clip.view.recurse(depth - 1) : 0}
@@ -449,7 +502,13 @@ assert.equal(nativeNoiseRuns, 105);
     const a = classes.create("Counter"), b = classes.create("Counter");
     const echo = a.echo, obj = {n: 9};
     assert.equal(echo, a.echo);
+    assert.equal(boundMethodOn(echo, b), undefined, "a lookup must not bind an unused method");
     assert.notEqual(echo, b.echo);
+    assert.equal(boundMethodOn(echo, b), b.echo);
+    assert.deepEqual(b.echo.call(a, obj), [b, obj]);
+    const peer = new ConvertedClasses(types).create("Counter");
+    assert.deepEqual(peer.echo(obj), [peer, obj]);
+    assert.equal(boundMethodOn(echo, peer), undefined, "keep independent application domains isolated");
     assert.deepEqual(echo.call(b, obj), [a, obj]);
     const trace = [];
     try {

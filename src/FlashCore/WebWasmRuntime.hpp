@@ -130,6 +130,9 @@ const shifts = {1: 0, 2: 8, 4: 16, 8: 24};
 const edgeModes = {wrap: 0, clamp: 1, ignore: 2, color: 3};
 const scratchLimit = 32 * 1024 * 1024;
 const pageSize = 65536;
+// WebAssembly.Memory grows monotonically for the lifetime of the instance.
+const bandBytes = 4 * pageSize;
+const bandHeight = (stride, height) => Math.min(height, Math.max(1, Math.floor(bandBytes / stride)));
 
 export async function imageKernels() {
     const kernel = await loadWasm(new URL("./engine.wasm", import.meta.url));
@@ -147,25 +150,26 @@ export async function imageKernels() {
     return {
         perlin(data, width, height, grid, lattice, passes, channels, grayscale, fractal) {
             if (data.length < 32768 || !kernel.perlinRows) return false;
-            const axis = Math.ceil(data.length / 8) * 8;
-            const table = axis + grid.byteLength;
+            // The kernel writes pixels starting at 0. Keep just a band of
+            // output, followed by one X table per octave and the current Y rows.
+            if (!width || !height || width > 65535 || data.length !== width * height * 4 ||
+                grid.byteLength !== (width + height) * passes * 24) return false;
+            const bytesPerRow = width * 4, band = bandHeight(bytesPerRow, height);
+            const axis = Math.ceil(band * bytesPerRow / 8) * 8;
+            const table = axis + (width + band) * passes * 24;
             const row = table + lattice.byteLength;
-            if (width > 65535) return false;
+            if (Math.ceil(data.length / 8) * 8 + grid.byteLength + lattice.byteLength + (width + 1) * 8 > scratchLimit)
+                return false;
             const scratch = reserve(row + (width + 1) * 8);
             if (!scratch) return false;
-            // X is repacked below. Copy only the Y descriptors that stay in their original layout.
-            scratch.set(new Uint8Array(lattice), table);
             // Within a lattice cell every column uses the same four gradients.
-            // Pack fractions, interpolation weights and runs once, for all rows
-            // and channels. The Y descriptors keep their original layout.
+            // Pack fractions, interpolation weights and runs once for all bands.
             const indices = new Int32Array(grid), values = new Float64Array(grid);
             const doubles = new Float64Array(scratch.buffer);
             const descriptors = new Uint32Array(scratch.buffer);
             for (let pass = 0; pass < passes; ++pass) {
                 const start = pass * (width + height);
-                const y = (start + width) * 24;
-                scratch.set(new Uint8Array(grid, y, height * 24), axis + y);
-                const x = (axis >>> 3) + start * 3;
+                const x = (axis >>> 3) + pass * (width + band) * 3;
                 let run = 2 * (x + width * 2), cell = -1;
                 for (let i = 0; i < width; ++i) {
                     const pos = (start + i) * 3;
@@ -179,8 +183,24 @@ export async function imageKernels() {
                 }
                 descriptors[run] = cell | width << 16;
             }
-            kernel.perlinRows(axis, width, height, passes, table, channels, Number(grayscale), Number(fractal), row);
-            data.set(scratch.subarray(0, data.length));
+            for (let top = 0; top < height; top += band) {
+                const rows = Math.min(band, height - top);
+                // The stride between octaves is encoded by the height passed
+                // to perlinRows. Compact the X tables once for a short tail.
+                for (let pass = 0; pass < passes; ++pass) {
+                    const x = axis + pass * (width + rows) * 24;
+                    if (pass && rows !== band) {
+                        const from = axis + pass * (width + band) * 24;
+                        scratch.copyWithin(x, from, from + width * 24);
+                    }
+                    const y = (pass * (width + height) + width + top) * 24;
+                    scratch.set(new Uint8Array(grid, y, rows * 24), x + width * 24);
+                }
+                const gradients = axis + (width + rows) * passes * 24;
+                if (!top || rows !== band) scratch.set(new Uint8Array(lattice), gradients);
+                kernel.perlinRows(axis, width, rows, passes, gradients, channels, Number(grayscale), Number(fractal), row);
+                data.set(scratch.subarray(0, rows * bytesPerRow), top * bytesPerRow);
+            }
             return true;
         },
         tint(data, color, crisp) {
@@ -188,12 +208,16 @@ export async function imageKernels() {
                 color[2] === 0 && color[3] === 256 && color[7] === 0 &&
                 color.slice(4, 7).every(value => Number.isInteger(value) && value >= 0 && value <= 255);
             if (data.length < (flat ? 4096 : 32768)) return false;
-            const scratch = reserve(data.length);
+            if (data.length > scratchLimit) return false;
+            const scratch = reserve(Math.min(data.length, bandBytes));
             if (!scratch) return false;
-            scratch.set(data);
-            if (flat) kernel.colorCoverage(data.length, color[4] | color[5] << 8 | color[6] << 16 | 0xff000000);
-            else kernel.tint(data.length, Number(crisp), ...color);
-            data.set(scratch);
+            for (let start = 0; start < data.length; start += scratch.length) {
+                const chunk = data.subarray(start, start + scratch.length);
+                scratch.set(chunk);
+                if (flat) kernel.colorCoverage(chunk.length, color[4] | color[5] << 8 | color[6] << 16 | 0xff000000);
+                else kernel.tint(chunk.length, Number(crisp), ...color);
+                chunk.set(scratch.subarray(0, chunk.length));
+            }
             return true;
         },
         displace(source, map, output, sourceWidth, sourceHeight, mapWidth, mapHeight,
@@ -204,19 +228,34 @@ export async function imageKernels() {
                 !Number.isSafeInteger(mapLeft) || !Number.isSafeInteger(mapTop) ||
                 Math.abs(mapLeft) > 0x7fffff || Math.abs(mapTop) > 0x7fffff ||
                 Math.abs(dx) > 65536 || Math.abs(dy) > 65536) return false;
-            const mapAddress = source.length, outAddress = mapAddress + map.length;
-            const scratch = reserve(outAddress + output.length);
+            // Output rows only sample the corresponding map rows. Source
+            // sampling can wrap in both axes, so retain the entire source.
+            if (!width || !height || output.length !== width * height * 4 ||
+                source.length + map.length + output.length > scratchLimit) return false;
+            const mapAddress = source.length;
+            const band = bandHeight((width + mapWidth) * 4, height);
+            const mapRows = output.buffer === map.buffer ? mapHeight : Math.min(band, mapHeight);
+            const outAddress = mapAddress + mapRows * mapWidth * 4;
+            const scratch = reserve(outAddress + band * width * 4);
             if (!scratch) return false;
             scratch.set(source);
-            scratch.set(map, mapAddress);
+            const fullMap = mapRows === mapHeight;
+            if (fullMap) scratch.set(map, mapAddress);
             const opacity = Math.max(0, Math.min(255, edge[3]));
             const packed = edge[0] | edge[1] << 8 | edge[2] << 16 | opacity << 24;
-            kernel.displace(0, mapAddress, outAddress, sourceWidth, sourceHeight, mapWidth, mapHeight,
-                left, top, width, height, mapLeft, mapTop,
-                Object.hasOwn(shifts, componentX) ? shifts[componentX] : -1,
-                Object.hasOwn(shifts, componentY) ? shifts[componentY] : -1,
-                dx, dy, Object.hasOwn(edgeModes, mode) ? edgeModes[mode] : 0, packed);
-            output.set(scratch.subarray(outAddress));
+            const sx = Object.hasOwn(shifts, componentX) ? shifts[componentX] : -1;
+            const sy = Object.hasOwn(shifts, componentY) ? shifts[componentY] : -1;
+            const edgeMode = Object.hasOwn(edgeModes, mode) ? edgeModes[mode] : 0;
+            for (let y = 0; y < height; y += band) {
+                const rows = Math.min(band, height - y);
+                const start = fullMap ? 0 : Math.max(0, top + y - mapTop);
+                const end = fullMap ? mapHeight : Math.min(mapHeight, top + y + rows - mapTop);
+                if (!fullMap && end > start)
+                    scratch.set(map.subarray(start * mapWidth * 4, end * mapWidth * 4), mapAddress);
+                kernel.displace(0, mapAddress, outAddress, sourceWidth, sourceHeight, mapWidth, Math.max(0, end - start),
+                    left, top + y, width, rows, mapLeft, mapTop + start, sx, sy, dx, dy, edgeMode, packed);
+                output.set(scratch.subarray(outAddress, outAddress + rows * width * 4), y * width * 4);
+            }
             return true;
         },
     };

@@ -178,7 +178,7 @@ export function boundMethodOn(callback, instance) {
     const target = classNames.get(instance);
     if (!source || !target || source.registry !== target.registry || source.name !== target.name) return;
     for (const [definition, bound] of source.members)
-        if (bound === callback) return target.members.get(definition);
+        if (bound === callback) return target.members?.get(definition);
 }
 
 const objectMethods = {
@@ -395,7 +395,7 @@ export class ConvertedClasses {
 
     #record(name, host, staticAccess) {
         const { sealed } = this.#definition(name);
-        return { name, host, staticAccess, sealed, registry: this, fields: new Map(), members: new Map(), contexts: new Map(),
+        return { name, host, staticAccess, sealed, registry: this, fields: new Map(), members: null, contexts: new Map(),
             constructors: new Set(), dynamic: Object.create(null), phase: "declared", view: null };
     }
 
@@ -562,10 +562,11 @@ export class ConvertedClasses {
                     return value == null ? record.host?.[key] ?? value : value;
                 }
                 if (entry?.method) {
-                    let method = record.members.get(entry.method);
+                    const methods = record.members ??= new Map();
+                    let method = methods.get(entry.method);
                     if (!method) {
                         method = this.#bind(record, entry.owner, entry.method);
-                        record.members.set(entry.method, method);
+                        methods.set(entry.method, method);
                         if (!record.staticAccess) methodReceivers.set(method, new WeakRef(record.view));
                     }
                     return method;
@@ -604,43 +605,24 @@ export class ConvertedClasses {
         return view;
     }
 
-    #context(record, owner) {
-        let context = record.contexts.get(owner);
-        if (context) return context;
+    // Operations which depend only on this registry can be shared by every
+    // activation. Keep lexical views, super calls and captured values per owner.
+    #services;
+    #makeServices() {
         const registry = this;
-        const base = this.#definition(owner).base;
-        const view = this.#proxy(record, record.name, owner);
-        let superView, staticView;
-        context = {
-            view, self: record.view,
+        return {
             numericLoop(index, mask) {
                 if (instrumentation.trace || registry.#depth >= 128 || Number !== originalNumber ||
                     (mask && !nativeMathAvailable(mask))) return undefined;
                 return registry.#hooks.wasm?.[index];
             },
-            get superView() { return superView ??= registry.#proxy(record, base); },
-            get staticView() {
-                if (staticView) return staticView;
-                const type = record.staticAccess ? record.name : owner;
-                const target = registry.#static(type);
-                const view = registry.#context(target, type).view;
-                if (target.phase === "initialized") staticView = view;
-                return view;
-            },
-            superInit: (...args) => this.#construct(record, base, args),
             create: (name, ...args) => this.create(name, args),
-            type: name => {
-                const target = this.#static(name);
-                return name === owner ? this.#context(target, name).view : target.view;
-            },
-            xmlScope: this.#hooks.xmlScope,
             native: (name, ...args) => this.#hooks.native(name, ...args),
             nativeClass: name => this.#hooks.nativeClass(name),
             classPrototype,
             get memory() { return registry.#hooks.memory?.(); },
             int: toInt,
             uint: toUint,
-            multiplyInt: Math.imul,
             coerceObject: value => value == null ? null : value,
             nonNull: value => {
                 if (value == null) throw new TypeError("Référence ActionScript nulle.");
@@ -668,11 +650,6 @@ export class ConvertedClasses {
             pushWith: (scopes, value) => {
                 if (value == null) throw new TypeError("Valeur de portée ActionScript nulle.");
                 scopes.push(Object(value));
-            },
-            withObject: (scopes, key, fallback) => {
-                for (let index = scopes.length - 1; index >= 0; --index)
-                    if (key in scopes[index]) return scopes[index];
-                return fallback === record.view ? view : fallback;
             },
             withGet: (object, key) => this.#hooks.xmlProperty?.(object, key) ?? object[key],
             checkFilter: value => {
@@ -715,6 +692,40 @@ export class ConvertedClasses {
             asType: (value, name) => this.isType(value, name) ? value : null,
             event: (kind, ...args) => this.#hooks.event(kind, ...args),
             eventName: name => this.#hooks.eventName(name),
+        };
+    }
+
+    #context(record, owner) {
+        let context = record.contexts.get(owner);
+        if (context) return context;
+        const registry = this;
+        const base = this.#definition(owner).base;
+        const view = this.#proxy(record, record.name, owner);
+        let superView, staticView;
+        context = {
+            __proto__: this.#services ??= this.#makeServices(),
+            view, self: record.view,
+            get superView() { return superView ??= registry.#proxy(record, base); },
+            get staticView() {
+                if (staticView) return staticView;
+                const type = record.staticAccess ? record.name : owner;
+                const target = registry.#static(type);
+                const view = registry.#context(target, type).view;
+                if (target.phase === "initialized") staticView = view;
+                return view;
+            },
+            superInit: (...args) => this.#construct(record, base, args),
+            type: name => {
+                const target = this.#static(name);
+                return name === owner ? this.#context(target, name).view : target.view;
+            },
+            xmlScope: this.#hooks.xmlScope,
+            multiplyInt: Math.imul,
+            withObject: (scopes, key, fallback) => {
+                for (let index = scopes.length - 1; index >= 0; --index)
+                    if (key in scopes[index]) return scopes[index];
+                return fallback === record.view ? view : fallback;
+            },
         };
         record.contexts.set(owner, context);
         return context;
