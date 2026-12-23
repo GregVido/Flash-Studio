@@ -1,6 +1,7 @@
 #include "../FlashCore/Swf.hpp"
 #include "../FlashCore/Abc.hpp"
 #include "../FlashCore/Search.hpp"
+#include "../FlashCore/Symbols.hpp"
 #include "../FlashCore/ClassEditing.hpp"
 #include "../FlashCore/Avm2Code.hpp"
 
@@ -109,7 +110,7 @@ bool read_only_command(std::wstring_view command, int argc, wchar_t** argv)
 {
     // New commands require ownership until deliberately classified as read-only.
     static constexpr std::wstring_view inspection[]{
-        L"info", L"list", L"search", L"inspect", L"disasm", L"decompile", L"binary-preview",
+        L"info", L"list", L"search", L"references", L"inspect", L"disasm", L"decompile", L"binary-preview",
         L"abc-opcodes", L"abc-list", L"abc-classes", L"abc-class", L"abc-audit", L"abc-coverage",
         L"abc-source", L"abc-pcode", L"abc-simplify", L"abc-graph", L"obfuscation-info",
         L"export-project", L"export-visuals"
@@ -141,6 +142,8 @@ void usage()
 
   FlashTool info <film.swf>
   FlashTool list <film.swf>
+  FlashTool references <film.swf> <classe.qualifiée> <ligne> <colonne>
+  FlashTool rename-symbol <film.swf> <classe.qualifiée> <ligne> <colonne> <nom> <copie.swf>
   FlashTool search <film.swf> <motif> [--source|--references|--pcode|--text|--constants|--tags] [--regex] [--case]
   FlashTool inspect <film.swf> <index>
   FlashTool disasm <film.swf> <index>
@@ -335,6 +338,26 @@ int wmain(int argc, wchar_t** argv)
                     std::cout << std::format("{:02X}\t{}\t{}\t{}\n", op.value, op.name,
                         found == counts.end() ? 0 : found->second, op.unknown_operands ? "internal" : "known");
                 }
+        }
+        else if ((argc == 6 && command == L"references") || (argc == 8 && command == L"rename-symbol"))
+        {
+            const auto movie = flash::Movie::open(argv[2]);
+            const auto symbol = flash::symbol_at(movie, argv[3], index_of(argv[4]), index_of(argv[5]));
+            if (command == L"references")
+            {
+                const auto report = flash::references(movie, symbol);
+                for (const auto& hit : report.hits)
+                    std::cout << std::format("{}\t{}\t{}\t{}\t{}\n", hit.tag, utf8(hit.location),
+                        hit.line, hit.column, utf8(hit.excerpt));
+                if (report.skipped) std::cerr << std::format("{} skipped\n",report.skipped);
+            }
+            else
+            {
+                if (std::filesystem::exists(argv[7]) && std::filesystem::equivalent(argv[2],argv[7]))
+                    throw std::runtime_error("Choose a separate output file.");
+                const auto edited = flash::rename_symbol(movie, symbol, argv[6]);
+                flash::write_file(argv[7], edited.compressed());
+            }
         }
         else if (argc >= 4 && command == L"search")
         {

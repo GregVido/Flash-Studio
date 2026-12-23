@@ -980,6 +980,36 @@ def check(exe, folder, asc=None):
     assert "1 strictement identiques" in run("abc-audit", path, "8")
     assert '3\tActionScript\tDoAction\t3\t8\ttrace("Bonjour' in run("search", path, "BONJOUR", "--source")
     assert not run("search", path, "BONJOUR", "--source", "--case")
+    # Resolve symbols from caret coordinates, not from a global string match.
+    def caret(code, snippet, token):
+        offset = code.index(snippet) + snippet.index(token)
+        return str(code.count("\n", 0, offset) + 1), str(offset - code.rfind("\n", 0, offset))
+
+    root = Path(__file__).resolve().parents[1]
+    orbit = root / "examples/web/OrbitHop.swf"
+    orbit_code = run("abc-class", orbit, "7", "0")
+    output = folder / "renamed.swf"
+    field = caret(orbit_code, "var haze:Shape", "haze")
+    uses = run("references", orbit, "OrbitHop", *field).splitlines()
+    assert len(uses) == 4 and all("this.haze" in use for use in uses)
+    for old, new, marker in [
+        ("haze", "mist", "var haze:Shape"), ("OrbitHop", "SkyHop", "class OrbitHop"),
+        ("caption", "renderLabel", "function caption("), ("arg1", "container", "caption(arg1:"),
+        ("local9", "captionField", "var local9:TextField")
+    ]:
+        pos = caret(orbit_code, marker, old)
+        run("rename-symbol", orbit, "OrbitHop", *pos, new, output)
+        updated = run("abc-class", output, "7", "0")
+        assert marker.replace(old, new) in updated and marker not in updated
+        if old == "haze":
+            assert updated.count("mist") == 5 and "haze" not in updated
+        output.unlink()
+    for name in ("dust", "this", "9name", "a.b"):
+        run("rename-symbol", orbit, "OrbitHop", *field, name, output, ok=False)
+    assert subprocess.run([exe, "--read-only", "rename-symbol", orbit, "OrbitHop", *field, "mist", output],
+                          capture_output=True).returncode != 0 and not output.exists()
+    assert len(run("search", root / "benchmarks/avm2/FlashStudio-Lab.swf", ".", "--source").splitlines()) > 1000
+
     assert "DoAction" in run("search", path, "trace", "--references")
     assert not run("search", path, "Bonjour", "--references")
     assert not run("search", path, "trac", "--references")
@@ -1044,16 +1074,74 @@ def check(exe, folder, asc=None):
         empty_as3 = folder / "Empty AS3.swf"
         empty_body = class_header + tag(69, b"\x08\x00\x00\x00") + tag(1) + tag(0)
         empty_as3.write_bytes(swf(b"CWS", empty_body, zlib.compress(empty_body)))
-        # A name formerly used by the converter must have the same semantics as any other name.
+        # Two classes in separate ABCs, a shared constant pool string, two typed
+        # receivers of the same spelling and a parameter shadowing a field.
+        left, pair = folder / "left.swf", folder / "pair.swf"
+        for name, members, original, target in [
+            ("Left", """public var amount:int;
+                public function sum(amount:int):int { return this.amount + amount; }
+                public function literal():String { return "amount"; }""", empty_as3, left),
+            ("Right", """public var amount:int;
+                public function total(a:Left, b:Right):int { return a.amount + b.amount; }""", left, pair)
+        ]:
+            src = folder / f"{name}.as"
+            src.write_text("package demo { public class " + name + " { " + members + " } }", encoding="utf-8")
+            run("class-new", original, "demo." + name, src, target, asc / "asc.jar")
+        def pair_sources(file):
+            tags = [row.split("\t")[0] for row in run("list", file).splitlines() if "\tDoABC2\t" in row]
+            return sorted((run("abc-class", file, tag, "0") for tag in tags), key=lambda code: "class Right" in code)
+        first, second = pair_sources(pair)
+        selected = caret(first, "var amount:", "amount")
+        hits = run("references", pair, "demo.Left", *selected).splitlines()
+        assert len(hits) == 2, hits
+        run("rename-symbol", pair, "demo.Left", *selected, "balance", output)
+        first, second = pair_sources(output)
+        assert "this.balance" in first and '"amount"' in first, first
+        assert "arg1.balance" in second and "arg2.amount" in second and "var amount:" in second, second
+        output.unlink()
+
+        first, second = pair_sources(pair)
+        run("rename-symbol", pair, "demo.Left", *caret(first, "class Left", "Left"), "Ledger", output)
+        first, second = pair_sources(output)
+        assert "class Ledger" in first and "arg1:Ledger" in second and "arg2:Right" in second
+        output.unlink()
+        # The same property has a getter and a setter. Both traits and all
+        # operations must follow the edit even when the pool index grows.
+        many = folder / "Many.as"
+        many.write_text("""package demo {
+    public class Many {
+        private var store:int;
+        public static var seed:Object = new Object();
+        public function get counter():int { return store; }
+        public function set counter(next:int):void { store = next; }
+        public function init():Object { return seed; }
+        public function tick():void {
+""" + "            this.counter = this.counter + 1;\n" * 155 + "        }\n    }\n}", encoding="utf-8")
+        many_movie = folder / "many.swf"
+        run("class-new", empty_as3, "demo.Many", many, many_movie, asc / "asc.jar")
+        code, = pair_sources(many_movie)
+        pos = caret(code, "get counter(", "counter")
+        assert len(run("references", many_movie, "demo.Many", *pos).splitlines()) == 310
+        run("rename-symbol", many_movie, "demo.Many", *pos, "ticks", output)
+        changed, = pair_sources(output)
+        assert "counter" not in changed and "get ticks(" in changed and "set ticks(" in changed
+        assert changed.count("ticks") == 312
+        output.unlink()
+        run("rename-symbol", many_movie, "demo.Many", *caret(code, "var seed:", "seed"), "sourceData", output)
+        changed, = pair_sources(output)
+        assert "seed" not in changed and "sourceData" in changed, changed[:750]
+        output.unlink()
+
+        # Conversion of a nested property chain must not depend on the class name.
         fallback_text = b"Corps AVM2 non reconstruit."
         literal = "x" * len(fallback_text)
         methods = []
-        for class_name in ("Skin", "Example"):
+        for class_name in ("Instrument", "Example"):
             source = folder / f"{class_name}.as"
             source.write_text(f"""package {{
     public class {class_name} {{
-        public var firstCamera:Object;
-        public function floorEvent():* {{ return firstCamera.quality.actionVolume; }}
+        public var sensor:Object;
+        public function inspectLevel():* {{ return sensor.channel.amplitude; }}
         public function message():String {{ return "{literal}"; }}
     }}
 }}""", encoding="utf-8")
@@ -1065,8 +1153,8 @@ def check(exe, folder, asc=None):
             named_movie.write_bytes(swf(b"CWS", named_body, zlib.compress(named_body)))
             compiled = folder / f"{class_name}.js"
             run("export-html5-classes", named_movie, compiled)
-            method = compiled.read_text("utf-8").split('["floorEvent"]:', 1)[1]
-            assert "error: null" in method and '["actionVolume"]' in method
+            method = compiled.read_text("utf-8").split('["inspectLevel"]:', 1)[1]
+            assert "error: null" in method and '["amplitude"]' in method
             assert '["message"]: { hidden: false, error: null' in method
             assert fallback_text.decode() in method
             methods.append(method)

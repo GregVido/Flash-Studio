@@ -42,6 +42,7 @@ struct SearchPanel
     std::vector<std::size_t> origins;
     ComboBox scope, scope_files;
     Button more;
+    std::optional<flash::Symbol> symbol;
     bool open_intent = false;
     void invalidate()
     {
@@ -80,7 +81,7 @@ void append_excerpt(TextBlock line, std::wstring_view text, bool highlighted)
 
 ListViewItem result_row(const flash::SearchHit& hit, const std::wstring& name)
 {
-    const auto location = name + L"   /   " + hit.location + std::format(L"   ·   Tag {}", hit.tag);
+    const auto location = (name.empty() ? name : name + L"   /   ") + hit.location + std::format(L"   ·   Tag {}", hit.tag);
     const auto detail = std::wstring(tr(flash::search_area_name(hit.area).data())) +
         (hit.area == flash::SearchArea::tags ? L"" : std::format(L"   ·   L. {}:{}", hit.line, hit.column));
     StackPanel rows;
@@ -120,6 +121,7 @@ fire_and_forget run_search(std::shared_ptr<SearchPanel> view)
     const auto query = std::wstring(view->query.Text());
     if (query.empty()) co_return;
     const auto options = view->options();
+    const auto symbol = view->symbol;
     view->invalidate();
     view->cancellation = std::stop_source();
     const auto token = view->cancellation.get_token();
@@ -140,7 +142,7 @@ fire_and_forget run_search(std::shared_ptr<SearchPanel> view)
             co_await resume_background();
             flash::SearchReport report;
             std::wstring failure;
-            try { report = flash::search_movie(*file, query, options, token); }
+            try { report = symbol ? flash::references(*file, *symbol, token) : flash::search_movie(*file, query, options, token); }
             catch (const std::exception& error) { failure = widen(error.what()); }
             co_await ui;
             if (!view->visible || token.stop_requested()) co_return;
@@ -179,7 +181,121 @@ fire_and_forget run_search(std::shared_ptr<SearchPanel> view)
 }
 }
 
-fire_and_forget Workspace::show_global_search(std::optional<flash::SearchArea> area)
+fire_and_forget Workspace::symbol_action(bool rename, std::size_t line, std::size_t column)
+{
+    if (!movie_ || busy_ || global_search_open_ || source_session_ || code_instructions_ ||
+        mode_ != Mode::scripts || !selected_script_ || *selected_script_ >= script_entries_.size()) co_return;
+    const auto entry = script_entries_[*selected_script_];
+    if (!entry.type || (rename && !can_edit())) co_return;
+    const auto lifetime = shared_from_this();
+    const auto movie = movie_;
+    const auto revision = code_id_;
+    const apartment_context ui;
+    busy_ = true;
+    std::wstring failure;
+    std::optional<flash::Symbol> symbol;
+    flash::SearchReport preview;
+    co_await resume_background();
+    try
+    {
+        symbol = flash::symbol_at(*movie, entry.qualified, line, column);
+        if (rename) preview = flash::references(*movie, *symbol);
+    }
+    catch (const std::exception& e) { failure = widen(e.what()); }
+    co_await ui;
+    busy_ = false;
+    if (closed_ || movie_ != movie || revision != code_id_ || source_session_) co_return;
+    if (!failure.empty()) { status(localized_error(failure), true); co_return; }
+    if (!rename)
+    {
+        global_search_term_ = symbol->name;
+        global_search_options_.regex = false;
+        global_search_options_.match_case = true;
+        show_global_search(flash::SearchArea::references, *symbol);
+        co_return;
+    }
+    try
+    {
+        if (!can_edit()) co_return;
+        ContentDialog prompt;
+        prompt.XamlRoot(root_.XamlRoot());
+        prompt.Title(box_value(tr(L"Renommer le symbole")));
+        prompt.PrimaryButtonText(tr(L"Renommer"));
+        prompt.CloseButtonText(tr(L"Annuler"));
+        prompt.IsPrimaryButtonEnabled(false);
+        Grid form;
+        form.Width((std::min)(460.,(std::max)(270.,root_.ActualWidth()-120)));
+        form.RowSpacing(10);
+        row(form); row(form); row(form); row(form); row(form);
+        place(form, label(symbol->owner + L"   /   " + symbol->name, 14), 0);
+        TextBox input;
+        input.Header(box_value(tr(L"Nouveau nom")));
+        input.Text(symbol->name);
+        input.MaxLength(200);
+        input.IsSpellCheckEnabled(false);
+        const auto weak = make_weak(prompt);
+        input.TextChanged([weak, old = symbol->name](const winrt::Windows::Foundation::IInspectable& sender, auto&&)
+        {
+            const auto box = sender.as<TextBox>();
+            if (const auto dialog = weak.get())
+                dialog.IsPrimaryButtonEnabled(!box.Text().empty() && box.Text() != old);
+        });
+        prompt.Opened([input](auto&&, auto&&) { input.Focus(FocusState::Keyboard); input.SelectAll(); });
+        place(form, input, 1);
+        auto info = label(format_message(L"SWF actif · {} références · aperçu des 20 premières", preview.hits.size()), 12, secondary);
+        info.TextWrapping(TextWrapping::Wrap);
+        place(form, info, 2);
+        if (!preview.hits.empty())
+        {
+            ListView hits;
+            hits.MaxHeight(180);
+            hits.SelectionMode(ListViewSelectionMode::None);
+            for (std::size_t i=0; i<(std::min)(preview.hits.size(),std::size_t{20}); ++i)
+                hits.Items().Append(result_row(preview.hits[i], L""));
+            place(form,hits,3);
+        }
+        auto note = label(tr(L"Les accès dynamiques et les chaînes de texte ne sont pas renommés. Vérifiez le résultat avant d’enregistrer."),12,secondary);
+        note.TextWrapping(TextWrapping::Wrap);
+        place(form,note,4);
+        prompt.Content(form);
+        if (co_await prompt.ShowAsync() != ContentDialogResult::Primary || closed_ || busy_ ||
+            movie_ != movie || source_session_ || !can_edit()) co_return;
+        const auto replacement = std::wstring(input.Text());
+        std::shared_ptr<const flash::Movie> edited;
+        std::vector<Row> rows;
+        busy_ = true;
+        status(tr(L"Renommage en cours…"));
+        co_await resume_background();
+        try
+        {
+            edited = std::make_shared<const flash::Movie>(flash::rename_symbol(*movie, *symbol, replacement));
+            rows = index_rows(*edited);
+        }
+        catch (const std::exception& e) { failure = widen(e.what()); }
+        co_await ui;
+        busy_ = false;
+        if (closed_ || movie_ != movie || !can_edit()) co_return;
+        if (!failure.empty()) { status(localized_error(failure),true); co_return; }
+        auto tabs = documents_[*active_document_].script_tabs;
+        if (symbol->kind == flash::SymbolKind::type)
+            for (auto& tab : tabs)
+                if (tab.script.qualified == symbol->owner)
+                {
+                    tab.script.qualified = symbol->owner.substr(0, symbol->owner.size()-symbol->name.size()) + replacement;
+                    tab.item = nullptr;
+                }
+        if (apply_document_edit(movie,std::move(edited),std::move(rows),{},true))
+        {
+            documents_[*active_document_].script_tabs = std::move(tabs);
+            refresh_script_tabs();
+            open_script_target({entry.tag,entry.type,{},{},line,View::source});
+            status(format_message(L"Symbole renommé · {} → {}",symbol->name,replacement));
+        }
+    }
+    catch (const hresult_error& e) { if (!closed_) status(e.message(),true); }
+}
+
+fire_and_forget Workspace::show_global_search(std::optional<flash::SearchArea> area, std::optional<flash::Symbol> symbol)
 {
     if (!movie_ || !active_document_ || source_session_ || global_search_open_ || busy_)
         co_return;
@@ -194,6 +310,7 @@ fire_and_forget Workspace::show_global_search(std::optional<flash::SearchArea> a
     search_view->files.front().movie = movie_;
     for (std::size_t i = 0; i < documents_.size(); ++i)
         if (i != *active_document_) add(documents_[i]);
+    search_view->symbol = symbol;
     const auto weak = std::weak_ptr<SearchPanel>(search_view);
     global_search_open_ = true;
     try
@@ -266,7 +383,19 @@ fire_and_forget Workspace::show_global_search(std::optional<flash::SearchArea> a
         place(content, scopes, 1);
         filters.Children().Append(search_view->match_case);
         filters.Children().Append(search_view->regex);
-        place(content, filters, 2);
+        if (symbol)
+        {
+            search_view->dialog.Title(box_value(tr(L"Références du symbole")));
+            search_view->query.IsReadOnly(true);
+            search_view->scope.IsEnabled(false);
+            if (symbol->scoped())
+            {
+                search_view->scope_files.SelectedIndex(0);
+                search_view->scope_files.IsEnabled(false);
+            }
+            place(content,label(symbol->owner + L"  /  " + symbol->name, 13, secondary),2);
+        }
+        else place(content, filters, 2);
         auto changed = [weak](auto&&, auto&&)
         {
             if (const auto view = weak.lock())

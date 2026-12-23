@@ -108,6 +108,23 @@ function openPreview(message) {
     document.documentElement.lang = french ? "fr" : "en";
     document.title = message.instructions ? "P-code" : french ? "Code ActionScript" : "ActionScript code";
     const catalog = makeCatalog(message.classes, platformSymbols);
+    const symbolAt = (editor, position) => {
+        const line = editor.state.doc.lineAt(position);
+        const symbol = [...line.text.matchAll(/[\p{L}_$][\p{L}\p{N}_$]*/gu)].find(
+            m => m.index <= position - line.from && position - line.from <= m.index + m[0].length);
+        if (symbol) return { token: symbol[0], line: line.number, column: symbol.index + 1 };
+    };
+    const symbolAction = (editor, position, rename = false) => {
+        const symbol = symbolAt(editor, position);
+        if (rename && !message.canRename) return false;
+        if (!message.semantic) {
+            if (!rename) send("references", { token: symbol?.token ?? "" });
+            return !rename;
+        }
+        if (!symbol) return false;
+        send(rename ? "renameSymbol" : "symbolReferences", symbol);
+        return true;
+    };
     const navigate = (editor, position, control) => {
         const line = editor.state.doc.lineAt(position);
         const link = codeLink(line.text, position - line.from, control, message.instructions);
@@ -132,17 +149,39 @@ function openPreview(message) {
                     send("findInScripts", { token: /[\r\n]/.test(token) ? "" : token });
                     return true;
                 }},
-                { key: "Shift-F12", run(editor) {
-                    const {from} = editor.state.selection.main;
-                    const line = editor.state.doc.lineAt(from);
-                    const symbol = [...line.text.matchAll(/[\p{L}_$][\p{L}\p{N}_$]*/gu)].find(
-                        m => m.index <= from - line.from && from - line.from <= m.index + m[0].length);
-                    send("references", { token: symbol?.[0] ?? "" });
-                    return true;
-                }},
+                { key: "Shift-F12", run: editor => symbolAction(editor, editor.state.selection.main.from) },
+                { key: "F2", run: editor => symbolAction(editor, editor.state.selection.main.from, true) },
                 { key: "Mod-Enter", run: editor => navigate(editor, editor.state.selection.main.from, true) }
             ])),
             EditorView.domEventHandlers({
+                contextmenu(event, editor) {
+                    if (!message.semantic || !editor.state.selection.main.empty || !HTMLElement.prototype.showPopover) return false;
+                    const position = editor.posAtCoords({ x: event.clientX, y: event.clientY }, false);
+                    if (position === null || !symbolAt(editor, position)) return false;
+                    event.preventDefault();
+                    const menu = document.createElement("div");
+                    menu.className = light ? "symbol-menu light" : "symbol-menu";
+                    menu.popover = "auto";
+                    const command = (name, shortcut, rename) => {
+                        const button = document.createElement("button");
+                        const keys = document.createElement("kbd");
+                        keys.textContent = shortcut;
+                        button.append(name, keys);
+                        button.onclick = () => {
+                            menu.hidePopover();
+                            if (session?.view === editor) symbolAction(editor, position, rename);
+                        };
+                        menu.append(button);
+                    };
+                    command(french ? "Rechercher les références" : "Find references", french ? "Maj+F12" : "Shift+F12", false);
+                    if (message.canRename) command(french ? "Renommer" : "Rename", "F2", true);
+                    menu.ontoggle = () => { if (!menu.matches(":popover-open")) menu.remove(); };
+                    editor.dom.append(menu);
+                    menu.showPopover();
+                    menu.style.left = Math.max(0, Math.min(event.clientX, innerWidth - menu.offsetWidth)) + "px";
+                    menu.style.top = Math.max(0, Math.min(event.clientY, innerHeight - menu.offsetHeight)) + "px";
+                    return true;
+                },
                 click(event, editor) {
                     if (event.button !== 0 || !editor.state.selection.main.empty) return false;
                     const position = editor.posAtCoords({ x: event.clientX, y: event.clientY });

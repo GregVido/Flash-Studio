@@ -322,6 +322,10 @@ void Workspace::open_code_preview()
         return;
     JsonObject message;
     put(message, L"action", L"preview");
+    const bool semantic = !code_instructions_ && mode_ == Mode::scripts && selected_script_ &&
+        *selected_script_ < script_entries_.size() && script_entries_[*selected_script_].type.has_value();
+    message.SetNamedValue(L"semantic", JsonValue::CreateBooleanValue(semantic));
+    message.SetNamedValue(L"canRename", JsonValue::CreateBooleanValue(semantic && can_edit()));
     put(message, L"id", code_id_);
     put(message, L"source", code_text_);
     put(message, L"locale", language() == Language::french ? L"fr" : L"en");
@@ -399,6 +403,12 @@ void Workspace::code_preview_message(std::wstring_view action, const JsonObject&
     }
     else if (action == L"shortcut")
         run_shortcut(message.GetNamedString(L"name", L""));
+    else if (action == L"symbolReferences" || action == L"renameSymbol")
+    {
+        const auto line = message.GetNamedNumber(L"line", 0), col = message.GetNamedNumber(L"column", 0);
+        if (line > 0 && col > 0 && line <= code_text_.size() && col <= code_text_.size())
+            symbol_action(action == L"renameSymbol",static_cast<std::size_t>(line),static_cast<std::size_t>(col));
+    }
     else if (action == L"references" || action == L"findInScripts")
     {
         const auto token = message.GetNamedString(L"token", L"");

@@ -2,6 +2,7 @@
 #include "Avm2Code.hpp"
 
 #include <map>
+#include <format>
 #include <utility>
 
 namespace flash::script
@@ -20,9 +21,15 @@ struct Indices
     std::vector<unsigned> method_indices;
     unsigned class_target{};
     bool relocate = false;
+    const RenamePlan* rename = nullptr;
+    const std::map<unsigned,unsigned>* aliases = nullptr;
+    const std::map<unsigned,bool>* receivers = nullptr;
+    unsigned debug_name = 0;
+    bool traits = false;
 
     unsigned ref(Table table, unsigned value) const
     {
+        if (rename) return value;
         if (pool_table(table) && !value)
             return 0;
         const auto index = pool_table(table) ? value - 1 : value;
@@ -61,6 +68,38 @@ struct RelocatedCode
     }
 };
 
+// In a method touching two unrelated properties with the same spelling,
+// locate the receiver below the arguments. Unknown stack effects are a
+// reason to reject the edit, never a reason to change both properties.
+bool targets_receiver(std::span<const Instruction> code, const Instruction& op, const std::map<unsigned,bool>& registers)
+{
+    std::int64_t above = op.op == 0x61 || op.op == 0x68 || op.op == 0x05 ? 1 :
+        op.args.size() > 1 ? op.args[1] : 0;
+    if (op.op == 0x5D || op.op == 0x5E || op.op == 0x60)
+    {
+        if (registers.contains(0)) return registers.at(0);
+    }
+    else for (auto i = code.size()-1; i > 0;)
+    {
+        const auto& item = code[--i];
+        const auto n = item.op;
+        if (n == 0xEF || n == 0xF0 || n == 0xF1 || n == 0x02) continue;
+        if (n == 0x62 || (n >= 0xD0 && n <= 0xD3))
+        {
+            const unsigned reg = n == 0x62 ? static_cast<unsigned>(item.args[0]) : n-0xD0;
+            if (above-- > 0) continue;
+            if (registers.contains(reg)) return registers.at(reg);
+            break;
+        }
+        if (above <= 0) break;
+        if ((n >= 0x20 && n <= 0x28) || (n >= 0x2C && n <= 0x2F) || n == 0x60 || n == 0x5D || n == 0x5E) --above;
+        else if ((n >= 0xA0 && n <= 0xB1) || n == 0xC5 || n == 0xC6 || n == 0xC7) ++above;
+        else if (n == 0x46 || n == 0x4A || n == 0x4C) above += item.args[1];
+        else if (n != 0x66 && n != 0x80 && n != 0x82 && !(n >= 0x70 && n <= 0x78)) break;
+    }
+    throw std::runtime_error("Ambiguous bytecode receiver. No changes were made.");
+}
+
 RelocatedCode relocate_code(ByteView bytes, const Indices& indices)
 {
     struct Branch { std::size_t field, base; std::int64_t target; };
@@ -72,10 +111,20 @@ RelocatedCode relocate_code(ByteView bytes, const Indices& indices)
         code.bytes.insert(code.bytes.end(), 3, 0);
     };
     Reader input(bytes);
+    std::vector<Instruction> preceding;
+    if (indices.debug_name)
+    {
+        // DEBUG_LOCAL names a register without changing its runtime value.
+        code.bytes.insert(code.bytes.end(), {0xEF,1});
+        put_u30(code.bytes, indices.debug_name);
+        code.bytes.push_back(static_cast<std::uint8_t>(indices.rename->slot - 1));
+        code.bytes.push_back(0);
+    }
     while (input.remaining())
     {
         const auto start = input.position();
         const auto item = decode(input);
+        if (indices.receivers) preceding.push_back(item);
         const auto base = code.bytes.size();
         code.offsets.emplace(start, base);
         auto table = table_count;
@@ -96,7 +145,14 @@ RelocatedCode relocate_code(ByteView bytes, const Indices& indices)
         if (table != table_count)
         {
             code.bytes.push_back(static_cast<std::uint8_t>(item.op));
-            put_u30(code.bytes, indices.ref(table, static_cast<unsigned>(item.args[0])));
+            auto id = indices.ref(table, static_cast<unsigned>(item.args[0]));
+            if (indices.aliases && table == names && indices.aliases->contains(id) &&
+                item.op != 0x80 && item.op != 0x86 && item.op != 0xB2)
+            {
+                if (!indices.receivers || targets_receiver(preceding, item, *indices.receivers))
+                    id = indices.aliases->at(id);
+            }
+            put_u30(code.bytes, id);
             for (std::size_t i = 1; i < item.args.size(); ++i)
                 put_u30(code.bytes, static_cast<unsigned>(item.args[i]));
         }
@@ -113,6 +169,8 @@ RelocatedCode relocate_code(ByteView bytes, const Indices& indices)
         }
         else if (item.op == 0xEF)
         {
+            if (indices.debug_name && item.args[0]==1 &&
+                static_cast<unsigned>(item.args[2])+1==indices.rename->slot) continue;
             append(code.bytes, bytes.subspan(start, 2));
             put_u30(code.bytes, indices.ref(strings, static_cast<unsigned>(item.args[1])));
             code.bytes.push_back(static_cast<std::uint8_t>(item.args[2]));
@@ -181,7 +239,8 @@ struct Record
             const auto named = input.u30(), flags = static_cast<unsigned>(input.u8()), slot = input.u30();
             const auto kind = flags & 15;
             const auto type = kind == 4 ? std::optional{input.u30()} : std::nullopt;
-            emit(type && hidden && *type == hidden->first ? hidden->second :
+            emit(indices.traits && indices.aliases->contains(named) ? indices.aliases->at(named) :
+                type && hidden && *type == hidden->first ? hidden->second :
                 indices.relocate ? indices.ref(names, named) : named);
             output.push_back(static_cast<std::uint8_t>(flags));
             emit(slot);
@@ -353,6 +412,138 @@ unsigned constructor(ByteView instance)
     for (unsigned i = count(record); i; --i) record.u30();
     return record.u30();
 }
+}
+
+Bytes rename_abc(ByteView abc, const RenamePlan& plan)
+{
+    using Kind = RenamePlan::Kind;
+    auto tables = read_tables(abc);
+    const auto text = [&](unsigned id) -> std::string
+    {
+        if (!id) return {};
+        Reader reader(tables[strings].at(id-1));
+        return reader.string(reader.u30());
+    };
+    const auto add_string = [&](std::string_view value)
+    {
+        Bytes data;
+        put_u30(data, static_cast<unsigned>(value.size()));
+        append(data, {reinterpret_cast<const std::uint8_t*>(value.data()),value.size()});
+        tables[strings].push_back(std::move(data));
+        return static_cast<unsigned>(tables[strings].size());
+    };
+    // Never change a pooled string in place. Literals, XML and metadata
+    // are allowed to share that slot with a property or a parameter.
+    const auto new_string = add_string(plan.replacement);
+    if (plan.kind == Kind::parameter)
+    {
+        auto& entry = tables[methods].at(plan.method);
+        Reader reader(entry);
+        const auto params = count(reader);
+        if (!plan.slot || plan.slot > params) throw std::runtime_error("Invalid parameter position.");
+        for (unsigned i=0;i<params+2;++i) reader.u30();
+        const auto flag_pos = reader.position();
+        const auto flags = reader.u8();
+        if (flags & 8)
+            for (auto i=count(reader);i;--i) {reader.u30(); reader.u8();}
+        Bytes changed(entry.begin(),entry.begin()+reader.position());
+        changed[flag_pos] |= 128;
+        for (unsigned i=1;i<=params;++i)
+        {
+            const auto old = flags & 128 ? reader.u30() : 0;
+            put_u30(changed, i==plan.slot ? new_string : old ? old : add_string(std::format("arg{}",i)));
+        }
+        entry=std::move(changed);
+        return write_tables(tables);
+    }
+
+    bool changed = false;
+    std::map<unsigned,unsigned> aliases;
+    if (plan.kind == Kind::type || plan.kind == Kind::member)
+    {
+        const auto package = [&](unsigned ns)
+        {
+            if (!ns) return false;
+            Reader record(tables[namespaces].at(ns-1));
+            const auto kind=record.u8();
+            return (kind==0x16 || kind==0x17) && text(record.u30())==plan.package;
+        };
+        const auto total=tables[names].size();
+        for (unsigned i=0;i<total;++i)
+        {
+            auto& record=tables[names][i];
+            Reader input(record);
+            const auto kind=input.u8();
+            if (kind!=0x07 && kind!=0x09) continue;
+            const auto ns=kind==0x07 ? input.u30() : 0;
+            const auto index=input.u30();
+            if (text(index)!=plan.name) continue;
+            const auto set=kind==0x09 ? input.u30() : 0;
+            if (plan.kind == Kind::type)
+            {
+                bool applies=package(ns);
+                if (set)
+                {
+                    Reader members(tables[ns_sets].at(set-1));
+                    for (auto j=count(members);j;--j) if (package(members.u30())) applies=true;
+                }
+                if (!applies) continue;
+            }
+            Bytes data{kind};
+            if (kind==0x07) put_u30(data,ns);
+            put_u30(data,new_string);
+            if (kind==0x09) put_u30(data,set);
+            if (plan.kind == Kind::type)
+            {
+                record=std::move(data);
+                changed=true;
+            }
+            else
+            {
+                tables[names].push_back(std::move(data));
+                aliases.emplace(i+1, static_cast<unsigned>(tables[names].size()));
+            }
+        }
+        if (plan.kind==Kind::type) return changed ? write_tables(tables) : Bytes{};
+    }
+
+    Indices indices;
+    indices.relocate=true;
+    indices.rename=&plan;
+    indices.aliases=&aliases;
+    const auto rewrite = [&](Table table, Bytes& data)
+    {
+        Reader input(data);
+        Record record{input,indices,{},{}};
+        record.entry(table);
+        if (input.remaining()) throw std::runtime_error("Trailing ABC data.");
+        changed |= data != record.output;
+        data=std::move(record.output);
+    };
+    for (auto owner:plan.owners)
+    {
+        indices.traits=true;
+        rewrite(instances,tables[instances].at(owner));
+        rewrite(classes,tables[classes].at(owner));
+        indices.traits=false;
+    }
+    for (auto& data:tables[bodies])
+    {
+        Reader input(data);
+        const auto method=input.u30();
+        if (plan.kind==Kind::local)
+        {
+            if (method!=plan.method) continue;
+            input.u30();
+            if (!plan.slot || plan.slot>=input.u30() || plan.slot>256)
+                throw std::runtime_error("Local register is not representable in ABC debug data.");
+            indices.debug_name=new_string;
+        }
+        else if (!plan.methods.contains(method)) continue;
+        indices.receivers=plan.mixed.contains(method) ? &plan.receivers.at(method) : nullptr;
+        rewrite(bodies,data);
+    }
+    return changed ? write_tables(tables) : Bytes{};
 }
 
 Bytes hide_class_for_import(ByteView abc, std::size_t type)

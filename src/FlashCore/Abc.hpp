@@ -92,6 +92,7 @@ public:
     std::string flow_graph(unsigned method) const;
     std::optional<std::string> source_problem(unsigned method) const;
     bool declares_classes(unsigned method) const;
+    std::optional<unsigned> local_register(unsigned method, std::string_view name) const;
     Bytes replace_method(unsigned method, std::string_view pcode) const;
     Bytes replace_method_string(unsigned method, std::string_view original_literal, std::string_view text) const;
     Bytes replace_string(unsigned index, std::string_view utf8) const;
@@ -104,6 +105,7 @@ private:
 };
 
 ByteView abc_bytecode(const Movie& movie, std::size_t index);
+Movie rename_symbol_links(const Movie& movie, std::string old_name, std::string new_name);
 Movie replace_abc(const Movie& movie, std::size_t index, ByteView abc);
 As3Obfuscation detect_as3_obfuscation(const Movie& movie);
 SwfDeobfuscation deobfuscate_as3(const Movie& movie, std::optional<std::size_t> tag = {},

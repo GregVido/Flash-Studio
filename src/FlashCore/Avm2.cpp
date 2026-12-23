@@ -402,6 +402,22 @@ public:
     unsigned minor() const { return minor_; }
     const auto& strings() const { return strings_; }
     const auto& classes() const { return classes_; }
+
+    std::map<unsigned,std::string> debug_locals(unsigned id) const
+    {
+        std::map<unsigned,std::string> result;
+        const auto& method_body = body(id);
+        Reader input(method_body.code);
+        while (input.remaining())
+        {
+            const auto op = decode(input);
+            if (op.op != 0xEF || op.args[0] != 1 || static_cast<std::size_t>(op.args[1]) >= strings_.size()) continue;
+            const auto reg = static_cast<unsigned>(op.args[2]) + 1;
+            const auto name = identifier(strings_[static_cast<std::size_t>(op.args[1])], "");
+            if (!name.empty() && reg < method_body.locals) result.try_emplace(reg, name);
+        }
+        return result;
+    }
 private:
     std::string name(unsigned index, bool qualified = true, unsigned depth = 0) const;
     std::string method_name(unsigned index) const;
@@ -1108,7 +1124,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
         for (const auto& [index, name] : *captured)
             if (!used_names.insert(name).second)
                 throw std::runtime_error("Paramètre masquant une variable capturée.");
-    std::map<unsigned, std::string> local_names;
+    std::map<unsigned, std::string> local_names, debug_names;
     const auto original_receiver = static_owner.empty() ? std::string("this") : std::string(static_owner);
     std::string register_zero;
     const auto local = [&](unsigned number)
@@ -1124,7 +1140,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
         {
             if (number >= body.locals)
                 throw std::runtime_error("Registre local hors limites.");
-            it->second = std::format("local{}", number);
+            it->second = debug_names.contains(number) ? debug_names.at(number) : std::format("local{}", number);
             while (!used_names.insert(it->second).second)
                 it->second += '_';
         }
@@ -1138,6 +1154,8 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             throw std::runtime_error("Trop d’instructions pour reconstruire cette méthode.");
         instructions.push_back(decode(code));
     }
+    if (std::ranges::any_of(instructions, [](const auto& inst){ return inst.op == 0xEF; }))
+        debug_names = debug_locals(body.method);
     if (body.exceptions.empty())
         simplify_source_flow(instructions, body.code.size(), static_cast<unsigned>(argument_count + 1), body.locals);
     if (!lower_flow)
@@ -4420,6 +4438,20 @@ std::string AbcModule::pcode(unsigned method, bool simplify) const { return stat
 std::string AbcModule::flow_graph(unsigned method) const { return state_->program.flow_graph(method); }
 std::optional<std::string> AbcModule::source_problem(unsigned method) const { return state_->program.source_problem(method); }
 bool AbcModule::declares_classes(unsigned method) const { return state_->program.class_script(method) != nullptr; }
+std::optional<unsigned> AbcModule::local_register(unsigned method, std::string_view name) const
+{
+    const auto aliases = state_->program.debug_locals(method);
+    for (const auto& [reg, alias] : aliases) if (name == alias) return reg;
+    if (!name.starts_with("local")) return {};
+    unsigned reg = 0;
+    for (const char c : name.substr(5))
+    {
+        if (c < '0' || c > '9' || reg > 255) return {};
+        reg = reg * 10 + c - '0';
+    }
+    if (!reg || reg > 256 || aliases.contains(reg)) return {};
+    return reg;
+}
 Bytes AbcModule::replace_method(unsigned method, std::string_view pcode) const { return state_->program.replace_method(method, pcode); }
 Bytes AbcModule::replace_method_string(unsigned method, std::string_view original_literal, std::string_view text) const
 {
@@ -4579,6 +4611,20 @@ SwfDeobfuscation simplify_as3_strings(const Movie& movie, std::optional<std::siz
     if (decoders.methods.empty())
         return {};
     return rewrite_as3(movie, selected, type, &decoders);
+}
+
+Movie rename_symbol_links(const Movie& movie, std::string old_name, std::string new_name)
+{
+    script::NameReplacements links{{std::move(old_name),std::move(new_name)}};
+    std::optional<Movie> edited;
+    for (std::size_t tag = 0; tag < movie.tags().size(); ++tag)
+    {
+        const auto code = movie.tags()[tag].code;
+        if (code != 76 && code != 70 && code != 94) continue;
+        if (auto data = rename_linked_classes(code, movie.data(tag), links); !data.empty())
+            edited = (edited ? *edited : movie).replace_tag(tag, data);
+    }
+    return edited ? std::move(*edited) : movie;
 }
 
 SwfDeobfuscation rename_as3_identifiers(const Movie& movie)

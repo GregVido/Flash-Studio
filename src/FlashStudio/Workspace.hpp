@@ -3,6 +3,7 @@
 #include "../FlashCore/Swf.hpp"
 #include "../FlashCore/Abc.hpp"
 #include "../FlashCore/Search.hpp"
+#include "../FlashCore/Symbols.hpp"
 #include "../FlashCore/ResourceEditing.hpp"
 
 #include <winrt/Windows.Foundation.h>
@@ -145,7 +146,9 @@ private:
     void open_script_target(ScriptTarget target);
     void resolve_script_target();
     void open_search_hit(const flash::SearchHit& hit);
-    winrt::fire_and_forget show_global_search(std::optional<flash::SearchArea> area = {});
+    winrt::fire_and_forget show_global_search(std::optional<flash::SearchArea> area = {},
+        std::optional<flash::Symbol> symbol = {});
+    winrt::fire_and_forget symbol_action(bool rename, std::size_t line, std::size_t column);
     winrt::fire_and_forget inspect_constant(std::size_t tag, unsigned index);
     void refresh_gallery();
     void watch_list_scroll(const winrt::Microsoft::UI::Xaml::Controls::ListViewBase& list, bool gallery);

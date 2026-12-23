@@ -57,7 +57,9 @@ Ouvre [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) et choisis **Sc
 
 **Dans l’éditeur**　[ActionScript](docs/media/studio-scripts.jpg)　·　[P-code](docs/media/studio-pcode.jpg)　·　[Code original du robot](benchmarks/avm2/Mascot.as)
 
-**Recherche entre onglets** · Dans les versions de développement après la 1.2.0, utilise `Ctrl+Maj+F` et choisis **ActionScript** pour rechercher dans le code AS2 et AS3 du SWF actif ou de tous les SWF ouverts. Double-clique sur un résultat pour accéder à sa ligne. Dans l’aperçu d’un script, place le curseur sur un nom et appuie sur `Maj+F12` pour retrouver ses utilisations. La recherche ignore les commentaires et les chaînes entre guillemets. Des classes différentes peuvent employer le même nom.
+**Recherche entre onglets** · Utilise `Ctrl+Maj+F` pour chercher un texte ou un identifiant AS2 ou AS3 dans le SWF actif ou tous les fichiers ouverts. Les résultats s’affichent par lots, sans plafond. Double-clique sur un résultat pour accéder à sa ligne.
+
+**Suivre un symbole AS3** · Dans l’aperçu du script, fais un clic droit sur un nom ou appuie sur `Maj+F12`. Flash Studio distingue les variables locales, les paramètres et les membres homonymes grâce aux déclarations, aux types et à la portée. Choisis **Renommer** (`F2`) pour prévisualiser et appliquer le changement dans tout le SWF actif. Tu gardes la main sur l’enregistrement. Vérifie séparément les accès dynamiques et les chaînes de texte. En AS2 et en P-code, la recherche se fait par identifiant.
 
 <a id="editing"></a>
 
@@ -184,6 +186,8 @@ msbuild FlashStudio.slnx -restore -m -p:Configuration=Release -p:Platform=x64
 $flash = ".\artifacts\bin\x64\Release\FlashTool\FlashTool.exe"
 & $flash info film.swf
 & $flash --owner export-html5 film.swf site --wasm
+& $flash references examples/web/OrbitHop.swf OrbitHop 14 21
+& $flash --owner rename-symbol examples/web/OrbitHop.swf OrbitHop 14 21 mist demo.swf
 & $flash --help
 ```
 

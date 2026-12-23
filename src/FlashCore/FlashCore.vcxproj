@@ -101,6 +101,7 @@
     <ClCompile Include="Avm2Code.cpp" />
     <ClCompile Include="Avm2StringEval.cpp" />
     <ClCompile Include="Search.cpp" />
+    <ClCompile Include="Symbols.cpp" />
     <ClCompile Include="..\..\third_party\zlib\adler32.c;..\..\third_party\zlib\deflate.c;..\..\third_party\zlib\inffast.c;..\..\third_party\zlib\inflate.c;..\..\third_party\zlib\inftrees.c;..\..\third_party\zlib\trees.c;..\..\third_party\zlib\zutil.c">
       <WarningLevel>Level3</WarningLevel>
       <PreprocessorDefinitions>Z_SOLO;NO_GZIP;%(PreprocessorDefinitions)</PreprocessorDefinitions>
@@ -116,6 +117,7 @@
     <ClInclude Include="Abc.hpp" />
     <ClInclude Include="ClassEditing.hpp" />
     <ClInclude Include="Search.hpp" />
+    <ClInclude Include="Symbols.hpp" />
     
   </ItemGroup>
   

@@ -13,7 +13,7 @@ struct SearchOptions
     SearchArea area = SearchArea::all;
     bool match_case = false;
     bool regex = false;
-    std::size_t limit = 250;
+    std::size_t limit = 0; // Zero means no result cap.
 };
 
 struct SearchHit

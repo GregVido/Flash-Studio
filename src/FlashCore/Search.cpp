@@ -80,7 +80,6 @@ public:
     {
         if (query.empty() || query.size() > 256 || query.find_first_of(L"\r\n") != std::wstring_view::npos)
             throw std::runtime_error("Saisissez un motif d’une ligne, limité à 256 caractères.");
-        options_.limit = std::clamp<std::size_t>(options_.limit, 1, 1000);
         if (options.area == SearchArea::references && (options.regex || !std::ranges::all_of(query, identifier_char)))
             throw std::runtime_error("Indiquez un seul identifiant ActionScript sans expression régulière.");
         if (options.regex)
@@ -159,7 +158,7 @@ void Search::lines(std::wstring_view text, const SearchHit& origin)
         const auto line = text.substr(0, end);
         auto emit = [&](std::size_t position, std::size_t length)
         {
-            if (report_.hits.size() == options_.limit)
+            if (options_.limit && report_.hits.size() == options_.limit)
             {
                 report_.truncated = true;
                 return false;
