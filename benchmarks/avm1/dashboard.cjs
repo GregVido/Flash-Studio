@@ -7,6 +7,10 @@ const assert = require("node:assert/strict");
 async function inspect(browser, engine, root, out) {
     const page = await browser.newPage({viewport:{width:960,height:540}});
     const errors = [];
+    await page.addInitScript(() => {
+        window.commandLog = [];
+        document.addEventListener("flashstudio:fscommand", event => window.commandLog.push(event.detail),true);
+    });
     page.on("pageerror", e => errors.push(e.message));
     page.on("console", event => { if (event.type()==="error") errors.push(event.text()); });
     const types = {".js":"text/javascript",".wasm":"application/wasm",".html":"text/html",".json":"application/json"};
@@ -24,7 +28,12 @@ async function inspect(browser, engine, root, out) {
             await page.screenshot({path:resolve(out,engine+"-"+name+".png")});
             return text;
         };
-        assert.match(await snapshot('tests'),/Functional tests/);
+        const start = await snapshot('tests');
+        assert.match(start,/Functional tests/);
+        assert.match(start,/Actions in movie(\d+) \/ \1/);
+        const commands = await page.evaluate(() => window.commandLog);
+        assert.deepEqual(commands, ["direct","stack","invoked"].map(value =>
+            ({command:"avm1Probe",args:[value]})));
         await page.mouse.click(197,495);
         await page.waitForTimeout(100);
         assert.match(await snapshot('catalogue'),/API catalogue/);

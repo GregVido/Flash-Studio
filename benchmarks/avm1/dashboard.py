@@ -79,7 +79,7 @@ def workload():
 def dashboard(api, opcodes, tests):
     blocks = [push('actor')+op(0x25), put('section',0), put('pageIndex',0)]
     for code, action in opcodes.items():
-        state = 'Compile only' if code in ('83','9A','2D') else 'Emitted'
+        state = 'Host probe' if code in ('83','9A','2D') else 'Emitted'
         blocks.append(row('instructions','0x'+code+'    '+action,state,''))
     blocks.extend([
         put('sections',array(var('checks'),var('inventory'),var('instructions'),var('differences'))),

@@ -81,6 +81,7 @@ function dataClasses(clip, hooks) {
         }
     }
     const transfersAPI = {
+        onLoad(success) { this.loaded = Boolean(success); },
         getBytesLoaded() { return state(this).loaded; },
         getBytesTotal() { return state(this).total; },
         addRequestHeader(name, value) {
@@ -108,6 +109,7 @@ function dataClasses(clip, hooks) {
     class XML extends hooks.XMLDocument {
         constructor(text) {
             super();
+            this.docTypeDecl = this.xmlDecl = undefined;
             this.status = 0;
             if (text != null) this.parseXML(text);
         }
@@ -235,6 +237,7 @@ export function createLegacyRuntime(hooks) {
     const Key = { isDown: value => keys.has(Number(value)), getCode: () => lastKey,
         addListener(value) { if (value == null) return false; keyListeners.add(value); return true; }, removeListener: value => keyListeners.delete(value),
         LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, SPACE: 32, ENTER: 13,
+        isAccessible: () => typeof window !== "undefined" && window.document?.hasFocus() === true,
         getAscii: () => lastAscii, isToggled: value => Boolean(toggles.get(Number(value))),
         SHIFT: 16, CONTROL: 17, ESCAPE: 27, TAB: 9, BACKSPACE: 8, DELETEKEY: 46,
         ALT:18, CAPSLOCK:20, PGUP:33, PGDN:34, END:35, HOME:36, INSERT:45 };
@@ -331,12 +334,42 @@ export function createLegacyRuntime(hooks) {
         for (const name of ["addListener","removeListener","broadcastMessage"])
             AsBroadcaster[name] = Stage[name];
 
+        class MovieClipLoader {
+            constructor() {
+                broadcast(this);
+                this.addListener(this);
+            }
+            loadClip(url, target) {
+                if (!url || target == null || typeof target === "number" && target !== 0) return false;
+                const view = target === 0 ? wrap(getRoot(clip)) : resolve(clip,target);
+                const receiver = objects.get(view)?.clip;
+                if (!receiver || !hooks.loadClip) return false;
+                return hooks.loadClip(clip,receiver,url,(name,...args)=>this.broadcastMessage(name,view,...args));
+            }
+            unloadClip(target) {
+                const receiver = target === 0 ? getRoot(clip) : toClip(clip,target);
+                if (!receiver || !hooks.unload) return false;
+                return hooks.unload(receiver);
+            }
+            getProgress(target) {
+                const receiver = target === 0 ? getRoot(clip) : toClip(clip,target);
+                return receiver && hooks.progress?.(receiver);
+            }
+        }
+        function Button() {}
+        Button.prototype.enabled = Button.prototype.useHandCursor = true;
+        Button.prototype.getDepth = function() {
+            const item = objects.get(this);
+            if (item) for (const [depth,layer] of hooks.owner(item.view)?.layers ?? [])
+                if (layer.view === item.view) return depth;
+        };
+        Object.defineProperty(Button,Symbol.hasInstance,{value:value => !!hooks.button?.(objects.get(value)?.view)});
         const LegacyFunction = function() { return function() {}; };
         LegacyFunction.prototype = Object.create(Function.prototype);
         Object.defineProperty(LegacyFunction,Symbol.hasInstance,{value:value => typeof value === "function"});
         const flash = Object.assign(bridgeFor(clip).flash, platform.flash);
         const api = {
-            Math, Key, Mouse, Stage, AsBroadcaster, Selection, Object:LegacyObject, Array:LegacyArray, Number, String, Boolean, Date:LegacyDate, Error,
+            Math, Key, Mouse, Stage, AsBroadcaster, Selection, MovieClipLoader, Button, Object:LegacyObject, Array:LegacyArray, Number, String, Boolean, Date:LegacyDate, Error,
             Function:LegacyFunction, parseInt, parseFloat, isNaN, isFinite, escape:encodeForm, unescape:decodeForm,
             trace:value => console.log(value), updateAfterEvent:() => hooks.update?.(),
             ...dataClasses(clip, hooks), ...platform, flash
@@ -441,6 +474,7 @@ export function createLegacyRuntime(hooks) {
                 if (key === "_root" || key === "_level0") return wrap(getRoot(clip ?? hooks.owner(view)));
                 if (key === "_parent") return wrap(clip?.parent ?? hooks.owner(view));
                 if (key === "_target") return targetPath(result);
+                if (key === "_lockroot" && clip) return Boolean(clip.lockRoot);
                 if (key === "_url") return clip?.bundle.source.href ?? hooks.owner(view)?.bundle.source.href;
                 if (key === "_currentframe") return clip?.id === -1 ? 0 : clip?.frame;
                 if (key === "_totalframes" || key === "_framesloaded") return clip?.id === -1 ? 0 : clip?.data.frames.length;
@@ -478,6 +512,7 @@ export function createLegacyRuntime(hooks) {
                 else if (key === normalize("stopDrag")) method = () => hooks.drag?.();
                 else if (clip && drawing.has(key)) method = (...args) => draw(view, drawing.get(key), args);
                 else if (clip && key === normalize("createTextField")) method = (...args) => hooks.createField(clip, ...args);
+                else if (clip && key === normalize("attachBitmap")) method = (...args) => hooks.attachBitmap?.(clip,...args);
                 else if (clip && key === normalize("getTextSnapshot")) method = () => view.textSnapshot;
                 else if (clip && key === normalize("getRect")) method = target => hooks.bounds(view, objects.get(resolve(owner,target))?.view);
                 else if (clip && key === normalize("setMask")) method = mask => { view.mask = objects.get(mask)?.view ?? null; };
@@ -508,7 +543,8 @@ export function createLegacyRuntime(hooks) {
                     const layer = clip.layers.get(Number(depth));
                     return layer && wrap(layer.child, layer.view);
                 };
-                else if (key === normalize("getDepth")) method = () => clip?.parentLayer?.row[0] ?? 0;
+                else if (key === normalize("getDepth")) method = clip ? () => clip.parentLayer?.row[0] ?? 0 :
+                    globalScope(owner).Button.prototype.getDepth.bind(result);
                 else if (key === normalize("swapDepths")) method = value => hooks.swapDepths?.(clip,
                     objects.get(value)?.clip ?? value);
                 else if (key === normalize("getBounds")) method = target => hooks.bounds?.(view, objects.get(resolve(owner, target))?.view);
@@ -536,7 +572,8 @@ export function createLegacyRuntime(hooks) {
                 if (typeof key !== "string") return true;
                 key = normalize(key);
                 if (protectedKeys.has(key)) return true;
-                if (key === "_quality" || key === "_highquality") {
+                if (key === "_lockroot" && clip) clip.lockRoot = Boolean(value);
+                else if (key === "_quality" || key === "_highquality") {
                     if (view.stage) view.stage.quality = key === "_quality" ? value : value ? "high" : "low";
                 } else if (aliases.has(key)) {
                     view[aliases.get(key)] = percentages.has(key) ? Number(value) / 100 : value;

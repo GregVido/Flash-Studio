@@ -1571,7 +1571,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         });
     }
 
-    function netStream(connection, peer, address = resolve) {
+    function netStream(connection, peer, address = resolve, legacy = false) {
         let transport = netConnections.get(connection);
         if (!transport) throw new TypeError("Un NetStream nécessite un NetConnection.");
         let {streams} = transport;
@@ -2094,6 +2094,10 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         });
         const stats = () => video.getVideoPlaybackQuality?.();
         if (transport.peer) { transport.peers.add(view); streams.add(close); }
+        if (legacy) {
+            view.setBufferTime = value => { bufferTime = Math.max(0,Number(value) || 0); };
+            delete tuning.maxPauseBufferTime;
+        }
         for (const key of Object.keys(tuning)) Object.defineProperty(view,key,{
             get: () => tuning[key],
             set: value => {
@@ -2119,8 +2123,10 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 if (value == null) throw new TypeError("Client NetStream invalide.");
                 client = value;
             }},
-            checkPolicyFile: {get: () => policy, set: value => { policy = Boolean(value); }},
-            bufferTime: {get: () => bufferTime, set: value => { bufferTime = Math.max(0, Number(value) || 0); }},
+            ...(legacy ? {} : {
+                checkPolicyFile: {get: () => policy, set: value => { policy = Boolean(value); }},
+                bufferTime: {get: () => bufferTime, set: value => { bufferTime = Math.max(0, Number(value) || 0); }},
+            }),
             bufferLength: {get: bufferLength},
             bufferTimeMax: {get: () => maxBuffer, set: v => { maxBuffer = Math.max(0, Number(v) || 0); }},
             inBufferSeek: {get: () => inBufferSeek, set: v => { inBufferSeek = connection.uri !== null && Boolean(v); }},
@@ -2130,7 +2136,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 if (value != null && !(value instanceof VideoStreamSettings)) throw new TypeError("VideoStreamSettings attendu.");
                 settings = value;
             }},
-            backBufferTime: {get: () => backBufferTime, set: value => { backBufferTime = Math.max(0, Number(value) || 0); }},
+            ...(legacy ? {} : {backBufferTime: {get: () => backBufferTime, set: value => { backBufferTime = Math.max(0, Number(value) || 0); }}}),
             backBufferLength: {get: () => bufferLength(video.buffered, true)},
             bytesLoaded: {get: () => playback?.loaded ?? 0},
             bytesTotal: {get: () => playback?.total ?? 0},

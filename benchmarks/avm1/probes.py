@@ -92,7 +92,7 @@ def probes():
     yield 'frame.goto', op(0x8b,string('actor')) + op(0x81,u16(0)) + push(1)+op(0x9f,b'\0')+op(0x8b,b'\0'), path('sprite._currentframe')
     yield 'frame.label', op(0x8c,string('frame1'))+op(7), var('_currentframe')
     yield 'frame.call', push(2)+op(0x9e), var('calledFrame')
-    # Never dispatch a URL or a host command while comparing unknown player environments.
+    # Also check decoding of host action records nested in a function.
     for name, body in [('url',op(0x83,b'\0\0')),('url2',stack('','')+op(0x9a,b'\0')),
                        ('host',stack('noop',1)+op(0x2d))]:
         yield 'compile.'+name, function('isolated',body), var('isolated') + op(0x44)
@@ -163,3 +163,33 @@ def api_probes():
     yield 'ime.alphabet', b'', path('System.IME.ALPHANUMERIC_FULL')
     yield 'codec.nelly', b'', path('SoundCodec.NELLYMOSER')
     yield 'codec.speex', b'', path('SoundCodec.SPEEX')
+    # These use an inert, unregistered host command, never an external URL.
+    yield 'host.url', op(0x83, string('FSCommand:avm1Probe')+string('direct')), push('returned')
+    yield 'host.url2', stack('FSCommand:avm1Probe','stack')+op(0x9a,b'\0'), push('returned')
+    yield 'host.command', stack('invoked','avm1Probe',2)+op(0x2d), push('returned')
+    yield 'xmlsocket.timeout', put('socketProbe',make('XMLSocket')) + discard(method(var('socketProbe'),'setTimeout',3000)), method(var('socketProbe'),'getTimeout')
+    yield 'stream.pause', put('streamProbe',make('NetStream',make('NetConnection'))) + discard(method(var('streamProbe'),'pause')), var('streamProbe')+op(0x44)
+    yield 'stream.buffer', discard(method(var('streamProbe'),'setBufferTime',5)), path('streamProbe.bufferTime')
+    yield 'shared.local', put('localStore',method(var('SharedObject'),'getLocal','avm1Lab')), method(var('localStore'),'getSize')
+    yield 'menu.item', put('optionCopy',method(var('option'),'copy')), path('optionCopy.caption')
+    yield 'style.parse', put('style',make('TextField.StyleSheet')), method(var('style'),'parseCSS','.sample { color: #123456; font-size: 15px; }')
+    yield 'style.names', b'', method(method(var('style'),'getStyleNames'),'join',',')
+    yield 'style.read', put('rule',method(var('style'),'getStyle','.sample')), path('rule.fontSize')
+    yield 'style.transform', b'', get(method(var('style'),'transform',var('rule')),'color')
+    yield 'style.copy', setprop(var('rule'),'color','changed'), get(method(var('style'),'getStyle','.sample'),'color')
+    yield 'style.clear', discard(method(var('style'),'clear')), get(method(var('style'),'getStyleNames'),'length')
+    yield 'loader.listener', put('mcl',make('MovieClipLoader')), method(var('mcl'),'addListener',var('observer'))
+    yield 'loader.broadcast', discard(method(var('mcl'),'broadcastMessage','receive',73)), path('observer.value')
+    yield 'loader.remove', b'', method(var('mcl'),'removeListener',var('observer'))
+    yield 'bitmap.attach', (put('canvasClip',method(var('_root'),'createEmptyMovieClip','bitmapOwner',33))+
+                            put('pixels',make('flash.display.BitmapData',32,12,True,0xff123456))+
+                            discard(method(var('canvasClip'),'attachBitmap',var('pixels'),1,'auto',False))),path('canvasClip._width')
+    yield 'bitmap.depth', b'', method(var('canvasClip'),'getNextHighestDepth')
+    yield 'bitmap.remove', discard(method(var('canvasClip'),'removeMovieClip')) + discard(method(var('pixels'),'dispose')), var('bitmapOwner')+op(0x44)
+    yield 'bitmap.missing', b'', method(path('flash.display.BitmapData'),'loadBitmap','absent')+op(0x44)
+    yield 'text.renderer', b'', path('flash.text.TextRenderer.maxLevel')
+    yield 'watch.filter', (put('watched',obj('n',21))+discard(method(var('watched'),'watch','n',
+                             function('',stack(var('prior'),var('next'))+op(0x0a)+op(0x3e),['key','prior','next'])))+
+                             setprop(var('watched'),'n',5)), path('watched.n')
+    yield 'transform.write', setprop(var('xf'),'matrix',make('flash.geom.Matrix',1,0,0,1,18,8)), path('sprite._x')
+    yield 'clip.lockroot', b'', path('sprite._lockroot')

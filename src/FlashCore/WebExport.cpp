@@ -9605,12 +9605,11 @@ function legacyNetwork(clip, broadcast) {
     };
     function NetConnection() { return status(nativeObject("NetConnection")); }
     function NetStream(connection) {
-        const stream = status(nativeObject("NetStream",connection));
+        const stream = status(browserMedia.netStream(connection,undefined,value=>httpAddress(value,source),true));
         const pause = stream.pause.bind(stream);
         // togglePause delegates to this.pause, so retain the original unwrapped methods.
         const toggle = stream.togglePause.bind({pause, resume:stream.resume.bind(stream)});
         stream.pause = state => state == null ? toggle() : state ? pause() : stream.resume();
-        stream.setBufferTime = time => { stream.bufferTime = Number(time); };
         stream.attachVideo = camera => stream.attachCamera(camera);
         return stream;
     }
@@ -9709,16 +9708,18 @@ function legacyDevices() {
     return {Camera, Microphone, Video, SoundCodec:{NELLYMOSER:"NellyMoser",SPEEX:"Speex"}};
 }
 
-)JS" R"JS(const legacy = createLegacyRuntime({
+)JS" R"JS(async function legacyData(clip, request, signal) {
+    const [address, options] = browserMedia.requestOptions(request, value => httpAddress(value, clip.bundle.source));
+    const response = await fetch(address, {...options, signal});
+    if (!response.ok) throw Error("HTTP " + response.status);
+    return response.text();
+}
+
+const legacy = createLegacyRuntime({
     external: (name, ...args) => nativeSymbols.ExternalInterface.call(name, ...args),
     XMLDocument, XMLNode, array:as3Array.prototype, update:updateAfterEvent,
     bitmap: value => bitmapDataViews.has(value),
-    async loadData(clip, request, signal) {
-        const [address, options] = browserMedia.requestOptions(request, value => httpAddress(value, clip.bundle.source));
-        const response = await fetch(address, {...options, signal});
-        if (!response.ok) throw Error("HTTP " + response.status);
-        return response.text();
-    },
+    loadData:legacyData,
     sendData(clip, request, target) {
         browserMedia.navigate(request, target, value => httpAddress(value, clip.bundle.source));
     },
@@ -9772,12 +9773,48 @@ function legacyDevices() {
         const m = localDisplayMatrix(clip.node);
         return displayDimension(clip.node,dimension) + (end-start-box[dimension]) * Math.abs(axis === "x" ? m.a : m.d)/20;
     },
+    button: view => displayTypes.get(view) === "SimpleButton",
+    attachBitmap(clip, bitmap, depth, snapping = "auto", smoothing = false) {
+        depth = Number(depth);
+        if (!Number.isSafeInteger(depth) || !bitmapDataViews.has(bitmap)) return;
+        const view = scriptBitmap(bitmap,snapping,Boolean(smoothing));
+        const node = displayNodes.get(view);
+        const row = [depth,null,[1,0,0,1,0,0],1,"",0,true];
+        clip.layers.get(depth)?.child?.detach();
+        legacyOwners.set(view, clip);
+        clip.layers.set(depth,{dynamic:true,view,node,row,child:null,overrides:Object.create(null)});
+        clip.namedLayers = null;
+        clip.refreshMasks();
+    },
+    loadClip(owner, target, url, emit) {
+        if (legacyLoads.has(target)) this.unload(target);
+        const loader = scriptLoader(owner.bundle), info = loader.contentLoaderInfo;
+        const live = () => legacyLoads.get(target) === loader && !target.detached;
+        const notify = (name,...args) => { if (live()) emit(name,...args); };
+        info.addEventListener("open",()=>notify("onLoadStart"));
+        info.addEventListener("progress",()=>notify("onLoadProgress",info.bytesLoaded,info.bytesTotal));
+        info.addEventListener("complete",()=>{
+            notify("onLoadComplete",0);
+            queueMicrotask(()=>notify("onLoadInit"));
+        });
+        info.addEventListener("ioError",event=>notify("onLoadError","URLNotFound",event.status || 0));
+        target.view.addChild(loader);
+        legacyLoads.set(target,loader);
+        loader.load({url:String(url)});
+        return true;
+    },
+    progress(target) {
+        const info = legacyLoads.get(target)?.contentLoaderInfo;
+        return info ? {bytesLoaded:info.bytesLoaded,bytesTotal:info.bytesTotal} :
+            {bytesLoaded:this.size(target),bytesTotal:this.size(target)};
+    },
     unload(clip) {
         const loader = legacyLoads.get(clip);
-        if (!loader) return;
+        if (!loader) return false;
         loader.unload();
         if (clip.view.contains(loader)) clip.view.removeChild(loader);
         legacyLoads.delete(clip);
+        return true;
     },
     isRectangle: value => value instanceof Rectangle,
     isColorTransform: value => value instanceof ColorTransform,
@@ -9827,12 +9864,50 @@ function legacyDevices() {
                 const scene = clip.bundle.scene, symbols = scene.legacySymbols;
                 const id = Object.hasOwn(symbols ?? {},name) ? symbols[name] : null;
                 const image = linkedPixels.get(scene)?.get(id);
-                if (!image) return null;
+                if (!image) return undefined;
                 const pixels = new BitmapData(1,1,true,0);
                 pixels.initialize(image.naturalWidth,image.naturalHeight,true,0,image);
                 return pixels;
             }
         });
+        class LegacyStyleSheet extends StyleSheet {
+            #pending;
+            getStyleNames() { return this.styleNames; }
+            _copy(value) { return value == null ? null : {...value}; }
+            parseColor(value) { return this.transform({color:value}).color; }
+            parseCSSFontFamily(value) { return this.transform({fontFamily:value}).font; }
+            parseCSSInternal(text) {
+                if (typeof text !== "string" || text.trim() && !/[^{}]+\{[^{}]*\}/.test(text)) return null;
+                const sheet = new StyleSheet();
+                sheet.parseCSS(text);
+                return Object.fromEntries(sheet.styleNames.map(key=>[key,sheet.getStyle(key)]));
+            }
+            parseCSS(text) {
+                const rules = this.parseCSSInternal(text);
+                if (!rules) return false;
+                for (const [name,value] of Object.entries(rules)) this.setStyle(name,value);
+                return true;
+            }
+            parse(text) { return this.parseCSS(text); }
+            doTransform(name) { return this.transform(this.getStyle(name)); }
+            update() {
+                for (const name of this.styleNames) this.setStyle(name,this.getStyle(name));
+            }
+            onData(text) { this.onLoad(text != null && this.parseCSS(text)); }
+            onLoad(ok) { this.loaded = ok; }
+            load(url) {
+                if (!url) return false;
+                this.#pending?.abort();
+                const operation = this.#pending = new AbortController();
+                const done = text => {
+                    if (operation !== this.#pending || clip.detached) return;
+                    this.#pending = null;
+                    this.onData(text);
+                };
+                legacyData(clip,{url:String(url)},operation.signal).then(done,()=>done(undefined)).catch(scriptProblem);
+                return true;
+            }
+        }
         function LegacyTextRenderer() {}
         Object.defineProperties(LegacyTextRenderer, {
             displayMode:{get:()=>TextRenderer.displayMode,set:v=>{ TextRenderer.displayMode = v; }},
@@ -9848,7 +9923,7 @@ function legacyDevices() {
             TextFormat, Error, TextSnapshot, Accessibility, ContextMenu, ContextMenuItem,
             textRenderer:LegacyTextRenderer,
             TextField:Object.assign(function TextField() { return nativeObject("TextField"); }, {
-                StyleSheet, getFontList: () => [...new Set([...registeredFonts.values()].map(font => font.fontName))]
+                StyleSheet:LegacyStyleSheet, getFontList: () => [...new Set([...registeredFonts.values()].map(font => font.fontName))]
             }),
             System: {capabilities:nativeSymbols.Capabilities,security, IME,
                 get privateBytes() { return system.privateMemory; },
@@ -10034,8 +10109,14 @@ function legacyDevices() {
             getPan: () => mix.pan,
         };
     },
+    command(command,...args) {
+        // Only notify the embedding page. Never execute commands in the SWF.
+        notifyHost("fscommand",{command:String(command),args:args.map(String)});
+    },
     navigate(clip, url, target) {
-        if (url && !/^\s*(?:javascript|fscommand):/i.test(String(url)))
+        const match = /^\s*fscommand:(.*)$/i.exec(String(url));
+        if (match) return this.command(match[1],target ?? "");
+        if (url && !/^\s*javascript:/i.test(String(url)))
             browserMedia.navigate(url, target || "_self", value => movieAddress(value, clip.bundle));
     },
     request(clip, target, url, name, flags) {
@@ -10061,12 +10142,10 @@ function legacyDevices() {
             }).catch(scriptProblem);
         } else if (flags & 2) {
             if (!target) return;
-            let loader = legacyLoads.get(target);
-            if (!loader) {
-                loader = scriptLoader(clip.bundle);
-                target.view.addChild(loader);
-                legacyLoads.set(target, loader);
-            }
+            if (legacyLoads.has(target)) this.unload(target);
+            const loader = scriptLoader(clip.bundle);
+            target.view.addChild(loader);
+            legacyLoads.set(target, loader);
             loader.load(request);
         } else if (method !== 2)
             browserMedia.navigate(request, name || "_self", value => httpAddress(value, clip.bundle.source));
