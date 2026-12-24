@@ -129,3 +129,37 @@ def api_probes():
     yield 'clip.depth', b'', method(var('_root'),'getNextHighestDepth')
     yield 'clip.version', b'', method(var('_root'),'getSWFVersion')
     yield 'clip.line', discard(method(var('sprite'),'moveTo',0,0))+discard(method(var('sprite'),'lineStyle',2,0xffffff))+discard(method(var('sprite'),'lineTo',10,10)), path('sprite._width')
+    # Instance semantics and callbacks, including mutations by the handler.
+    callback = function('', stack(var('newValue'), var('extra'))+op(0x0a)+op(0x3e),
+                        ['key','oldValue','newValue','extra'])
+    yield 'object.watch', put('watched',obj())+discard(method(var('watched'),'watch','n',callback,2))+setprop(var('watched'),'n',40), path('watched.n')
+    yield 'object.unwatch', discard(method(var('watched'),'unwatch','n'))+setprop(var('watched'),'n',39), path('watched.n')
+    yield 'object.enumerable', b'', method(var('watched'),'isPropertyEnumerable','n')
+    yield 'array.sortOn.mutation', put('records',array(obj('n',21),obj('n',4)))+discard(method(var('records'),'sortOn','n',16)), get(get(var('records'),0),'n')
+    listener = obj('receive',function('',setprop(var('this'),'value',var('msg')),['msg']))
+    yield 'broadcaster', (put('signal',obj())+discard(method(var('AsBroadcaster'),'initialize',var('signal')))+
+                          put('observer',listener)+discard(method(var('signal'),'addListener',var('observer')))+
+                          discard(method(var('signal'),'broadcastMessage','receive',42))), path('observer.value')
+    yield 'date.year', b'', method(make('Date',0),'getUTCYear')
+    yield 'xmlnode', put('element',make('XMLNode',1,'root')), path('element.nodeName')
+    yield 'xml.append', discard(method(var('element'),'appendChild',make('XMLNode',3,'ok'))), method(var('element'),'toString')
+    yield 'bitmap.channels', b'', concat(path('flash.display.BitmapData.RED_CHANNEL'),path('flash.display.BitmapData.GREEN_CHANNEL'),path('flash.display.BitmapData.BLUE_CHANNEL'),path('flash.display.BitmapData.ALPHA_CHANNEL'))
+    yield 'rectangle.nested', b'', method(make('flash.geom.Rectangle',0,0,8,7),'containsRectangle',make('flash.geom.Rectangle',1,1,2,2))
+    yield 'transform.translation', put('xf',make('flash.geom.Transform',var('sprite'))), path('xf.matrix.tx')
+    yield 'transform.rgb', put('shade',make('flash.geom.ColorTransform'))+setprop(var('shade'),'rgb',0x654321), path('shade.redOffset')
+    yield 'menu.copy', (put('menuCheck',make('ContextMenu'))+put('option',make('ContextMenuItem','Copy',function('',b'')))+
+                        discard(method(path('menuCheck.customItems'),'push',var('option')))+
+                        put('dupe',method(var('menuCheck'),'copy'))+setprop(var('option'),'caption','Changed')), get(get(path('dupe.customItems'),0),'caption')
+    yield 'menu.hide', discard(method(var('menuCheck'),'hideBuiltInItems')), path('menuCheck.builtInItems.zoom')
+    yield 'stage.scale', b'', path('Stage.scaleMode')
+    yield 'stage.align', b'', path('Stage.align')
+    yield 'text.create', discard(method(var('_root'),'createTextField','textProbe',77,0,0,100,24))+setprop(var('textProbe'),'text','Studio'), path('textProbe.length')
+    yield 'text.replace', discard(method(var('textProbe'),'replaceText',0,3,'Au')), path('textProbe.text')
+    yield 'text.remove', discard(method(var('textProbe'),'removeTextField')), var('textProbe')+op(0x44)
+    yield 'sound.pan', discard(method(var('snd'),'setPan',25)), get(method(var('snd'),'getTransform'),'ll')
+    yield 'sound.matrix', discard(method(var('snd'),'setTransform',obj('lr',15))), get(method(var('snd'),'getTransform'),'lr')
+    yield 'local.domain', b'', method(make('LocalConnection'),'domain')+op(0x44)
+    yield 'ime.mode', b'', path('System.IME.JAPANESE_HIRAGANA')
+    yield 'ime.alphabet', b'', path('System.IME.ALPHANUMERIC_FULL')
+    yield 'codec.nelly', b'', path('SoundCodec.NELLYMOSER')
+    yield 'codec.speex', b'', path('SoundCodec.SPEEX')

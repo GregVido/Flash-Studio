@@ -60,6 +60,14 @@ def subject(name):
     cls = name[:-10]
     if cls == 'MovieClip':
         return var('_root')
+    if cls == 'NetStream':
+        return make(cls, make('NetConnection'))
+    if cls == 'SharedObject':
+        return method(var(cls), 'getLocal', 'avm1Lab')
+    if cls == 'XMLNode':
+        return make(cls, 1, 'sample')
+    if cls == 'TextSnapshot':
+        return method(var('_root'), 'getTextSnapshot')
     if cls == 'TextField':
         return var('caption')
     if cls == 'Color':
@@ -72,7 +80,7 @@ def subject(name):
         return make(cls, var('sprite'))
     if cls.startswith(('flash.geom.', 'flash.filters.')) or cls in {
         'Object', 'TextFormat', 'TextField.StyleSheet', 'ContextMenu', 'ContextMenuItem',
-        'LoadVars', 'XML', 'XMLNode', 'XMLSocket', 'LocalConnection', 'MovieClipLoader',
+        'LoadVars', 'XML', 'flash.net.FileReference', 'flash.net.FileReferenceList', 'XMLSocket', 'LocalConnection', 'MovieClipLoader',
         'NetConnection', 'Error', 'PrintJob'
     }:
         return make(cls)
@@ -83,6 +91,8 @@ def build():
     expected = json.loads((HERE / 'reference.json').read_text(encoding='utf-8'))
     blocks = [start(), op(7) + send('ready|avm1')]
     cases = list(probes())
+    if len(set(name for name, _, _ in cases)) != len(cases):
+        raise ValueError('Scenario names must be unique')
     for name, setup, expr in cases:
         block = attempt(setup + put('answer', expr), put('answer', '!exception'))
         blocks.append(block + send(concat('test|' + name + '|', var('answer'))) + record((name+'    '+OPCODES[name[3:]]) if name.startswith('op.') else name,
