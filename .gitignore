@@ -5,6 +5,7 @@ src/FlashStudio/Editor/node_modules/
 *.VC.db
 __pycache__/
 *.swf
+!benchmarks/avm1/AvmLab.swf
 !benchmarks/avm2/FlashStudio-Lab.swf
 !benchmarks/avm2/Studio-Robot.swf
 !examples/web/OrbitHop.swf

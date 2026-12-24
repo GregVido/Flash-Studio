@@ -1,0 +1,16 @@
+# Flash Studio · AVM1 Lab
+
+[AvmLab.swf](AvmLab.swf) runs the same SWF 8 action records on a local Flash Player and in the JS and WebAssembly exports. The Python assembler uses the standard library. The test pages run on loopback. The comparison needs the Flash Studio CLI, Node, playwright-core and Edge.
+
+```powershell
+python benchmarks/avm1/build.py
+python benchmarks/avm1/verify.py --cli $cli --electron $electron --plugin $plugin
+```
+
+Omit both player options to reuse the recorded Flash Player reference. Use an Electron installation with an existing compatible Pepper plugin for a new capture. The harness writes logs, a new reference and a per-member diff under `artifacts/avm1-lab`. Review the reference before replacing the tracked file. Add `--strict` to fail on a functional difference. Missing rows, different results between JS and WASM, and export omissions always fail.
+
+## What the numbers mean
+
+- **Instructions**. The build scans the generated SWF, including nested function bodies, exception handlers and with blocks. It checks all 102 entries in [opcodes.json](opcodes.json), including End. GetURL, GetURL2 and FSCommand2 are compiled inside uncalled functions to avoid host commands and navigation. Execution probes check groups of instructions, including operand order and branch destinations.
+- **Catalogue**. [discover.py](discover.py) enumerates names on a clean Flash Player using ASSetPropFlags in a separate SWF. Run it with the same Electron and plugin options to recreate the inventory. [api.json](api.json) records 861 names across accessible scopes and prototypes. The Lab reads their types on actual receivers where available. Undefined properties are inconclusive. A matching type alone cannot establish that a method works. Player internals can appear here and dynamic fields can be absent.
+- **Behaviour**. [probes.py](probes.py) sends observed results to the shared [benchmark host](../performance/launch.cjs). Run the resulting SWF only in a trusted local environment. The harness never asks for a real account, capture device or remote service.
