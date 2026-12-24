@@ -6,6 +6,7 @@ from struct import unpack_from
 import zlib
 
 from host import HERE
+from dashboard import dashboard, record, row, start, workload
 from probes import attempt, discard, make, probes
 from swf import concat, get, method, movie, op, path, push, put, send, var
 
@@ -79,12 +80,15 @@ def subject(name):
 
 
 def build():
-    blocks = [op(7) + send('ready|avm1') + put('startTime', op(0x34))]
+    expected = json.loads((HERE / 'reference.json').read_text(encoding='utf-8'))
+    blocks = [start(), op(7) + send('ready|avm1')]
     cases = list(probes())
     for name, setup, expr in cases:
         block = attempt(setup + put('answer', expr), put('answer', '!exception'))
-        blocks.append(block + send(concat('test|' + name + '|', var('answer'))))
-    blocks.append(put('duration', op(0x34) + var('startTime') + op(0x0b)))
+        blocks.append(block + send(concat('test|' + name + '|', var('answer'))) + record((name+'    '+OPCODES[name[3:]]) if name.startswith('op.') else name,
+                                                                          expected['tests'].get(name,'?')))
+    blocks.append(workload() + put('answer', var('sumValue')) + send(concat('test|workload|', var('answer'))) +
+                  record('workload',expected['tests'].get('workload','?')))
     blocks.append(discard(method(var('_root'), 'createTextField', 'caption', 501, 36, 36, 880, 54)))
     for owner, members in API.items():
         # Read each member independently, including properties which may throw on a prototype.
@@ -92,9 +96,11 @@ def build():
         for key in members:
             prop = get(var('subject'), key)
             code += attempt(put('kind', prop + op(0x44)), put('kind', '!exception'))
+            code += row('inventory',owner+'.'+key,var('kind'),expected['members'][owner+'.'+key])
             code += put('row', concat(var('row'), var('kind'), ','))
         blocks.append(code + send(concat('api|' + owner + '|', var('row'))))
-    blocks.append(send(concat('done|', var('duration'), '|avm1')))
+    blocks.extend(dashboard(API, OPCODES, cases + ['workload']))
+    blocks.append(send(concat('done|', var('tickTime'), '|avm1')))
     swf = movie([blocks, [put('calledFrame',42)+op(7)]])
     codes = emitted(swf)
     if codes != set(OPCODES):
@@ -109,4 +115,4 @@ if __name__ == '__main__':
     args.out.mkdir(parents=True, exist_ok=True)
     data = build()
     (args.out / (NAME + '.swf')).write_bytes(data)
-    print(f'{len(emitted(data))} actions, {sum(map(len,API.values()))} member reads, {len(list(probes()))} scenarios')
+    print(f'{len(emitted(data))} actions, {sum(map(len,API.values()))} member reads, {len(list(probes()))+1} scenarios')

@@ -9,6 +9,10 @@ python benchmarks/avm1/verify.py --cli $cli --electron $electron --plugin $plugi
 
 Omit both player options to reuse the recorded Flash Player reference. Use an Electron installation with an existing compatible Pepper plugin for a new capture. The harness writes logs, a new reference and a per-member diff under `artifacts/avm1-lab`. Review the reference before replacing the tracked file. Add `--strict` to fail on a functional difference. Missing rows, different results between JS and WASM, and export omissions always fail.
 
+## Interactive dashboard
+
+Open the SWF or its HTML5 export. Click the tabs or press **1–4** to switch between checks, API readings, instructions and differences. Use the arrow keys to change pages. Each row compares the observed result with the recording from Flash Player. The timed loop compares its checksum only. Elapsed milliseconds depend on the machine and the host.
+
 ## What the numbers mean
 
 - **Instructions**. The build scans the generated SWF, including nested function bodies, exception handlers and with blocks. It checks all 102 entries in [opcodes.json](opcodes.json), including End. GetURL, GetURL2 and FSCommand2 are compiled inside uncalled functions to avoid host commands and navigation. Execution probes check groups of instructions, including operand order and branch destinations.

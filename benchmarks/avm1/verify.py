@@ -28,7 +28,7 @@ def collect(lines):
                 if member in types:
                     raise RuntimeError(f'Duplicate {member}')
                 types[member] = value
-    if set(tests) != {key for key, _, _ in probes()} or len(types) != sum(map(len, API.values())):
+    if set(tests) != ({key for key, _, _ in probes()} | {"workload"}) or len(types) != sum(map(len, API.values())):
         raise RuntimeError('Incomplete results')
     return dict(tests=tests, members=types)
 
