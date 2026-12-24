@@ -28,7 +28,104 @@ function propertyKey(object, input, folded) {
     return key;
 }
 
-export function createLegacyRuntime(hooks) {
+// AVM1 has case-insensitive lookup before SWF 7. Keep the adapters local to
+// this runtime rather than extending the browser's built-in prototypes.
+const sortFlags = { CASEINSENSITIVE:1, DESCENDING:2, UNIQUESORT:4, RETURNINDEXEDARRAY:8, NUMERIC:16 };
+const encodeForm = text => Array.from(new TextEncoder().encode(String(text)), byte =>
+    (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) ?
+        String.fromCharCode(byte) : "%" + byte.toString(16).padStart(2, "0").toUpperCase()).join("");
+function decodeForm(text) {
+    return String(text).replace(/(?:%[0-9a-f]{2})+/gi, bytes =>
+        new TextDecoder().decode(Uint8Array.from(bytes.split("%").slice(1), hex => parseInt(hex,16))));
+}
+
+function dataClasses(clip, hooks) {
+    const transfers = new WeakMap();
+    function state(object) {
+        if (!transfers.has(object)) transfers.set(object, {headers:[], loaded:0, total:undefined});
+        return transfers.get(object);
+    }
+    function transfer(receiver, url, target, verb) {
+        if (!target || !url || !hooks.loadData) return false;
+        const info = state(target);
+        info.abort?.abort();
+        const abort = info.abort = new AbortController();
+        info.loaded = 0;
+        info.total = undefined;
+        target.loaded = false;
+        const options = {url:String(url), method:verb, data:receiver?.toString(),
+            contentType:receiver?.contentType, requestHeaders:receiver ? state(receiver).headers : []};
+        const finish = text => {
+            if (abort.signal.aborted || clip.detached) return;
+            info.abort = null;
+            if (text != null) info.loaded = info.total = new TextEncoder().encode(text).length;
+            if (typeof target.onData === "function") target.onData(text);
+        };
+        hooks.loadData(clip, options, abort.signal).then(finish, () => finish(undefined)).catch(hooks.problem);
+        return true;
+    }
+    class LoadVars {
+        decode(value) {
+            for (const [key, val] of new URLSearchParams(String(value))) {
+                if (!protectedKeys.has(key)) this[key] = val;
+            }
+        }
+        toString() {
+            return Object.keys(this).reverse().filter(key => typeof this[key] !== "function" && key !== "loaded")
+                .map(key => encodeForm(key) + "=" + encodeForm(this[key])).join("&");
+        }
+        onData(data) {
+            if (data != null) this.decode(data);
+            this.loaded = data != null;
+            this.onLoad?.(this.loaded);
+        }
+    }
+    const transfersAPI = {
+        getBytesLoaded() { return state(this).loaded; },
+        getBytesTotal() { return state(this).total; },
+        addRequestHeader(name, value) {
+            const pairs = Array.isArray(name) ? name : [name,value];
+            for (let i=0; i+1<pairs.length; i+=2)
+                state(this).headers.push({name:String(pairs[i]),value:String(pairs[i+1])});
+        },
+        load(url) { return transfer(null, url, this, "GET"); },
+        sendAndLoad(url, receiver, method = "POST") {
+            return transfer(this, url, receiver, String(method).toUpperCase() === "GET" ? "GET" : "POST");
+        },
+        send(url, target = "_self", method = "POST") {
+            if (!url || !hooks.sendData) return false;
+            hooks.sendData(clip, {url:String(url), method:String(method).toUpperCase() === "GET" ? "GET" : "POST",
+                data:this.toString(), contentType:this.contentType}, target);
+            return true;
+        }
+    };
+    function install(type, contentType) {
+        for (const [key, value] of Object.entries({...transfersAPI, contentType}))
+            Object.defineProperty(type.prototype,key,{value,configurable:true,writable:true});
+    }
+    install(LoadVars,"application/x-www-form-urlencoded");
+    if (!hooks.XMLDocument) return {LoadVars};
+    class XML extends hooks.XMLDocument {
+        constructor(text) {
+            super();
+            this.status = 0;
+            if (text != null) this.parseXML(text);
+        }
+        parseXML(text) {
+            try { super.parseXML(String(text)); this.status = 0; }
+            catch { this.status = -6; }
+        }
+        onData(body) {
+            if (body != null) this.parseXML(body);
+            this.loaded = body != null;
+            this.onLoad?.(this.loaded);
+        }
+    }
+    install(XML,"text/xml");
+    return {XML, XMLNode:hooks.XMLNode, LoadVars};
+}
+
+)JS" R"JS(export function createLegacyRuntime(hooks) {
     const wrappers = new WeakMap(), objects = new WeakMap(), globals = new WeakMap();
     const classes = new WeakMap(), initialized = new WeakSet(), bases = new WeakMap(), interfaces = new WeakMap();
     const activeFrames = new Set(), frameQueue = [];
@@ -85,7 +182,22 @@ export function createLegacyRuntime(hooks) {
         if (scope) return scope;
         const bindings = new Map();
         const normalize = name => foldNames(clip) ? String(name).toLowerCase() : String(name);
-        const LegacyObject = function(value) { return value == null ? Object.create(null) : Object(value); };
+        const LegacyObject = function(value) { return value == null ? Object.create(LegacyObject.prototype) : Object(value); };
+        const LegacyArray = function(...args) { return new Array(...args); };
+        LegacyArray.prototype = Object.create(Array.prototype);
+        Object.assign(LegacyArray,sortFlags);
+        Object.defineProperty(LegacyArray,Symbol.hasInstance,{value:Array.isArray});
+        const platform = hooks.platform?.(clip) ?? {};
+        const LegacyFunction = function() { return function() {}; };
+        LegacyFunction.prototype = Object.create(Function.prototype);
+        Object.defineProperty(LegacyFunction,Symbol.hasInstance,{value:value => typeof value === "function"});
+        const flash = Object.assign(bridgeFor(clip).flash, platform.flash);
+        const api = {
+            Math, Key, Object:LegacyObject, Array:LegacyArray, Number, String, Boolean, Date, Error,
+            Function:LegacyFunction, parseInt, parseFloat, isNaN, isFinite, escape:encodeForm, unescape:decodeForm,
+            trace:value => console.log(value), updateAfterEvent:() => hooks.update?.(),
+            ...dataClasses(clip, hooks), ...platform, flash
+        };
         LegacyObject.registerClass = (name, type) => {
             if (type == null) return bindings.delete(normalize(name));
             if (typeof type !== "function") return false;
@@ -94,7 +206,7 @@ export function createLegacyRuntime(hooks) {
         };
         classes.set(clip.bundle, bindings);
         scope = Object.assign(Object.create(null), {
-            Math, Key, Object: LegacyObject, Array, Number, String, Boolean, Date, parseInt, parseFloat, isNaN, isFinite,
+            ...api,
             NaN, Infinity, MovieClip: function MovieClip() {},
             Sound: function(target) { return hooks.sound(clip, objects.get(target)?.clip); },
             Color: function(target) { return hooks.color(objects.get(target)?.view); }
@@ -149,7 +261,7 @@ export function createLegacyRuntime(hooks) {
         timers.set(id, clip);
         return id;
     }
-    function wrap(clip, view = clip?.view) {
+)JS" R"JS(    function wrap(clip, view = clip?.view) {
         if (!view) return undefined;
         if (wrappers.has(view)) return wrappers.get(view);
         const values = clip?.variables ?? Object.create(null);
@@ -293,7 +405,16 @@ export function createLegacyRuntime(hooks) {
         if (object == null) return undefined;
         const name = objects.has(object) ? String(key) : propertyKey(object, key, folded);
         if (protectedKeys.has(name)) return undefined;
-        if (object[name] !== undefined || name.toLowerCase() !== "addproperty") return object[name];
+        if (Array.isArray(object) && !has(object, name) && hooks.array) {
+            const method = folded && name.toLowerCase() === "sorton" ? "sortOn" : name;
+            if (method === "sort" || method === "sortOn") return hooks.array[method];
+        }
+        if (hooks.bitmap && hooks.bitmap(object)) {
+            if (name === "rectangle") return object.rect;
+            if ((name === "width" || name === "height") && !object.width) return -1;
+        }
+        const value = object[name];
+        if (value !== undefined || name.toLowerCase() !== "addproperty") return value;
         return function(name, get, set) {
             const key = propertyKey(this, name, folded);
             if (protectedKeys.has(key) || typeof get !== "function") return false;
@@ -369,8 +490,14 @@ export function createLegacyRuntime(hooks) {
                 if (folded) name = String(name).toLowerCase();
                 if (name === "this") return thisValue;
                 if (name === "_global") return global;
-                if (name === "flash" && !has(global, name) && !has(target.variables, name))
-                    return bridgeFor(target).flash;
+                if (name === "flash" && target && !has(target.variables, name)) {
+                    const local = bridgeFor(target).flash;
+                    if (local !== global.flash && !local.geom) {
+                        const {external, ...packages} = global.flash;
+                        Object.assign(local, packages);
+                    }
+                    return local;
+                }
                 const [object, key] = varAddress(name);
                 if (object && (has(object, key) || object !== wrap(target))) return member(object, key, folded);
                 return member(object, key, folded) ?? member(global, key, folded);
@@ -417,7 +544,7 @@ export function createLegacyRuntime(hooks) {
             },
             object(stack) {
                 const count = Number(stack.pop()) | 0;
-                const result = Object.create(null);
+                const result = new global.Object();
                 if (count < 0 || count > 4096) throw new RangeError("Taille d’objet AS1/AS2 invalide.");
                 for (let i = 0; i < count; i++) { const value = stack.pop(); api.setMember(result, stack.pop(), value); }
                 return result;

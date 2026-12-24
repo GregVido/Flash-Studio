@@ -9553,6 +9553,30 @@ function bindLegacyField(clip, field, variable) {
 }
 const legacy = createLegacyRuntime({
     external: (name, ...args) => nativeSymbols.ExternalInterface.call(name, ...args),
+    XMLDocument, XMLNode, array:as3Array.prototype, update:updateAfterEvent,
+    bitmap: value => bitmapDataViews.has(value),
+    async loadData(clip, request, signal) {
+        const [address, options] = browserMedia.requestOptions(request, value => httpAddress(value, clip.bundle.source));
+        const response = await fetch(address, {...options, signal});
+        if (!response.ok) throw Error("HTTP " + response.status);
+        return response.text();
+    },
+    sendData(clip, request, target) {
+        browserMedia.navigate(request, target, value => httpAddress(value, clip.bundle.source));
+    },
+    platform() {
+        const classes = names => Object.fromEntries(names.split(" ").map(name => [name, classHooks.nativeClass(name)]));
+        return {
+            TextFormat, Error,
+            ...classes("NetConnection LocalConnection XMLSocket PrintJob"),
+            flash: {
+                geom:classes("Point Rectangle ColorTransform Matrix"),
+                filters:classes("BlurFilter BevelFilter DropShadowFilter GlowFilter GradientGlowFilter GradientBevelFilter ConvolutionFilter ColorMatrixFilter DisplacementMapFilter"),
+                display:classes("BitmapData"),
+                net:classes("FileReference FileReferenceList")
+            }
+        };
+    },
     owner: view => legacyOwners.get(view),
     size: clip => clip?.bundle.scene.byteSize ?? 1,
     problem: scriptProblem,
