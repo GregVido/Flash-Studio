@@ -9564,11 +9564,73 @@ const legacy = createLegacyRuntime({
     sendData(clip, request, target) {
         browserMedia.navigate(request, target, value => httpAddress(value, clip.bundle.source));
     },
+    stage: stageView,
+    cursor(show) {
+        const previous = stage.style.cursor !== "none";
+        stage.style.cursor = show ? "" : "none";
+        return Number(previous);
+    },
+    isField: view => displayTypes.get(view) === "TextField",
+    focusPath(view) {
+        const owner = legacyOwners.get(view);
+        if (!owner || !view.name) return null;
+        return owner.legacyContext().path(legacy.wrap(null,view));
+    },
+    createField(clip, name, depth, x, y, width, height) {
+        depth = Number(depth);
+        if (!Number.isSafeInteger(depth) || ![x,y,width,height].every(n => Number.isFinite(Number(n)))) return;
+        const row = [depth, null, [1,0,0,1, Number(x)*20,Number(y)*20], 1, String(name), 0, true];
+        const layer = clip.makeLayer(row, clip.ancestors, {
+            text:"", bounds:[0,0,Math.max(0,Number(width)*20),Math.max(0,Number(height)*20)]
+        });
+        clip.layers.get(depth)?.child?.detach();
+        layer.dynamic = true;
+        clip.layers.set(depth, layer);
+        clip.namedLayers = null;
+        clip.refreshMasks();
+        if (clip.bundle.scene.swfVersion >= 8) return legacy.wrap(null,layer.view);
+    },
+    removeField(owner, view) {
+        for (const [depth,layer] of owner.layers) if (layer.view === view && layer.dynamic) {
+            owner.layers.delete(depth);
+            owner.namedLayers = null;
+            owner.refreshMasks();
+            return;
+        }
+    },
+)JS" R"JS(    drawingSize(clip, dimension) {
+        // SVG getBBox excludes the stroke. AVM1 _width and _height include it.
+        const axis = dimension === "width" ? "x" : "y";
+        const box = localDisplayBounds(clip.node);
+        let start = box[axis], end = start + box[dimension];
+        for (const shape of clip.drawing.children) {
+            if (shape.getAttribute("stroke") === "none" || !shape.getBBox) continue;
+            const pad = Number(shape.getAttribute("stroke-width"))/2;
+            if (!(pad > 0)) continue;
+            const bounds = shape.getBBox();
+            start = Math.min(start,bounds[axis]-pad);
+            end = Math.max(end,bounds[axis]+bounds[dimension]+pad);
+        }
+        const m = localDisplayMatrix(clip.node);
+        return displayDimension(clip.node,dimension) + (end-start-box[dimension]) * Math.abs(axis === "x" ? m.a : m.d)/20;
+    },
+    unload(clip) {
+        const loader = legacyLoads.get(clip);
+        if (!loader) return;
+        loader.unload();
+        if (clip.view.contains(loader)) clip.view.removeChild(loader);
+        legacyLoads.delete(clip);
+    },
     platform() {
         const classes = names => Object.fromEntries(names.split(" ").map(name => [name, classHooks.nativeClass(name)]));
         return {
-            TextFormat, Error,
-            ...classes("NetConnection LocalConnection XMLSocket PrintJob"),
+            TextFormat, Error, TextSnapshot,
+            TextField:Object.assign(function TextField() { return nativeObject("TextField"); }, {
+                StyleSheet, getFontList: () => [...new Set([...registeredFonts.values()].map(font => font.fontName))]
+            }),
+            System: {capabilities:nativeSymbols.Capabilities,security:nativeSymbols.Security,
+                get privateBytes() { return nativeSymbols.System.totalMemory; }},
+            ...classes("NetConnection NetStream LocalConnection XMLSocket PrintJob SharedObject"),
             flash: {
                 geom:classes("Point Rectangle ColorTransform Matrix"),
                 filters:classes("BlurFilter BevelFilter DropShadowFilter GlowFilter GradientGlowFilter GradientBevelFilter ConvolutionFilter ColorMatrixFilter DisplacementMapFilter"),
@@ -9875,7 +9937,9 @@ function displayView(owner, clip, layer, node) {
     return { view, state };
 }
 
-)JS" R"JS(const legacyClipActions = new Set(), legacyFrameActions = new Set();
+)JS" R"JS(for (const [type, message] of [["pointerdown","onMouseDown"],["pointerup","onMouseUp"],["pointermove","onMouseMove"]])
+    stage.addEventListener(type, () => { if (running) legacy.mouse(message); });
+const legacyClipActions = new Set(), legacyFrameActions = new Set();
 const legacyClipEvent = {
     load: 1, enterFrame: 2, unload: 4, mouseMove: 8, mouseDown: 16, mouseUp: 32, keyDown: 64, keyUp: 128,
     initialize: 0x200, press: 0x400, release: 0x800, releaseOutside: 0x1000, rollOver: 0x2000, rollOut: 0x4000,
@@ -10270,7 +10334,7 @@ class Clip {
         finally { --this.calls; }
     }
 
-    makeLayer(row, ancestry = this.ancestors) {
+    makeLayer(row, ancestry = this.ancestors, dynamicText = null) {
         const data = this.bundle.scene;
         const id = row[1];
         const node = element("g");
@@ -10288,7 +10352,7 @@ class Clip {
             } else if (data.buttons[id]) {
                 layer.button = makeButton(data.buttons[id], node, this, [...ancestry, id]);
             } else {
-                const definition = data.assets[id];
+                const definition = dynamicText ?? data.assets[id];
                 if (definition?.text === undefined) {
                     if (definition?.staticText) {
                         layer.staticText = definition.staticText;
@@ -10898,7 +10962,7 @@ try {
             if (!running || (event.target !== document.body && !stage.contains(event.target))) return;
             if (!actions.length && !legacyClipActions.size) return;
             const code = event.keyCode;
-            if (code) legacy.key(code, true);
+            if (code) legacy.key(code, true, event);
             if ((event.target === document.body || event.target === stage) && [32, 37, 38, 39, 40].includes(code))
                 event.preventDefault();
             const special = { ArrowLeft: 1, ArrowRight: 2, Home: 3, End: 4, Insert: 5, Delete: 6, Backspace: 8,
@@ -10912,7 +10976,7 @@ try {
                     clip.runLegacyClipEvent(legacyClipEvent.keyDown | (key && !event.repeat ? legacyClipEvent.keyPress : 0), key);
         }, true);
         window.addEventListener("keyup", event => {
-            legacy.key(event.keyCode, false);
+            legacy.key(event.keyCode, false, event);
             if (running && legacyClipActions.size)
                 for (const clip of [...legacyClipActions]) if (clip.node.isConnected) clip.runLegacyClipEvent(legacyClipEvent.keyUp);
         });

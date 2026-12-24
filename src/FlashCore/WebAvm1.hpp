@@ -125,17 +125,82 @@ function dataClasses(clip, hooks) {
     return {XML, XMLNode:hooks.XMLNode, LoadVars};
 }
 
-)JS" R"JS(export function createLegacyRuntime(hooks) {
+)JS" R"JS(function broadcast(target) {
+    if (!target || (typeof target !== "object" && typeof target !== "function")) return;
+    Object.defineProperties(target, {
+        _listeners:{value:[], writable:true, configurable:true},
+        addListener:{value:function(listener) {
+            if (listener == null) return false;
+            this.removeListener(listener);
+            this._listeners.push(listener);
+            return true;
+        }, configurable:true, writable:true},
+        removeListener:{value:function(listener) {
+            const index = this._listeners.indexOf(listener);
+            if (index < 0) return false;
+            this._listeners.splice(index, 1);
+            return true;
+        }, configurable:true, writable:true},
+        broadcastMessage:{value:function(name, ...args) {
+            for (const listener of this._listeners.slice()) {
+                const fn = listener?.[name];
+                if (typeof fn === "function") fn.apply(listener,args);
+            }
+            if (this._listeners.length) return true;
+        }, configurable:true, writable:true},
+    });
+    return target;
+}
+const drawMethods = new Set(["moveTo", "lineTo", "curveTo", "lineStyle", "beginFill", "endFill",
+    "clear", "beginGradientFill", "beginBitmapFill", "lineGradientStyle"]);
+const textFields = new Set(("text htmlText selectable autoSize background backgroundColor border borderColor " +
+    "embedFonts maxChars multiline restrict styleSheet textColor type wordWrap antiAliasType gridFitType sharpness " +
+    "thickness condenseWhite mouseWheelEnabled").split(" "));
+const textAliases = {password:"displayAsPassword", scroll:"scrollV", hscroll:"scrollH",
+    maxscroll:"maxScrollV", maxhscroll:"maxScrollH", bottomScroll:"bottomScrollV"};
+const pointerHandlers = {onPress:"mouseDown",onRelease:"click",onRollOver:"rollOver",onRollOut:"rollOut",
+    onDragOver:"dragOver",onDragOut:"dragOut",onReleaseOutside:"releaseOutside"};
+function draw(view, name, args) {
+    // AVM1 paints use alpha percentages, Graphics takes a fraction.
+    if (name === "beginFill" && args[1] != null) args[1] = Number(args[1]) / 100;
+    if (name === "lineStyle" && args[2] != null) args[2] = Number(args[2]) / 100;
+    if (name === "beginGradientFill" || name === "lineGradientStyle") {
+        if (Array.isArray(args[2])) args[2] = args[2].map(n => n / 100);
+        const box = args[4];
+        if (box?.matrixType === "box") {
+            const angle = Number(box.r) || 0, c = Math.cos(angle), s = Math.sin(angle);
+            args[4] = {a:c*box.w/1638.4,b:s*box.w/1638.4,c:-s*box.h/1638.4,d:c*box.h/1638.4,
+                tx:Number(box.x) + box.w/2,ty:Number(box.y) + box.h/2};
+        }
+    }
+    return view.graphics[name](...args);
+}
+
+export function createLegacyRuntime(hooks) {
+    const regularDraw = new Map(Array.from(drawMethods, name => [name,name]));
+    const foldedDraw = new Map(Array.from(drawMethods, name => [name.toLowerCase(),name]));
+    const foldedFields = new Map([...textFields].map(name => [name.toLowerCase(),name]));
+    for (const [name,native] of Object.entries(textAliases)) foldedFields.set(name.toLowerCase(),native);
+    const events = new Map(Object.entries(pointerHandlers));
+    const foldedEvents = new Map([...events].map(([key,event]) => [key.toLowerCase(),event]));
     const wrappers = new WeakMap(), objects = new WeakMap(), globals = new WeakMap();
     const classes = new WeakMap(), initialized = new WeakSet(), bases = new WeakMap(), interfaces = new WeakMap();
     const activeFrames = new Set(), frameQueue = [];
     const clipTimers = new WeakMap(), timers = new Map();
     const keys = new Set(), keyListeners = new Set();
-    let lastKey = 0, callDepth = 0;
+    let lastKey = 0, lastAscii = 0, callDepth = 0;
+    const toggles = new Map();
+    const Mouse = broadcast({hide: () => hooks.cursor?.(false), show: () => hooks.cursor?.(true)});
     const Key = { isDown: value => keys.has(Number(value)), getCode: () => lastKey,
         addListener: value => keyListeners.add(value), removeListener: value => keyListeners.delete(value),
         LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, SPACE: 32, ENTER: 13,
-        SHIFT: 16, CONTROL: 17, ESCAPE: 27, TAB: 9, BACKSPACE: 8, DELETEKEY: 46 };
+        getAscii: () => lastAscii, isToggled: value => Boolean(toggles.get(Number(value))),
+        SHIFT: 16, CONTROL: 17, ESCAPE: 27, TAB: 9, BACKSPACE: 8, DELETEKEY: 46,
+        ALT:18, CAPSLOCK:20, PGUP:33, PGDN:34, END:35, HOME:36, INSERT:45 };
+    Key.broadcastMessage = function(name, ...args) {
+        for (const listener of [...keyListeners]) member(listener, name, true)?.apply(listener,args);
+    };
+    Object.defineProperty(Key, "_listeners", { get: () => [...keyListeners] });
     const getRoot = clip => {
         while (clip?.parent && clip.parent.bundle === clip.bundle) clip = clip.parent;
         return clip;
@@ -187,13 +252,41 @@ function dataClasses(clip, hooks) {
         LegacyArray.prototype = Object.create(Array.prototype);
         Object.assign(LegacyArray,sortFlags);
         Object.defineProperty(LegacyArray,Symbol.hasInstance,{value:Array.isArray});
-        const platform = hooks.platform?.(clip) ?? {};
+)JS" R"JS(        const platform = hooks.platform?.(clip) ?? {};
+        const Stage = broadcast({});
+        const stage = hooks.stage;
+        if (stage) {
+            for (const [field,key] of Object.entries({width:"stageWidth",height:"stageHeight",align:"align",
+                scaleMode:"scaleMode",showMenu:"showDefaultContextMenu",displayState:"displayState",
+                fullScreenWidth:"fullScreenWidth",fullScreenHeight:"fullScreenHeight",fullScreenSourceRect:"fullScreenSourceRect"})) {
+                Object.defineProperty(Stage,field,{get:()=>stage[key],set:value=>{ Reflect.set(stage,key,value); }});
+            }
+        }
+        const Selection = broadcast({
+            getFocus:() => stage?.focus ? hooks.focusPath?.(stage.focus) ?? null : null,
+            setFocus(value) {
+                if (!stage) return false;
+                const view = value == null ? null : objects.get(resolve(clip, value))?.view;
+                if (view === undefined) return false;
+                stage.focus = view;
+                return stage.focus === view;
+            },
+            setSelection: (a,b) => stage?.focus?.setSelection?.(a,b),
+            getBeginIndex: () => stage?.focus?.selectionBeginIndex ?? -1,
+            getEndIndex: () => stage?.focus?.selectionEndIndex ?? -1,
+            getCaretIndex: () => stage?.focus?.caretIndex ?? -1,
+        });
+        function AsBroadcaster() {}
+        Object.assign(AsBroadcaster,{initialize(target) { broadcast(target); }});
+        for (const name of ["addListener","removeListener","broadcastMessage"])
+            AsBroadcaster[name] = Stage[name];
+
         const LegacyFunction = function() { return function() {}; };
         LegacyFunction.prototype = Object.create(Function.prototype);
         Object.defineProperty(LegacyFunction,Symbol.hasInstance,{value:value => typeof value === "function"});
         const flash = Object.assign(bridgeFor(clip).flash, platform.flash);
         const api = {
-            Math, Key, Object:LegacyObject, Array:LegacyArray, Number, String, Boolean, Date, Error,
+            Math, Key, Mouse, Stage, AsBroadcaster, Selection, Object:LegacyObject, Array:LegacyArray, Number, String, Boolean, Date, Error,
             Function:LegacyFunction, parseInt, parseFloat, isNaN, isFinite, escape:encodeForm, unescape:decodeForm,
             trace:value => console.log(value), updateAfterEvent:() => hooks.update?.(),
             ...dataClasses(clip, hooks), ...platform, flash
@@ -270,6 +363,24 @@ function dataClasses(clip, hooks) {
         const normalize = key => folded ? key.toLowerCase() : key;
         const frameKey = normalize("onEnterFrame");
         const methods = new Map();
+        const field = !clip && hooks.isField?.(view);
+        const drawing = folded ? foldedDraw : regularDraw;
+        const textName = key => folded ? foldedFields.get(key) : textFields.has(key) ? key : has(textAliases,key) ? textAliases[key] : undefined;
+        const listen = (key, value) => {
+            const type = (folded ? foldedEvents : events).get(key);
+            if (!type || !view.addEventListener) return;
+            const old = methods.get(type);
+            if (old) {
+                view.removeEventListener(type,old);
+                methods.delete(type);
+            }
+            if (typeof value !== "function") return;
+            const callback = () => {
+                if (!owner?.detached && values.enabled !== false) value.call(result);
+            };
+            methods.set(type, callback);
+            view.addEventListener(type,callback);
+        };
         const result = new Proxy(values, {
             get(_, key) {
                 if (key === Symbol.toPrimitive) return () => targetPath(result);
@@ -285,9 +396,12 @@ function dataClasses(clip, hooks) {
                 if (key === "_quality") return String(view.stage?.quality ?? "high").toUpperCase();
                 if (key === "_highquality") return view.stage?.quality === "low" ? 0 : 1;
                 if (aliases.has(key)) {
+                    if (clip?.drawing && (key === "_width" || key === "_height"))
+                        return hooks.drawingSize(clip, key === "_width" ? "width" : "height");
                     const field = aliases.get(key);
                     return percentages.has(key) ? (view[field] ?? 1) * 100 : view[field];
                 }
+                if (field && textName(key)) return view[textName(key)];
                 const ownKey = propertyKey(values, key, folded);
                 if (Reflect.has(values, ownKey)) return Reflect.get(values, ownKey, result);
                 if (clip) {
@@ -307,6 +421,28 @@ function dataClasses(clip, hooks) {
                 else if (key === normalize("createEmptyMovieClip")) method = (name, depth) => hooks.attach?.(clip, null, name, depth);
                 else if (key === normalize("startDrag")) method = (lock, ...bounds) => hooks.drag?.(clip, lock, bounds);
                 else if (key === normalize("stopDrag")) method = () => hooks.drag?.();
+                else if (clip && drawing.has(key)) method = (...args) => draw(view, drawing.get(key), args);
+                else if (clip && key === normalize("createTextField")) method = (...args) => hooks.createField(clip, ...args);
+                else if (clip && key === normalize("getTextSnapshot")) method = () => view.textSnapshot;
+                else if (clip && key === normalize("getRect")) method = target => hooks.bounds(view, objects.get(resolve(owner,target))?.view);
+                else if (clip && key === normalize("setMask")) method = mask => { view.mask = objects.get(mask)?.view ?? null; };
+                else if (clip && key === normalize("getURL")) method = (url, name) => hooks.navigate(clip,url,name);
+                else if (clip && (key === normalize("loadVariables") || key === normalize("loadMovie")))
+                    method = (url, verb) => hooks.request(clip, clip, url, targetPath(result),
+                        (key === normalize("loadVariables") ? 1 : 2) | (verb === "POST" ? 128 : verb === "GET" ? 64 : 0));
+                else if (clip && key === normalize("unloadMovie")) method = () => hooks.unload?.(clip);
+                else if (field && key === normalize("removeTextField")) method = () => hooks.removeField(owner,view);
+                else if (field && key === normalize("getNewTextFormat")) method = () => view.defaultTextFormat;
+                else if (field && key === normalize("setNewTextFormat")) method = format => { view.defaultTextFormat = format; };
+                else if (field && key === normalize("setTextFormat")) method = (...args) => {
+                    const format = args.pop();
+                    if (args.length === 1) args.push(Number(args[0])+1);
+                    view.setTextFormat(format,...args);
+                };
+                else if (field && key === normalize("replaceSel")) method = value => view.replaceSelectedText(String(value));
+                else if (field && key === normalize("getDepth")) method = () => {
+                    for (const [depth,layer] of owner.layers) if (layer.view === view) return depth;
+                };
                 else if (key === normalize("getSWFVersion")) method = () => owner.bundle.scene.swfVersion;
                 else if (key === normalize("getNextHighestDepth")) method = () => {
                     let next = 0;
@@ -349,10 +485,13 @@ function dataClasses(clip, hooks) {
                     if (view.stage) view.stage.quality = key === "_quality" ? value : value ? "high" : "low";
                 } else if (aliases.has(key)) {
                     view[aliases.get(key)] = percentages.has(key) ? Number(value) / 100 : value;
-                } else if (key === "text" && view.text !== undefined) view.text = value;
+                } else if (field && textName(key)) view[textName(key)] = value;
+                else if (key === "text" && view.text !== undefined) view.text = value;
+                else if (["filters","blendMode","cacheAsBitmap","tabIndex","enabled","useHandCursor"].includes(key)) view[key] = value;
                 else {
                     if (!Reflect.set(values, propertyKey(values, key, folded), value, result)) return true;
                     if (clip) {
+                        listen(key,value);
                         if (key === frameKey) {
                             if (typeof value === "function" && clip.started && !clip.detached) activeFrames.add(clip);
                             else activeFrames.delete(clip);
@@ -365,6 +504,7 @@ function dataClasses(clip, hooks) {
             deleteProperty(_, key) {
                 if (typeof key !== "string") return true;
                 key = normalize(key);
+                listen(key,null);
                 if (key === frameKey && clip) activeFrames.delete(clip);
                 return delete values[key];
             },
@@ -373,7 +513,7 @@ function dataClasses(clip, hooks) {
         objects.set(result, { clip, view });
         return result;
     }
-    function targetPath(object) {
+)JS" R"JS(    function targetPath(object) {
         const parts = [];
         let item = objects.get(object);
         for (let depth = 0; item?.view && depth < 64; depth++) {
@@ -668,8 +808,12 @@ function dataClasses(clip, hooks) {
             const [object, name] = variableAddress(clip, path);
             return { owner: objects.get(object)?.clip, name };
         },
-        key(code, down) {
+        key(code, down, event) {
             lastKey = code;
+            lastAscii = event?.key?.length === 1 ? event.key.charCodeAt(0) : [8,9,13,27].includes(code) ? code : 0;
+            if (event?.getModifierState)
+                for (const [id,name] of [[20,"CapsLock"],[144,"NumLock"],[145,"ScrollLock"]])
+                    toggles.set(id,event.getModifierState(name));
             if (down) keys.add(code); else keys.delete(code);
             for (const listener of keyListeners) {
                 if (objects.get(listener)?.clip?.detached) { keyListeners.delete(listener); continue; }
@@ -679,6 +823,7 @@ function dataClasses(clip, hooks) {
                 }
             }
         },
+        mouse(name,...args) { if (Mouse._listeners.length) Mouse.broadcastMessage(name,...args); },
         clearKeys() { keys.clear(); }
     };
 }
