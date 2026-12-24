@@ -9552,6 +9552,7 @@ function bindLegacyField(clip, field, variable) {
     if (Object.hasOwn(owner.variables, name)) field.text = String(owner.variables[name] ?? "");
 }
 const legacy = createLegacyRuntime({
+    external: (name, ...args) => nativeSymbols.ExternalInterface.call(name, ...args),
     owner: view => legacyOwners.get(view),
     size: clip => clip?.bundle.scene.byteSize ?? 1,
     problem: scriptProblem,

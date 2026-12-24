@@ -61,7 +61,7 @@ def probes():
     yield 'enumerate2', b'', obj() + op(0x55) + op(0x4d) + op(0x17)
     yield 'function', function('twice', var('x')+push(2)+op(0x0c)+op(0x3e), ['x']), call('twice',21)
     body = op(0x96,b'\x04\x01') + op(0x50) + op(0x3e)
-    header = string('plus') + u16(1) + b'\x01\0\0\x01' + string('x') + u16(len(body))
+    header = string('plus') + u16(1) + b'\x02\0\0\x01' + string('x') + u16(len(body))
     yield 'function2', op(0x8e,header) + body, call('plus',41)
     branch = put('branch',1)
     yield 'if', put('branch',42)+skip_if(push(True),branch), var('branch')

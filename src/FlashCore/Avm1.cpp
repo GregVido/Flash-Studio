@@ -442,11 +442,11 @@ std::string movie_property(std::string_view index)
 }
 
 void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& partial,
-    std::vector<std::string> constants = {}, const RegisterNames* bindings = nullptr, bool shared_stack = false)
+    std::vector<std::string> constants = {}, const RegisterNames* bindings = nullptr, bool shared_stack = false, std::size_t catchSize = 0)
 {
     if (depth > 32)
         throw std::runtime_error("Trop de blocs AVM1 imbriqués.");
-    const auto actions = avm1_actions(bytes);
+    const auto actions = avm1_actions(bytes, source ? catchSize : 0);
     constexpr std::size_t expression_limit = 64 * 1024;
     Expressions stack(expression_limit);
     const std::string indent(depth * 4, ' ');
@@ -1121,7 +1121,8 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             const auto& handler = *action.handler;
             const auto inner = depth + 1 + case_depth + static_cast<unsigned>(conditionals.size());
             statement("try {");
-            render(nested, true, output, inner, partial, constants, bindings, true);
+            render(nested, true, output, inner, partial, constants, bindings, true,
+                handler.caught ? handler.caught->size() : 0);
             statement("}");
             if (handler.caught)
             {

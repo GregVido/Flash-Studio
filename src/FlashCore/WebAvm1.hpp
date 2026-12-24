@@ -71,7 +71,10 @@ export function createLegacyRuntime(hooks) {
                     if (typeof fn !== "function") return false;
                     return register(fromChild, name, fn.bind(receiver));
                 },
-                call(name, ...args) { return invoke(fromParent, name, args); },
+                call(name, ...args) {
+                    if (fromParent.has(String(name))) return invoke(fromParent, name, args);
+                    return root.parent || !hooks.external ? null : hooks.external(name, ...args);
+                },
             }}},
         };
         bridges.set(root, bridge);
@@ -165,8 +168,8 @@ export function createLegacyRuntime(hooks) {
                 if (key === "_parent") return wrap(clip?.parent ?? hooks.owner(view));
                 if (key === "_target") return targetPath(result);
                 if (key === "_url") return clip?.bundle.source.href ?? hooks.owner(view)?.bundle.source.href;
-                if (key === "_currentframe") return clip?.frame;
-                if (key === "_totalframes" || key === "_framesloaded") return clip?.data.frames.length;
+                if (key === "_currentframe") return clip?.id === -1 ? 0 : clip?.frame;
+                if (key === "_totalframes" || key === "_framesloaded") return clip?.id === -1 ? 0 : clip?.data.frames.length;
                 if (key === "_quality") return String(view.stage?.quality ?? "high").toUpperCase();
                 if (key === "_highquality") return view.stage?.quality === "low" ? 0 : 1;
                 if (aliases.has(key)) {
@@ -192,6 +195,16 @@ export function createLegacyRuntime(hooks) {
                 else if (key === normalize("createEmptyMovieClip")) method = (name, depth) => hooks.attach?.(clip, null, name, depth);
                 else if (key === normalize("startDrag")) method = (lock, ...bounds) => hooks.drag?.(clip, lock, bounds);
                 else if (key === normalize("stopDrag")) method = () => hooks.drag?.();
+                else if (key === normalize("getSWFVersion")) method = () => owner.bundle.scene.swfVersion;
+                else if (key === normalize("getNextHighestDepth")) method = () => {
+                    let next = 0;
+                    for (const [depth, layer] of clip.layers) if (layer.dynamic && depth >= next) next = depth + 1;
+                    return next;
+                };
+                else if (key === normalize("getInstanceAtDepth")) method = depth => {
+                    const layer = clip.layers.get(Number(depth));
+                    return layer && wrap(layer.child, layer.view);
+                };
                 else if (key === normalize("getDepth")) method = () => clip?.parentLayer?.row[0] ?? 0;
                 else if (key === normalize("swapDepths")) method = value => hooks.swapDepths?.(clip,
                     objects.get(value)?.clip ?? value);
@@ -372,7 +385,12 @@ export function createLegacyRuntime(hooks) {
             property(object, index) { return member(resolve(target, object), properties[index], folded); },
             setProperty(object, index, value) { api.setMember(resolve(target, object), properties[index], value); },
             setTarget(path) { target = toClip(path === "" ? clip : target, path); },
-            timeline(method, frame) { return method === "seek" ? go(target, frame) : target?.[method](frame); },
+            timeline(method, frame) {
+                if (method === "seek") return go(target, frame);
+                if (method === "nextFrame" || method === "prevFrame")
+                    return target?.gotoAndStop(target.frame + (method === "nextFrame" ? 1 : -1));
+                return target?.[method](frame);
+            },
             toggleQuality() { if (target) target.view.stage.quality = target.view.stage.quality === "low" ? "high" : "low"; },
             frameAvailable(frame) { const [object, index] = position(target, frame); return index > 0 && index <= object?.data.frames.length; },
             go(frame, play, bias) { go(target, frame, play, bias); },
@@ -458,7 +476,11 @@ export function createLegacyRuntime(hooks) {
                     if (interfaces.get(proto)?.includes(type)) return true;
                 return false;
             },
-            path(value) { return objects.has(value) ? targetPath(value) : undefined; },
+            path(value) {
+                if (!objects.has(value)) return undefined;
+                const path = targetPath(value).slice(1).replaceAll("/", ".");
+                return path ? "_level0." + path : "_level0";
+            },
             typeOf(value) { return objects.get(value)?.clip ? "movieclip" : value === null ? "null" : typeof value; },
             clone(value, name, depth) { return hooks.clone(toClip(target, value), name, depth); },
             remove(value) { hooks.remove(toClip(target, value)); },

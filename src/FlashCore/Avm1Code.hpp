@@ -62,6 +62,7 @@ struct Avm1Action
 {
     std::size_t offset{}, next{};
     unsigned code{};
+    bool skipsCatch{};
     ByteView args, nested;
     std::optional<Avm1Function> function;
     struct Handler
@@ -73,7 +74,7 @@ struct Avm1Action
     std::optional<Handler> handler;
 };
 
-inline std::vector<Avm1Action> avm1_actions(ByteView bytes)
+inline std::vector<Avm1Action> avm1_actions(ByteView bytes, std::size_t catchSize = 0)
 {
     Reader stream(bytes);
     std::vector<Avm1Action> result;
@@ -116,6 +117,13 @@ inline std::vector<Avm1Action> avm1_actions(ByteView bytes)
                 handler.cleanup = finally_body;
         }
         action.next = stream.position();
+        // AVM1 encodes the jump over a catch block relative to the end of
+        // the protected range. A structured try already skips this handler.
+        if (catchSize && action.code == 0x99 && action.next == bytes.size() && action.args.size() == 2)
+        {
+            const auto displacement = std::bit_cast<std::int16_t>(Reader(action.args).u16());
+            action.skipsCatch = displacement > 0 && static_cast<std::size_t>(displacement) == catchSize;
+        }
         result.push_back(std::move(action));
         if (!result.back().code)
             break;
@@ -125,6 +133,7 @@ inline std::vector<Avm1Action> avm1_actions(ByteView bytes)
 
 inline std::int64_t avm1_branch(const Avm1Action& action)
 {
+    if (action.skipsCatch) return static_cast<std::int64_t>(action.next);
     return static_cast<std::int64_t>(action.next) + std::bit_cast<std::int16_t>(Reader(action.args).u16());
 }
 }

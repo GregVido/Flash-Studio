@@ -39,7 +39,7 @@ std::string read_value(Reader& args)
     }
 }
 
-std::string compile(ByteView bytes, unsigned depth, WasmProgram* wasm, bool shared_stack = false);
+std::string compile(ByteView bytes, unsigned depth, WasmProgram* wasm, bool shared_stack = false, std::size_t catchSize = 0);
 
 std::string instruction(const script::Avm1Action& action, unsigned depth, WasmProgram* wasm)
 {
@@ -179,7 +179,8 @@ std::string instruction(const script::Avm1Action& action, unsigned depth, WasmPr
     case 0x8F:
     {
         const auto& handler = *action.handler;
-        auto result = "try {\n" + compile(action.nested, depth + 1, wasm, true) + '}';
+        auto result = "try {\n" + compile(action.nested, depth + 1, wasm, true,
+            handler.caught ? handler.caught->size() : 0) + '}';
         if (handler.caught)
         {
             result += " catch (caught) {\n";
@@ -226,11 +227,11 @@ std::string instruction(const script::Avm1Action& action, unsigned depth, WasmPr
     }
 }
 
-std::string compile(ByteView bytes, unsigned depth, WasmProgram* wasm, bool shared_stack)
+std::string compile(ByteView bytes, unsigned depth, WasmProgram* wasm, bool shared_stack, std::size_t catchSize)
 {
     if (depth > 32)
         throw std::runtime_error("Trop de fonctions AVM1 imbriquées.");
-    const auto actions = script::avm1_actions(bytes);
+    const auto actions = script::avm1_actions(bytes, catchSize);
     if (actions.empty() || !actions.front().code)
         return {};
     const auto end = actions.back().code ? actions.back().next : actions.back().offset;

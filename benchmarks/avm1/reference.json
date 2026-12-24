@@ -1,5 +1,5 @@
 {
-  "swf": "d43a5037635835e263d933222f0e4811b3e0790e83c0e79189dd3bb491dba50a",
+  "swf": "4413d936a4f44908ed5563578e8c51747c5310e18060a69c0816d7b14980cc8c",
   "tests": {
     "op.0A": "42",
     "op.0B": "42",
@@ -57,7 +57,7 @@
     "enumerate": "n",
     "enumerate2": "n",
     "function": "42",
-    "function2": "43",
+    "function2": "42",
     "if": "42",
     "jump": "42",
     "wait": "42",
