@@ -7386,7 +7386,8 @@ function preloadVisuals(scene, definitions, page, lazy = false) {
 
 async function preloadLinkedPixels(scene, page) {
     const loaded = new Map();
-    await Promise.all(Object.entries(scene.assets).filter(([, asset]) => asset.type && asset.url).map(async ([id, asset]) => {
+    const linked = new Set(Object.values(scene.legacySymbols ?? {}));
+    await Promise.all(Object.entries(scene.assets).filter(([id, asset]) => (asset.type || linked.has(Number(id))) && asset.url).map(async ([id, asset]) => {
         const image = rasterImage(new URL(asset.url, page).href);
         try { await decodeRaster(image); loaded.set(Number(id), image); }
         catch { /* The usual blank BitmapData is available if the asset is missing. */ }
@@ -9551,6 +9552,43 @@ function bindLegacyField(clip, field, variable) {
     fields.add(new WeakRef(field));
     if (Object.hasOwn(owner.variables, name)) field.text = String(owner.variables[name] ?? "");
 }
+// AVM1 exposes these through Stage. Change the SVG viewport only after an
+// explicit request, preserving the initial framing and the full-screen crop.
+let legacyAlign = "", legacyScale = "showAll", legacyResizing = false;
+function updateLegacyViewport() {
+    if (!data || document.fullscreenElement === stage && stageView.fullScreenSourceRect) return;
+    const [x,y,w,h] = data.viewBox;
+    const align = (a,b) => legacyAlign.includes(a) ? 0 : legacyAlign.includes(b) ? 1 : .5;
+    const ax = align("L","R"), ay = align("T","B");
+    const anchor = f => ["Min","Mid","Max"][f*2];
+    let box = data.viewBox, aspect = "x"+anchor(ax)+"Y"+anchor(ay)+(legacyScale==="noBorder" ? " slice" : " meet");
+    if (legacyScale === "exactFit") aspect = "none";
+    if (legacyScale === "noScale" && stage.clientWidth && stage.clientHeight) {
+        const width = stage.clientWidth * 20, height = stage.clientHeight * 20;
+        box = [x+(w-width)*ax, y+(h-height)*ay, width, height];
+    }
+    stage.setAttribute("viewBox",box.join(" "));
+    stage.setAttribute("preserveAspectRatio",aspect);
+    invalidateViewport();
+}
+const legacyStage = Object.create(stageView, {
+    align:{get:()=>legacyAlign,set(value) {
+        legacyAlign = String(value).toUpperCase().replace(/[^TLBR]/g,"");
+        updateLegacyViewport();
+    }},
+    scaleMode:{get:()=>legacyScale,set(value) {
+        const mode = ["showAll","noBorder","noScale","exactFit"].find(n => n.toLowerCase()===String(value).toLowerCase());
+        if (!mode) return;
+        legacyScale = mode;
+        if (!legacyResizing && mode === "noScale") {
+            legacyResizing = true;
+            window.addEventListener("resize", () => { if (legacyScale === "noScale") updateLegacyViewport(); });
+        }
+        updateLegacyViewport();
+    }},
+    stageWidth:{get:()=> legacyScale === "noScale" ? stage.clientWidth : stageView.stageWidth},
+    stageHeight:{get:()=> legacyScale === "noScale" ? stage.clientHeight : stageView.stageHeight}
+});
 const legacy = createLegacyRuntime({
     external: (name, ...args) => nativeSymbols.ExternalInterface.call(name, ...args),
     XMLDocument, XMLNode, array:as3Array.prototype, update:updateAfterEvent,
@@ -9564,7 +9602,7 @@ const legacy = createLegacyRuntime({
     sendData(clip, request, target) {
         browserMedia.navigate(request, target, value => httpAddress(value, clip.bundle.source));
     },
-    stage: stageView,
+    stage: legacyStage,
     cursor(show) {
         const previous = stage.style.cursor !== "none";
         stage.style.cursor = show ? "" : "none";
@@ -9621,25 +9659,95 @@ const legacy = createLegacyRuntime({
         if (clip.view.contains(loader)) clip.view.removeChild(loader);
         legacyLoads.delete(clip);
     },
-    platform() {
+    isRectangle: value => value instanceof Rectangle,
+    isColorTransform: value => value instanceof ColorTransform,
+    isSnapshot: value => value instanceof TextSnapshot,
+    platform(clip, broadcast, wrapped, unwrap) {
         const classes = names => Object.fromEntries(names.split(" ").map(name => [name, classHooks.nativeClass(name)]));
+        const ime = nativeSymbols.IME, system = nativeSymbols.System, security = nativeSymbols.Security;
+        const modes = ("ALPHANUMERIC_FULL ALPHANUMERIC_HALF CHINESE JAPANESE_HIRAGANA JAPANESE_KATAKANA_FULL " +
+            "JAPANESE_KATAKANA_HALF KOREAN UNKNOWN").split(" ");
+        const IME = Object.assign(Object.fromEntries(modes.map(name=>[name,name])), {
+            getEnabled: () => ime.enabled,
+            setEnabled(value) { ime.enabled = Boolean(value); return ime.enabled === Boolean(value); },
+            getConversionMode: () => ime.conversionMode,
+            setConversionMode(value) {
+                if (!modes.includes(value) || !ime.isSupported) return false;
+                ime.conversionMode = value;
+                return true;
+            },
+            setCompositionString(value) { if (!ime.enabled) return false; ime.setCompositionString(value); return true; },
+            doConversion() { if (!ime.enabled) return false; ime.doConversion(); return true; }
+        });
+        function ContextMenuItem(caption, callback, separator = false, enabled = true, visible = true) {
+            const item = scriptContextMenuItem(caption, separator, enabled, visible);
+            item.onSelect = callback;
+            item.copy = () => new ContextMenuItem(item.caption,item.onSelect,item.separatorBefore,item.enabled,item.visible);
+            item.addEventListener("menuItemSelect", event => item.onSelect?.(wrapped(event.contextMenuOwner),item));
+            return item;
+        }
+        function ContextMenu(callback) {
+            const menu = scriptContextMenu();
+            menu.onSelect = callback;
+            menu.addEventListener("menuSelect", event => menu.onSelect?.(wrapped(event.contextMenuOwner),menu));
+            menu.copy = () => {
+                const copy = new ContextMenu(menu.onSelect);
+                copy.builtInItems = menu.builtInItems.clone();
+                copy.customItems = menu.customItems.map(item => item.copy());
+                return copy;
+            };
+            return menu;
+        }
+        function BitmapData(...args) { return nativeObject("BitmapData", ...args); }
+        Object.defineProperty(BitmapData,Symbol.hasInstance,{value:value => bitmapDataViews.has(value)});
+        Object.assign(BitmapData,{
+            RED_CHANNEL:1, GREEN_CHANNEL:2, BLUE_CHANNEL:4, ALPHA_CHANNEL:8,
+            loadBitmap(name) {
+                const scene = clip.bundle.scene, symbols = scene.legacySymbols;
+                const id = Object.hasOwn(symbols ?? {},name) ? symbols[name] : null;
+                const image = linkedPixels.get(scene)?.get(id);
+                if (!image) return null;
+                const pixels = new BitmapData(1,1,true,0);
+                pixels.initialize(image.naturalWidth,image.naturalHeight,true,0,image);
+                return pixels;
+            }
+        });
+        function LegacyTextRenderer() {}
+        Object.defineProperties(LegacyTextRenderer, {
+            displayMode:{get:()=>TextRenderer.displayMode,set:v=>{ TextRenderer.displayMode = v; }},
+            maxLevel:{get:()=>TextRenderer.maxLevel,set:v=>{ TextRenderer.maxLevel = v; }}
+        });
+        LegacyTextRenderer.setAdvancedAntialiasingTable = (...args) => TextRenderer.setAdvancedAntiAliasingTable(...args);
+        const Accessibility = {
+            isActive:()=>scriptAccessibility.active,
+            updateProperties:()=>scriptAccessibility.updateProperties(),
+            sendEvent:(target,...args)=>scriptAccessibility.sendEvent(unwrap(target),...args)
+        };
         return {
-            TextFormat, Error, TextSnapshot,
+            TextFormat, Error, TextSnapshot, Accessibility, ContextMenu, ContextMenuItem,
+            textRenderer:LegacyTextRenderer,
             TextField:Object.assign(function TextField() { return nativeObject("TextField"); }, {
                 StyleSheet, getFontList: () => [...new Set([...registeredFonts.values()].map(font => font.fontName))]
             }),
-            System: {capabilities:nativeSymbols.Capabilities,security:nativeSymbols.Security,
-                get privateBytes() { return nativeSymbols.System.totalMemory; }},
+            System: {capabilities:nativeSymbols.Capabilities,security, IME,
+                get privateBytes() { return system.privateMemory; },
+                get useCodepage() { return system.useCodePage; },
+                set useCodepage(value) { system.useCodePage = Boolean(value); },
+                get exactSettings() { return security.exactSettings; },
+                set exactSettings(value) { security.exactSettings = Boolean(value); },
+                setClipboard: value=>system.setClipboard(value),
+                showSettings: panel=>security.showSettings(panel)},
             ...classes("NetConnection NetStream LocalConnection XMLSocket PrintJob SharedObject"),
             flash: {
+                text:{TextRenderer:LegacyTextRenderer},
                 geom:classes("Point Rectangle ColorTransform Matrix"),
                 filters:classes("BlurFilter BevelFilter DropShadowFilter GlowFilter GradientGlowFilter GradientBevelFilter ConvolutionFilter ColorMatrixFilter DisplacementMapFilter"),
-                display:classes("BitmapData"),
+                display:{BitmapData},
                 net:classes("FileReference FileReferenceList")
             }
         };
     },
-    owner: view => legacyOwners.get(view),
+)JS" R"JS(    owner: view => legacyOwners.get(view),
     size: clip => clip?.bundle.scene.byteSize ?? 1,
     problem: scriptProblem,
     writeVariable(clip, name, value) {

@@ -125,7 +125,48 @@ function dataClasses(clip, hooks) {
     return {XML, XMLNode:hooks.XMLNode, LoadVars};
 }
 
-)JS" R"JS(function broadcast(target) {
+)JS" R"JS(// Store watch state outside the receiver so enumeration only sees the AS2 property.
+const watches = new WeakMap();
+function unwatch(name) {
+    const table = watches.get(this), entry = table?.get(name);
+    if (!entry) return false;
+    table.delete(name);
+    if (Object.getOwnPropertyDescriptor(this, name)?.set !== entry.set) return false;
+    return Reflect.defineProperty(this, name, entry.descriptor);
+}
+function watch(name, handler, data) {
+    if (protectedKeys.has(name) || typeof handler !== "function" || this == null ||
+        (typeof this !== "object" && typeof this !== "function")) return false;
+    unwatch.call(this, name);
+    const descriptor = Object.getOwnPropertyDescriptor(this, name) ??
+        {value:this[name], writable:true, enumerable:true, configurable:true};
+    if (!descriptor.configurable || !(descriptor.writable || descriptor.set)) return false;
+    const get = () => descriptor.get ? descriptor.get.call(this) : descriptor.value;
+    let active = false;
+    const set = value => {
+        if (active) return;
+        active = true;
+        try {
+            const next = handler.call(this, name, get(), value, data);
+            if (descriptor.set) descriptor.set.call(this, next);
+            else descriptor.value = next;
+        } finally { active = false; }
+    };
+    if (!Reflect.defineProperty(this, name, {get, set, enumerable:descriptor.enumerable, configurable:true})) return false;
+    if (!watches.has(this)) watches.set(this,new Map());
+    watches.get(this).set(name,{set, descriptor});
+    return true;
+}
+function legacyClass(base, statics, methods) {
+    const type = function(...args) { return new.target ? Reflect.construct(base, args) : base(...args); };
+    Object.defineProperty(type, Symbol.hasInstance, {value: value => value instanceof base});
+    type.prototype = Object.create(base.prototype);
+    for (const [name,value] of Object.entries(methods))
+        Object.defineProperty(type.prototype,name,{value,configurable:true,writable:true});
+    return Object.assign(type,statics);
+}
+
+function broadcast(target) {
     if (!target || (typeof target !== "object" && typeof target !== "function")) return;
     Object.defineProperties(target, {
         _listeners:{value:[], writable:true, configurable:true},
@@ -192,7 +233,7 @@ export function createLegacyRuntime(hooks) {
     const toggles = new Map();
     const Mouse = broadcast({hide: () => hooks.cursor?.(false), show: () => hooks.cursor?.(true)});
     const Key = { isDown: value => keys.has(Number(value)), getCode: () => lastKey,
-        addListener: value => keyListeners.add(value), removeListener: value => keyListeners.delete(value),
+        addListener(value) { if (value == null) return false; keyListeners.add(value); return true; }, removeListener: value => keyListeners.delete(value),
         LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, SPACE: 32, ENTER: 13,
         getAscii: () => lastAscii, isToggled: value => Boolean(toggles.get(Number(value))),
         SHIFT: 16, CONTROL: 17, ESCAPE: 27, TAB: 9, BACKSPACE: 8, DELETEKEY: 46,
@@ -227,7 +268,7 @@ export function createLegacyRuntime(hooks) {
                 addCallback(name, fn) { register(fromParent, name, fn); },
                 call(name, ...args) { return invoke(fromChild, name, args); },
             },
-            flash: {external: {ExternalInterface: {
+            flash: {external: {ExternalInterface: Object.assign(function ExternalInterface() {}, {
                 available: true,
                 addCallback(name, receiver, fn) {
                     if (typeof fn !== "function") return false;
@@ -237,7 +278,7 @@ export function createLegacyRuntime(hooks) {
                     if (fromParent.has(String(name))) return invoke(fromParent, name, args);
                     return root.parent || !hooks.external ? null : hooks.external(name, ...args);
                 },
-            }}},
+            })}},
         };
         bridges.set(root, bridge);
         return bridge;
@@ -250,9 +291,18 @@ export function createLegacyRuntime(hooks) {
         const LegacyObject = function(value) { return value == null ? Object.create(LegacyObject.prototype) : Object(value); };
         const LegacyArray = function(...args) { return new Array(...args); };
         LegacyArray.prototype = Object.create(Array.prototype);
+        if (hooks.array) for (const name of ["sort","sortOn"])
+            Object.defineProperty(LegacyArray.prototype,name,{value:hooks.array[name],writable:true,configurable:true});
         Object.assign(LegacyArray,sortFlags);
         Object.defineProperty(LegacyArray,Symbol.hasInstance,{value:Array.isArray});
-)JS" R"JS(        const platform = hooks.platform?.(clip) ?? {};
+)JS" R"JS(        const platform = hooks.platform?.(clip, broadcast, view => wrappers.get(view), value => objects.get(value)?.view) ?? {};
+        const LegacyDate = legacyClass(Date, {parse:Date.parse,UTC:Date.UTC}, {
+            getUTCYear() { return this.getUTCFullYear()-1900; }
+        });
+        if (platform.flash?.geom) platform.flash.geom.Transform = function Transform(target) {
+            return objects.get(target)?.view.transform;
+        };
+        if (platform.System?.IME) broadcast(platform.System.IME);
         const Stage = broadcast({});
         const stage = hooks.stage;
         if (stage) {
@@ -286,7 +336,7 @@ export function createLegacyRuntime(hooks) {
         Object.defineProperty(LegacyFunction,Symbol.hasInstance,{value:value => typeof value === "function"});
         const flash = Object.assign(bridgeFor(clip).flash, platform.flash);
         const api = {
-            Math, Key, Mouse, Stage, AsBroadcaster, Selection, Object:LegacyObject, Array:LegacyArray, Number, String, Boolean, Date, Error,
+            Math, Key, Mouse, Stage, AsBroadcaster, Selection, Object:LegacyObject, Array:LegacyArray, Number, String, Boolean, Date:LegacyDate, Error,
             Function:LegacyFunction, parseInt, parseFloat, isNaN, isFinite, escape:encodeForm, unescape:decodeForm,
             trace:value => console.log(value), updateAfterEvent:() => hooks.update?.(),
             ...dataClasses(clip, hooks), ...platform, flash
@@ -381,6 +431,7 @@ export function createLegacyRuntime(hooks) {
             methods.set(type, callback);
             view.addEventListener(type,callback);
         };
+        if (field) broadcast(values);
         const result = new Proxy(values, {
             get(_, key) {
                 if (key === Symbol.toPrimitive) return () => targetPath(result);
@@ -402,6 +453,10 @@ export function createLegacyRuntime(hooks) {
                     return percentages.has(key) ? (view[field] ?? 1) * 100 : view[field];
                 }
                 if (field && textName(key)) return view[textName(key)];
+                if (key === "menu") return view.contextMenu;
+                if (key === "blendMode") return view.blendMode ?? "normal";
+                if (key === "scrollRect" || key === "opaqueBackground" || key === "scale9Grid") return view[key] ?? undefined;
+                if (key === "tabIndex" && view.tabIndex < 0) return undefined;
                 const ownKey = propertyKey(values, key, folded);
                 if (Reflect.has(values, ownKey)) return Reflect.get(values, ownKey, result);
                 if (clip) {
@@ -487,7 +542,8 @@ export function createLegacyRuntime(hooks) {
                     view[aliases.get(key)] = percentages.has(key) ? Number(value) / 100 : value;
                 } else if (field && textName(key)) view[textName(key)] = value;
                 else if (key === "text" && view.text !== undefined) view.text = value;
-                else if (["filters","blendMode","cacheAsBitmap","tabIndex","enabled","useHandCursor"].includes(key)) view[key] = value;
+                else if (key === "menu") view.contextMenu = value;
+                else if (["filters","scrollRect","scale9Grid","opaqueBackground","blendMode","cacheAsBitmap","tabIndex","enabled","useHandCursor"].includes(key)) view[key] = value;
                 else {
                     if (!Reflect.set(values, propertyKey(values, key, folded), value, result)) return true;
                     if (clip) {
@@ -554,7 +610,19 @@ export function createLegacyRuntime(hooks) {
             if ((name === "width" || name === "height") && !object.width) return -1;
         }
         const value = object[name];
-        if (value !== undefined || name.toLowerCase() !== "addproperty") return value;
+        if (value !== undefined) return value;
+        const method = folded ? name.toLowerCase() : name;
+        if (method === "watch" || method === "unwatch") {
+            const implementation = method === "watch" ? watch : unwatch;
+            return function(key,...args) { return implementation.call(this, propertyKey(this,key,folded), ...args); };
+        }
+        if (method === (folded ? "ispropertyenumerable" : "isPropertyEnumerable"))
+            return function(key) { return Object.prototype.propertyIsEnumerable.call(this,propertyKey(this,key,folded)); };
+        if (method === "getUTCYear" && object instanceof Date) return function() { return this.getUTCFullYear()-1900; };
+        if (method === "containsRectangle" && hooks.isRectangle?.(object)) return object.containsRect;
+        if (method === "getCount" && hooks.isSnapshot?.(object)) return function() { return this.charCount; };
+        if (method === "rgb" && hooks.isColorTransform?.(object)) return object.color;
+        if (method !== (folded ? "addproperty" : "addProperty")) return value;
         return function(name, get, set) {
             const key = propertyKey(this, name, folded);
             if (protectedKeys.has(key) || typeof get !== "function") return false;
@@ -624,7 +692,8 @@ export function createLegacyRuntime(hooks) {
             setMember(object, key, value) {
                 if (object == null) return;
                 const name = objects.has(object) ? String(key) : propertyKey(object, key, folded);
-                if (!protectedKeys.has(name)) object[name] = value;
+                if (name === "rgb" && hooks.isColorTransform?.(object)) object.color = value;
+                else if (!protectedKeys.has(name)) object[name] = value;
             },
             variable(name) {
                 if (folded) name = String(name).toLowerCase();
