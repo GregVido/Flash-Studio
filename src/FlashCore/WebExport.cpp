@@ -612,7 +612,12 @@ function clipSoundMix(clip) {
 }
 
 function legacySoundTransform(mix) {
-    return new SoundTransform(Math.max(0, Math.min(100, mix.volume)) / 100, mix.pan / 100);
+    const transform = new SoundTransform(Math.max(0, Math.min(100, mix.volume)) / 100, mix.pan / 100);
+    if (mix.matrix) {
+        const {ll,lr,rl,rr} = mix.matrix;
+        Object.assign(transform,{leftToLeft:ll/100, leftToRight:lr/100, rightToLeft:rl/100, rightToRight:rr/100});
+    }
+    return transform;
 }
 
 function playSound([id, from, to, loops, unique, stop, envelope], clip) {
@@ -9589,7 +9594,122 @@ const legacyStage = Object.create(stageView, {
     stageWidth:{get:()=> legacyScale === "noScale" ? stage.clientWidth : stageView.stageWidth},
     stageHeight:{get:()=> legacyScale === "noScale" ? stage.clientHeight : stageView.stageHeight}
 });
-const legacy = createLegacyRuntime({
+// AS2 uses callbacks and broadcasts, while the browser services dispatch events.
+// Wrap each instance, leaving the underlying AS3 classes and prototypes intact.
+function legacyNetwork(clip, broadcast) {
+    const source = clip.bundle.source;
+    const status = view => {
+        view.addEventListener("netStatus",event=>view.onStatus?.(event.info));
+        view.addEventListener("asyncError",event=>view.onStatus?.({level:"error", description:event.text}));
+        return view;
+    };
+    function NetConnection() { return status(nativeObject("NetConnection")); }
+    function NetStream(connection) {
+        const stream = status(nativeObject("NetStream",connection));
+        const pause = stream.pause.bind(stream);
+        // togglePause delegates to this.pause, so retain the original unwrapped methods.
+        const toggle = stream.togglePause.bind({pause, resume:stream.resume.bind(stream)});
+        stream.pause = state => state == null ? toggle() : state ? pause() : stream.resume();
+        stream.setBufferTime = time => { stream.bufferTime = Number(time); };
+        stream.attachVideo = camera => stream.attachCamera(camera);
+        return stream;
+    }
+    function LocalConnection() {
+        const local = nativeObject("LocalConnection"), domain = local.domain;
+        local.domain = () => domain;
+        local.addEventListener("status",event=>local.onStatus?.({code:event.code,level:event.level}));
+        return local;
+    }
+    function XMLSocket(host,port) {
+        const socket = nativeObject("XMLSocket");
+        const connect = socket.connect.bind(socket);
+        socket.connect = (host,port) => { connect(host ?? source.hostname,port); return true; };
+        socket.getTimeout = () => socket.timeout;
+        socket.setTimeout = value => { socket.timeout = Math.max(0,value|0); };
+        socket.onData = text => socket.onXML?.(new XMLDocument(text));
+        socket.addEventListener("data",event=>socket.onData?.(event.data));
+        socket.addEventListener("connect",()=>socket.onConnect?.(true));
+        socket.addEventListener("ioError",()=>socket.onConnect?.(false));
+        socket.addEventListener("close",()=>socket.onClose?.());
+        if (host != null) socket.connect(host,port);
+        return socket;
+    }
+    const shared = new WeakMap();
+    function sharedObject(view) {
+        if (shared.has(view)) return shared.get(view);
+        const api = Object.create(view);
+        api.getSize = () => view.size;
+        api.flush = (...args) => view.flush(...args) === "flushed" ? true : "pending";
+        api.setFps = value => { view.fps = Number(value); };
+        api.connect = (...args) => { if (!view.connect) return false; view.connect(...args); return true; };
+        api.close = () => view.close?.();
+        api.send = (...args) => view.send?.(...args);
+        view.addEventListener("sync",event=>api.onSync?.(event.changeList));
+        view.addEventListener("netStatus",event=>api.onStatus?.(event.info));
+        if ("client" in view) view.client = api;
+        shared.set(view,api);
+        return api;
+    }
+    function SharedObject() {}
+    SharedObject.getDiskUsage = url => sharedStorage(source,url,false);
+    SharedObject.deleteAll = url => sharedStorage(source,url,true);
+    SharedObject.getLocal = (...args) => sharedObject(getLocalSharedObject(source,...args));
+    SharedObject.getRemote = (...args) => sharedObject(getRemoteSharedObject(source,...args));
+    const file = type => function() {
+        const view = broadcast(nativeObject(type));
+        for (const name of ["select","cancel","complete","open","httpStatus","ioError","securityError","progress"]) {
+            const method = {ioError:"onIOError",httpStatus:"onHTTPError"}[name] ?? "on"+name[0].toUpperCase()+name.slice(1);
+            view.addEventListener(name,event=>{
+                if (name === "progress") view.broadcastMessage(method,view,event.bytesLoaded,event.bytesTotal);
+                else if (name === "httpStatus") { if (event.status >= 400) view.broadcastMessage(method,view,event.status); }
+                else if (event.text) view.broadcastMessage(method,view,event.text);
+                else view.broadcastMessage(method,view);
+            });
+        }
+        if (type === "FileReference") {
+            const upload = view.upload.bind(view), download = view.download.bind(view);
+            view.upload = (url,...args) => { upload({url:httpAddress(url,source).href},...args); return true; };
+            view.download = (url,...args) => { download({url:httpAddress(url,source).href},...args); return true; };
+        }
+        return view;
+    };
+    return {NetConnection, NetStream, XMLSocket, LocalConnection, SharedObject,
+        net:{FileReference:file("FileReference"), FileReferenceList:file("FileReferenceList")}};
+}
+function legacyDevices() {
+    // Native device methods close over their per-instance stream. Forward prototype
+    // calls with an explicit receiver (e.g. Camera.prototype.setMode.call(cam,...)).
+    function Camera() {}
+    function Microphone() {}
+    function forward(type, methods) {
+        for (const name of methods.split(" ")) Object.defineProperty(type.prototype,name,{value:function(...args) {
+            if (Object.hasOwn(this,name) && this[name] !== type.prototype[name]) return this[name](...args);
+        }});
+    }
+    forward(Camera,"setCursor setKeyFrameInterval setLoopback setMode setMotionLevel setQuality");
+    forward(Microphone,"setGain setRate setSilenceLevel setUseEchoSuppression");
+    // Opening a collection of scripts must not start any hardware capture.
+    Camera.get = index => classHooks.nativeClass("Camera").getCamera(index == null ? null : String(index));
+    Microphone.get = index => {
+        const mic = classHooks.nativeClass("Microphone").getMicrophone(index);
+        if (mic) {
+            mic.setRate = n => { mic.rate = Number(n); };
+            mic.setGain = n => { mic.gain = Number(n); };
+        }
+        return mic;
+    };
+    Object.defineProperty(Camera,"names",{get:()=>classHooks.nativeClass("Camera").names});
+    Object.defineProperty(Microphone,"names",{get:()=>classHooks.nativeClass("Microphone").names});
+    function Video(...args) {
+        const view = scriptVideo(...args);
+        view.attachVideo = input => cameraFeeds.has(input) ? view.attachCamera(input) : view.attachNetStream(input);
+        return view;
+    }
+    forward(Video,"attachVideo clear");
+    return {Camera, Microphone, Video, SoundCodec:{NELLYMOSER:"NellyMoser",SPEEX:"Speex"}};
+}
+
+)JS" R"JS(const legacy = createLegacyRuntime({
     external: (name, ...args) => nativeSymbols.ExternalInterface.call(name, ...args),
     XMLDocument, XMLNode, array:as3Array.prototype, update:updateAfterEvent,
     bitmap: value => bitmapDataViews.has(value),
@@ -9664,6 +9784,7 @@ const legacy = createLegacyRuntime({
     isSnapshot: value => value instanceof TextSnapshot,
     platform(clip, broadcast, wrapped, unwrap) {
         const classes = names => Object.fromEntries(names.split(" ").map(name => [name, classHooks.nativeClass(name)]));
+        const {net,...network} = legacyNetwork(clip, broadcast);
         const ime = nativeSymbols.IME, system = nativeSymbols.System, security = nativeSymbols.Security;
         const modes = ("ALPHANUMERIC_FULL ALPHANUMERIC_HALF CHINESE JAPANESE_HIRAGANA JAPANESE_KATAKANA_FULL " +
             "JAPANESE_KATAKANA_HALF KOREAN UNKNOWN").split(" ");
@@ -9737,13 +9858,13 @@ const legacy = createLegacyRuntime({
                 set exactSettings(value) { security.exactSettings = Boolean(value); },
                 setClipboard: value=>system.setClipboard(value),
                 showSettings: panel=>security.showSettings(panel)},
-            ...classes("NetConnection NetStream LocalConnection XMLSocket PrintJob SharedObject"),
+            ...network, ...legacyDevices(), ...classes("PrintJob"),
             flash: {
                 text:{TextRenderer:LegacyTextRenderer},
                 geom:classes("Point Rectangle ColorTransform Matrix"),
                 filters:classes("BlurFilter BevelFilter DropShadowFilter GlowFilter GradientGlowFilter GradientBevelFilter ConvolutionFilter ColorMatrixFilter DisplacementMapFilter"),
                 display:{BitmapData},
-                net:classes("FileReference FileReferenceList")
+                net
             }
         };
     },
@@ -9829,7 +9950,7 @@ const legacy = createLegacyRuntime({
         };
     },
     sound(clip, target) {
-        let sound, channel, id;
+        let sound, channel, id, duration, position;
         const mix = target ? clipSoundMix(target) : {volume: 100, pan: 0, channels: new Set()};
         const stop = () => {
             if (!channel) return;
@@ -9844,8 +9965,32 @@ const legacy = createLegacyRuntime({
             for (const active of mix.channels) active.soundTransform = value;
         };
         return {
+            checkPolicyFile:false,
+            getBytesLoaded: () => sound?.bytesLoaded,
+            getBytesTotal: () => sound?.bytesTotal,
+            get duration() { return duration ?? sound?.length; },
+            get position() { return position ?? channel?.position ?? (sound ? 0 : undefined); },
+            getDuration() { return this.duration; },
+            getPosition() { return this.position; },
+            setDuration(value) { duration = Number(value); },
+            setPosition(value) { position = Number(value); },
+            loadSound(url,streaming = false) {
+                stop();
+                sound?.close?.();
+                duration = position = id = undefined;
+                const current = sound = browserMedia.sound(null, value=>httpAddress(value,clip.bundle.source));
+                const complete = ok => {
+                    if (current === sound && !clip.detached) this.onLoad?.(ok);
+                };
+                current.addEventListener("complete",()=>complete(true),{once:true});
+                current.addEventListener("ioError",()=>complete(false),{once:true});
+                current.load({url:String(url)});
+                if (streaming) this.start();
+            },
             attachSound(name) {
                 stop();
+                sound?.close?.();
+                duration = position = undefined;
                 const symbols = clip.bundle.scene.legacySymbols;
                 const key = String(name);
                 id = symbols?.[key];
@@ -9862,11 +10007,29 @@ const legacy = createLegacyRuntime({
                 if (!sounds.has(key)) sounds.set(key, new Set());
                 const group = sounds.get(key), playing = channel;
                 group.add(playing);
-                playing.addEventListener("soundComplete", () => group.delete(playing), { once: true });
+                playing.addEventListener("soundComplete", () => {
+                    group.delete(playing);
+                    if (channel === playing && !clip.detached) this.onSoundComplete?.();
+                }, { once: true });
             },
             stop,
             setVolume(value) { mix.volume = Number(value); adjust(); },
-            setPan(value) { mix.pan = Number(value); adjust(); },
+            setPan(value) {
+                mix.pan = Math.max(-100, Math.min(100, Number(value)));
+                mix.matrix = null;
+                adjust();
+            },
+            getTransform() {
+                return mix.matrix ? {...mix.matrix} :
+                    {ll:100-Math.max(0,mix.pan),lr:0,rl:0,rr:100+Math.min(0,mix.pan)};
+            },
+            setTransform(value) {
+                const matrix = this.getTransform();
+                for (const key of ["ll","lr","rl","rr"]) if (value?.[key] != null) matrix[key] = Number(value[key]);
+                mix.matrix = matrix;
+                mix.pan = matrix.rr-matrix.ll;
+                adjust();
+            },
             getVolume: () => mix.volume,
             getPan: () => mix.pan,
         };
