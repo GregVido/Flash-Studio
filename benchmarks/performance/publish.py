@@ -44,12 +44,13 @@ def summarize(data):
             raise ValueError(f"Workload signature mismatch: {key}")
         samples = run["ms"]
         count = {"OrbitMath": 7, "PerlinField": 7, "VectorFlow": 120}.get(name, 1)
+        memory_run = name in ("HeapArena", "AtlasMemory")
         if (len(samples) != count or any(type(x) is not int or x < 0 for x in samples)
-                or sum(samples) == 0):
+                or (not memory_run and sum(samples) == 0)):
             raise ValueError(f"Invalid timer samples: {key}")
         if name == "VectorFlow":
             result = {"rate": count * 1000 / sum(samples), "p95": sorted(samples)[ceil(.95 * count) - 1]}
-        elif name in ("HeapArena", "AtlasMemory"):
+        elif memory_run:
             b = run["privateBytes"]
             if b["samples"] < 5 or b["peak"] < b["held"] or min(b.values()) <= 0:
                 raise ValueError(f"Invalid memory sample: {key}")
@@ -209,6 +210,8 @@ def comparison_chart(before, after, lang, reflection=None):
                 width = max(0, value * scale)
                 svg.append(f'<rect x="{x+62}" y="{mid-6}" width="{width:.2f}" height="12" rx="4" fill="{color}"/>')
                 amount = f"{value:.1f}" if metric == "heapPeak" else f"{value:g}"
+                if unit == "ms" and value == 0:
+                    amount = "<1"
                 label(x+277, mid+6, (amount.replace(".", ",") if fr else amount)+" "+unit, 17, color, 650)
     return "\n".join(svg + ["</g></svg>", ""])
 

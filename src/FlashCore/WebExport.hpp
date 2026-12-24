@@ -52,6 +52,7 @@ struct WebProgram
     std::map<unsigned, ScriptAsset> clips;
     std::map<std::string, WebClass, std::less<>> classes;
     std::vector<std::pair<unsigned, std::string>> legacy_initializers;
+    bool uses_media_devices{};
 };
 
 struct WebFunction

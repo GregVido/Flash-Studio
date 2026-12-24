@@ -213,7 +213,8 @@ const assetUsers = new FinalizationRegistry(entry => {
     assetsById.delete(entry.node.id);
     entry.node.remove();
 });
-const filters = new Map();
+const filters = new Map(), canvasFilters = new Map();
+let filterSequence = 0;
 const filterPlans = new Map();
 const sounds = new Map();
 const activeStreams = new Set();
@@ -352,15 +353,33 @@ function rasterImage(url) {
 
 )JS" R"JS(function svgFilter(transform, effects, units = 20) {
     const key = JSON.stringify([transform, effects, units]);
-    if (filters.has(key)) return filters.get(key);
-    const id = "effect-" + filters.size;
+    // Stage nodes keep a persistent URL. Canvas draws consume their filter
+    // synchronously and must not pin every frame of an animated effect in defs.
+    if (units === 1) {
+        const cached = canvasFilters.get(key);
+        if (cached) {
+            canvasFilters.delete(key);
+            canvasFilters.set(key, cached);
+            return cached.url;
+        }
+    } else if (filters.has(key)) return filters.get(key);
+    const id = "effect-" + filterSequence++;
     const filter = element("filter", { id, "color-interpolation-filters": "sRGB" });
     filterRegion(filter, effects.length > 0);
     appendFilterEffects(filter, transform, effects, units);
     symbols.append(filter);
     const url = "url(#" + id + ")";
-    filters.set(key, url);
-    filterPlans.set(id, {transform, effects});
+    if (units === 1) {
+        canvasFilters.set(key, {filter, url});
+        if (canvasFilters.size > 32) {
+            const oldest = canvasFilters.keys().next().value;
+            canvasFilters.get(oldest).filter.remove();
+            canvasFilters.delete(oldest);
+        }
+    } else {
+        filters.set(key, url);
+        filterPlans.set(id, {transform, effects});
+    }
     return url;
 }
 
@@ -931,6 +950,11 @@ function updateAfterEvent() {
     invalidateViewport();
 }
 
+function initializePointer(node) {
+    node.dataset.flashMouse = "on";
+    node.toggleAttribute("data-flash-no-children", false);
+}
+
 function pointerAccess(node, interactive, metadataSource) {
     let enabled = true, children = true;
     const update = () => {
@@ -938,7 +962,6 @@ function pointerAccess(node, interactive, metadataSource) {
         else delete node.dataset.flashMouse;
         node.toggleAttribute("data-flash-no-children", !children);
     };
-    if (interactive) update();
     const access = {
         get mouseEnabled() { return enabled; },
         set mouseEnabled(value) { if (enabled !== Boolean(value)) { enabled = Boolean(value); update(); } },
@@ -1357,13 +1380,13 @@ function adaptEvent(event, type, node) {
     return flashEvents.fromDOM(kind, type, fields, event);
 }
 function eventView(node) {
-    const listeners = new Map();
-    eventListenersByNode.set(node, listeners);
+    let listeners;
     const dispatcher = {
         addEventListener(type, callback, capture = false, priority = 0) {
             const eventType = domEvent(type);
             const key = listenerKey(eventType, capture);
             if (typeof callback !== "function") throw new TypeError("ActionScript: écouteur manquant");
+            if (!listeners) eventListenersByNode.set(node, listeners = new Map());
             let byCallback = listeners.get(key);
             if (!byCallback) { byCallback = new Map(); listeners.set(key, byCallback); }
             if (byCallback.has(callback)) return;
@@ -1433,7 +1456,7 @@ function eventView(node) {
         },
         removeEventListener(type, callback, capture = false) {
             const eventType = domEvent(type);
-            const byCallback = listeners.get(listenerKey(eventType, capture));
+            const byCallback = listeners?.get(listenerKey(eventType, capture));
             const handle = byCallback?.get(callback);
             if (handle) {
                 node.removeEventListener(eventType, handle, Boolean(capture));
@@ -1553,8 +1576,8 @@ function reconcileChildren(container, nodes) {
 }
 
 function displayChildren(container, owner, repaint) {
-    const order = [], suppressed = new Set(), removing = new Set();
-    let timeline = new Set(), names, removalBatch = 0;
+    const order = [];
+    let suppressed, removing, timeline, names, removalBatch = 0;
     const render = repaint ?? (() => reconcileChildren(container, order.map(view => displayNodes.get(view))));
     const updateBlend = () => {
         if (blendMasks.has(container) || container.lastElementChild?.hasAttribute("data-flash-composite"))
@@ -1580,7 +1603,7 @@ function displayChildren(container, owner, repaint) {
             else if (previous) previous.removeChild(view);
             order.splice(index, 0, view);
             list.invalidateNames();
-            suppressed.delete(view);
+            suppressed?.delete(view);
             displayParents.set(node, owner);
             displayOwners.set(node, list);
             if (repaint) render();
@@ -1607,9 +1630,9 @@ function displayChildren(container, owner, repaint) {
         removeChild(view) {
             const node = displayNodes.get(view);
             view = displayViews.get(node) ?? view;
-            if (removing.has(node)) return view;
+            if (removing?.has(node)) return view;
             list.getChildIndex(view);
-            removing.add(node);
+            (removing ??= new Set()).add(node);
             try {
                 node.dispatchEvent(scriptEvent("removed", true));
                 if (container.isConnected && displayOwners.get(node) === list) node.dispatchEvent(scriptEvent("removedFromStage"));
@@ -1617,7 +1640,7 @@ function displayChildren(container, owner, repaint) {
             const index = order.indexOf(view);
             if (index >= 0) order.splice(index, 1);
             list.invalidateNames();
-            if (timeline.has(view)) suppressed.add(view);
+            if (timeline?.has(view)) (suppressed ??= new Set()).add(view);
             if (displayOwners.get(node) === list) {
                 rememberRemoval(container, node, index);
                 node.remove();
@@ -1691,9 +1714,21 @@ function displayChildren(container, owner, repaint) {
         synchronize(current) {
             list.invalidateNames();
             const present = new Set(current);
+            // The first placement is already in depth order. Inserting each
+            // child after its predecessor would search the growing list again.
+            if (!order.length && !suppressed?.size) {
+                for (const view of current) {
+                    const node = displayNodes.get(view);
+                    order.push(view);
+                    displayParents.set(node, owner);
+                    displayOwners.set(node, list);
+                }
+                timeline = present;
+                return;
+            }
             for (let index = order.length - 1; index >= 0; --index) {
                 const view = order[index];
-                if (!timeline.has(view) || present.has(view)) continue;
+                if (!timeline?.has(view) || present.has(view)) continue;
                 const node = displayNodes.get(view);
                 if (displayOwners.get(node) === list) {
                     displayOwners.delete(node);
@@ -1701,7 +1736,7 @@ function displayChildren(container, owner, repaint) {
                 }
                 order.splice(index, 1);
             }
-            for (const view of suppressed) if (!present.has(view)) suppressed.delete(view);
+            if (suppressed) for (const view of suppressed) if (!present.has(view)) suppressed.delete(view);
             const positions = new Set(order);
             const following = new Array(current.length);
             let next;
@@ -1712,7 +1747,7 @@ function displayChildren(container, owner, repaint) {
             let previous;
             for (let index = 0; index < current.length; ++index) {
                 const view = current[index];
-                if (suppressed.has(view)) continue;
+                if (suppressed?.has(view)) continue;
                 if (!positions.has(view)) {
                     const node = displayNodes.get(view);
                     const next = following[index];
@@ -2362,7 +2397,6 @@ function gradientFilterBounds(rect, effect) {
     return new Rectangle(left, top, right - left, bottom - top);
 }
 
-let gradientBitmapSurface;
 function applyBitmapGradient(destination, source, rect, target, effect) {
     const bounds = gradientFilterBounds(rect, effect);
     const originX = Math.trunc(target.x) - Math.trunc(rect.x), originY = Math.trunc(target.y) - Math.trunc(rect.y);
@@ -2370,17 +2404,19 @@ function applyBitmapGradient(destination, source, rect, target, effect) {
     const width = Math.min(destination.width, Math.ceil(originX + bounds.right)) - x;
     const height = Math.min(destination.height, Math.ceil(originY + bounds.bottom)) - y;
     if (!(width > 0 && height > 0)) return;
-    const surface = gradientBitmapSurface ??= document.createElement("canvas");
-    if (surface.width !== width) surface.width = width;
-    if (surface.height !== height) surface.height = height;
+    const surface = takeScratchLayer("gradient", width, height);
     const context = surface.getContext("2d");
-    context.clearRect(0, 0, width, height);
-    context.filter = svgFilter(null, [effect], 1);
-    // The filter reads the original bitmap around sourceRect. Only its output is clipped to the expanded rectangle.
-    context.drawImage(source.canvas, originX - x, originY - y);
-    destination.context.clearRect(x, y, width, height);
-    destination.context.drawImage(surface, x, y);
-    if (width * height > 262144) gradientBitmapSurface = null;
+    try {
+        context.clearRect(0, 0, width, height);
+        context.filter = svgFilter(null, [effect], 1);
+        // Read the original bitmap around sourceRect, clipping only the output.
+        context.drawImage(source.canvas, originX - x, originY - y);
+        destination.context.clearRect(x, y, width, height);
+        destination.context.drawImage(surface, x, y);
+    } finally {
+        context.filter = "none";
+        releaseScratchLayer("gradient", surface);
+    }
     destination.update();
 }
 
@@ -2721,7 +2757,7 @@ function scriptMatrix(matrix) {
     return new Matrix(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e / 20, matrix.f / 20);
 }
 
-function displayTransform(node, effects = () => [], writeMatrix = value => setDisplayMatrix(node, value), colorChanged) {
+function displayFilterUpdater(node, effects) {
     let reusable, live, applied, directionReference, direction, filterTint, filterEffects;
     const put = url => {
         if (applied === url) return;
@@ -2743,10 +2779,9 @@ function displayTransform(node, effects = () => [], writeMatrix = value => setDi
         live = null;
     };
     const withEffects = (transform, rendered) => {
-        if (!transform) {
-            clearLive();
-            return svgFilter(null, rendered);
-        }
+        // Scripted effects change over time, including effects with no tint.
+        // Rebuild this node's own primitives instead of retaining a new global
+        // definition for every animation step.
         if (!live) {
             const id = "effect-live-" + (++colorFilterSequence);
             const filter = element("filter", {id, "color-interpolation-filters": "sRGB"});
@@ -2755,13 +2790,13 @@ function displayTransform(node, effects = () => [], writeMatrix = value => setDi
             colorFilters.register(node, filter, filter);
             live = {filter, url: "url(#" + id + ")", transform: []};
         }
-        const layout = JSON.stringify([transform[7] > 0, rendered]);
+        const layout = JSON.stringify([transform ? transform[7] > 0 : null, rendered]);
         if (live.layout !== layout) {
             live.filter.replaceChildren();
             appendFilterEffects(live.filter, transform, rendered);
-            live.channels = [...live.filter.querySelector('[result="colored"]').children];
+            live.channels = transform ? [...live.filter.querySelector('[result="colored"]').children] : null;
             live.layout = layout;
-        } else {
+        } else if (transform) {
             live.channels.forEach((channel, index) => {
                 if (transform[index] !== live.transform[index]) channel.setAttribute("slope", transform[index] / 256);
                 if (transform[index + 4] !== live.transform[index + 4]) channel.setAttribute("intercept", transform[index + 4] / 255);
@@ -2846,6 +2881,13 @@ function displayTransform(node, effects = () => [], writeMatrix = value => setDi
             trackRgbScope(node, url ? transform : authoredTints.get(node), url || authored);
         }
     };
+    return update;
+}
+
+function displayTransform(node, effects = () => [], writeMatrix = value => setDisplayMatrix(node, value), colorChanged) {
+    // Translation, scale and rotation do not require any SVG filter state.
+    let filters;
+    const update = () => (filters ??= displayFilterUpdater(node, effects))();
     const view = {
         get matrix() { return this.matrix3D ? null : scriptMatrix(localDisplayMatrix(node)); },
         set matrix(value) {
@@ -3517,8 +3559,8 @@ function registerFrameScripts(timeline, bindings) {
     for (let i = 0; i + 1 < bindings.length; i += 2) {
         const frame = Number(bindings[i]) + 1, callback = bindings[i + 1];
         if (!Number.isInteger(frame) || frame < 1 || frame > timeline.data.frames.length) continue;
-        if (callback == null) timeline.frameScripts.delete(frame);
-        else if (typeof callback === "function") timeline.frameScripts.set(frame, callback);
+        if (callback == null) timeline.frameScripts?.delete(frame);
+        else if (typeof callback === "function") (timeline.frameScripts ??= new Map()).set(frame, callback);
         else throw new as3Errors.TypeError("Script d’image ActionScript invalide.");
     }
 }
@@ -3574,11 +3616,11 @@ function movieTimelineView(timeline) {
 
 const emptyMovieTimeline = {frames: [null]};
 function dynamicMovieTimeline(node) {
-    const timeline = {data: emptyMovieTimeline, frame: 0, playing: false, frameScripts: new Map(),
+    const timeline = {data: emptyMovieTimeline, frame: 0, playing: false, frameScripts: null,
         play() {}, stop() {}, jump() {}};
     node.addEventListener("addedToStage", () => {
         timeline.frame = 1;
-        try { timeline.frameScripts.get(1)?.(); }
+        try { timeline.frameScripts?.get(1)?.(); }
         catch (error) { scriptProblem(error); }
     }, {once: true});
     return movieTimelineView(timeline);
@@ -3591,7 +3633,9 @@ function dynamicMovieTimeline(node) {
     scriptDrawings.set(node, drawing);
     const childList = displayChildren(children, () => visibleView);
     displayLists.set(node, childList);
-    const access = pointerAccess(node, ["Sprite", "MovieClip", "SimpleButton", "TextField", "TextLine", "Loader"].includes(kind));
+    const interactive = ["Sprite", "MovieClip", "SimpleButton", "TextField", "TextLine", "Loader"].includes(kind);
+    if (interactive) initializePointer(node);
+    const access = pointerAccess(node, interactive);
     const view = Object.assign(Object.create(null), eventView(node), childList, {
         graphics: graphics(drawing), name: "",
         getBounds: target => displayBounds(node, target), getRect: target => displayBounds(node, target),
@@ -3768,6 +3812,12 @@ const littleEndianPixels = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
 // The SVG 1.1 turbulence lattice uses the Park–Miller generator and unit gradients.
 let perlinSeed, perlinLattice;
+
+// Bound a working ImageData to 256 KiB. Keep absolute coordinates for
+// procedural textures, and commit all bands before notifying Bitmap views.
+function pixelBandRows(width, height) {
+    return Math.min(height, Math.max(1, Math.floor(65536 / width)));
+}
 function noiseLattice(seed) {
     seed |= 0;
     if (seed === perlinSeed) return perlinLattice;
@@ -3831,7 +3881,7 @@ function noiseAxes(width, height, baseX, baseY, passes, stitch, offsets, permuta
     return grid;
 }
 
-function fillPerlin(data, width, height, grid, lattice, passes, channels, grayscale, fractal) {
+function fillPerlin(data, width, height, grid, lattice, passes, channels, grayscale, fractal, publish) {
     // All pixels in one horizontal lattice cell use the same four gradients.
     // Accumulate in octave order, with the original double-precision dot products.
     const indices = new Int32Array(grid), values = new Float64Array(grid);
@@ -3848,46 +3898,51 @@ function fillPerlin(data, width, height, grid, lattice, passes, channels, graysc
             ends[octave * width + start] = x;
         }
     }
-    let component = 0;
-    for (let channel = 0; channel < 4; ++channel) {
-        if (!(channels & (1 << channel)) || (grayscale && channel !== 0 && channel !== 3)) continue;
-        const base = component++ * 512;
-        for (let y = 0; y < height; ++y) {
-            sums.fill(0);
-            for (let octave = 0, weight = 1; octave < passes; ++octave, weight *= 0.5) {
-                const row = octave * stride + width + y;
-                const top = indices[row * 6], bottom = indices[row * 6 + 1];
-                const dy = values[row * 3 + 1], fy = values[row * 3 + 2];
-                for (let x = 0; x < width;) {
-                    const end = ends[octave * width + x];
-                    const cell = (octave * stride + x) * 6;
-                    const left = indices[cell], right = indices[cell + 1];
-                    const tl = base + 2 * permutation[left + top], tr = base + 2 * permutation[right + top];
-                    const bl = base + 2 * permutation[left + bottom], br = base + 2 * permutation[right + bottom];
-                    const ax = gradients[tl], ay = gradients[tl + 1] * dy;
-                    const bx = gradients[tr], by = gradients[tr + 1] * dy;
-                    const cx = gradients[bl], cy = gradients[bl + 1] * (dy - 1);
-                    const ex = gradients[br], ey = gradients[br + 1] * (dy - 1);
-                    for (let pos = cell / 2; x < end; ++x, pos += 3) {
-                        const dx = values[pos + 1], fx = values[pos + 2];
-                        const a = ax * dx + ay, b = bx * (dx - 1) + by;
-                        const c = cx * dx + cy, d = ex * (dx - 1) + ey;
-                        const upper = a + fx * (b - a), lower = c + fx * (d - c);
-                        const noise = upper + fy * (lower - upper);
-                        sums[x] += weight * (fractal ? noise : Math.abs(noise));
+    const band = data.length / (4 * width);
+    for (let firstRow = 0; firstRow < height; firstRow += band) {
+        const rows = Math.min(band, height - firstRow), length = rows * width * 4;
+        let component = 0;
+        for (let channel = 0; channel < 4; ++channel) {
+            if (!(channels & (1 << channel)) || (grayscale && channel !== 0 && channel !== 3)) continue;
+            const base = component++ * 512;
+            for (let y = 0; y < rows; ++y) {
+                sums.fill(0);
+                for (let octave = 0, weight = 1; octave < passes; ++octave, weight *= 0.5) {
+                    const row = octave * stride + width + firstRow + y;
+                    const top = indices[row * 6], bottom = indices[row * 6 + 1];
+                    const dy = values[row * 3 + 1], fy = values[row * 3 + 2];
+                    for (let x = 0; x < width;) {
+                        const end = ends[octave * width + x];
+                        const cell = (octave * stride + x) * 6;
+                        const left = indices[cell], right = indices[cell + 1];
+                        const tl = base + 2 * permutation[left + top], tr = base + 2 * permutation[right + top];
+                        const bl = base + 2 * permutation[left + bottom], br = base + 2 * permutation[right + bottom];
+                        const ax = gradients[tl], ay = gradients[tl + 1] * dy;
+                        const bx = gradients[tr], by = gradients[tr + 1] * dy;
+                        const cx = gradients[bl], cy = gradients[bl + 1] * (dy - 1);
+                        const ex = gradients[br], ey = gradients[br + 1] * (dy - 1);
+                        for (let pos = cell / 2; x < end; ++x, pos += 3) {
+                            const dx = values[pos + 1], fx = values[pos + 2];
+                            const a = ax * dx + ay, b = bx * (dx - 1) + by;
+                            const c = cx * dx + cy, d = ex * (dx - 1) + ey;
+                            const upper = a + fx * (b - a), lower = c + fx * (d - c);
+                            const noise = upper + fy * (lower - upper);
+                            sums[x] += weight * (fractal ? noise : Math.abs(noise));
+                        }
                     }
                 }
-            }
-            for (let x = 0, p = y * width * 4 + channel; x < width; ++x, p += 4) {
-                const scaled = sums[x] * 255;
-                data[p] = Math.trunc(fractal ? ((scaled + 255) + 0.5) * 0.5 : scaled + 0.5);
+                for (let x = 0, p = y * width * 4 + channel; x < width; ++x, p += 4) {
+                    const scaled = sums[x] * 255;
+                    data[p] = Math.trunc(fractal ? ((scaled + 255) + 0.5) * 0.5 : scaled + 0.5);
+                }
             }
         }
+        if (grayscale)
+            for (let p = 0; p < length; p += 4) data[p + 1] = data[p + 2] = data[p];
+        if (!(channels & 8))
+            for (let p = 3; p < length; p += 4) data[p] = 255;
+        publish(firstRow, rows);
     }
-    if (grayscale)
-        for (let p = 0; p < data.length; p += 4) data[p + 1] = data[p + 2] = data[p];
-    if (!(channels & 8))
-        for (let p = 3; p < data.length; p += 4) data[p] = 255;
 }
 
 )JS" R"JS(function argbPixel(data, offset) {
@@ -4027,9 +4082,11 @@ function encodeFastPng(context, x, y, width, height) {
 }
 
 class BitmapData {
+    #canvas;
+    #context;
+    #fills;
     constructor(width, height, transparent = true, color = 0xffffffff, image) {
         bitmapDataViews.set(this, this);
-        this.canvas = document.createElement("canvas");
         this.listeners = new Set();
         this.locked = false;
         this.revision = 0;
@@ -4042,11 +4099,14 @@ class BitmapData {
         if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
             width > 8192 || height > 8192 || width * height > 0x1000000)
             throw new RangeError("Dimensions BitmapData invalides.");
-        if (this.context && transparent !== this.transparent) this.canvas = document.createElement("canvas");
-        this.pixelWidth = this.canvas.width = width;
-        this.pixelHeight = this.canvas.height = height;
-        this.context = this.canvas.getContext("2d", { alpha: transparent, willReadFrequently: true });
+        if (transparent !== this.transparent) this.#canvas = this.#context = null;
+        this.pixelWidth = width;
+        this.pixelHeight = height;
         this.transparent = transparent;
+        // An unexposed bitmap can stay a short list of solid regions. Once
+        // a consumer obtains its surface, keep that same live canvas.
+        this.#fills = !image && !this.#canvas ? [] : null;
+        if (!this.#fills) this.#allocateSurface();
         if (image) {
             this.context.drawImage(image, 0, 0);
             this.update();
@@ -4055,6 +4115,24 @@ class BitmapData {
             this.fillRect(this.rect, color);
             this.pristine = this.transparent && color >>> 24 === 0;
         }
+    }
+    #allocateSurface() {
+        const canvas = this.#canvas ??= document.createElement("canvas");
+        canvas.width = this.width;
+        canvas.height = this.height;
+        const context = this.#context = canvas.getContext("2d", {alpha:this.transparent, willReadFrequently:true});
+        const fills = this.#fills;
+        this.#fills = null;
+        if (fills) for (const {x, y, width, height, color} of fills)
+            this.#paintRect(context, x, y, width, height, color);
+    }
+    get canvas() {
+        if (!this.#canvas) this.#allocateSurface();
+        return this.#canvas;
+    }
+    get context() {
+        if (!this.#context) this.#allocateSurface();
+        return this.#context;
     }
     get width() { return this.pixelWidth; }
     get height() { return this.pixelHeight; }
@@ -4083,7 +4161,9 @@ class BitmapData {
             canvas.height = height;
             canvas.getContext("2d").drawImage(this.canvas, left, top, width, height, 0, 0, width, height);
         }
-        const uri = canvas.toDataURL(mime, quality / 100);
+        let uri;
+        try { uri = canvas.toDataURL(mime, quality / 100); }
+        finally { if (canvas !== this.#canvas) canvas.width = 0; }
         const bytes = Uint8Array.from(atob(uri.slice(uri.indexOf(",") + 1)), char => char.charCodeAt(0));
         (output ??= new ByteArray()).writeBytes(new ByteArray(bytes, true));
         return output;
@@ -4095,7 +4175,7 @@ class BitmapData {
         this.pristine = false;
         this.sample = null;
         this.sampleWords = null;
-        this.pixelTile = null;
+        this.pixelTile = this.pixelTiles = null;
         this.tileMisses = 0;
         this.maskImage = null;
         this.linkedUrl = "";
@@ -4109,23 +4189,44 @@ class BitmapData {
         x = Math.trunc(x); y = Math.trunc(y);
         const { pixelWidth: width, pixelHeight: height } = this;
         if (!(x >= 0 && y >= 0 && x < width && y < height)) return 0;
-        // Sparse hit tests should not duplicate the entire canvas. Promote to a full
-        // snapshot only for repeated scattered reads of the same bitmap revision.
+        if (this.#fills) {
+            for (let i = this.#fills.length - 1; i >= 0; --i) {
+                const fill = this.#fills[i];
+                if (x < fill.x || y < fill.y || x >= fill.x + fill.width || y >= fill.y + fill.height) continue;
+                const alpha = this.transparent ? fill.color >>> 24 : 255;
+                if (!alpha) return 0;
+                if (alpha === 255) return includeAlpha ? (fill.color | 0xff000000) >>> 0 : fill.color & 0xffffff;
+                // Let the browser handle premultiplication and rounding.
+                break;
+            }
+        }
+        // Keep nearby collision / picking queries in a small working set.
+        // Only promote a large bitmap when reads cover a substantial area.
         let data = this.sample, index = y * width + x;
         if (!data && width * height > 16384) {
             let tile = this.pixelTile;
             const left = x & ~31, top = y & ~31;
-            if ((!tile || tile.left !== left || tile.top !== top) && this.tileMisses++ < 12) {
-                const w = Math.min(32, width - left), h = Math.min(32, height - top);
-                tile = this.pixelTile = {left, top, w, data: this.context.getImageData(left, top, w, h).data};
+            if (!tile || tile.left !== left || tile.top !== top) {
+                const key = top * width + left;
+                tile = this.pixelTiles?.get(key);
+                if (!tile && ++this.tileMisses <= Math.max(12, Math.ceil(width * height / 8192))) {
+                    const w = Math.min(32, width - left), h = Math.min(32, height - top);
+                    tile = {left, top, w, data: this.context.getImageData(left, top, w, h).data};
+                    if (this.pixelTile) {
+                        const tiles = this.pixelTiles ??= new Map([[this.pixelTile.top * width + this.pixelTile.left, this.pixelTile]]);
+                        if (tiles.size === 16) tiles.delete(tiles.keys().next().value);
+                        tiles.set(key, tile);
+                    }
+                }
+                this.pixelTile = tile;
             }
-            if (tile && tile.left === left && tile.top === top) {
+            if (tile) {
                 data = tile.data;
                 index = (y - top) * tile.w + x - left;
             }
         }
         if (!data) {
-            this.pixelTile = null;
+            this.pixelTile = this.pixelTiles = null;
             data = this.sample = this.context.getImageData(0, 0, width, height).data;
         }
         if (littleEndianPixels && data === this.sample) {
@@ -4158,23 +4259,31 @@ class BitmapData {
         const {left, top, width, height} = this.pixelRegion(rect);
         if (!(width && height)) return new Uint8Array();
         const {data} = this.context.getImageData(left, top, width, height);
-        const argb = new Uint8Array(data.length);
-        for (let offset = 0; offset < data.length; offset += 4) {
-            argb[offset] = data[offset + (little ? 2 : 3)];
-            argb[offset + 1] = data[offset + (little ? 1 : 0)];
-            argb[offset + 2] = data[offset + (little ? 0 : 1)];
-            argb[offset + 3] = data[offset + (little ? 3 : 2)];
+        // getImageData owns a fresh copy. Reorder it in place instead of
+        // allocating a second frame, independently of native byte order.
+        const argb = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        if (little) {
+            for (let offset = 0; offset < argb.length; offset += 4) {
+                const red = argb[offset];
+                argb[offset] = argb[offset + 2];
+                argb[offset + 2] = red;
+            }
+        } else {
+            for (let offset = 0; offset < argb.length; offset += 4) {
+                const alpha = argb[offset + 3];
+                argb[offset + 3] = argb[offset + 2];
+                argb[offset + 2] = argb[offset + 1];
+                argb[offset + 1] = argb[offset];
+                argb[offset] = alpha;
+            }
         }
         return argb;
     }
     getVector(rect) {
         const {left, top, width, height} = this.pixelRegion(rect);
-        const result = typedVector("uint", width * height, false);
-        if (!(width && height)) return result;
+        if (!(width && height)) return typedVector("uint", 0, false);
         const {data} = this.context.getImageData(left, top, width, height);
-        for (let at = 0, pixel = 0; at < data.length; at += 4, ++pixel)
-            result[pixel] = argbPixel(data, at);
-        return result;
+        return typedVector("uint", width * height, false, pixel => argbPixel(data, pixel * 4));
     }
     writeRegion(area, read) {
         if (!(area.width && area.height)) return;
@@ -4282,7 +4391,12 @@ class BitmapData {
         const area = bitmapTransfer(this, this, this.rect, {x, y});
         if (!area) return;
         const {sx, sy, dx, dy, width, height} = area;
-        this.context.putImageData(this.context.getImageData(sx, sy, width, height), dx, dy);
+        const band = pixelBandRows(width, height), context = this.context;
+        for (let offset = 0; offset < height; offset += band) {
+            const rows = Math.min(band, height - offset);
+            const row = dy > sy ? height - offset - rows : offset;
+            context.putImageData(context.getImageData(sx, sy + row, width, rows), dx, dy + row);
+        }
         this.update();
     }
     compare(value) {
@@ -4313,8 +4427,9 @@ class BitmapData {
     histogram(rect = null) {
         const {left, top, width, height} = this.pixelRegion(rect ?? this.rect);
         const counts = Array.from({length: 4}, () => new Uint32Array(256));
-        if (width && height) {
-            const {data} = this.context.getImageData(left, top, width, height);
+        const band = pixelBandRows(width, height);
+        for (let y = 0; width && y < height; y += band) {
+            const {data} = this.context.getImageData(left, top + y, width, Math.min(band, height - y));
             for (let index = 0; index < data.length; index += 4) {
                 counts[0][data[index]]++;
                 counts[1][data[index + 1]]++;
@@ -4326,7 +4441,8 @@ class BitmapData {
     }
     getColorBoundsRect(mask, color, findColor = true) {
         const {width, height} = this;
-        const data = this.sample ??= this.context.getImageData(0, 0, width, height).data;
+        const band = pixelBandRows(width, height);
+        let data = this.sample;
         // The native lookup compares masked premultiplied pixels to the premultiplied search color.
         const wanted = this.transparent ?
             premultipliedArgb(color >>> 16 & 255, color >>> 8 & 255, color & 255, color >>> 24) : color & 0xffffff;
@@ -4334,6 +4450,10 @@ class BitmapData {
         const find = Boolean(findColor);
         let left = width, top = height, right = -1, bottom = -1, offset = 0;
         for (let y = 0; y < height; y++) {
+            if (!this.sample && y % band === 0) {
+                data = this.context.getImageData(0, y, width, Math.min(band, height - y)).data;
+                offset = 0;
+            }
             for (let x = 0; x < width; x++, offset += 4) {
                 const alpha = data[offset + 3];
                 const pixel = alpha === 255 ? argbPixel(data, offset) :
@@ -4361,12 +4481,15 @@ class BitmapData {
         if (left >= right || top >= bottom) return false;
         const alpha = firstAlphaThreshold >>> 0, otherAlpha = secondAlphaThreshold >>> 0;
         if (!this.transparent && (!bitmap || !bitmap.transparent)) return true;
-        const first = this.transparent ? this.context.getImageData(left - x, top - y, right - left, bottom - top).data : null;
-        const other = bitmap?.transparent ?
-            bitmap.context.getImageData(left - bx, top - by, right - left, bottom - top).data : null;
-        const length = (right - left) * (bottom - top) * 4;
-        for (let offset = 3; offset < length; offset += 4)
-            if ((!first || first[offset] >= alpha) && (!other || other[offset] >= otherAlpha)) return true;
+        const width = right - left, band = pixelBandRows(width, bottom - top);
+        for (let row = top; row < bottom; row += band) {
+            const rows = Math.min(band, bottom - row);
+            const first = this.transparent ? this.context.getImageData(left - x, row - y, width, rows).data : null;
+            const other = bitmap?.transparent ? (bitmap === this && x === bx && y === by ? first :
+                bitmap.context.getImageData(left - bx, row - by, width, rows).data) : null;
+            for (let offset = 3; offset < width * rows * 4; offset += 4)
+                if ((!first || first[offset] >= alpha) && (!other || other[offset] >= otherAlpha)) return true;
+        }
         return false;
     }
     floodFill(x, y, color) {
@@ -4422,29 +4545,47 @@ class BitmapData {
     }
     clone() {
         const copy = new BitmapData(this.width, this.height, this.transparent, 0);
-        copy.context.drawImage(this.canvas, 0, 0);
+        if (this.#fills) copy.#fills = this.#fills.slice();
+        else copy.context.drawImage(this.canvas, 0, 0);
         copy.update();
         return copy;
     }
     dispose() {
-        this.pixelWidth = this.canvas.width = 0;
-        this.pixelHeight = this.canvas.height = 0;
+        this.#fills = null;
+        this.pixelWidth = this.pixelHeight = 0;
+        if (this.#canvas) this.#canvas.width = this.#canvas.height = 0;
         this.update();
         this.listeners.clear();
     }
     fillRect(rect, color) {
         const {x, y, width, height} = rect;
+        // Bound both the retained commands and the worst-case point lookup.
+        // Fractional edges and non-numeric coercions need the live context.
+        if (this.#fills && typeof color === "number" && Number.isInteger(x) && Number.isInteger(y) &&
+            Number.isInteger(width) && Number.isInteger(height) && x >= 0 && y >= 0 &&
+            width > 0 && height > 0 && x + width <= this.width && y + height <= this.height) {
+            if (width === this.width && height === this.height) this.#fills.length = 0;
+            if (this.#fills.length < 32) {
+                this.#fills.push({x, y, width, height, color});
+                this.update();
+                return;
+            }
+        }
+        this.#paintRect(this.context, x, y, width, height, color);
+        this.update();
+    }
+    #paintRect(context, x, y, width, height, color) {
         // An opaque, pixel-aligned source-over fill replaces the entire covered area.
         // Leave the two operations intact for partial edge coverage and alpha.
         if (typeof color !== "number" || (this.transparent && color >>> 24 !== 255) ||
             !Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(width) || !Number.isInteger(height))
-            this.context.clearRect(x, y, width, height);
-        this.context.fillStyle = rgba(color, !this.transparent);
-        this.context.fillRect(x, y, width, height);
-        this.update();
+            context.clearRect(x, y, width, height);
+        context.fillStyle = rgba(color, !this.transparent);
+        context.fillRect(x, y, width, height);
     }
     noise(seed, low = 0, high = 255, channels = 7, grayscale = false) {
-        const image = this.context.createImageData(this.width, this.height);
+        const width = this.width, height = this.height, band = pixelBandRows(width, height);
+        const image = this.context.createImageData(width, band);
         let random = (seed >>> 0) || 1;
         const next = () => {
             random ^= random << 13;
@@ -4452,35 +4593,41 @@ class BitmapData {
             random ^= random << 5;
             return low + (random >>> 0) % Math.max(1, high - low + 1);
         };
-        for (let index = 0; index < image.data.length; index += 4) {
-            const shade = grayscale ? next() : 0;
-            for (let channel = 0; channel < 3; ++channel)
-                image.data[index + channel] = grayscale ? shade : channels & (1 << channel) ? next() : 0;
-            image.data[index + 3] = this.transparent && (channels & 8) ? next() : 255;
+        for (let top = 0; top < height; top += band) {
+            const rows = Math.min(band, height - top), length = rows * width * 4;
+            for (let index = 0; index < length; index += 4) {
+                const shade = grayscale ? next() : 0;
+                for (let channel = 0; channel < 3; ++channel)
+                    image.data[index + channel] = grayscale ? shade : channels & (1 << channel) ? next() : 0;
+                image.data[index + 3] = this.transparent && (channels & 8) ? next() : 255;
+            }
+            this.context.putImageData(image, 0, top, 0, 0, width, rows);
         }
-        this.context.putImageData(image, 0, 0);
         this.update();
     }
     perlinNoise(baseX, baseY, octaves, seed, stitch = false, fractal = false, channels = 7, grayscale = false, offsets = []) {
         const width = this.width, height = this.height;
-        const image = this.context.createImageData(width, height);
+        const band = pixelBandRows(width, height);
+        const image = this.context.createImageData(width, band);
         const passes = Math.min(16, octaves >>> 0);
         const lattice = noiseLattice(seed);
         const grid = noiseAxes(width, height, baseX, baseY, passes, stitch, offsets, lattice.permutation);
         const activeChannels = (grayscale ? 7 : channels & 7) | (this.transparent ? channels & 8 : 0);
-        if (!imageKernels?.perlin?.(image.data, width, height, grid, lattice.table, passes, activeChannels, grayscale, fractal))
-            fillPerlin(image.data, width, height, grid, lattice, passes, activeChannels, grayscale, fractal);
-        if ((activeChannels & 8) && (activeChannels & 7))
-            for (let index = 0; index < image.data.length; index += 4) {
-                // Flash writes premultiplied components. ImageData accepts straight alpha.
-                const alpha = image.data[index + 3];
-                if (alpha === 255) continue;
-                const scale = alpha ? 255 / alpha : 0;
-                image.data[index] *= scale;
-                image.data[index + 1] *= scale;
-                image.data[index + 2] *= scale;
-            }
-        this.context.putImageData(image, 0, 0);
+        const publish = (top, rows) => {
+            if ((activeChannels & 8) && (activeChannels & 7))
+                for (let index = 0; index < width * rows * 4; index += 4) {
+                    // Flash writes premultiplied components. ImageData accepts straight alpha.
+                    const alpha = image.data[index + 3];
+                    if (alpha === 255) continue;
+                    const scale = alpha ? 255 / alpha : 0;
+                    image.data[index] *= scale;
+                    image.data[index + 1] *= scale;
+                    image.data[index + 2] *= scale;
+                }
+            this.context.putImageData(image, 0, top, 0, 0, width, rows);
+        };
+        if (!imageKernels?.perlin?.(image.data, width, height, grid, lattice.table, passes, activeChannels, grayscale, fractal, publish))
+            fillPerlin(image.data, width, height, grid, lattice, passes, activeChannels, grayscale, fractal, publish);
         this.update();
     }
     colorTransform(rect, transform) {
@@ -4593,10 +4740,12 @@ class BitmapData {
         pixels.width = Math.ceil(rect.width);
         pixels.height = Math.ceil(rect.height);
         const context = pixels.getContext("2d");
-        if (effect) context.filter = svgFilter(null, [effect], 1);
-        context.drawImage(source.canvas, rect.x, rect.y, rect.width, rect.height, 0, 0, rect.width, rect.height);
-        this.context.clearRect(target.x, target.y, rect.width, rect.height);
-        this.context.drawImage(pixels, target.x, target.y);
+        try {
+            if (effect) context.filter = svgFilter(null, [effect], 1);
+            context.drawImage(source.canvas, rect.x, rect.y, rect.width, rect.height, 0, 0, rect.width, rect.height);
+            this.context.clearRect(target.x, target.y, rect.width, rect.height);
+            this.context.drawImage(pixels, target.x, target.y);
+        } finally { pixels.width = 0; }
         this.update();
     }
     copyPixels(source, rect, target, alpha = null, alphaPoint = null, mergeAlpha = false) {
@@ -4606,10 +4755,10 @@ class BitmapData {
             this.update();
             return;
         }
-        let pixels = source.canvas;
+        let pixels = source.canvas, temporary;
         let x = rect.x, y = rect.y;
         if (alpha?.canvas) {
-            pixels = document.createElement("canvas");
+            temporary = pixels = document.createElement("canvas");
             pixels.width = Math.ceil(rect.width);
             pixels.height = Math.ceil(rect.height);
             const context = pixels.getContext("2d");
@@ -4620,6 +4769,7 @@ class BitmapData {
         }
         if (!mergeAlpha) this.context.clearRect(target.x, target.y, rect.width, rect.height);
         this.context.drawImage(pixels, x, y, rect.width, rect.height, target.x, target.y, rect.width, rect.height);
+        if (temporary) temporary.width = 0;
         this.update();
     }
     copyChannel(source, rect, target, sourceChannel, targetChannel) {
@@ -4629,10 +4779,19 @@ class BitmapData {
         const bounds = bitmapTransfer(source, this, rect, target);
         if (!bounds) return;
         const {sx, sy, dx, dy, width, height} = bounds;
-        const from = source.context.getImageData(sx, sy, width, height).data;
-        const to = this.context.getImageData(dx, dy, width, height);
-        for (let index = 0; index < from.length; index += 4) to.data[index + writeChannel] = from[index + readChannel];
-        this.context.putImageData(to, dx, dy);
+        const input = source.context, output = this.context;
+        const sameArea = input === output && sx === dx && sy === dy;
+        // For overlapping regions the source must be read before it is overwritten.
+        const backwards = input === output && dy > sy && dy < sy + height;
+        const band = pixelBandRows(width, height);
+        for (let offset = 0; offset < height; offset += band) {
+            const rows = Math.min(band, height - offset);
+            const y = backwards ? height - offset - rows : offset;
+            const to = output.getImageData(dx, dy + y, width, rows);
+            const from = sameArea ? to.data : input.getImageData(sx, sy + y, width, rows).data;
+            for (let index = 0; index < from.length; index += 4) to.data[index + writeChannel] = from[index + readChannel];
+            output.putImageData(to, dx, dy + y);
+        }
         this.update();
     }
     draw(source, matrix = null, color = null, blend = null, clip = null, smoothing = false) {
@@ -4669,11 +4828,9 @@ class BitmapData {
             return;
         }
         // ColorTransform belongs to the source. Empty pixels must not recolor the destination.
-        const gpuTint = solidTint(tint), pool = gpuTint ? solidTintSurfaces : tintSurfaces;
-        const surface = pool.pop() ?? document.createElement("canvas");
+        const gpuTint = solidTint(tint), kind = gpuTint ? "solid" : "tint";
         const width = this.width, height = this.height;
-        if (surface.width !== width) surface.width = width;
-        if (surface.height !== height) surface.height = height;
+        const surface = takeScratchLayer(kind, width, height);
         const context = surface.getContext("2d", { willReadFrequently: !gpuTint });
         try {
             context.resetTransform();
@@ -4683,7 +4840,7 @@ class BitmapData {
             tintPixels(context, width, height, tint, gpuTint);
             this.paint(surface, null, null, blend, clip, false);
         } finally {
-            if (width * height <= 262144 && pool.length < 4) pool.push(surface);
+            releaseScratchLayer(kind, surface);
         }
     }
     paint(pixels, node, matrix, blend, clip, smoothing, resources, context = this.context) {
@@ -4763,8 +4920,48 @@ function displacePixels(context, source, rect, effect) {
     return image;
 }
 
-const tintSurfaces = [], solidTintSurfaces = [], effectSurfaces = [];
-let gradientStrokeSurface;
+// Only scratch surfaces enter this pool. A shared limit prevents nested
+// effects from each retaining their own high-water mark. Never recycle a
+// surface across context modes or while a parent layer still owns it.
+const scratchLayers = [];
+let scratchPixels = 0;
+function takeScratchLayer(kind, width, height) {
+    let index = -1;
+    for (let i = scratchLayers.length - 1; i >= 0; --i) {
+        const item = scratchLayers[i];
+        if (item.kind !== kind) continue;
+        if (index < 0) index = i;
+        if (item.canvas.width === width && item.canvas.height === height) { index = i; break; }
+    }
+    let canvas;
+    if (index < 0) canvas = document.createElement("canvas");
+    else {
+        canvas = scratchLayers[index].canvas;
+        scratchLayers.splice(index, 1);
+        scratchPixels -= canvas.width * canvas.height;
+    }
+    // Shrink the contracting dimension first when swapping aspect ratios.
+    if (height < canvas.height) canvas.height = height;
+    if (width !== canvas.width) canvas.width = width;
+    if (height !== canvas.height) canvas.height = height;
+    return canvas;
+}
+function releaseScratchLayer(kind, canvas) {
+    const pixels = canvas.width * canvas.height;
+    if (pixels > 262144) { canvas.width = 0; return; }
+    while (scratchLayers.length >= 8 || scratchPixels + pixels > 524288) {
+        const oldest = scratchLayers.shift().canvas;
+        scratchPixels -= oldest.width * oldest.height;
+        oldest.width = 0;
+    }
+    scratchLayers.push({kind, canvas});
+    scratchPixels += pixels;
+}
+function dropScratchLayers() {
+    for (const {canvas} of scratchLayers) canvas.width = 0;
+    scratchLayers.length = scratchPixels = 0;
+}
+
 
 function solidTint(tint) {
     return tint[0] === 0 && tint[1] === 0 && tint[2] === 0 && tint[3] === 256 && tint[7] === 0;
@@ -4822,10 +5019,8 @@ function paintLayerSurface(node, context, tint, resources, crisp = false, effect
     const height = bounds ? Math.min(context.canvas.height + pad, Math.ceil(bounds.bottom) + pad) - top : context.canvas.height;
     if (!(width > 0 && height > 0)) return;
     const solid = tint && !crisp && solidTint(tint);
-    const pool = effects ? effectSurfaces : solid ? solidTintSurfaces : tintSurfaces;
-    const surface = pool.pop() ?? document.createElement("canvas");
-    if (surface.width !== width) surface.width = width;
-    if (surface.height !== height) surface.height = height;
+    const kind = effects ? (tint && !solid ? "effect-tint" : "effect") : solid ? "solid" : "tint";
+    const surface = takeScratchLayer(kind, width, height);
     const paint = surface.getContext("2d", { willReadFrequently: Boolean(tint && !solid) });
     try {
         paint.resetTransform();
@@ -4840,7 +5035,7 @@ function paintLayerSurface(node, context, tint, resources, crisp = false, effect
         else if (tint) tintPixels(paint, width, height, tint, solid, crisp);
         context.drawImage(surface, left, top);
     } finally {
-        if (width * height <= 262144 && pool.length < 4) pool.push(surface);
+        releaseScratchLayer(kind, surface);
     }
 }
 
@@ -5072,9 +5267,7 @@ function paintGradientStroke(node, context, shape, gradient) {
     const width = Math.min(context.canvas.width, Math.ceil(bounds.right) + padding) - left;
     const height = Math.min(context.canvas.height, Math.ceil(bounds.bottom) + padding) - top;
     if (!(width > 0 && height > 0)) return;
-    const surface = gradientStrokeSurface ??= document.createElement("canvas");
-    if (surface.width !== width) surface.width = width;
-    if (surface.height !== height) surface.height = height;
+    const surface = takeScratchLayer("stroke", width, height);
     const layer = surface.getContext("2d");
     layer.save();
     try {
@@ -5099,12 +5292,11 @@ function paintGradientStroke(node, context, shape, gradient) {
         context.restore();
     } finally {
         layer.restore();
-        if (width * height > 262144) gradientStrokeSurface = null;
+        releaseScratchLayer("stroke", surface);
     }
 }
 
-)JS" R"JS(let meshRasterSurface;
-
+)JS" R"JS(
 function meshTexel(texel, size, repeat) {
     if (texel >= 0 && texel < size) return texel;
     if (!repeat) return Math.max(0, Math.min(size - 1, texel));
@@ -5158,9 +5350,7 @@ function paintTexturedMesh(context, {bitmap, repeat, smooth, triangles, bounds})
     const width = Math.min(context.canvas.width, Math.ceil(box.right)) - left;
     const height = Math.min(context.canvas.height, Math.ceil(box.bottom)) - top;
     if (!(width > 0 && height > 0)) return;
-    const surface = meshRasterSurface ??= document.createElement("canvas");
-    if (surface.width !== width) surface.width = width;
-    if (surface.height !== height) surface.height = height;
+    const surface = takeScratchLayer("mesh", width, height);
     const raster = surface.getContext("2d");
     const image = raster.createImageData(width, height), output = image.data;
     const source = bitmap.sample ??= bitmap.context.getImageData(0, 0, tw, th).data;
@@ -5195,7 +5385,7 @@ function paintTexturedMesh(context, {bitmap, repeat, smooth, triangles, bounds})
     context.resetTransform();
     context.drawImage(surface, left, top);
     context.restore();
-    if (width * height > 262144) meshRasterSurface = null;
+    releaseScratchLayer("mesh", surface);
 }
 
 )JS" R"JS(function paintDisplayContents(node, context, resources) {
@@ -5363,22 +5553,33 @@ function scriptBitmap(data, pixelSnapping = "auto", smoothing = false) {
     const bitmapData = () => bitmap;
     bitmapSurfaces.set(surface, bitmapData);
     bitmapViews.set(view, bitmapData);
+    let copiedRevision = -1;
     const drawPixels = () => {
         if (!canvas.width || !canvas.height) return;
         const displacement = view.filters.find(filter => displayTypes.get(filter) === "DisplacementMapFilter" && filter.mapBitmap?.width && filter.mapBitmap.height);
-        if (displacement) context.putImageData(displacePixels(context, bitmap, bitmap.rect, displacement), 0, 0);
-        else {
+        const shaders = shaderFilters.get(node);
+        // Pure SVG filters change the presentation but not the source pixels.
+        // Avoid another full texture upload when the unfiltered copy is current.
+        if (displacement) {
+            copiedRevision = -1;
+            context.putImageData(displacePixels(context, bitmap, bitmap.rect, displacement), 0, 0);
+        } else if (shaders || copiedRevision !== bitmap.revision) {
+            displacementBuffers.delete(context);
             context.globalCompositeOperation = "copy";
             context.drawImage(bitmap.canvas, 0, 0);
+            copiedRevision = shaders ? -1 : bitmap.revision;
         }
-        if (shaderFilters.has(node)) applyShaderLayer(canvas, shaderFilters.get(node));
+        if (shaders) applyShaderLayer(canvas, shaders);
         if (node.closest("[data-flash-composite]")) surface.setAttribute("data-flash-pixels", bitmap.revision);
     };
     const redraw = () => {
         const width = bitmap?.width ?? 0, height = bitmap?.height ?? 0;
         if (canvas.width !== width || canvas.height !== height) {
-            canvas.width = width;
-            canvas.height = height;
+            copiedRevision = -1;
+            displacementBuffers.delete(context);
+            if (height < canvas.height) canvas.height = height;
+            if (canvas.width !== width) canvas.width = width;
+            if (canvas.height !== height) canvas.height = height;
             surface.setAttribute("width", width);
             surface.setAttribute("height", height);
         }
@@ -5396,6 +5597,7 @@ function scriptBitmap(data, pixelSnapping = "auto", smoothing = false) {
             get: () => bitmap,
             set: value => {
                 bitmap?.listeners?.delete(observer);
+                copiedRevision = -1;
                 bitmap = value ?? null;
                 bitmap?.listeners?.add(observer);
                 redraw();
@@ -7119,6 +7321,7 @@ async function loadMovieFiles(page, route = wasmRoutes.get(page.href)) {
     if (wasmRuntime) {
         if (!route) throw new Error("Film WebAssembly absent du catalogue : " + page.pathname);
         const loaded = await (await wasmRuntime).loadWasmMovie(movieExtension(route.html, ".wasm"));
+        if (loaded.scene.mediaDevices) prepareMediaDevices();
         if (loaded.scene.workspace) loaded.scene.workspace.source = route.source;
         return loaded;
     }
@@ -7128,7 +7331,9 @@ async function loadMovieFiles(page, route = wasmRoutes.get(page.href)) {
         import(new URL("actions.js", page).href),
     ]);
     if (!response.ok) throw new Error("Scène HTML5 indisponible : " + page.pathname + " · HTTP " + response.status);
-    return {scene: await response.json(), definitions, actions,
+    const scene = await response.json();
+    if (scene.mediaDevices) prepareMediaDevices();
+    return {scene, definitions, actions,
         size: Number(response.headers.get("content-length")) || 0, status: response.status};
 }
 
@@ -8478,16 +8683,26 @@ function describePlatform(value) {
 }
 
 )JS" R"JS(const mediaNames = new Map(), mediaDeviceIds = new Map();
-navigator.mediaDevices?.enumerateDevices().then(devices => {
-    for (const {kind, label, deviceId} of devices) {
-        const names = mediaNames.get(kind) ?? [];
-        names.push(label || (kind === "audioinput" ? "Microphone " : kind === "audiooutput" ? "Speaker " : "Camera ") + (names.length + 1));
-        mediaNames.set(kind, names);
-        const ids = mediaDeviceIds.get(kind) ?? [];
-        ids.push(deviceId);
-        mediaDeviceIds.set(kind, ids);
-    }
-}).catch(() => {});
+// Even asking for device names can start a separate video service.
+// Share the initial scan across application domains. Keep discovery asynchronous
+// because browsers can suspend enumeration while the page is hidden.
+let mediaScan;
+function prepareMediaDevices() {
+    return mediaScan ??= enumerateMediaDevices();
+}
+async function enumerateMediaDevices() {
+    try {
+        const devices = await navigator.mediaDevices?.enumerateDevices?.();
+        for (const {kind, label, deviceId} of devices ?? []) {
+            const names = mediaNames.get(kind) ?? [];
+            names.push(label || (kind === "audioinput" ? "Microphone " : kind === "audiooutput" ? "Speaker " : "Camera ") + (names.length + 1));
+            mediaNames.set(kind, names);
+            const ids = mediaDeviceIds.get(kind) ?? [];
+            ids.push(deviceId);
+            mediaDeviceIds.set(kind, ids);
+        }
+    } catch { /* Device names can be unavailable under the page's permissions policy. */ }
+}
 const registeredFonts = new Map();
 const classHooks = {
     native: nativeObject,
@@ -8504,6 +8719,8 @@ const classHooks = {
     nativeClass(name) {
         name = vendorAliases.get(name) ?? name;
         if (!nativeClasses.has(name)) {
+            // Also handle dynamically constructed class names and older bundles.
+            if (name === "Camera" || name === "Microphone" || name === "AudioDeviceManager") prepareMediaDevices();
             const event = name.endsWith("Event") && !Object.hasOwn(services.types, name);
             let type = function (...args) {
                 if (platformContracts.has(name)) throw new TypeError("Type ActionScript non constructible : " + name);
@@ -9513,31 +9730,46 @@ const legacy = createLegacyRuntime({
     }
 });
 
-)JS" R"JS(function displayView(owner, clip, layer, node) {
-    const state = Object.create(null), handlers = eventView(node);
-    let timeline;
+)JS" R"JS(// Artwork often has no script references. Share just the property names,
+// and create the bound methods, input state and transforms on first use.
+const layerControlKeys = new Map();
+const eventMembers = new Set(["addEventListener", "removeEventListener", "dispatchEvent", "hasEventListener", "willTrigger"]);
+const pointMethods = {
+    localToGlobal: (node, point) => transformPoint(point, node, stage),
+    globalToLocal: (node, point) => transformPoint(point, stage, node),
+    local3DToGlobal: (node, point) => projectDisplayPoint(node, point),
+    globalToLocal3D: (node, point) => unprojectDisplayPoint(node, point),
+    hitTestPoint: (node, x, y, shapeFlag) => displayHitPoint(node, x, y, shapeFlag),
+    hitTestObject: (node, target) => displayHitObject(node, target),
+};
+function layerControls(node, layer, kind) {
+    const access = pointerAccess(node, kind !== "DisplayObject", layer && (() => layer.row[13]));
+    installDisplayControls(access, node, kind);
+    return access;
+}
+function displayView(owner, clip, layer, node) {
+    const state = Object.create(null);
+    const kind = clip ? "MovieClip" : layer?.button ? "SimpleButton" : layer?.field ? "TextField" : "DisplayObject";
+    let timeline, handlers, access, appearance, points;
     if (clip) Object.defineProperties(state, {...spriteCursor(node), ...spriteDragging(node)});
+    if (kind !== "DisplayObject") initializePointer(node);
+    let keys = layerControlKeys.get(kind);
+    if (!keys) {
+        access = layerControls(node, layer, kind);
+        keys = new Set(Object.getOwnPropertyNames(access));
+        layerControlKeys.set(kind, keys);
+    }
     let effects = [];
-    const appearance = displayTransform(node, () => effects, matrix => {
+    const transform = () => appearance ??= displayTransform(node, () => effects, matrix => {
         if (!layer) { setDisplayMatrix(node, matrix); return; }
         layer.overrides.matrix = [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx * 20, matrix.ty * 20];
         for (const key of ["x", "y", "scaleX", "scaleY", "rotation"]) delete layer.overrides[key];
         (owner ?? clip).update(layer, true);
     }, () => { if (layer) (owner ?? clip).update(layer); });
-    const access = pointerAccess(node, Boolean(clip || layer?.field || layer?.button), layer && (() => layer.row[13]));
-    installDisplayControls(access, node, clip ? "MovieClip" : layer?.button ? "SimpleButton" : "DisplayObject");
-    const points = {
-        localToGlobal: point => transformPoint(point, node, stage),
-        globalToLocal: point => transformPoint(point, stage, node),
-        local3DToGlobal: point => projectDisplayPoint(node, point),
-        globalToLocal3D: point => unprojectDisplayPoint(node, point),
-        hitTestPoint: (x, y, shapeFlag) => displayHitPoint(node, x, y, shapeFlag),
-        hitTestObject: target => displayHitObject(node, target),
-    };
     const view = new Proxy(state, {
         get(_, name) {
             if (typeof name !== "string") return undefined;
-            if (Object.hasOwn(handlers, name)) return handlers[name];
+            if (eventMembers.has(name)) return (handlers ??= eventView(node))[name];
             if (name === "stage") return stageView;
             if (name === "loaderInfo") return clip?.info ?? owner?.info ?? loaderInfo;
             if (name === "parent") return displayParents.get(node)?.() ?? null;
@@ -9545,7 +9777,7 @@ const legacy = createLegacyRuntime({
             if (name === "name") return layer?.overrides.name ?? layer?.row[4] ?? state.name ?? "";
             if (name === "mask") return scriptMasks.get(node)?.view ?? null;
             if (name === "cacheAsBitmap") return bitmapCached(node);
-            if (name === "transform") return appearance;
+            if (name === "transform") return transform();
             if (name === "alpha" && scriptColors.has(node)) return scriptColors.get(node).alphaMultiplier;
             if (name === "filters") return copyBitmapFilters(effects);
             if (name === "focus") return layer?.field?.focus ?? (() => {
@@ -9557,8 +9789,11 @@ const legacy = createLegacyRuntime({
             if (name === "mouseX") return positionIn(node).x;
             if (name === "mouseY") return positionIn(node).y;
             if (name === "rotationZ") return layer ? property(layer, "rotation") : state.rotation ?? 0;
-            if (Object.hasOwn(points, name)) return points[name];
-            if (Object.hasOwn(access, name)) return access[name];
+            if (Object.hasOwn(pointMethods, name)) {
+                points ??= Object.create(null);
+                return points[name] ??= pointMethods[name].bind(null, node);
+            }
+            if (keys.has(name)) return (access ??= layerControls(node, layer, kind))[name];
             if (name === "text" && layer?.staticText) return staticTextValue(layer.staticText);
             if (clip) {
                 if (name === "graphics") return clip.drawGraphics();
@@ -9585,12 +9820,12 @@ const legacy = createLegacyRuntime({
                 displayOwners.get(node)?.invalidateNames();
                 if (owner) owner.namedLayers = null;
             }
-            else if (name === "filters") { effects = copyBitmapFilters(value); trackShaderFilters(node, effects); appearance.update(); }
+            else if (name === "filters") { effects = copyBitmapFilters(value); trackShaderFilters(node, effects); transform().update(); }
             else if (name === "alpha" && scriptColors.has(node)) {
                 scriptColors.get(node).alphaMultiplier = Number(value);
-                appearance.update();
+                transform().update();
             }
-            else if (Object.hasOwn(access, name)) access[name] = value;
+            else if (keys.has(name)) (access ??= layerControls(node, layer, kind))[name] = value;
             else if (layer?.field && Object.hasOwn(layer.field, name) && name !== "node") {
                 layer.field[name] = value;
                 if (name === "type" || name === "displayAsPassword") refreshAccessibleView(node);
@@ -9716,6 +9951,11 @@ function tileBacking(layers) {
     return backing && {node:backing, owners};
 }
 
+function setLayerAttribute(node, name, value) {
+    const text = String(value);
+    if (node.getAttribute(name) !== text) node.setAttribute(name, text);
+}
+
 class Clip {
     constructor(id, node, ancestors = [], parent, layer, bindType = true, bundle = parent?.bundle ?? mainBundle) {
         this.id = id;
@@ -9727,15 +9967,15 @@ class Clip {
         this.info = parent?.info;
         this.data = bundle.scene.clips[id];
         this.layers = new Map();
-        this.variables = Object.create(null);
+        this.legacyVariables = null;
         this.frame = 0;
         this.playing = true;
         this.started = false;
         this.calls = 0;
-        this.maskNodes = new Map();
+        this.maskNodes = null;
         this.timelineChildren = [];
         this.animated = this.data.frames.length > 1;
-        this.frameScripts = new Map();
+        this.frameScripts = null;
         this.childList = displayChildren(node, () => this.view, () => this.refreshMasks());
         displayLists.set(node, this.childList);
         const { view } = displayView(parent, this, layer, node);
@@ -9769,6 +10009,7 @@ class Clip {
         } finally { this.timelineJumpDepth--; }
     }
     elapsed() { return Math.trunc(performance.now() - playbackEpoch); }
+    get variables() { return this.legacyVariables ??= Object.create(null); }
     legacyContext() { return legacy.context(this); }
     runLegacyClipEvent(flags, key = 0) {
         for (const [mask, expectedKey, action] of this.legacyClipHandlers ?? []) {
@@ -10080,13 +10321,9 @@ class Clip {
             const cos = Math.cos(rotation), sin = Math.sin(rotation);
             [a, b, c, d] = [a*cos-b*sin, a*sin+b*cos, c*cos-d*sin, c*sin+d*cos];
         }
-        const put = (name, value) => {
-            const text = String(value);
-            if (node.getAttribute(name) !== text) node.setAttribute(name, text);
-        };
         if (Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(c) && Number.isFinite(d) &&
             Number.isFinite(x) && Number.isFinite(y))
-            put("transform", "matrix(" + a + " " + b + " " + c + " " + d + " " + x + " " + y + ")");
+            setLayerAttribute(node, "transform", "matrix(" + a + " " + b + " " + c + " " + d + " " + x + " " + y + ")");
         if (geometryOnly) return;
         if (layer.asset && row[11] !== layer.ratio) {
             layer.ratio = row[11];
@@ -10115,9 +10352,9 @@ class Clip {
             if (rgbScopeRefs.size) colorScopesDirty = true;
         }
         layer.opacity = transform || explicitColor ? 1 : overrides.alpha ?? row[3];
-        put("opacity", layer.opacity);
+        setLayerAttribute(node, "opacity", layer.opacity);
         this.updateLayerBlend(layer);
-        put("display", (overrides.visible ?? row[6]) ? "inline" : "none");
+        setLayerAttribute(node, "display", (overrides.visible ?? row[6]) ? "inline" : "none");
     }
 
     updateLayerBlend(layer) {
@@ -10139,7 +10376,8 @@ class Clip {
 
 )JS" R"JS(    refreshMasks() {
         if (this.parentLayer?.tileWrapper) this.parent.invalidateTileBacking(this.parentLayer);
-        const items = new Map(), masksByLayer = new Map();
+        const items = new Map();
+        let masksByLayer = null;
         const layers = [...this.layers].sort((a, b) => a[0] - b[0]);
         this.childList.synchronize(layers.map(([, layer]) => layer.view));
         const visibleLayers = new Set(this.childList.order);
@@ -10150,18 +10388,18 @@ class Clip {
             if (layer.child?.animated) this.timelineChildren.push(layer.child);
             if (active.length) active = active.filter(mask => mask.end >= depth);
             if (layer.row[5] > depth) {
-                let mask = this.maskNodes.get(layer.node);
+                let mask = this.maskNodes?.get(layer.node);
                 if (!mask) {
                     mask = element("mask", { id: "mask-" + (++masks), "mask-type": "alpha" });
                     symbols.append(mask);
                 }
                 layer.maskKey = undefined;
                 if (layer.node.parentNode !== mask) mask.append(layer.node);
-                masksByLayer.set(layer.node, mask);
+                (masksByLayer ??= new Map()).set(layer.node, mask);
                 active.push({ id: mask.id, end: layer.row[5] });
                 items.set(layer.view, null);
             } else {
-                const key = active.map(mask => mask.id).join(" ");
+                const key = active.length ? active.map(mask => mask.id).join(" ") : "";
                 if (layer.maskKey !== key) {
                     layer.maskKey = key;
                     let node = layer.node;
@@ -10175,7 +10413,7 @@ class Clip {
                 items.set(layer.view, layer.rendered);
             }
         }
-        for (const [node, mask] of this.maskNodes) if (!masksByLayer.has(node)) mask.remove();
+        if (this.maskNodes) for (const [node, mask] of this.maskNodes) if (!masksByLayer?.has(node)) mask.remove();
         this.maskNodes = masksByLayer;
         this.animated = this.data.frames.length > 1 || this.timelineChildren.length > 0;
         const ordered = this.childList.order.map(view => items.has(view) ? items.get(view) : displayNodes.get(view)).filter(Boolean);
@@ -10198,8 +10436,10 @@ class Clip {
         if (this.bundle.actions.length) legacy.detach(this);
         this.releaseStream();
         for (const layer of this.layers.values()) layer.child?.detach();
-        for (const mask of this.maskNodes.values()) mask.remove();
-        this.maskNodes.clear();
+        if (this.maskNodes) {
+            for (const mask of this.maskNodes.values()) mask.remove();
+            this.maskNodes = null;
+        }
     }
 
     seek(requested, dispatch = true) {
@@ -10267,7 +10507,7 @@ class Clip {
         const [, , , action, events] = this.data.frames[this.frame - 1];
         for (const sound of events) playSound(sound, this);
         this.run(action);
-        const callback = this.frameScripts.get(this.frame);
+        const callback = this.frameScripts?.get(this.frame);
         if (callback) {
             this.executingFrameScript = true;
             try { callback(); }
@@ -10411,6 +10651,7 @@ function requestBackgroundFrame(delay) {
 let paintFrame = null, hiddenTimer = null;
 function scheduleFrame() {
     if (document.hidden) {
+        if (scratchLayers.length) dropScratchLayers();
         const delay = Math.min(1000, Math.max(200, 1000 / stageView.frameRate - accumulated));
         requestBackgroundFrame(delay);
     } else {
@@ -11143,6 +11384,8 @@ ExportReport write_package(const Movie& movie, const std::filesystem::path& sour
             scene += "\"source\":" + web::json_string(workspace_url) + ",";
         scene += "\"sha256\":" + web::json_string(workspace_digest) + "}";
     }
+    if (scripts.uses_media_devices)
+        scene += ",\"mediaDevices\":true";
     if (!wasm.functions.empty())
         scene += ",\"wasmMethods\":" + std::to_string(wasm.functions.size());
     scene += "}";

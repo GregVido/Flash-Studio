@@ -41,7 +41,10 @@ for (const [width,height,baseX,baseY,passes] of sizes) {
         const args = [baseX,baseY,passes,mask*60001-255543,!!(mask&4),!!(mask&2),mask,!!(mask&1),[{x:-3.3,y:7.8}]];
         const work = {width,height,transparent:true,update(){},context:{
             createImageData(w,h) { return {data:new Uint8ClampedArray(w*h*4)}; },
-            putImageData(image) { this.out = image.data; }
+            putImageData(image, x, y, sx, sy, w, rows = height) {
+                this.out ??= new Uint8ClampedArray(width * height * 4);
+                this.out.set(image.data.subarray(0, width * rows * 4), y * width * 4);
+            }
         }};
         let reference;
         for (const method of [...before.methods,...after.methods]) {

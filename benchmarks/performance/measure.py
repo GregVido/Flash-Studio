@@ -70,20 +70,28 @@ def measure(args, name, engine):
     if proc.returncode or not all(k in markers for k in ("host", "ready", "start", "done")):
         raise RuntimeError(f"{name}/{engine}: missing report. {output[-1800:]}")
     expected = {"VectorFlow": 120, "AtlasMemory": 1, "HeapArena": 1}.get(name, 7)
-    if len(times) != expected or not signature or min(times) < 0 or sum(times) == 0:
+    # A single allocation phase may end within the same getTimer() tick.
+    # Only accept that reading when the full memory trace can be verified.
+    memory_run = name in ("HeapArena", "AtlasMemory")
+    if len(times) != expected or not signature or min(times) < 0 or (not memory_run and sum(times) == 0):
         raise ValueError(f"{name}/{engine}: invalid result {times} {signature}")
     result = dict(movie=name, engine=engine, host=host, ms=times, signature=signature)
-    if name in ("HeapArena", "AtlasMemory"):
+    if memory_run:
+        if "held" not in markers or "released" not in markers:
+            raise ValueError(f"{name}/{engine}: incomplete memory phases")
+        start, held_at, released, done = (markers[key] for key in ("start", "held", "released", "done"))
+        if not start <= held_at < released < done:
+            raise ValueError(f"{name}/{engine}: invalid memory phase order")
+
         def window(a, b):
             values = [value for t, value in samples if a <= t < b]
             if len(values) < 5:
                 raise ValueError(f"Incomplete memory sample in {engine}: {len(values)}")
             return values
-        start = markers["start"]
         baseline = window(start - 400, start)
-        peak = window(start, markers["released"])
-        held = window(markers["held"] + 300, markers["released"] - 50)
-        after = window(markers["released"] + 850, markers["done"] - 30)
+        peak = window(start, released)
+        held = window(held_at + 300, released - 50)
+        after = window(released + 850, done - 30)
         result["privateBytes"] = dict(baseline=statistics.median(baseline), peak=max(peak),
                                       held=statistics.median(held), after=statistics.median(after),
                                       samples=len(peak))

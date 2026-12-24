@@ -220,6 +220,19 @@ WebProgram movie_scripts(const Movie& movie, ExportReport& report, std::set<std:
                 auto& abc = modules.try_emplace(tag, abc_bytecode(movie, tag)).first->second;
                 if (references)
                     find_references(abc, *references);
+                // Class references and literal getDefinitionByName arguments live
+                // in the ABC string pool. Check all modules, including loaded SWFs.
+                if (!result.uses_media_devices)
+                    for (std::string_view name : abc.strings())
+                    {
+                        if (name.starts_with("flash.media::")) name.remove_prefix(13);
+                        else if (name.starts_with("flash.media.")) name.remove_prefix(12);
+                        if (name == "Camera" || name == "Microphone" || name == "AudioDeviceManager")
+                        {
+                            result.uses_media_devices = true;
+                            break;
+                        }
+                    }
                 for (const auto& type : abc.classes())
                     if (!classes.emplace(type.qualified, ClassInput{tag, &type}).second)
                         omission(report, std::format("ABC {} : classe {} définie plusieurs fois.", tag, type.qualified));

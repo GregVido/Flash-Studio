@@ -148,18 +148,16 @@ export async function imageKernels() {
         return new Uint8Array(memory.buffer, 0, bytes);
     };
     return {
-        perlin(data, width, height, grid, lattice, passes, channels, grayscale, fractal) {
+        perlin(data, width, height, grid, lattice, passes, channels, grayscale, fractal, publish) {
             if (data.length < 32768 || !kernel.perlinRows) return false;
             // The kernel writes pixels starting at 0. Keep just a band of
             // output, followed by one X table per octave and the current Y rows.
-            if (!width || !height || width > 65535 || data.length !== width * height * 4 ||
-                grid.byteLength !== (width + height) * passes * 24) return false;
             const bytesPerRow = width * 4, band = bandHeight(bytesPerRow, height);
+            if (!width || !height || width > 65535 || data.length !== bytesPerRow * (publish ? band : height) ||
+                grid.byteLength !== (width + height) * passes * 24) return false;
             const axis = Math.ceil(band * bytesPerRow / 8) * 8;
             const table = axis + (width + band) * passes * 24;
             const row = table + lattice.byteLength;
-            if (Math.ceil(data.length / 8) * 8 + grid.byteLength + lattice.byteLength + (width + 1) * 8 > scratchLimit)
-                return false;
             const scratch = reserve(row + (width + 1) * 8);
             if (!scratch) return false;
             // Within a lattice cell every column uses the same four gradients.
@@ -199,7 +197,8 @@ export async function imageKernels() {
                 const gradients = axis + (width + rows) * passes * 24;
                 if (!top || rows !== band) scratch.set(new Uint8Array(lattice), gradients);
                 kernel.perlinRows(axis, width, rows, passes, gradients, channels, Number(grayscale), Number(fractal), row);
-                data.set(scratch.subarray(0, rows * bytesPerRow), top * bytesPerRow);
+                data.set(scratch.subarray(0, rows * bytesPerRow), publish ? 0 : top * bytesPerRow);
+                if (publish) publish(top, rows);
             }
             return true;
         },
@@ -228,32 +227,56 @@ export async function imageKernels() {
                 !Number.isSafeInteger(mapLeft) || !Number.isSafeInteger(mapTop) ||
                 Math.abs(mapLeft) > 0x7fffff || Math.abs(mapTop) > 0x7fffff ||
                 Math.abs(dx) > 65536 || Math.abs(dy) > 65536) return false;
-            // Output rows only sample the corresponding map rows. Source
-            // sampling can wrap in both axes, so retain the entire source.
             if (!width || !height || output.length !== width * height * 4 ||
+                source.length !== sourceWidth * sourceHeight * 4 || map.length !== mapWidth * mapHeight * 4 ||
                 source.length + map.length + output.length > scratchLimit) return false;
-            const mapAddress = source.length;
             const band = bandHeight((width + mapWidth) * 4, height);
+            const sx = Object.hasOwn(shifts, componentX) ? shifts[componentX] : -1;
+            const sy = Object.hasOwn(shifts, componentY) ? shifts[componentY] : -1;
+            const edgeMode = Object.hasOwn(edgeModes, mode) ? edgeModes[mode] : 0;
+            // Each map channel is in [-128,127] after subtracting the bias.
+            // Keep enough neighbouring rows for every possible vertical read.
+            const radius = sy < 0 ? 0 : Math.ceil(Math.abs(dy) * 128);
+            // Roll the source window forward instead of recopying its
+            // overlapping rows. In-place filters need the original bytes.
+            const stride = sourceWidth * 4;
+            const sourceRows = band + 2 * radius;
+            const rolling = output.buffer !== source.buffer && kernel.displace.length >= 20 &&
+                sourceRows * stride + sourceHeight * 4 < source.length;
+            const table = rolling ? sourceRows * stride : 0;
+            const mapAddress = rolling ? table + sourceHeight * 4 : source.length;
             const mapRows = output.buffer === map.buffer ? mapHeight : Math.min(band, mapHeight);
             const outAddress = mapAddress + mapRows * mapWidth * 4;
             const scratch = reserve(outAddress + band * width * 4);
             if (!scratch) return false;
-            scratch.set(source);
+            const addresses = rolling ? new Uint32Array(scratch.buffer, table, sourceHeight) : null;
+            if (!rolling) scratch.set(source);
             const fullMap = mapRows === mapHeight;
             if (fullMap) scratch.set(map, mapAddress);
             const opacity = Math.max(0, Math.min(255, edge[3]));
             const packed = edge[0] | edge[1] << 8 | edge[2] << 16 | opacity << 24;
-            const sx = Object.hasOwn(shifts, componentX) ? shifts[componentX] : -1;
-            const sy = Object.hasOwn(shifts, componentY) ? shifts[componentY] : -1;
-            const edgeMode = Object.hasOwn(edgeModes, mode) ? edgeModes[mode] : 0;
+            let cursor = 0, next = top - radius;
             for (let y = 0; y < height; y += band) {
                 const rows = Math.min(band, height - y);
+                if (rolling) {
+                    // Virtual rows outside the image wrap around. Every active
+                    // window is shorter than the image and has unique row IDs.
+                    const limit = top + y + rows + radius;
+                    while (next < limit) {
+                        const row = (next + sourceHeight) % sourceHeight;
+                        const count = Math.min(limit - next, sourceHeight - row, sourceRows - cursor);
+                        scratch.set(source.subarray(row * stride, (row + count) * stride), cursor * stride);
+                        for (let i = 0; i < count; ++i) addresses[row + i] = (cursor + i) * stride;
+                        cursor = (cursor + count) % sourceRows;
+                        next += count;
+                    }
+                }
                 const start = fullMap ? 0 : Math.max(0, top + y - mapTop);
                 const end = fullMap ? mapHeight : Math.min(mapHeight, top + y + rows - mapTop);
                 if (!fullMap && end > start)
                     scratch.set(map.subarray(start * mapWidth * 4, end * mapWidth * 4), mapAddress);
                 kernel.displace(0, mapAddress, outAddress, sourceWidth, sourceHeight, mapWidth, Math.max(0, end - start),
-                    left, top + y, width, rows, mapLeft, mapTop + start, sx, sy, dx, dy, edgeMode, packed);
+                    left, top + y, width, rows, mapLeft, mapTop + start, sx, sy, dx, dy, edgeMode, packed, table);
                 output.set(scratch.subarray(outAddress, outAddress + rows * width * 4), y * width * 4);
             }
             return true;

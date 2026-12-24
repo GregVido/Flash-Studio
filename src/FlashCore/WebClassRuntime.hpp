@@ -232,7 +232,7 @@ const defineInteger = (convert, minimum, maximum) => Object.defineProperties(con
 export const integerTypes = {int: defineInteger(toInt, -2147483648, 2147483647), uint: defineInteger(toUint, 0, 4294967295)};
 const vectorIndex = /^(0|[1-9]\d*)$/;
 
-export function typedVector(type, initial, fixed) {
+export function typedVector(type, initial, fixed, elementAt = null) {
     const items = [];
     const keyType = type.slice(type.lastIndexOf(".") + 1);
     const append = value => items.push(coerce(keyType, value));
@@ -240,7 +240,11 @@ export function typedVector(type, initial, fixed) {
         const size = initial >>> 0;
         if (size > 0x1000000) throw new RangeError("Taille de Vector invalide.");
         items.length = size;
-        items.fill(keyType === "Number" ? 0 : defaultValue(keyType));
+        // Native producers can populate a fresh vector before it becomes
+        // observable. Preserve the same element coercion as indexed writes.
+        if (elementAt) {
+            for (let i = 0; i < size; ++i) items[i] = coerce(keyType, elementAt(i));
+        } else items.fill(keyType === "Number" ? 0 : defaultValue(keyType));
     } else for (const value of initial ?? []) append(value);
     let oldMethods;
     const view = new Proxy(items, {
@@ -395,8 +399,8 @@ export class ConvertedClasses {
 
     #record(name, host, staticAccess) {
         const { sealed } = this.#definition(name);
-        return { name, host, staticAccess, sealed, registry: this, fields: new Map(), members: null, contexts: new Map(),
-            constructors: new Set(), dynamic: Object.create(null), phase: "declared", view: null };
+        return { name, host, staticAccess, sealed, registry: this, layers: [], members: null,
+            dynamic: Object.create(null), phase: "declared", view: null };
     }
 
     #prototype(name) {
@@ -448,10 +452,12 @@ export class ConvertedClasses {
 
     #member(members, staticAccess, start, lexical, key) {
         if (typeof key !== "string") return null;
-        const cached = members.get(key);
-        if (cached !== undefined) return cached;
         const entry = this.#findMember(staticAccess, start, lexical, key);
-        if (entry !== null || members.size < 256) members.set(key, entry);
+        if (entry?.field) entry.layer = staticAccess ? 0 : this.#lineage(entry.owner).length - 1;
+        if (entry !== null || members.size < 256) {
+            members.entries[key] = entry;
+            ++members.size;
+        }
         return entry;
     }
 
@@ -496,9 +502,9 @@ export class ConvertedClasses {
         const call = method.call;
         if (method.wasm !== undefined || !call || method.error)
             return (...args) => this.#invoke(record, owner, method, args);
-        // Keep the receiver's lexical context on the bound method. It is
-        // immutable for this receiver, including calls made via an event.
-        let context;
+        // The owner layer stays stable even for detached event handlers.
+        // Share its lazy lexical view between all methods of this owner.
+        const layer = this.#layer(record, owner);
         return (...args) => {
             if (instrumentation.trace || this.#depth >= 128 || method.error || method.call !== call || method.wasm !== undefined)
                 return this.#invoke(record, owner, method, args);
@@ -506,8 +512,7 @@ export class ConvertedClasses {
             try {
                 ++this.#depth;
                 this.#activeOwner = owner;
-                context ??= this.#context(record, owner);
-                return call(context, ...args);
+                return call(layer.context ?? this.#context(record, owner), ...args);
             } finally {
                 this.#activeOwner = previousOwner;
                 --this.#depth;
@@ -515,18 +520,17 @@ export class ConvertedClasses {
         };
     }
 
-    #proxy(record, start, lexical = "") {
+    // Traps and the lexical lookup cache depend on the class, not the
+    // instance. Keep the receiver on the handler, never in the shared cache.
+    #traps(scopes, start, lexical, staticAccess, dynamicScope) {
         const registry = this;
-        const scope = (record.staticAccess ? "s:" : "i:") + start;
-        let scopes = registry.#members.get(scope);
-        if (!scopes) { scopes = new Map(); registry.#members.set(scope, scopes); }
         const cache = owner => {
             let members = scopes.get(owner);
-            if (!members) { members = new Map(); scopes.set(owner, members); }
+            if (!members) { members = {entries: Object.create(null), size: 0}; scopes.set(owner, members); }
             return members;
         };
+        const instanceCheck = name => value => registry.isType(value, name);
         const members = cache(lexical);
-        const dynamicScope = !lexical && start === record.name && !record.staticAccess;
         let previousOwner = "", activeLexical = lexical, activeMembers = members;
         const find = dynamicScope ? key => {
             const owner = registry.#activeOwner;
@@ -535,37 +539,36 @@ export class ConvertedClasses {
                 activeLexical = owner && registry.#lineage(start).includes(owner) ? owner : "";
                 activeMembers = activeLexical ? cache(activeLexical) : members;
             }
-            return registry.#member(activeMembers, false, start, activeLexical, key);
+            const cached = activeMembers.entries[key];
+            return cached !== undefined ? cached : registry.#member(activeMembers, false, start, activeLexical, key);
         } : key => {
-            return registry.#member(members, record.staticAccess, start, lexical, key);
+            const cached = members.entries[key];
+            return cached !== undefined ? cached : registry.#member(members, staticAccess, start, lexical, key);
         };
-        const target = record.staticAccess ? function (value) {
-            if (value == null || registry.isType(value, record.name)) return value;
-            throw new TypeError("Conversion ActionScript invalide vers " + record.name);
-        } : record.dynamic;
-        const prototype = this.#prototype(record.name);
-        if (record.staticAccess) Object.defineProperty(target, "prototype", {value: prototype, writable: false});
-        const view = new Proxy(target, {
-            construct: (_, args) => this.create(record.name, args),
-            getPrototypeOf: target => record.staticAccess ? Reflect.getPrototypeOf(target) : prototype,
-            has: (target, key) => Reflect.has(target, key) || Boolean(find(key)) ||
-                owns(record.dynamic, key) || (record.host != null && key in record.host) ||
-                (!record.staticAccess && key in prototype),
-            get: (_, key) => {
-                if (key === Symbol.hasInstance && record.staticAccess) return value => registry.isType(value, record.name);
+        return {
+            construct(_, args) { return registry.create(this.record.name, args); },
+            getPrototypeOf(target) { return staticAccess ? Reflect.getPrototypeOf(target) : this.prototype; },
+            has(target, key) {
+                const {record, prototype} = this;
+                return Reflect.has(target, key) || Boolean(find(key)) || owns(record.dynamic, key) ||
+                    (record.host != null && key in record.host) || (!staticAccess && key in prototype);
+            },
+            get(_, key) {
+                const {record, prototype} = this;
+                if (key === Symbol.hasInstance && staticAccess) return instanceCheck(record.name);
                 if (typeof key !== "string") return undefined;
-                if (record.staticAccess && key === "prototype") return prototype;
+                if (staticAccess && key === "prototype") return prototype;
                 const entry = find(key);
-                if (entry?.getter) return this.#invoke(record, entry.getterOwner ?? entry.owner, entry.getter, emptyArguments);
+                if (entry?.getter) return registry.#invoke(record, entry.getterOwner ?? entry.owner, entry.getter, emptyArguments);
                 if (entry?.field) {
-                    const value = record.fields.get(entry.owner)?.[key];
+                    const value = record.layers[entry.layer]?.values?.[key];
                     return value == null ? record.host?.[key] ?? value : value;
                 }
                 if (entry?.method) {
                     const methods = record.members ??= new Map();
                     let method = methods.get(entry.method);
                     if (!method) {
-                        method = this.#bind(record, entry.owner, entry.method);
+                        method = registry.#bind(record, entry.owner, entry.method);
                         methods.set(entry.method, method);
                         if (!record.staticAccess) methodReceivers.set(method, new WeakRef(record.view));
                     }
@@ -575,7 +578,7 @@ export class ConvertedClasses {
                 const value = record.host?.[key];
                 if (value === undefined && !(record.host && key in record.host)) {
                     if (record.staticAccess && key === "length")
-                        return Math.max(0, (this.#definition(record.name).construct?.call?.length ?? 1) - 1);
+                        return Math.max(0, (registry.#definition(record.name).construct?.call?.length ?? 1) - 1);
                     if (!record.staticAccess && key in prototype) {
                         const inherited = Reflect.get(prototype, key, record.view);
                         return inherited === Object.prototype[key] && owns(objectMethods, key) ? objectMethods[key] : inherited;
@@ -586,17 +589,45 @@ export class ConvertedClasses {
                     throw new ReferenceError("Propriété ActionScript introuvable : " + record.name + "." + key);
                 return value;
             },
-            set: (_, key, value) => {
+            set(_, key, value) {
+                const {record} = this;
                 if (record.staticAccess && key === "prototype") throw new TypeError("Prototype de classe en lecture seule.");
                 const entry = find(key);
-                if (entry?.setter) this.#invoke(record, entry.setterOwner ?? entry.owner, entry.setter, [value]);
-                else if (entry?.field) record.fields.get(entry.owner)[key] = coerce(entry.field.type, value);
+                if (entry?.setter) registry.#invoke(record, entry.setterOwner ?? entry.owner, entry.setter, [value]);
+                else if (entry?.field) record.layers[entry.layer].values[key] = coerce(entry.field.type, value);
                 else if (entry?.getter || entry?.method) throw new TypeError("Propriété ActionScript en lecture seule : " + String(key));
                 else if (record.host) record.host[key] = value;
                 else record.dynamic[key] = value;
                 return true;
             },
-        });
+        };
+    }
+
+    #proxy(record, start, lexical = "") {
+        const registry = this;
+        const scope = (record.staticAccess ? "s:" : "i:") + start;
+        let group = this.#members.get(scope);
+        if (!group) {
+            group = {scopes: new Map(), handlers: new Map()};
+            this.#members.set(scope, group);
+        }
+        // A super view starts at the same class as a direct instance but
+        // does not inherit the currently executing method's private scope.
+        const dynamicScope = !lexical && start === record.name && !record.staticAccess;
+        const key = dynamicScope ? null : lexical;
+        let traps = group.handlers.get(key);
+        if (!traps) {
+            traps = this.#traps(group.scopes, start, lexical, record.staticAccess, dynamicScope);
+            group.handlers.set(key, traps);
+        }
+        const target = record.staticAccess ? function (value) {
+            if (value == null || registry.isType(value, record.name)) return value;
+            throw new TypeError("Conversion ActionScript invalide vers " + record.name);
+        } : record.dynamic;
+        const prototype = this.#prototype(record.name);
+        if (record.staticAccess) Object.defineProperty(target, "prototype", {value: prototype, writable: false});
+        const view = new Proxy(target, { record, prototype, construct: traps.construct,
+            getPrototypeOf: traps.getPrototypeOf, has: traps.has, get: traps.get, set: traps.set });
         if (record.staticAccess && !lexical) {
             registerClass(view);
             Object.defineProperty(prototype, "constructor", {value: view, writable: true, configurable: true});
@@ -695,14 +726,23 @@ export class ConvertedClasses {
         };
     }
 
+    // A class keeps the same base-first index throughout its descendants.
+    // Keep slots, lexical context and the constructor guard together instead
+    // of allocating two Maps and a Set for every instance. Native bindings
+    // may call a method before initialize(), so layers are also created lazily.
+    #layer(record, owner) {
+        const index = record.staticAccess ? 0 : this.#lineage(owner).length - 1;
+        return record.layers[index] ??= {values: null, context: null, constructed: false};
+    }
+
     #context(record, owner) {
-        let context = record.contexts.get(owner);
-        if (context) return context;
+        const layer = this.#layer(record, owner);
+        if (layer.context) return layer.context;
         const registry = this;
         const base = this.#definition(owner).base;
         const view = this.#proxy(record, record.name, owner);
         let superView, staticView;
-        context = {
+        return layer.context = {
             __proto__: this.#services ??= this.#makeServices(),
             view, self: record.view,
             get superView() { return superView ??= registry.#proxy(record, base); },
@@ -727,23 +767,27 @@ export class ConvertedClasses {
                 return fallback === record.view ? view : fallback;
             },
         };
-        record.contexts.set(owner, context);
-        return context;
     }
 
     #defaults(record, owners) {
-        for (const owner of owners) {
-            const { slots, staticSlots } = this.#definition(owner);
-            const declarations = record.staticAccess ? staticSlots : slots;
-            const values = Object.create(null);
-            for (const [key, slot] of Object.entries(declarations)) values[key] = defaultValue(slot.type);
-            record.fields.set(owner, values);
+        // Initialize all defaults before evaluating any slot expression.
+        // Walk the shared derived-first lineage backwards without copying it.
+        for (let i = owners.length - 1; i >= 0; --i) {
+            const owner = owners[i], layer = this.#layer(record, owner);
+            const def = this.#definition(owner);
+            const slots = record.staticAccess ? def.staticSlots : def.slots;
+            for (const key in slots) if (owns(slots, key))
+                (layer.values ??= Object.create(null))[key] = defaultValue(slots[key].type);
         }
-        for (const owner of owners) {
-            const { slots, staticSlots } = this.#definition(owner);
-            const declarations = record.staticAccess ? staticSlots : slots;
-            for (const [key, slot] of Object.entries(declarations))
-                if (slot.value) record.fields.get(owner)[key] = coerce(slot.type, slot.value(this.#context(record, owner)));
+        for (let i = owners.length - 1; i >= 0; --i) {
+            const owner = owners[i], values = record.layers[owners.length - 1 - i].values;
+            if (!values) continue;
+            const def = this.#definition(owner);
+            const slots = record.staticAccess ? def.staticSlots : def.slots;
+            for (const key in slots) if (owns(slots, key)) {
+                const slot = slots[key];
+                if (slot.value) values[key] = coerce(slot.type, slot.value(this.#context(record, owner)));
+            }
         }
     }
 
@@ -778,8 +822,9 @@ export class ConvertedClasses {
             this.#hooks.initializeBase?.(name, record.host, args);
             return;
         }
-        if (record.constructors.has(name)) throw new Error("Constructeur ActionScript répété : " + name);
-        record.constructors.add(name);
+        const layer = this.#layer(record, name);
+        if (layer.constructed) throw new Error("Constructeur ActionScript répété : " + name);
+        layer.constructed = true;
         const definition = this.#definition(name);
         if (definition.construct) this.#invoke(record, name, definition.construct, args);
         else this.#construct(record, definition.base, []);
@@ -795,10 +840,10 @@ export class ConvertedClasses {
                 if (record.phase !== "declared") return;
                 record.phase = "initializing";
                 this.#static(name);
-                this.#defaults(record, this.#lineage(name).slice().reverse());
+                this.#defaults(record, this.#lineage(name));
                 this.#construct(record, name, args);
                 record.phase = "initialized";
-                instrumentation.allocation?.(record.view, this.definition(name), name, record.fields.size * 8);
+                instrumentation.allocation?.(record.view, this.definition(name), name, record.layers.length * 8);
             },
         };
     }

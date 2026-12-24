@@ -59,6 +59,19 @@ class PerformanceReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SWF has changed"):
             summarize(self.data)
 
+    def test_submillisecond_memory_phase_requires_a_valid_trace(self):
+        before = summarize(self.data)
+        runs = [r for r in self.data["runs"] if "privateBytes" in r and r["engine"] == "js"]
+        for run in runs:
+            run["ms"] = [0]
+        after = summarize(self.data)
+        for language in ("fr", "en"):
+            svg = ElementTree.fromstring(comparison_chart(before, after, language))
+            self.assertIn("<1 ms", list(svg.itertext()))
+        runs[0]["privateBytes"]["samples"] = 0
+        with self.assertRaisesRegex(ValueError, "Invalid memory sample"):
+            summarize(self.data)
+
     def test_frame_and_private_memory_calculations(self):
         runs = self.data["runs"]
         flow = next(r for r in runs if r["movie"] == "VectorFlow" and r["engine"] == "js")

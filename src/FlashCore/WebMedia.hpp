@@ -95,8 +95,8 @@ export const dynamicProperties = {
 let byteArrayEncoding = 3;
 const byteArrayTargets = new WeakMap();
 export class ByteArray {
-    #bytes = new Uint8Array(32);
-    #view = new DataView(this.#bytes.buffer);
+    #bytes;
+    #view;
     #length = 0;
     #position = 0;
     #shared = false;
@@ -165,18 +165,19 @@ export class ByteArray {
     }
 
     constructor(input, shared = false) {
-        if (input != null) {
-            const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-            if (shared) {
-                if (bytes.byteLength > 0x10000000) throw new RangeError("Taille ByteArray invalide.");
-                this.#owned = false;
-                this.#bytes = bytes;
-                this.#view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-                this.#length = bytes.byteLength;
-                this.#shareable = typeof SharedArrayBuffer !== "undefined" && bytes.buffer instanceof SharedArrayBuffer;
-                this.#shared = !this.#shareable;
-            } else this.append(bytes);
+        const bytes = input == null ? null : input instanceof Uint8Array ? input : new Uint8Array(input);
+        if (bytes && bytes.byteLength > 0x10000000) throw new RangeError("Taille ByteArray invalide.");
+        if (shared && bytes) {
+            this.#owned = false;
+            this.#bytes = bytes;
+            this.#shareable = typeof SharedArrayBuffer !== "undefined" && bytes.buffer instanceof SharedArrayBuffer;
+            this.#shared = !this.#shareable;
+        } else {
+            this.#bytes = new Uint8Array(Math.max(32, bytes?.length ?? 0));
+            if (bytes) this.#bytes.set(bytes);
         }
+        this.#length = bytes?.length ?? 0;
+        this.#view = new DataView(this.#bytes.buffer, this.#bytes.byteOffset, this.#bytes.byteLength);
         const proxy = new Proxy(this, ByteArray.#handler);
         byteArrayTargets.set(proxy, this);
         return proxy;
@@ -202,7 +203,19 @@ export class ByteArray {
         size = Number(size);
         this.#validateDomainLength(size);
         // A fresh typed array is already zeroed. Only reused capacity can contain old data.
-        if (!this.#reserve(size) && size > this.#length) this.#bytes.fill(0, this.#length, size);
+        // Large scratch arrays may shrink via length rather than clear().
+        // Keep small buffers hot, and never detach borrowed or worker storage.
+        if (size < this.#length && Number.isSafeInteger(size) && size >= 0 && !this.#shareable &&
+            this.#bytes.length >= (size ? 1048576 : 65536) && size * 8 <= this.#bytes.length) {
+            const previous = this.#bytes;
+            const bytes = new Uint8Array(Math.max(size, 32));
+            if (size) bytes.set(previous.subarray(0, size));
+            if (this.#owned && typeof previous.buffer.transfer === "function") previous.buffer.transfer(0);
+            this.#bytes = bytes;
+            this.#view = new DataView(bytes.buffer);
+            this.#shared = false;
+            this.#owned = true;
+        } else if (!this.#reserve(size) && size > this.#length) this.#bytes.fill(0, this.#length, size);
         this.#length = size;
         this.#position = Math.min(this.#position, size);
     }
@@ -210,17 +223,7 @@ export class ByteArray {
     set position(value) { this.#position = Number(value) >>> 0; }
     get bytesAvailable() { return Math.max(0, this.#length - this.#position); }
     clear() {
-        this.#validateDomainLength(0);
-        this.#length = this.#position = 0;
-        // Keep small scratch buffers hot. Never detach a borrowed view or a worker's shared buffer.
-        if (this.#bytes.byteLength >= 65536 && !this.#shareable) {
-            const buffer = this.#bytes.buffer;
-            if (this.#owned && typeof buffer.transfer === "function") buffer.transfer(0);
-            this.#bytes = new Uint8Array(32);
-            this.#view = new DataView(this.#bytes.buffer);
-            this.#shared = false;
-            this.#owned = true;
-        }
+        this.length = 0;
     }
     #validateDomainLength(length) {
         if (length >= minDomainMemoryLength || !this.#domains) return;

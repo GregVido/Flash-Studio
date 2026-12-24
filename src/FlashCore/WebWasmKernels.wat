@@ -32,6 +32,7 @@
     (param $left i32) (param $top i32) (param $width i32) (param $height i32)
     (param $map_left i32) (param $map_top i32) (param $shift_x i32) (param $shift_y i32)
     (param $scale_x f64) (param $scale_y f64) (param $mode i32) (param $edge i32)
+    (param $rows i32)
     (local $x i32) (local $y i32) (local $mx i32) (local $my i32)
     (local $sx i32) (local $sy i32) (local $right i32) (local $bottom i32)
     (local $pixel i32)
@@ -74,9 +75,14 @@
                   (else
                     (local.set $sx (call $wrap_index (local.get $sx) (local.get $source_width)))
                     (local.set $sy (call $wrap_index (local.get $sy) (local.get $source_height)))))))))
+          ;; A non-zero table maps real source rows to their rolling
+          ;; scratch addresses. Edge modes still use original dimensions.
           (local.set $pixel
-            (i32.load (i32.add (local.get $source) (i32.shl
-              (i32.add (local.get $sx) (i32.mul (local.get $sy) (local.get $source_width))) (i32.const 2))))))
+            (i32.load (i32.add (i32.shl (local.get $sx) (i32.const 2))
+              (if (result i32) (local.get $rows)
+                (then (i32.load (i32.add (local.get $rows) (i32.shl (local.get $sy) (i32.const 2)))))
+                (else (i32.add (local.get $source) (i32.shl
+                  (i32.mul (local.get $sy) (local.get $source_width)) (i32.const 2)))))))))
         (i32.store (local.get $out) (local.get $pixel))
         (local.set $out (i32.add (local.get $out) (i32.const 4)))
         (local.set $x (i32.add (local.get $x) (i32.const 1)))
