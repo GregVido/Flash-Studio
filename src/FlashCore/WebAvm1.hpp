@@ -168,7 +168,96 @@ function legacyClass(base, statics, methods) {
     return Object.assign(type,statics);
 }
 
-function broadcast(target) {
+// Legacy ExternalInterface marshalling is a data format. No input is evaluated
+// as JavaScript. Host calls always go through the explicitly registered callbacks.
+function externalCodec(hooks, api, callbacks) {
+    const entities = {"&":"amp", "<":"lt", ">":"gt", '"':"quot", "'":"apos"};
+    const escapes = Object.fromEntries(Object.entries(entities).map(([k,v])=>[v,k]));
+    const escape = value => String(value).replace(/[&<>"']/g, ch=>"&"+entities[ch]+";");
+    const unescape = value => String(value).replace(/&(amp|lt|gt|quot|apos);/g, (_,key)=>escapes[key]);
+    const quote = value => String(value).replace(/"/g,'\\"');
+    const encode = (value, xml, seen = new Set()) => {
+        if (value === undefined || typeof value === "function") return xml ? "<undefined/>" : "undefined";
+        if (value === null) return xml ? "<null/>" : "null";
+        if (typeof value === "boolean") return xml ? "<"+value+"/>" : String(value);
+        if (typeof value === "number") return xml ? "<number>"+value+"</number>" : String(value);
+        if (typeof value === "string")
+            return xml ? "<string>"+escape(value)+"</string>" : '"'+quote(value)+'"';
+        if (seen.has(value) || seen.size >= 128) throw new RangeError("ExternalInterface: cyclic or deeply nested data");
+        seen.add(value);
+        try {
+            const array = Array.isArray(value);
+            const properties = [];
+            const append = key => {
+                const child = encode(value[key],xml,seen);
+                properties.push(xml ? '<property id="'+escape(key)+'">'+child+'</property>' : array ? child : key+":"+child);
+            };
+            if (array) {
+                if (value.length > 1048576) throw new RangeError("ExternalInterface: array too large");
+                for (let i=0; i<value.length; i++) append(i);
+            } else {
+                for (const key of Object.keys(value).reverse()) if (!protectedKeys.has(key)) append(key);
+            }
+            if (!xml) return (array ? "[" : "({")+properties.join(",")+(array ? "]" : "})");
+            const tag = array ? "array" : "object";
+            return "<"+tag+">"+properties.join("")+"</"+tag+">";
+        } finally { seen.delete(value); }
+    };
+    const children = node => (node?.childNodes ?? []).filter(child => child.nodeType === 1);
+    function properties(node, array, depth) {
+        const result = array ? [] : {};
+        for (const child of children(node)) {
+            const key = child.attributes?.id;
+            if (child.nodeName !== "property" || key == null || protectedKeys.has(key)) continue;
+            if (array && (!/^(0|[1-9]\d*)$/.test(key) || Number(key)>=1048576)) continue;
+            result[key] = decode(children(child)[0], depth+1);
+        }
+        return result;
+    }
+    function decode(node, depth = 0) {
+        if (depth >= 128) throw new RangeError("ExternalInterface: data too deep");
+        switch (node?.nodeName) {
+        case "true": return true;
+        case "false": return false;
+        case "null": return null;
+        case "number": return Number(node.firstChild?.nodeValue);
+        case "string": return node.childNodes.map(n=>n.nodeValue ?? "").join("");
+        case "array": return properties(node,true,depth);
+        case "object": return properties(node,false,depth);
+        case "arguments": return children(node).map(n=>decode(n,depth+1));
+        }
+    }
+    const root = input => typeof input === "string" ? new hooks.XMLDocument(input).firstChild : input;
+    return {
+        _toXML: value=>encode(value,true), _toJS: value=>encode(value,false),
+        _arrayToXML: value=>encode(value,true), _objectToXML: value=>encode(value,true),
+        _arrayToJS: value=>encode(value,false), _objectToJS: value=>encode(value,false),
+        _escapeXML:escape, _unescapeXML:unescape, _jsQuoteString:quote,
+        _argumentsToXML: args=>"<arguments>"+Array.prototype.slice.call(args,1).map(v=>encode(v,true)).join("")+"</arguments>",
+        _argumentsToAS: node=>children(node).map(n=>decode(n)),
+        _toAS: node=>decode(node), _arrayToAS: node=>properties(node,true,0), _objectToAS: node=>properties(node,false,0),
+        _addCallback: (name,receiver,fn)=>api.addCallback(name,receiver,fn),
+        _objectID: () => hooks.objectID?.() ?? null,
+        _useSetReturnValueHack: () => false, // The browser bridge returns values directly.
+        _callIn(request) {
+            const node = root(request);
+            if (node?.nodeName !== "invoke") return;
+            const fn = callbacks.get(node.attributes?.name);
+            if (!fn) return;
+            const args = children(node).find(child=>child.nodeName==="arguments");
+            const value = fn(...children(args).map(n=>decode(n)));
+            return encode(value,node.attributes?.returntype !== "javascript");
+        },
+        _callOut(request) {
+            const node = root(request);
+            if (node?.nodeName !== "invoke") return;
+            const args = children(node).find(child=>child.nodeName==="arguments");
+            return encode(api.call(node.attributes?.name,...children(args).map(n=>decode(n))),true);
+        }
+    };
+}
+
+)JS" R"JS(function broadcast(target) {
     if (!target || (typeof target !== "object" && typeof target !== "function")) return;
     Object.defineProperties(target, {
         _listeners:{value:[], writable:true, configurable:true},
@@ -283,6 +372,8 @@ export function createLegacyRuntime(hooks) {
                 },
             })}},
         };
+        const external = bridge.flash.external.ExternalInterface;
+        Object.assign(external,externalCodec(hooks,external,fromChild));
         bridges.set(root, bridge);
         return bridge;
     }

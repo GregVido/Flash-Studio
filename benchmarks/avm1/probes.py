@@ -206,3 +206,25 @@ def api_probes():
     yield 'filter.mapBitmap', b'', path('warp.mapBitmap') + op(0x44)
     yield 'filter.channel', b'', get(make('flash.filters.DisplacementMapFilter',None,make('flash.geom.Point',1,5),4,2),'componentX')
     yield 'filter.position', b'', get(get(make('flash.filters.DisplacementMapFilter',None,make('flash.geom.Point',1,5)),'mapPoint'),'y')
+    # Compare lengths for escaped text. Pepper decodes XML entities again when
+    # transporting a string from ExternalInterface into the benchmark host.
+    external = path('flash.external.ExternalInterface')
+    def marshal(name, *args):
+        return method(external, '_'+name, *args)
+    yield 'bridge.escape', b'', get(marshal('escapeXML','<>&"\''),'length')
+    yield 'bridge.unescape', b'', get(marshal('unescapeXML','&lt;&gt;&amp;&quot;&apos;'),'length')
+    yield 'bridge.quote', b'', get(marshal('jsQuoteString','a"b'),'length')
+    yield 'bridge.arguments', b'', marshal('argumentsToXML',array('fn',42,'value',False))
+    yield 'bridge.array', b'', marshal('arrayToXML',array('value',False,3))
+    yield 'bridge.object', b'', marshal('objectToXML',obj('k',42))
+    yield 'bridge.nested', b'', marshal('toXML',obj('nested',array(1,True,None)))
+    yield 'bridge.js.array', b'', marshal('arrayToJS',array(1,'ok',False,None))
+    yield 'bridge.js.object', b'', marshal('objectToJS',obj('k',17))
+    yield 'bridge.js.nested', b'', marshal('toJS',array(obj('k',17),array(1,'hello')))
+    def root(text):
+        return get(make('XML',text),'firstChild')
+    yield 'bridge.decode', b'', marshal('toAS',root('<number>42</number>'))
+    yield 'bridge.decodeObject', b'', get(marshal('objectToAS',root('<object><property id="k"><number>27</number></property></object>')),'k')
+    yield 'bridge.decodeArray', b'', get(marshal('arrayToAS',root('<array><property id="1"><string>word</string></property></array>')),1)
+    yield 'bridge.decodeArguments', b'', method(marshal('argumentsToAS',root('<arguments><string>x</string><false/><number>17</number></arguments>')),'join',',')
+    yield 'bridge.roundtrip', b'', get(get(marshal('toAS',root(marshal('toXML',obj('v',array(1,7,3))))),'v'),1)

@@ -1,5 +1,5 @@
 {
-  "swf": "2067e4d382a68dfab5072257d8e3767704ef7732b7e6e06875a3b3b9bbff46e0",
+  "swf": "09dba273bb36b061e4055789d4021ac2916ab0a68b606b07053ecc37be62922d",
   "tests": {
     "op.0A": "42",
     "op.0B": "42",
@@ -178,6 +178,21 @@
     "filter.mapBitmap": "undefined",
     "filter.channel": "4",
     "filter.position": "5",
+    "bridge.escape": "25",
+    "bridge.unescape": "5",
+    "bridge.quote": "4",
+    "bridge.arguments": "<arguments><number>42</number><string>value</string><false/></arguments>",
+    "bridge.array": "<array><property id=\"0\"><string>value</string></property><property id=\"1\"><false/></property><property id=\"2\"><number>3</number></property></array>",
+    "bridge.object": "<object><property id=\"k\"><number>42</number></property></object>",
+    "bridge.nested": "<object><property id=\"nested\"><array><property id=\"0\"><number>1</number></property><property id=\"1\"><true/></property><property id=\"2\"><null/></property></array></property></object>",
+    "bridge.js.array": "[1,\"ok\",false,null]",
+    "bridge.js.object": "({k:17})",
+    "bridge.js.nested": "[({k:17}),[1,\"hello\"]]",
+    "bridge.decode": "42",
+    "bridge.decodeObject": "27",
+    "bridge.decodeArray": "word",
+    "bridge.decodeArguments": "x,false,17",
+    "bridge.roundtrip": "7",
     "workload": "58734592"
   },
   "members": {

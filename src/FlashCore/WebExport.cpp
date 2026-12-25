@@ -9823,6 +9823,7 @@ function legacyFilters() {
 
 const legacy = createLegacyRuntime({
     external: (name, ...args) => nativeSymbols.ExternalInterface.call(name, ...args),
+    objectID: () => window.frameElement?.id || null,
     XMLDocument, XMLNode, array:as3Array.prototype, update:updateAfterEvent,
     bitmap: value => bitmapDataViews.has(value),
     loadData:legacyData,
