@@ -6,11 +6,29 @@
 python benchmarks/avm1/build.py
 python benchmarks/avm1/verify.py --cli $cli --electron $electron --plugin $plugin --strict
 python benchmarks/avm1/versions.py --cli $cli --electron $electron --plugin $plugin
+python benchmarks/avm1/snapshot.py
 ```
 
 Omit both player options to reuse the recorded Flash Player reference. Use an Electron installation with an existing compatible Pepper plugin for a new capture. The harness writes logs, a new reference and a per-member diff under `artifacts/avm1-lab`. Review the reference before replacing the tracked file. Add `--strict` to fail on a functional difference. Missing rows, different results between JS and WASM, and export omissions always fail.
 
 The version suite builds SWF 8, 9, 10 and 16 fixtures in a temporary test area. It checks version-dependent APIs and reads properties after assigning them to a real button, a clip and an XML document. The suite compares all three hosts and writes raw measurements to `artifacts/avm1-lab/versions/report.json`. Matching `undefined` readings remain inconclusive.
+
+## Latest three-engine capture
+
+The [machine-readable report](results.json) lists individual differences and the SWF versions that supplied additional evidence. Run the last command after a live capture to refresh it. The script checks the lab digest, reference, raw logs, version fixtures and web results.
+
+| Measurement | JavaScript | WebAssembly |
+| --- | ---: | ---: |
+| Functional scenarios matching Flash Player | 224 / 224 | 224 / 224 |
+| SWF 8, 9, 10 and 16 comparisons | 168 / 168 | 168 / 168 |
+| Initial matching member types | 813 | 813 |
+| Additional readings with initialized objects or later versions | 28 | 28 |
+| Different member types | 18 | 18 |
+| Inconclusive after additional checks | 2 | 2 |
+
+The SWF 8 dashboard reports the initial catalogue. The separate version suite checks runtime state, including local playback, connection shutdown, initialized filters and an image loaded over loopback. A matching undefined result can pass a comparison while providing no evidence of API availability. The combined 841 readings cover types or observed values. They do not certify every possible call.
+
+The tests use only the local playback mode of NetConnection. They do not require a media server. The browser bridge exposes registered callbacks, including XML calls. It does not evaluate arbitrary JavaScript from a movie. Policy XML is subject to browser access controls. The Flash Player comparison covers the policy broadcaster and empty calls, not external policy decisions.
 
 ## Interactive dashboard
 

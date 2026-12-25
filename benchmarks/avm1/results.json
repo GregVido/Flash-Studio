@@ -1,0 +1,247 @@
+{
+  "swf": "41c478720af619504a83a30e7526ee5c124b097cb43116c89c4fc8e6553ff799",
+  "engines": [
+    "Flash Player",
+    "JavaScript",
+    "WebAssembly"
+  ],
+  "scenarios": 224,
+  "actions": 102,
+  "versions": [
+    8,
+    9,
+    10,
+    16
+  ],
+  "versionChecks": 168,
+  "members": 861,
+  "initialMatches": 813,
+  "additional": {
+    "Button.prototype.blendMode": [
+      8,
+      9,
+      10,
+      16
+    ],
+    "Button.prototype.cacheAsBitmap": [
+      8,
+      9,
+      10,
+      16
+    ],
+    "Button.prototype.filters": [
+      8,
+      9,
+      10,
+      16
+    ],
+    "Button.prototype.scale9Grid": [
+      8,
+      9,
+      10,
+      16
+    ],
+    "LocalConnection.prototype.isPerUser": [
+      10,
+      16
+    ],
+    "Microphone.prototype.setCodec": [
+      10,
+      16
+    ],
+    "Microphone.prototype.setEncodeQuality": [
+      10,
+      16
+    ],
+    "Microphone.prototype.setFramesPerPacket": [
+      10,
+      16
+    ],
+    "MovieClip.prototype.opaqueBackground": [
+      8,
+      9,
+      10,
+      16
+    ],
+    "MovieClip.prototype.scale9Grid": [
+      8,
+      9,
+      10,
+      16
+    ],
+    "MovieClip.prototype.scrollRect": [
+      8,
+      9,
+      10,
+      16
+    ],
+    "MovieClip.prototype.tabIndex": [
+      8,
+      9,
+      10,
+      16
+    ],
+    "NetConnection.prototype.farNonce": [
+      8,
+      9,
+      10,
+      16
+    ],
+    "NetConnection.prototype.nearNonce": [
+      8,
+      9,
+      10,
+      16
+    ],
+    "NetConnection.prototype.protocol": [
+      8,
+      9,
+      10,
+      16
+    ],
+    "NetStream.prototype.backBufferTime": [
+      10,
+      16
+    ],
+    "NetStream.prototype.checkPolicyFile": [
+      8,
+      9,
+      10,
+      16
+    ],
+    "NetStream.prototype.getInfo": [
+      10,
+      16
+    ],
+    "NetStream.prototype.maxPauseBufferTime": [
+      10,
+      16
+    ],
+    "Sound.prototype.areSoundsInaccessible": [
+      9,
+      10,
+      16
+    ],
+    "Stage.fullScreenHeight": [
+      9,
+      10,
+      16
+    ],
+    "Stage.fullScreenSourceRect": [
+      9,
+      10,
+      16
+    ],
+    "Stage.fullScreenWidth": [
+      9,
+      10,
+      16
+    ],
+    "Stage.wmodeGPU": [
+      10,
+      16
+    ],
+    "XML.prototype.docTypeDecl": [
+      8,
+      9,
+      10,
+      16
+    ],
+    "XML.prototype.loaded": [
+      8,
+      9,
+      10,
+      16
+    ],
+    "XML.prototype.xmlDecl": [
+      8,
+      9,
+      10,
+      16
+    ],
+    "flash.filters.DisplacementMapFilter.prototype.mapBitmap": [
+      8,
+      9,
+      10,
+      16
+    ]
+  },
+  "differences": {
+    "AssetCache.getDiskUsage": [
+      "function",
+      "undefined"
+    ],
+    "AssetCache.purge": [
+      "function",
+      "undefined"
+    ],
+    "Mouse.setTrailer": [
+      "function",
+      "undefined"
+    ],
+    "Mouse.setTrailerMode": [
+      "function",
+      "undefined"
+    ],
+    "Mouse.setTrailerPosition": [
+      "function",
+      "undefined"
+    ],
+    "MovieClip.prototype.beginMeshFill": [
+      "function",
+      "undefined"
+    ],
+    "MovieClip.prototype.meth": [
+      "function",
+      "undefined"
+    ],
+    "RemoteLSOUsage.getURLPageSupport": [
+      "function",
+      "undefined"
+    ],
+    "System.capabilities._internal": [
+      "number",
+      "string"
+    ],
+    "System.security.chooseLocalSwfPath": [
+      "function",
+      "undefined"
+    ],
+    "System.security.escapeDomain": [
+      "function",
+      "undefined"
+    ],
+    "_global.AsSetupError": [
+      "function",
+      "undefined"
+    ],
+    "_global.AssetCache": [
+      "function",
+      "undefined"
+    ],
+    "_global.RemoteLSOUsage": [
+      "function",
+      "undefined"
+    ],
+    "_global.o": [
+      "null",
+      "undefined"
+    ],
+    "flash.external.ExternalInterface._evalJS": [
+      "function",
+      "undefined"
+    ],
+    "flash.net.FileReference.prototype.convertToPPT": [
+      "function",
+      "undefined"
+    ],
+    "flash.net.FileReference.prototype.deleteConvertedPPT": [
+      "function",
+      "undefined"
+    ]
+  },
+  "unresolved": [
+    "MovieClip.prototype.forceSmoothing",
+    "_global.showRedrawRegions"
+  ]
+}

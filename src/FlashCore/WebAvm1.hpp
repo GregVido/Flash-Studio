@@ -631,7 +631,9 @@ export function createLegacyRuntime(hooks) {
                 if (key === "_parent") return wrap(clip?.parent ?? hooks.owner(view));
                 if (key === "_target") return targetPath(result);
                 if (key === "_lockroot" && clip) return Boolean(clip.lockRoot);
-                if (key === normalize("forceSmoothing") && clip) return hooks.loadedBitmap?.(clip)?.smoothing;
+                // The MovieClip proxy exposes a write-only switch even after
+                // onLoadInit. Reading Bitmap.smoothing here leaks an AS3 property.
+                if (key === normalize("forceSmoothing") && clip) return undefined;
                 if (key === "_url") return clip?.bundle.source.href ?? hooks.owner(view)?.bundle.source.href;
                 if (key === "_currentframe") return clip?.id === -1 ? 0 : clip?.frame;
                 if (key === "_totalframes" || key === "_framesloaded") return clip?.id === -1 ? 0 : clip?.data.frames.length;

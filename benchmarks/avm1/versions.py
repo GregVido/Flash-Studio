@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 from host import run
 from probes import array, attempt, discard, make
-from swf import concat, get, method, movie, op, path, put, send, setprop, string, tag, u16, var
+from swf import concat, function, get, method, movie, op, path, put, send, setprop, string, tag, u16, var
 
 VERSIONS = {8:'Eight', 9:'Nine', 10:'Ten', 16:'Sixteen'}
 
@@ -53,12 +53,31 @@ def measurements():
             yield cls+'.prototype.'+key, setprop(receiver,key,value), expr
 
 
+def bitmap_measurements():
+    for state in (True,False):
+        yield ('smooth' if state else 'sharp')+':MovieClip.prototype.forceSmoothing', state
+
+
+def expected_names():
+    return ({key for key,_,_ in measurements()} |
+            {key for key,_ in bitmap_measurements()} | {'bitmapWidth'})
+
+
 def generate(version):
     actions = [op(7)+send('ready|versions')+put('actor',method(var('_root'),'createEmptyMovieClip','actor',17))]
     for key,setup,value in measurements():
         actions.append(attempt(setup+put('reading',value), put('reading','!exception'))+
                        send(concat('read|',key,'|',var('reading'))))
-    actions.append(send('done|1|versions'))
+    loaded = send(concat('read|bitmapWidth|',get(var('asset'),'_width')))
+    for key,state in bitmap_measurements():
+        loaded += setprop(var('asset'),'forceSmoothing',state)
+        loaded += send(concat('read|',key,'|',get(var('asset'),'forceSmoothing')))
+    done = send('done|1|versions')
+    actions += [put('loader',make('MovieClipLoader')),
+                setprop(var('loader'),'onLoadInit',function('',loaded+done,['asset'])),
+                setprop(var('loader'),'onLoadError',function('',send('error|image')+done)),
+                put('empty',method(var('_root'),'createEmptyMovieClip','empty',18)),
+                discard(method(var('loader'),'loadClip','/__bench/pixel.png',var('empty')))]
     # Named, empty button on depth 4. No click action or external navigation.
     button = tag(34,u16(1)+bytes(4))
     place = tag(26,bytes([0x26])+u16(4)+u16(1)+bytes(1)+string('btn'))
@@ -68,8 +87,10 @@ def generate(version):
 
 def readings(lines):
     pairs = [row.split('|',2)[1:] for row in lines if row.startswith('read|')]
-    if len(pairs) != len(list(measurements())) or len(dict(pairs)) != len(pairs):
+    if set(dict(pairs)) != expected_names() or len(dict(pairs)) != len(pairs):
         raise RuntimeError('Incomplete or duplicate version measurements')
+    if dict(pairs)['bitmapWidth'] != '1':
+        raise RuntimeError('Loader did not expose the one-pixel image')
     return dict(pairs)
 
 

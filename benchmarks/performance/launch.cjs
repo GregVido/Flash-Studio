@@ -8,6 +8,12 @@ if (!/^[A-Za-z]+$/.test(movie)) throw Error("Bad movie name");
 const server = http.createServer((request, response) => {
     const file = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
     if (file === "/favicon.ico") { response.writeHead(204); response.end(); return; }
+    if (file === "/__bench/pixel.png") {
+        // Fixed one-pixel RGB fixture. Never serve arbitrary files to the plugin.
+        response.writeHead(200, {"Content-Type":"image/png"});
+        response.end(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC","base64"));
+        return;
+    }
     if (legacy && file === "/") {
         response.writeHead(200, {"Content-Type":"text/html"});
         response.end(`<!doctype html><body style="margin:0"><script>
