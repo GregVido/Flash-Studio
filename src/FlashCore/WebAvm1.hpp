@@ -257,6 +257,50 @@ function externalCodec(hooks, api, callbacks) {
     };
 }
 
+)JS" R"JS(// The AVM1 library addresses natives by a class number and a method slot.
+// Resolve only registered Flash operations, never arbitrary browser functions.
+function legacyNatives(scope, version, member) {
+    const methods = (proto, names) => names.split(" ").map(key=>member(proto,key,false));
+    const groups = new Map([
+        [101,methods(scope.Object.prototype,"addProperty watch unwatch valueOf toString hasOwnProperty isPrototypeOf isPropertyEnumerable")],
+        [200,methods(Math,"abs min max sin cos atan2 tan exp log sqrt round random floor ceil atan asin acos pow")],
+        [251,[String,...methods(String.prototype,"valueOf toString toUpperCase toLowerCase charAt charCodeAt concat indexOf lastIndexOf slice substring split substr"),String.fromCharCode]],
+        [252,[scope.Array,...methods(scope.Array.prototype,"push pop concat shift unshift slice join splice toString sort reverse sortOn")]]
+    ]);
+    const lookup = (group,index) => {
+        const entries = groups.get(Number(group));
+        const slot = Number(index);
+        return entries && Number.isInteger(slot) && slot >= 0 && slot < entries.length ? entries[slot] : undefined;
+    };
+    function ASnative(group,index) {
+        const fn = lookup(group,index);
+        if (!fn) return;
+        return function(...args) { return Reflect.apply(fn,this,args); };
+    }
+    function ASconstructor(group,index) {
+        const fn = lookup(group,index);
+        if (!fn) return;
+        return function(...args) {
+            if (new.target && (fn === String || fn === scope.Array)) return Reflect.construct(fn,args);
+            return Reflect.apply(fn,this,args);
+        };
+    }
+    function install(accessor, target, group, list, index = 0) {
+        if (!target || typeof target !== "object" && typeof target !== "function") return;
+        index |= 0;
+        for (const token of String(list).split(",")) {
+            const fn = ASnative(group,index++);
+            const setter = accessor ? ASnative(group,index++) : undefined;
+            const key = token.replace(/^\d+/,"");
+            if (!fn || !key || protectedKeys.has(key) || key === "prototype" ||
+                Number(token.slice(0,token.length-key.length)) > version) continue;
+            const descriptor = accessor ? {get:fn,set:setter} : {value:fn,writable:true};
+            Reflect.defineProperty(target,key,{...descriptor,configurable:true,enumerable:false});
+        }
+    }
+    return {ASnative,ASconstructor,ASSetNative:install.bind(null,false),ASSetNativeAccessor:install.bind(null,true)};
+}
+
 )JS" R"JS(function broadcast(target) {
     if (!target || (typeof target !== "object" && typeof target !== "function")) return;
     Object.defineProperties(target, {
@@ -482,6 +526,7 @@ export function createLegacyRuntime(hooks) {
             Sound: function(target) { return hooks.sound(clip, objects.get(target)?.clip); },
             Color: function(target) { return hooks.color(objects.get(target)?.view); }
         });
+        Object.assign(scope,legacyNatives(scope,clip.bundle.scene?.swfVersion ?? 8,member));
         scope.ASSetPropFlags = (object, properties, set = 0, clear = 0) => {
             if (object == null) return;
             const keys = properties == null ? Object.keys(object) : String(properties).split(",");

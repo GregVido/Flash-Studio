@@ -1,5 +1,5 @@
 {
-  "swf": "09dba273bb36b061e4055789d4021ac2916ab0a68b606b07053ecc37be62922d",
+  "swf": "752fb99c19d9f79d1124d3a4bb16c660ba5f15edc8836871ec4d99aff0587464",
   "tests": {
     "op.0A": "42",
     "op.0B": "42",
@@ -193,6 +193,18 @@
     "bridge.decodeArray": "word",
     "bridge.decodeArguments": "x,false,17",
     "bridge.roundtrip": "7",
+    "native.absolute": "42",
+    "native.call": "e",
+    "native.table": "42",
+    "native.offset": "32",
+    "native.version": "function,undefined",
+    "native.accessor": "NaN",
+    "native.construct": "object",
+    "native.array": "1,2,3",
+    "native.unknown": "undefined",
+    "native.constructorMissing": "undefined",
+    "filter.mapImage": "2",
+    "filter.dispose": "-1",
     "workload": "58734592"
   },
   "members": {
