@@ -39,6 +39,14 @@ function decodeForm(text) {
         new TextDecoder().decode(Uint8Array.from(bytes.split("%").slice(1), hex => parseInt(hex,16))));
 }
 
+function addHeaders(headers, name, value) {
+    const pairs = Array.isArray(name) ? name : [name,value];
+    for (let i=0; i+1<pairs.length; i+=2) {
+        const key = String(pairs[i]), text = String(pairs[i+1]);
+        if (/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key) && !/[\r\n\0]/.test(text))
+            headers.push({name:key,value:text});
+    }
+}
 function dataClasses(clip, hooks) {
     const transfers = new WeakMap();
     function state(object) {
@@ -85,9 +93,7 @@ function dataClasses(clip, hooks) {
         getBytesLoaded() { return state(this).loaded; },
         getBytesTotal() { return state(this).total; },
         addRequestHeader(name, value) {
-            const pairs = Array.isArray(name) ? name : [name,value];
-            for (let i=0; i+1<pairs.length; i+=2)
-                state(this).headers.push({name:String(pairs[i]),value:String(pairs[i+1])});
+            addHeaders(state(this).headers,name,value);
         },
         load(url) { return transfer(null, url, this, "GET"); },
         sendAndLoad(url, receiver, method = "POST") {
@@ -510,6 +516,8 @@ export function createLegacyRuntime(hooks) {
         const api = {
             Math, Key, Mouse, Stage, AsBroadcaster, Selection, MovieClipLoader, Button, Object:LegacyObject, Array:LegacyArray, Number, String, Boolean, Date:LegacyDate, Error,
             Function:LegacyFunction, parseInt, parseFloat, isNaN, isFinite, escape:encodeForm, unescape:decodeForm,
+            addRequestHeader(name,value) { addHeaders(hooks.headers(clip),name,value); },
+            clearRequestHeaders() { hooks.headers(clip).length = 0; },
             trace:value => console.log(value), updateAfterEvent:() => hooks.update?.(),
             ...dataClasses(clip, hooks), ...platform, flash
         };
@@ -653,6 +661,8 @@ export function createLegacyRuntime(hooks) {
                 else if (key === normalize("stopDrag")) method = () => hooks.drag?.();
                 else if (clip && drawing.has(key)) method = (...args) => draw(view, drawing.get(key), args);
                 else if (clip && key === normalize("createTextField")) method = (...args) => hooks.createField(clip, ...args);
+                else if (clip && key === normalize("attachAudio")) method = source => hooks.attachAudio(clip,source);
+                else if (clip && key === normalize("attachVideo")) method = source => hooks.attachVideo(clip,source);
                 else if (clip && key === normalize("attachBitmap")) method = (...args) => hooks.attachBitmap?.(clip,...args);
                 else if (clip && key === normalize("getTextSnapshot")) method = () => view.textSnapshot;
                 else if (clip && key === normalize("getRect")) method = target => hooks.bounds(view, objects.get(resolve(owner,target))?.view);
@@ -1040,6 +1050,7 @@ export function createLegacyRuntime(hooks) {
         },
         detach(clip) {
             activeFrames.delete(clip);
+            hooks.detachMedia?.(clip);
             for (const id of clipTimers.get(clip) ?? []) cancel(id);
         },
         tick() {

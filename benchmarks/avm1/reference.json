@@ -1,5 +1,5 @@
 {
-  "swf": "752fb99c19d9f79d1124d3a4bb16c660ba5f15edc8836871ec4d99aff0587464",
+  "swf": "0b89ec9d7ffe4f7c41a3c5c2e7653c1b8ce1e728677ccf774b2d8a4d0433f40f",
   "tests": {
     "op.0A": "42",
     "op.0B": "42",
@@ -205,6 +205,12 @@
     "native.constructorMissing": "undefined",
     "filter.mapImage": "2",
     "filter.dispose": "-1",
+    "requests.header": "undefined",
+    "requests.clear": "undefined",
+    "clip.attachVideo": "undefined",
+    "clip.detachVideo": "undefined",
+    "clip.attachAudio": "undefined",
+    "clip.detachAudio": "undefined",
     "workload": "58734592"
   },
   "members": {

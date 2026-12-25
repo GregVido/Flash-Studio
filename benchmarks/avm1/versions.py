@@ -23,6 +23,12 @@ def measurements():
                     make('NetStream',make('NetConnection')) if cls == 'NetStream' else make(cls))
         for key in keys.split():
             yield cls+'.prototype.'+key, b'', get(instance,key)+op(0x44)
+    # Read a populated filter. The empty constructor has no bitmap.
+    yield 'flash.filters.DisplacementMapFilter.prototype.mapBitmap', b'', get(
+        get(make('flash.filters.DisplacementMapFilter',make('flash.display.BitmapData',2,2)), 'mapBitmap'), 'width')
+    for key in ('backBufferTime','maxPauseBufferTime','checkPolicyFile'):
+        setup = put('stream',make('NetStream',make('NetConnection'))) + setprop(var('stream'),key,15)
+        yield 'set:NetStream.prototype.' + key, setup, get(var('stream'),key)
     for key in ('xmlDecl','docTypeDecl','loaded'):
         xml = '<?xml version="1.0"?><!DOCTYPE sample><sample/>'
         yield 'XML.prototype.'+key, put('doc',make('XML'))+discard(method(var('doc'),'onData',xml)), path('doc.'+key)

@@ -9814,7 +9814,54 @@ function legacyFilters() {
     return {Camera, Microphone, Video, SoundCodec:{NELLYMOSER:"NellyMoser",SPEEX:"Speex"}};
 }
 
+)JS" R"JS(const legacyMedia = new WeakMap(), headerLists = new WeakMap();
+function legacyHeaders(clip) {
+    let list = headerLists.get(clip.bundle);
+    if (!list) headerLists.set(clip.bundle,list=[]);
+    return list;
+}
+function legacyRequest(clip, request) {
+    const headers = headerLists.get(clip.bundle);
+    if (!headers?.length || httpAddress(request.url,clip.bundle.source).origin !== new URL(clip.bundle.source).origin)
+        return request;
+    return {...request, requestHeaders:headers.concat(request.requestHeaders ?? [])};
+}
+function bindLegacyMedia(clip, kind, source) {
+    const camera = cameraFeeds.has(source), mic = microphones.has(source);
+    const feed = browserMedia.streamFeed(source);
+    if (source != null && !feed && !(kind === "video" ? camera : mic)) return;
+    let bindings = legacyMedia.get(clip);
+    if (!bindings && source == null) return;
+    if (!bindings) legacyMedia.set(clip,bindings={});
+    if (bindings[kind]?.source === source) return;
+    bindings[kind]?.close();
+    delete bindings[kind];
+    if (source == null) return;
+    if (kind === "video") {
+        const video = scriptVideo(feed?.video.videoWidth || source.width || 320,
+                                  feed?.video.videoHeight || source.height || 240);
+        if (camera) video.attachCamera(source);
+        else video.attachNetStream(source);
+        clip.view.addChild(video);
+        bindings.video = {source, close() {
+            video.attachNetStream(null);
+            if (video.parent === clip.view) clip.view.removeChild(video);
+        }};
+    } else {
+        const mix = clipSoundMix(clip), original = source.soundTransform;
+        mix.channels.add(source);
+        source.soundTransform = legacySoundTransform(mix);
+        if (mic) source.setLoopBack(true);
+        bindings.audio = {source, close() {
+            if (mic) source.setLoopBack(false);
+            mix.channels.delete(source);
+            source.soundTransform = original;
+        }};
+    }
+}
+
 )JS" R"JS(async function legacyData(clip, request, signal) {
+    request = legacyRequest(clip,request);
     const [address, options] = browserMedia.requestOptions(request, value => httpAddress(value, clip.bundle.source));
     const response = await fetch(address, {...options, signal});
     if (!response.ok) throw Error("HTTP " + response.status);
@@ -9826,7 +9873,17 @@ const legacy = createLegacyRuntime({
     objectID: () => window.frameElement?.id || null,
     XMLDocument, XMLNode, array:as3Array.prototype, update:updateAfterEvent,
     bitmap: value => bitmapDataViews.has(value),
+    headers:legacyHeaders,
     loadData:legacyData,
+    attachAudio:(clip,source)=>bindLegacyMedia(clip,"audio",source),
+    attachVideo:(clip,source)=>bindLegacyMedia(clip,"video",source),
+    detachMedia(clip) {
+        const bindings = legacyMedia.get(clip);
+        if (!bindings) return;
+        legacyMedia.delete(clip);
+        bindings.audio?.close();
+        bindings.video?.close();
+    },
     sendData(clip, request, target) {
         browserMedia.navigate(request, target, value => httpAddress(value, clip.bundle.source));
     },
@@ -10239,8 +10296,8 @@ const legacy = createLegacyRuntime({
         const data = new URLSearchParams();
         if (method) for (const [key, value] of Object.entries(clip.variables))
             if (value != null && typeof value !== "object" && typeof value !== "function") data.set(key, String(value));
-        const request = {url: String(url), method: method === 2 ? "POST" : "GET",
-            data: data.toString(), contentType: "application/x-www-form-urlencoded"};
+        const request = legacyRequest(clip,{url: String(url), method: method === 2 ? "POST" : "GET",
+            data: data.toString(), contentType: "application/x-www-form-urlencoded"});
         if (flags & 1) {
             if (!target) return;
             const [address, options] = browserMedia.requestOptions(request, value => httpAddress(value, clip.bundle.source));

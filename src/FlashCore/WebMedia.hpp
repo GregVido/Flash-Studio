@@ -2097,10 +2097,10 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         if (legacy) {
             view.setBufferTime = value => { bufferTime = Math.max(0,Number(value) || 0); };
             if (legacy >= 10) view.getInfo = () => playback || publication ? view.info : undefined;
-            delete tuning.maxPauseBufferTime;
+            if (legacy < 10) delete tuning.maxPauseBufferTime;
         }
         for (const key of Object.keys(tuning)) Object.defineProperty(view,key,{
-            get: () => tuning[key],
+            get: () => legacy && key === "maxPauseBufferTime" && !playback ? undefined : tuning[key],
             set: value => {
                 if (typeof tuning[key] === "boolean") tuning[key] = Boolean(value);
                 else {
@@ -2124,8 +2124,9 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 if (value == null) throw new TypeError("Client NetStream invalide.");
                 client = value;
             }},
+            // AVM1 exposes the policy switch as a write-only property.
+            checkPolicyFile: {get: () => legacy ? undefined : policy, set: value => { policy = Boolean(value); }},
             ...(legacy ? {} : {
-                checkPolicyFile: {get: () => policy, set: value => { policy = Boolean(value); }},
                 bufferTime: {get: () => bufferTime, set: value => { bufferTime = Math.max(0, Number(value) || 0); }},
             }),
             bufferLength: {get: bufferLength},
@@ -2137,7 +2138,10 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 if (value != null && !(value instanceof VideoStreamSettings)) throw new TypeError("VideoStreamSettings attendu.");
                 settings = value;
             }},
-            ...(legacy ? {} : {backBufferTime: {get: () => backBufferTime, set: value => { backBufferTime = Math.max(0, Number(value) || 0); }}}),
+            ...(!legacy || legacy >= 10 ? {backBufferTime: {
+                get: () => legacy && !playback ? undefined : backBufferTime,
+                set: value => { backBufferTime = Math.max(0, Number(value) || 0); }
+            }} : {}),
             backBufferLength: {get: () => bufferLength(video.buffered, true)},
             bytesLoaded: {get: () => playback?.loaded ?? 0},
             bytesTotal: {get: () => playback?.total ?? 0},
