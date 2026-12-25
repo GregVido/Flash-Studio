@@ -9814,6 +9814,56 @@ function legacyFilters() {
     return {Camera, Microphone, Video, SoundCodec:{NELLYMOSER:"NellyMoser",SPEEX:"Speex"}};
 }
 
+)JS" R"JS(function legacySecurity(clip,broadcast) {
+    // Each movie has its own broadcaster. Policy files are data only. They
+    // cannot grant access beyond the browser's same-origin and CORS checks.
+    const security = Object.create(nativeSymbols.Security);
+    const pending = new Map();
+    function load(url) {
+        if (typeof url !== "string" || !url) return;
+        let address;
+        try { address = httpAddress(url,clip.bundle.source); } catch { return; }
+        if (address.username || address.password || pending.has(address.href)) return;
+        const controller = new AbortController();
+        const expiry = setTimeout(()=>controller.abort(),10000);
+        const complete = document => {
+            if (!clip.detached)
+                PolicyFileResolver.prototype.broadcastMessage("onLoad",!!document,url,document);
+        };
+        pending.set(address.href,controller);
+        fetch(address,{credentials:"omit",redirect:"error",signal:controller.signal})
+            .then(async response => {
+                if (!response.ok || !response.body || Number(response.headers.get("content-length")) > 262144) {
+                    controller.abort();
+                    return null;
+                }
+                const reader = response.body.getReader(), decoder = new TextDecoder();
+                let text = "", size = 0;
+                for (;;) {
+                    const {value,done} = await reader.read();
+                    if (done) break;
+                    size += value.byteLength;
+                    if (size > 262144) { controller.abort(); return null; }
+                    text += decoder.decode(value,{stream:true});
+                }
+                text += decoder.decode();
+                if (/<!ENTITY/i.test(text)) return null;
+                const xml = new XMLDocument();
+                xml.ignoreWhite = true;
+                xml.parseXML(text);
+                return xml.firstChild?.nodeName === "cross-domain-policy" && !xml.firstChild.nextSibling ? xml : null;
+            })
+            .catch(()=>null).then(complete).catch(scriptProblem).finally(()=>{
+                clearTimeout(expiry);
+                pending.delete(address.href);
+            });
+    }
+    function PolicyFileResolver() {}
+    broadcast(PolicyFileResolver.prototype);
+    Object.defineProperty(PolicyFileResolver.prototype,"resolve",{value:load,writable:true,configurable:true});
+    return Object.assign(security,{PolicyFileResolver,loadPolicyFile:load});
+}
+
 )JS" R"JS(const legacyMedia = new WeakMap(), headerLists = new WeakMap();
 function legacyHeaders(clip) {
     let list = headerLists.get(clip.bundle);
@@ -9870,6 +9920,7 @@ function bindLegacyMedia(clip, kind, source) {
 
 const legacy = createLegacyRuntime({
     external: (name, ...args) => nativeSymbols.ExternalInterface.call(name, ...args),
+    expose: (name,callback) => nativeSymbols.ExternalInterface.addCallback(String(name),callback),
     objectID: () => window.frameElement?.id || null,
     XMLDocument, XMLNode, array:as3Array.prototype, update:updateAfterEvent,
     bitmap: value => bitmapDataViews.has(value),
@@ -9990,7 +10041,7 @@ const legacy = createLegacyRuntime({
     platform(clip, broadcast, wrapped, unwrap) {
         const classes = names => Object.fromEntries(names.split(" ").map(name => [name, classHooks.nativeClass(name)]));
         const {net,...network} = legacyNetwork(clip, broadcast);
-        const ime = nativeSymbols.IME, system = nativeSymbols.System, security = nativeSymbols.Security;
+        const ime = nativeSymbols.IME, system = nativeSymbols.System, security = legacySecurity(clip,broadcast);
         const modes = ("ALPHANUMERIC_FULL ALPHANUMERIC_HALF CHINESE JAPANESE_HIRAGANA JAPANESE_KATAKANA_FULL " +
             "JAPANESE_KATAKANA_HALF KOREAN UNKNOWN").split(" ");
         const IME = Object.assign(Object.fromEntries(modes.map(name=>[name,name])), {

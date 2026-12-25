@@ -414,7 +414,10 @@ export function createLegacyRuntime(hooks) {
                 available: true,
                 addCallback(name, receiver, fn) {
                     if (typeof fn !== "function") return false;
-                    return register(fromChild, name, fn.bind(receiver));
+                    const callback = fn.bind(receiver);
+                    const registered = register(fromChild, name, callback);
+                    if (registered && !root.parent) hooks.expose?.(name,callback);
+                    return registered;
                 },
                 call(name, ...args) {
                     if (fromParent.has(String(name))) return invoke(fromParent, name, args);
@@ -424,6 +427,11 @@ export function createLegacyRuntime(hooks) {
         };
         const external = bridge.flash.external.ExternalInterface;
         Object.assign(external,externalCodec(hooks,external,fromChild));
+        external._initJS = () => {
+            if (root.parent) return;
+            hooks.expose?.("CallFunction", external._callIn);
+            for (const [name,fn] of fromChild) hooks.expose?.(name,fn);
+        };
         bridges.set(root, bridge);
         return bridge;
     }

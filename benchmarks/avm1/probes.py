@@ -257,3 +257,13 @@ def api_probes():
                                    setprop(var('localStream'),'checkPolicyFile',True)), path('localStream.checkPolicyFile')
     yield 'network.closed', discard(method(var('localSession'),'close')), path('localSession.isConnected')
     yield 'network.closedProtocol', b'', path('localSession.protocol')+op(0x44)
+    resolver = 'System.security.PolicyFileResolver'
+    yield 'policy.listener', put('resolver',make(resolver))+put('watcher',listener), method(var('resolver'),'addListener',var('watcher'))
+    yield 'policy.shared', b'', get(get(make(resolver),'_listeners'),'length')
+    yield 'policy.broadcast', discard(method(make(resolver),'broadcastMessage','receive',81)), path('watcher.value')
+    yield 'policy.remove', b'', method(var('resolver'),'removeListener',var('watcher'))
+    yield 'policy.empty', b'', method(var('resolver'),'resolve')
+    yield 'bridge.install', b'', method(path('flash.external.ExternalInterface'),'_initJS')
+    receiver = obj('scale',7)
+    multiply = function('',stack(get(var('this'),'scale'),var('value'))+op(0x0c)+op(0x3e),['value'])
+    yield 'bridge.register', b'', method(path('flash.external.ExternalInterface'),'addCallback','scaled',receiver,multiply)

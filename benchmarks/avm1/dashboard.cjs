@@ -30,6 +30,14 @@ async function inspect(browser, engine, root, out) {
         };
         const start = await snapshot('tests');
         assert.match(start,/Functional tests/);
+        const reference = require("./reference.json");
+        const count = Object.keys(reference.tests).length;
+        assert.ok(start.includes("Actions in movie"+count+" / "+count+Object.keys(reference.members).length));
+        const result = await page.evaluate(() => {
+            const api = document.getElementById("stage").flashStudioCallbacks;
+            return [api.scaled(5),api.CallFunction('<invoke name="scaled"><arguments><number>6</number></arguments></invoke>')];
+        });
+        assert.deepEqual(result,[35,"<number>42</number>"]);
         assert.match(start,/Actions in movie(\d+) \/ \1/);
         const commands = await page.evaluate(() => window.commandLog);
         assert.deepEqual(commands, ["direct","stack","invoked"].map(value =>

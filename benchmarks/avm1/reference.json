@@ -1,5 +1,5 @@
 {
-  "swf": "2ae213a40bcbc8e4366e4c7bd325aa478e977596dfe7f96efea253557f3ee00c",
+  "swf": "41c478720af619504a83a30e7526ee5c124b097cb43116c89c4fc8e6553ff799",
   "tests": {
     "op.0A": "42",
     "op.0B": "42",
@@ -217,6 +217,13 @@
     "network.streamPolicy": "true",
     "network.closed": "false",
     "network.closedProtocol": "undefined",
+    "policy.listener": "true",
+    "policy.shared": "1",
+    "policy.broadcast": "81",
+    "policy.remove": "true",
+    "policy.empty": "undefined",
+    "bridge.install": "undefined",
+    "bridge.register": "true",
     "workload": "58734592"
   },
   "members": {
