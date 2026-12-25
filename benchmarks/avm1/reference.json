@@ -1,5 +1,5 @@
 {
-  "swf": "4fb3521df60f757fa98abcdaa6e112bb93bd441469e7f6023723955285d7d84c",
+  "swf": "2067e4d382a68dfab5072257d8e3767704ef7732b7e6e06875a3b3b9bbff46e0",
   "tests": {
     "op.0A": "42",
     "op.0B": "42",
@@ -166,6 +166,18 @@
     "watch.filter": "26",
     "transform.write": "18",
     "clip.lockroot": "false",
+    "automation.device": "null",
+    "automation.config": "string",
+    "automation.capture": "undefined",
+    "automation.generate": "undefined",
+    "product.installed": "false",
+    "product.running": "false",
+    "product.version": "boolean",
+    "filter.base": "true",
+    "filter.mapPoint": "0,0",
+    "filter.mapBitmap": "undefined",
+    "filter.channel": "4",
+    "filter.position": "5",
     "workload": "58734592"
   },
   "members": {

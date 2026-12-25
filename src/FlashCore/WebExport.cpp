@@ -9680,7 +9680,100 @@ function legacyNetwork(clip, broadcast) {
     return {NetConnection, NetStream, XMLSocket, LocalConnection, SharedObject,
         net:{FileReference:file("FileReference"), FileReferenceList:file("FileReferenceList")}};
 }
-function legacyDevices(version) {
+// AVM1 uses method calls for the same automation services exposed as AS3 properties.
+function legacyAutomation() {
+    const types = services.types;
+    class Configuration {
+        getTestAutomationConfiguration() { return types.Configuration.testAutomationConfiguration; }
+        getDeviceConfiguration() { return types.Configuration.deviceConfiguration || null; }
+        setDeviceConfiguration(value) { types.Configuration.deviceConfiguration = value; }
+    }
+    class StageCapture {
+        #capture = new types.StageCapture();
+        #listener;
+        getClipRect() { return this.#capture.clipRect ?? undefined; }
+        setClipRect(rect) {
+            this.#capture.clipRect = rect == null ? null : new Rectangle(rect.x,rect.y,rect.width,rect.height);
+        }
+        getFileNameBase() { return this.#capture.fileNameBase || undefined; }
+        setFileNameBase(value) { this.#capture.fileNameBase = value; }
+        capture(type = "current", source = "stage") {
+            this.#capture.captureSource = String(source).toLowerCase();
+            this.#capture.capture(String(type).toLowerCase());
+        }
+        cancel() { this.#capture.cancel(); }
+        listenForStageCapture(listener) {
+            if (this.#listener) this.#capture.removeEventListener("capture",this.#listener);
+            this.#listener = null;
+            if (!listener) return;
+            this.#listener = event => {
+                if (typeof listener === "function") listener.call(this,event.url,event.checksum,event.pts);
+                else listener.onStageCapture?.(event.url,event.checksum,event.pts);
+            };
+            this.#capture.addEventListener("capture",this.#listener);
+        }
+    }
+    class ActionGenerator {
+        #generator = new types.ActionGenerator();
+        generateActions(items) { for (const action of items) this.generateAction(action); }
+        generateAction(action) {
+            const type = action.type;
+            const converted = type === "keyDown" || type === "keyUp" ?
+                new types.KeyboardAutomationAction(type, action.keyCode) :
+                new types.MouseAutomationAction(type,action.stageX ?? action.x,action.stageY ?? action.y,action.delta);
+            this.#generator.generateAction(converted);
+        }
+    }
+    return {Configuration,StageCapture,ActionGenerator};
+}
+class LegacyProduct {
+    #manager;
+    constructor(name, shared) {
+        if (/^[A-Za-z0-9]+$/.test(String(name)))
+            this.#manager = new services.types.ProductManager(String(name),Boolean(shared));
+    }
+    installedVersion() { return this.#manager ? this.#manager.installedVersion ?? undefined : false; }
+    isInstalled() { return !!this.#manager?.installed; }
+    isRunning() { return !!this.#manager?.running; }
+    validate(version) {
+        if (version == null) return Boolean(this.#manager);
+        const installed = this.installedVersion();
+        if (!installed) return false;
+        const got = String(installed).split(/[.,]/).map(Number);
+        for (const [i,n] of String(version).split(/[.,]/).map(Number).entries()) {
+            if (!Number.isFinite(n)) return false;
+            if ((got[i] ?? 0) !== n) return (got[i] ?? 0) > n;
+        }
+        return true;
+    }
+    download(...args) { return this.#manager?.download(...args) ?? false; }
+    launch(parameters) { return this.#manager?.launch(parameters) ?? false; }
+}
+function legacyFilters() {
+    class BitmapFilter {
+        static [Symbol.hasInstance](value) {
+            return this.prototype.isPrototypeOf(value) || classHooks.isType(value,"BitmapFilter");
+        }
+        clone() {
+            if (this.clone !== BitmapFilter.prototype.clone) return this.clone();
+            // The base class has no effect to copy.
+            if (Object.getPrototypeOf(this) !== BitmapFilter.prototype)
+                return Object.assign(Object.create(Object.getPrototypeOf(this)),this);
+        }
+    }
+    function DisplacementMapFilter(bitmap,point,...rest) {
+        const filter = nativeObject("DisplacementMapFilter",bitmap,point ?? new Point(),...rest);
+        if (!bitmap) filter.mapBitmap = undefined;
+        return filter;
+    }
+    Object.defineProperty(DisplacementMapFilter,Symbol.hasInstance,{value:v=>classHooks.isType(v,"DisplacementMapFilter")});
+    const result = {BitmapFilter,DisplacementMapFilter};
+    for (const name of ("BlurFilter BevelFilter DropShadowFilter GlowFilter GradientGlowFilter GradientBevelFilter " +
+        "ConvolutionFilter ColorMatrixFilter").split(" ")) result[name] = classHooks.nativeClass(name);
+    return result;
+}
+
+)JS" R"JS(function legacyDevices(version) {
     // Native device methods close over their per-instance stream. Forward prototype
     // calls with an explicit receiver (e.g. Camera.prototype.setMode.call(cam,...)).
     function Camera() {}
@@ -9942,7 +10035,9 @@ const legacy = createLegacyRuntime({
             TextField:Object.assign(function TextField() { return nativeObject("TextField"); }, {
                 StyleSheet:LegacyStyleSheet, getFontList: () => [...new Set([...registeredFonts.values()].map(font => font.fontName))]
             }),
-            System: {capabilities:nativeSymbols.Capabilities,security, IME,
+            System: {capabilities:Object.create(nativeSymbols.Capabilities, {
+                    windowlessDisable:{value:false}
+                }),security, IME, Product:LegacyProduct,
                 get privateBytes() { return system.privateMemory; },
                 get useCodepage() { return system.useCodePage; },
                 set useCodepage(value) { system.useCodePage = Boolean(value); },
@@ -9954,7 +10049,7 @@ const legacy = createLegacyRuntime({
             flash: {
                 text:{TextRenderer:LegacyTextRenderer},
                 geom:classes("Point Rectangle ColorTransform Matrix"),
-                filters:classes("BlurFilter BevelFilter DropShadowFilter GlowFilter GradientGlowFilter GradientBevelFilter ConvolutionFilter ColorMatrixFilter DisplacementMapFilter"),
+                automation:legacyAutomation(), filters:legacyFilters(),
                 display:{BitmapData},
                 net
             }
