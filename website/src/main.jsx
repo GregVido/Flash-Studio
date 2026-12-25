@@ -7,6 +7,7 @@ import {languages, initialLanguage, saveLanguage} from './strings'
 import audit from './snapshot.json'
 import './style.css'
 import Performance from './Performance'
+import LegacyLab from './LegacyLab'
 import Release, {version} from './Release'
 
 const repo='https://github.com/GregVido/Flash-Studio'
@@ -23,7 +24,7 @@ function Nav({lang, t, onLanguage}){
   return <header id="top"><div className="bar wrap">
     <Brand/>
     <nav onClick={()=>toggle(false)} className={open?'open':''} id="links">
-      <a href="#studio">{t.features}</a><a href="#demos">{t.examples}</a><a href="#lab">AVM2 Lab</a>
+      <a href="#studio">{t.features}</a><a href="#demos">{t.examples}</a><a href="#avm1">Labs</a>
       <a href="#performance">{lang==='fr'?'Performances':'Performance'}</a>
       <a href={repo+t.readme}>{t.docs} <ArrowUpRight size={14}/></a>
     </nav>
@@ -165,12 +166,14 @@ function Studio({t,lang}){
 const movies={
   OrbitHop:{title:'Orbit Hop',src:'OrbitHop/OrbitHop',width:960,height:540},
   Prism:{title:'Prism',src:'Prism/Prism',width:960,height:540},
+  LegacyWasm:{title:'AVM1 Lab',src:'legacy/wasm/AvmLab',width:960,height:540},
+  LegacyJS:{title:'AVM1 Lab',src:'legacy/js/AvmLab',width:960,height:540},
   Lab:{title:'AVM2 Lab',src:'demo/FlashStudio-Lab',width:1120,height:700}
 }
 
 function MovieDialog({id,lang,t,onClose}){
   const dialog=useRef(null),viewport=useRef(null),frame=useRef(null),keys=useRef(new Set())
-  const {width,height,title,src}=movies[id],game=id==='OrbitHop'
+  const {width,height,title,src}=movies[id],game=id==='OrbitHop',audio=game||id==='Prism'
   const [muted,setMuted]=useState(false)
   const [ready,setReady]=useState(false)
   const [hasError,setError]=useState(false)
@@ -202,14 +205,12 @@ function MovieDialog({id,lang,t,onClose}){
     const area=win.document.getElementById('stage')
     if(!area){setError(true);return}
     win.addEventListener('keydown',e=>{
-      if(e.keyCode===77&&!e.repeat&&id!=='Lab')setMuted(m=>!m)
+      if(e.keyCode===77&&!e.repeat&&audio)setMuted(m=>!m)
       if(e.key==='Escape'&&!document.fullscreenElement)dialog.current?.close()
       if(game&&['ArrowLeft','ArrowRight','ArrowUp','Space'].includes(e.code))e.preventDefault()
     })
-    if(id!=='Lab'){
-      area.style.touchAction='none'
-      area.focus({preventScroll:true})
-    }
+    if(audio)area.style.touchAction='none'
+    if(id!=='Lab')area.focus({preventScroll:true})
     setReady(true)
   }
   function expand(){
@@ -230,8 +231,8 @@ function MovieDialog({id,lang,t,onClose}){
     onClick={e=>{if(e.target===dialog.current)dialog.current.close()}}>
     <div className="screenGroup">
       <div className="liveTools">
-        <b><i/>{title}</b><span>WebAssembly</span>
-        {id!=='Lab'&&<button aria-label={muted?t.unmute:t.mute} title={(muted?t.unmute:t.mute)+' (M)'} disabled={!ready}
+        <b><i/>{title}</b><span>{id==='LegacyJS'?'JavaScript':'WebAssembly'}</span>
+        {audio&&<button aria-label={muted?t.unmute:t.mute} title={(muted?t.unmute:t.mute)+' (M)'} disabled={!ready}
           onClick={()=>{key(77,true);key(77,false);frame.current?.contentDocument.getElementById('stage')?.focus()}}>
           {muted?<VolumeX size={17}/>:<Volume2 size={17}/>}
         </button>}
@@ -299,7 +300,7 @@ function Lab({t,launch}){
   const networkTotal=network.announced+network.gaps+network.unavailable
   const serviceTotal=services.announced+services.gaps+services.unavailable
   return <section className="lab" id="lab"><div className="wrap">
-    <div className="eyebrow"><span>03</span> / {t.benchmark.toUpperCase()}</div>
+    <div className="eyebrow"><span>03B</span> / {t.benchmark.toUpperCase()}</div>
     <div className="sectionTop"><h2>AVM2 Lab<span>.</span></h2><a className="source" href="./FlashStudio-Lab.swf" download><ArrowDownToLine size={17}/>{t.getLab}</a></div>
     <div className="bench">
       <div>
@@ -335,14 +336,14 @@ function App(){
   })
   useEffect(()=>{
     const id=location.hash.slice(1)
-    if(['demos','studio','lab','performance'].includes(id))document.getElementById(id)?.scrollIntoView({behavior:'instant'})
+    if(['demos','studio','avm1','lab','performance'].includes(id))document.getElementById(id)?.scrollIntoView({behavior:'instant'})
   },[])
   function dismiss(){
     const url=new URL(location.href)
     if(url.searchParams.has('demo')){
       url.searchParams.delete('demo')
       url.searchParams.delete('lang')
-      url.hash=movie==='Lab'?'lab':'demos'
+      url.hash=movie==='Lab'?'lab':movie?.startsWith('Legacy')?'avm1':'demos'
       history.replaceState(null,'',url)
       document.querySelector(url.hash)?.scrollIntoView({behavior:'instant'})
     }
@@ -360,13 +361,13 @@ function App(){
     setLang(code)
     if(matchMedia('(prefers-reduced-motion: reduce)').matches)return
     const direction=code==='en'?1:-1
-    document.querySelectorAll('nav a,.heroCopy,.releaseGrid,.sectionTop,.demoCopy,.stats,.labNote,.gameInfo,.labLaunch p,.perfIntro,.perfControls,.perfGrid,.perfInfo,footer a').forEach((el,i)=>{
+    document.querySelectorAll('nav a,.heroCopy,.releaseGrid,.sectionTop,.demoCopy,.stats,.labNote,.gameInfo,.labLaunch p,.perfIntro,.perfControls,.perfGrid,.perfInfo,.legacyReadings,footer a').forEach((el,i)=>{
       el.getAnimations().filter(a=>a.id==='translate').forEach(a=>a.cancel())
       el.animate([{opacity:0,transform:'translateX('+direction*12+'px)'},{opacity:1,transform:'none'}],
         {duration:360,delay:(i%4)*35,fill:'backwards',easing:'cubic-bezier(.16,1,.3,1)',id:'translate'})
     })
   }
-  return <><Nav t={t} lang={lang} onLanguage={choose}/><main><Hero t={t}/><Release lang={lang}/><Studio t={t} lang={lang}/><Gallery t={t} lang={lang} launch={launch}/><Lab t={t} launch={launch}/><Performance lang={lang}/></main>
+  return <><Nav t={t} lang={lang} onLanguage={choose}/><main><Hero t={t}/><Release lang={lang}/><Studio t={t} lang={lang}/><Gallery t={t} lang={lang} launch={launch}/><LegacyLab lang={lang} launch={launch} repo={repo}/><Lab t={t} launch={launch}/><Performance lang={lang}/></main>
   {movie&&<MovieDialog id={movie} t={t} lang={lang} onClose={dismiss}/>}
   <footer className="wrap"><Brand/><a href={repo+'/issues'}>{t.bug} <ArrowUpRight size={16}/></a><a href="#top">{t.top} <ArrowUp size={16}/></a></footer></>
 }

@@ -6,6 +6,11 @@ const audit=JSON.parse(readFileSync(new URL("./src/snapshot.json",import.meta.ur
 const swf=readFileSync(new URL("./dist/FlashStudio-Lab.swf",import.meta.url))
 assert.equal(createHash("sha256").update(swf).digest("hex"),audit.benchmarkSwfSha256)
 import {fileURLToPath} from "node:url"
+import {resolve,sep,extname} from "node:path"
+const avm1=JSON.parse(readFileSync(new URL("../benchmarks/avm1/results.json",import.meta.url)))
+const legacySWF=readFileSync(new URL("./dist/AvmLab.swf",import.meta.url))
+assert.equal(createHash("sha256").update(legacySWF).digest("hex"),avm1.swf)
+assert.equal(avm1.initialMatches+Object.keys(avm1.additional).length+Object.keys(avm1.differences).length+avm1.unresolved.length,avm1.members)
 const root=new URL("./dist/index.html",import.meta.url)
 const browser=await chromium.launch({channel:'msedge',headless:true,args:['--enable-unsafe-swiftshader']})
 const issues=[]
@@ -127,6 +132,42 @@ try{
     console.log(locale,animation,'OK')
     await page.close()
   }
+  // Use HTTP semantics for ES modules and WASM, without a network dependency.
+  const local=await browser.newPage({viewport:{width:1366,height:850},reducedMotion:'reduce'})
+  const folder=fileURLToPath(new URL('./dist',import.meta.url))
+  const mime={'.html':'text/html','.js':'text/javascript','.wasm':'application/wasm','.json':'application/json','.png':'image/png','.jpg':'image/jpeg','.svg':'image/svg+xml','.gif':'image/gif','.mp4':'video/mp4'}
+  local.setDefaultTimeout(9000)
+  local.on('pageerror',err=>issues.push(err.message))
+  local.on('console',msg=>{if(msg.type()==='error')issues.push(msg.text())})
+  await local.route('**/*',async route=>{
+    const url=new URL(route.request().url()),file=resolve(folder,'.'+url.pathname)
+    if(url.origin!=='http://localhost'||!file.startsWith(folder+sep)||!mime[extname(file)])return route.abort()
+    await route.fulfill({path:file,contentType:mime[extname(file)]})
+  })
+  for(const [lang,width] of [['fr',1366],['en',390]]){
+    await local.setViewportSize({width,height:850})
+    await local.goto('http://localhost/index.html?lang='+lang+'#avm1')
+    const lab=local.locator('#avm1')
+    await lab.locator('img').evaluate(i=>i.decode())
+    assert.equal(await lab.locator('dd').first().textContent(),String(avm1.scenarios))
+    await lab.screenshot({path:'avm1-'+lang+'.png'})
+    await lab.locator('summary').click()
+    assert.equal(await lab.locator('li').count(),Object.keys(avm1.differences).length+avm1.unresolved.length)
+    assert.equal(await local.evaluate(()=>document.documentElement.scrollWidth),width)
+    for(const engine of ['WebAssembly','JavaScript']){
+      await lab.getByRole('button',{name:(lang==='fr'?'Lancer ':'Run ')+engine}).click()
+      const modal=local.locator('dialog[open]')
+      assert.equal(await modal.locator('.liveTools span').textContent(),engine)
+      const frame=modal.frameLocator('iframe'),art=frame.locator('#art')
+      await art.getByText('Functional tests',{exact:true}).first().waitFor({state:'attached'})
+      assert.ok((await art.textContent()).includes(avm1.scenarios+' / '+avm1.scenarios))
+      await frame.locator('#stage').press('3')
+      await art.getByText('Action records',{exact:true}).first().waitFor({state:'attached'})
+      await modal.locator('.liveTools button').last().click()
+      await modal.waitFor({state:'detached'})
+    }
+  }
+  await local.close()
   assert.deepEqual(issues,[])
   console.log('Site OK',fileURLToPath(root))
 }finally{await browser.close()}

@@ -5,6 +5,8 @@ public/*.mp4
 !public/tour-fr.mp4
 public/*.gif
 public/demo/
+public/legacy/
+public/AvmLab.swf
 public/OrbitHop/
 public/Prism/
 /*.png
