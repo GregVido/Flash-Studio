@@ -7,6 +7,7 @@ python benchmarks/avm1/build.py
 python benchmarks/avm1/verify.py --cli $cli --electron $electron --plugin $plugin --strict
 python benchmarks/avm1/versions.py --cli $cli --electron $electron --plugin $plugin
 python benchmarks/avm1/snapshot.py
+python benchmarks/avm1/charts.py
 ```
 
 Omit both player options to reuse the recorded Flash Player reference. Use an Electron installation with an existing compatible Pepper plugin for a new capture. The harness writes logs, a new reference and a per-member diff under `artifacts/avm1-lab`. Review the reference before replacing the tracked file. Add `--strict` to fail on a functional difference. Missing rows, different results between JS and WASM, and export omissions always fail.
@@ -15,7 +16,7 @@ The version suite builds SWF 8, 9, 10 and 16 fixtures in a temporary test area. 
 
 ## Latest three-engine capture
 
-The [machine-readable report](results.json) lists individual differences and the SWF versions that supplied additional evidence. Run the last command after a live capture to refresh it. The script checks the lab digest, reference, raw logs, version fixtures and web results.
+The [machine-readable report](results.json) lists individual differences and the SWF versions that supplied additional evidence. Run `snapshot.py` after a live capture, then `charts.py` to refresh both README charts. The snapshot script checks the lab digest, reference, raw logs, version fixtures and web results.
 
 | Measurement | JavaScript | WebAssembly |
 | --- | ---: | ---: |

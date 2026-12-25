@@ -2,13 +2,14 @@
   <img src="docs/media/studio-robot.gif" width="100%" alt="Flash Studio for Windows 11. The studio robot waves inside its transform handles.">
 </h1>
 
-**Run your SWFs in a browser.** Flash Studio converts timelines and ActionScript into interactive HTML5 projects. Create, decompile and edit the original movies on Windows.
+**Run your SWFs in a browser.** Flash Studio converts timelines and ActionScript 2 and 3 into interactive HTML5 projects. Create, decompile and edit the original movies on Windows.
 <p align="center">
   <a href="https://github.com/GregVido/Flash-Studio/releases/latest"><strong>↓ Download for Windows</strong></a>　·
   <a href="README.fr.md">Français</a>　·
   <a href="https://flash-studio.gregvido.com/#demos">Live demos</a>　·
   <a href="docs/html5/README.md">HTML5 reference</a>　·
   <a href="#performance">Performance</a>　·
+  <a href="#avm1">AVM1 Lab</a>　·
   <a href="#lab">AVM2 Lab</a>　·
   <a href="#access">Ownership &amp; updates</a>　·
   <a href="#build">Build &amp; CLI</a>
@@ -43,7 +44,9 @@ Both targets use JavaScript to interact with browser APIs. They share rendering,
 
 **Try an export**　[Play Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=en)　·　[Explore Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=en)　·　[Run your own SWF](examples/web/README.md)
 
-**279 of 279 scenarios passed** in each target. The [HTML5 guide](docs/html5/README.md) compares [595 SDK types](docs/html5/README.md#class-and-interface-index) against Flash Player and lists [4,827 members](docs/html5/members.md) and [192 bytecode formats](docs/html5/opcodes.md).
+**ActionScript 2** · Both exports match Flash Player on all [224 AVM1 Lab scenarios](#avm1).
+
+**ActionScript 3** · Both exports pass all [279 AVM2 Lab scenarios](#lab). The [HTML5 guide](docs/html5/README.md) compares [595 SDK types](docs/html5/README.md#class-and-interface-index) against Flash Player and lists [4,827 members](docs/html5/members.md) and [192 bytecode formats](docs/html5/opcodes.md).
 
 Run `py -3 serve.py` in the output directory to test locally. Deploy the assets and `__flashstudio/` together. Connected applications still need their server.
 
@@ -121,6 +124,30 @@ Peak private memory stayed close to the previous measurements in the 128 MiB buf
 </details>
 
 [Method and SWF downloads](benchmarks/performance/README.md) · [Before](benchmarks/performance/before.json) · [After](benchmarks/performance/results.json)
+
+<a id="avm1"></a>
+
+## AVM1 Lab
+
+**Try the same ActionScript 2 movie in both exports.** The Lab draws its own interface, animates the robot and handles mouse and keyboard events.
+
+Press **1** for tests, **2** for the API catalogue, **3** for bytecode or **4** for differences. Use **← →** to turn pages.
+
+[▶ Run WebAssembly](https://flash-studio.gregvido.com/?demo=LegacyWasm&lang=en)　·　[▶ Run JavaScript](https://flash-studio.gregvido.com/?demo=LegacyJS&lang=en)　·　[Download AvmLab.swf](https://flash-studio.gregvido.com/AvmLab.swf)
+
+[![Both exports match Flash Player on 224 scenarios and 168 version checks. The movie contains 102 actions. Of 861 API entries, 841 match, 18 differ and 2 are inconclusive.](docs/media/avm1-coverage-en.svg)](benchmarks/avm1/results.json)
+
+<details>
+<summary><strong>See the dashboard and read the results</strong></summary>
+
+[![AVM1 Lab compares each observed result with the Flash Player reference.](website/public/avm1-lab.png)](https://flash-studio.gregvido.com/?demo=LegacyWasm&lang=en)
+
+- **Behavior.** Both exports match Flash Player on **224 of 224 scenarios**, including drawing, text, menus, callbacks and local media connections. The SWF contains all **102** action codes in the [inventory](benchmarks/avm1/opcodes.json).
+- **Catalogue.** The SWF 8 run matches 813 member types. Across SWF 8, 9, 10 and 16, **168 comparisons** confirm 28 more readings on initialized objects or later versions. The [report](benchmarks/avm1/results.json) lists 18 differences and two inconclusive readings. Matching a type alone does not establish that every call behaves identically.
+
+[Reproduce the benchmark](benchmarks/avm1/README.md) · [Inspect the scenarios](benchmarks/avm1/probes.py)
+
+</details>
 
 <a id="lab"></a>
 

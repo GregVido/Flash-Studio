@@ -2,13 +2,14 @@
   <img src="docs/media/studio-robot.gif" width="100%" alt="Flash Studio pour Windows 11. Le robot du studio salue dans son cadre de transformation.">
 </h1>
 
-**Fais tourner tes SWF dans le navigateur.** Flash Studio convertit les animations et leur logique ActionScript en projets HTML5 interactifs. Tu peux aussi créer, décompiler et modifier tes SWF sous Windows.
+**Fais tourner tes SWF dans le navigateur.** Flash Studio convertit les animations et les scripts ActionScript 2 et 3 en projets HTML5 interactifs. Tu peux aussi créer, décompiler et modifier tes SWF sous Windows.
 <p align="center">
   <a href="https://github.com/GregVido/Flash-Studio/releases/latest"><strong>↓ Télécharger pour Windows</strong></a>　·
   <a href="README.md">English</a>　·
   <a href="https://flash-studio.gregvido.com/#demos">Démos en ligne</a>　·
   <a href="docs/html5/README.md">Référence HTML5 (EN)</a>　·
   <a href="#performance">Performances</a>　·
+  <a href="#avm1">AVM1 Lab</a>　·
   <a href="#lab">AVM2 Lab</a>　·
   <a href="#access">Droits et mises à jour</a>　·
   <a href="#build">Compilation et CLI</a>
@@ -43,7 +44,9 @@ Les deux modes utilisent JavaScript pour les interactions avec le navigateur. Il
 
 **Essaie l’export**　[Jouer à Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=fr)　·　[Explorer Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=fr)　·　[Tester ton propre SWF](examples/web/README.md)
 
-**279 scénarios réussis sur 279** dans chaque mode. Le [guide HTML5 en anglais](docs/html5/README.md) compare les [595 types](docs/html5/README.md#class-and-interface-index) du SDK à Flash Player et détaille les [4 827 membres](docs/html5/members.md) et les [192 formats de bytecode](docs/html5/opcodes.md).
+**ActionScript 2** · Les deux exports reproduisent les résultats de Flash Player sur les [224 scénarios de l’AVM1 Lab](#avm1).
+
+**ActionScript 3** · Les deux exports réussissent les [279 scénarios de l’AVM2 Lab](#lab). Le [guide HTML5 en anglais](docs/html5/README.md) compare les [595 types](docs/html5/README.md#class-and-interface-index) du SDK à Flash Player et détaille les [4 827 membres](docs/html5/members.md) et les [192 formats de bytecode](docs/html5/opcodes.md).
 
 Pour tester en local, lance `py -3 serve.py` dans le dossier généré. Conserve les ressources et le dossier `__flashstudio/` au déploiement. Les projets connectés ont toujours besoin de leur serveur.
 
@@ -121,6 +124,30 @@ Les pics de mémoire privée restent proches sur le test de 128 Mio de données.
 </details>
 
 [Protocole et SWF à télécharger (EN)](benchmarks/performance/README.md) · [Données avant](benchmarks/performance/before.json) · [Données après](benchmarks/performance/results.json)
+
+<a id="avm1"></a>
+
+## AVM1 Lab
+
+**Essaie le même SWF ActionScript 2 dans les deux modes d’export.** Le Lab dessine sa propre interface, anime le robot et réagit à la souris et au clavier.
+
+Appuie sur **1** pour les tests, **2** pour le catalogue des API, **3** pour le bytecode ou **4** pour les écarts. Utilise **← →** pour changer de page.
+
+[▶ Lancer WebAssembly](https://flash-studio.gregvido.com/?demo=LegacyWasm&lang=fr)　·　[▶ Lancer JavaScript](https://flash-studio.gregvido.com/?demo=LegacyJS&lang=fr)　·　[Télécharger AvmLab.swf](https://flash-studio.gregvido.com/AvmLab.swf)
+
+[![Les deux exports reproduisent les résultats de Flash Player sur 224 scénarios et 168 contrôles. Le SWF contient 102 instructions distinctes. Sur 861 membres, 841 concordent, 18 diffèrent et 2 restent indéterminés.](docs/media/avm1-coverage-fr.svg)](benchmarks/avm1/results.json)
+
+<details>
+<summary><strong>Voir le banc d’essai et comprendre les résultats</strong></summary>
+
+[![AVM1 Lab compare chaque résultat observé à la valeur de référence de Flash Player.](website/public/avm1-lab.png)](https://flash-studio.gregvido.com/?demo=LegacyWasm&lang=fr)
+
+- **Comportement.** Les deux exports reproduisent les résultats de Flash Player pour les **224 scénarios**, dont le dessin, le texte, les menus, les fonctions de rappel et les connexions multimédias locales. Le SWF contient les **102** codes d’instruction du [référentiel](benchmarks/avm1/opcodes.json).
+- **Catalogue.** Au démarrage du SWF 8, les types de 813 membres concordent. Les **168 comparaisons** en SWF 8, 9, 10 et 16 confirment 28 lectures supplémentaires après initialisation des objets ou changement de version. Le [rapport](benchmarks/avm1/results.json) détaille les 18 écarts et les deux lectures indéterminées. Un type identique ne garantit pas que tous les appels se comportent de la même façon.
+
+[Reproduire les tests (EN)](benchmarks/avm1/README.md) · [Voir les scénarios](benchmarks/avm1/probes.py)
+
+</details>
 
 <a id="lab"></a>
 
