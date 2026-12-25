@@ -249,3 +249,11 @@ def api_probes():
     yield 'clip.detachVideo', b'', method(var('_root'),'attachVideo',None)
     yield 'clip.attachAudio', b'', method(var('_root'),'attachAudio',var('sourceStream'))
     yield 'clip.detachAudio', b'', method(var('_root'),'attachAudio',None)
+    setup = put('localSession',make('NetConnection')) + discard(method(var('localSession'),'connect',None))
+    yield 'network.local', setup, path('localSession.isConnected')
+    yield 'network.protocol', b'', path('localSession.protocol')
+    yield 'network.localIDs', b'', concat(path('localSession.nearNonce.length'),',',path('localSession.farNonce.length'))
+    yield 'network.streamPolicy', (put('localStream',make('NetStream',var('localSession'))) +
+                                   setprop(var('localStream'),'checkPolicyFile',True)), path('localStream.checkPolicyFile')
+    yield 'network.closed', discard(method(var('localSession'),'close')), path('localSession.isConnected')
+    yield 'network.closedProtocol', b'', path('localSession.protocol')+op(0x44)

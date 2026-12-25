@@ -1,5 +1,5 @@
 {
-  "swf": "0b89ec9d7ffe4f7c41a3c5c2e7653c1b8ce1e728677ccf774b2d8a4d0433f40f",
+  "swf": "2ae213a40bcbc8e4366e4c7bd325aa478e977596dfe7f96efea253557f3ee00c",
   "tests": {
     "op.0A": "42",
     "op.0B": "42",
@@ -211,6 +211,12 @@
     "clip.detachVideo": "undefined",
     "clip.attachAudio": "undefined",
     "clip.detachAudio": "undefined",
+    "network.local": "true",
+    "network.protocol": "rtmp",
+    "network.localIDs": "64,64",
+    "network.streamPolicy": "true",
+    "network.closed": "false",
+    "network.closedProtocol": "undefined",
     "workload": "58734592"
   },
   "members": {

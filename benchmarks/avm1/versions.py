@@ -29,6 +29,12 @@ def measurements():
     for key in ('backBufferTime','maxPauseBufferTime','checkPolicyFile'):
         setup = put('stream',make('NetStream',make('NetConnection'))) + setprop(var('stream'),key,15)
         yield 'set:NetStream.prototype.' + key, setup, get(var('stream'),key)
+    connect = put('connection',make('NetConnection')) + discard(method(var('connection'),'connect',None))
+    for key in ('nearNonce','farNonce','protocol'):
+        yield 'NetConnection.prototype.' + key, connect if key == 'nearNonce' else b'', path('connection.'+key)
+    for key in ('backBufferTime','maxPauseBufferTime','checkPolicyFile'):
+        setup = put('stream',make('NetStream',var('connection'))) + setprop(var('stream'),key,15)
+        yield 'connected:NetStream.prototype.' + key, setup, get(var('stream'),key)
     for key in ('xmlDecl','docTypeDecl','loaded'):
         xml = '<?xml version="1.0"?><!DOCTYPE sample><sample/>'
         yield 'XML.prototype.'+key, put('doc',make('XML'))+discard(method(var('doc'),'onData',xml)), path('doc.'+key)

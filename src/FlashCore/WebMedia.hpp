@@ -1448,8 +1448,14 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                     notify(callbacks, "status", {code: "NetConnection.Call.Failed", level: "error", description: error.message});
             } finally { pending.delete(request); }
         }
+        // connect(null) creates a local playback session. AVM1 exposes two
+        // zero-filled identifiers only for this mode, never for a network peer.
+        const localPlayback = () => legacy && connected && uri === null;
+        const unavailable = () => legacy ? undefined : null;
+        const nonce = name => transport.session?.[name] ?? (localPlayback() ? "0".repeat(64) : unavailable());
         Object.defineProperties(view, {
             connected: {get: () => connected},
+            ...(legacy ? {isConnected:{get:()=>connected}} : {}),
             connectedProxyType: {get: () => connected ? transport.session?.proxyType ?? "none" : null},
             proxyType: {get: () => proxy, set: value => {
                 if (!["none","HTTP","CONNECT","best"].includes(value)) throw new TypeError("Proxy inconnu.");
@@ -1458,12 +1464,12 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
             }},
             nearID: {get: () => transport.peer ?? transport.session?.nearID ?? null},
             farID: {get: () => transport.session?.farID ?? null},
-            nearNonce: {get: () => transport.session?.nearNonce ?? (legacy ? undefined : null)},
-            farNonce: {get: () => transport.session?.farNonce ?? (legacy ? undefined : null)},
+            nearNonce: {get: () => nonce("nearNonce")},
+            farNonce: {get: () => nonce("farNonce")},
             maxPeerConnections: {get: () => transport.maxPeers, set: n => { transport.maxPeers = Math.max(0,n|0); }},
             unconnectedPeerStreams: {get: () => [...transport.peers].filter(peer => !peer.peerStreams.length)},
             uri: {get: () => uri},
-            protocol: {get: () => transport.peer ? "rtmfp" : gateway?.protocol.slice(0, -1) ?? (bridge ? new URL(uri).protocol.slice(0, -1) : legacy ? undefined : null)},
+            protocol: {get: () => transport.peer ? "rtmfp" : gateway?.protocol.slice(0, -1) ?? (bridge ? new URL(uri).protocol.slice(0, -1) : localPlayback() ? "rtmp" : unavailable())},
             usingTLS: {get: () => legacy && !connected ? null : gateway?.protocol === "https:" || Boolean(bridge && /^rtmps:/i.test(uri))},
             client: {get: () => client, set: value => {
                 if (value == null) throw new TypeError("Client NetConnection invalide.");
@@ -2100,7 +2106,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
             if (legacy < 10) delete tuning.maxPauseBufferTime;
         }
         for (const key of Object.keys(tuning)) Object.defineProperty(view,key,{
-            get: () => legacy && key === "maxPauseBufferTime" && !playback ? undefined : tuning[key],
+            get: () => legacy && key === "maxPauseBufferTime" && !connection.connected ? undefined : tuning[key],
             set: value => {
                 if (typeof tuning[key] === "boolean") tuning[key] = Boolean(value);
                 else {
@@ -2124,8 +2130,8 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 if (value == null) throw new TypeError("Client NetStream invalide.");
                 client = value;
             }},
-            // AVM1 exposes the policy switch as a write-only property.
-            checkPolicyFile: {get: () => legacy ? undefined : policy, set: value => { policy = Boolean(value); }},
+            // AVM1 stream parameters are readable once the connection is open.
+            checkPolicyFile: {get: () => legacy && !connection.connected ? undefined : policy, set: value => { policy = Boolean(value); }},
             ...(legacy ? {} : {
                 bufferTime: {get: () => bufferTime, set: value => { bufferTime = Math.max(0, Number(value) || 0); }},
             }),
@@ -2139,7 +2145,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 settings = value;
             }},
             ...(!legacy || legacy >= 10 ? {backBufferTime: {
-                get: () => legacy && !playback ? undefined : backBufferTime,
+                get: () => legacy && !connection.connected ? undefined : backBufferTime,
                 set: value => { backBufferTime = Math.max(0, Number(value) || 0); }
             }} : {}),
             backBufferLength: {get: () => bufferLength(video.buffered, true)},
