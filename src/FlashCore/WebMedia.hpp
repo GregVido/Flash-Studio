@@ -1383,7 +1383,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         });
     }
 
-)JS" R"JS(    function netConnection(address = resolve) {
+)JS" R"JS(    function netConnection(address = resolve, legacy = false) {
         const view = dispatcher();
         const streams = new Set();
         const transport = {streams, session:null, peer:null, maxPeers:8, peers:new Set()};
@@ -1458,13 +1458,13 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
             }},
             nearID: {get: () => transport.peer ?? transport.session?.nearID ?? null},
             farID: {get: () => transport.session?.farID ?? null},
-            nearNonce: {get: () => transport.session?.nearNonce ?? null},
-            farNonce: {get: () => transport.session?.farNonce ?? null},
+            nearNonce: {get: () => transport.session?.nearNonce ?? (legacy ? undefined : null)},
+            farNonce: {get: () => transport.session?.farNonce ?? (legacy ? undefined : null)},
             maxPeerConnections: {get: () => transport.maxPeers, set: n => { transport.maxPeers = Math.max(0,n|0); }},
             unconnectedPeerStreams: {get: () => [...transport.peers].filter(peer => !peer.peerStreams.length)},
             uri: {get: () => uri},
-            protocol: {get: () => transport.peer ? "rtmfp" : gateway?.protocol.slice(0, -1) ?? (bridge ? new URL(uri).protocol.slice(0, -1) : null)},
-            usingTLS: {get: () => gateway?.protocol === "https:" || Boolean(bridge && /^rtmps:/i.test(uri))},
+            protocol: {get: () => transport.peer ? "rtmfp" : gateway?.protocol.slice(0, -1) ?? (bridge ? new URL(uri).protocol.slice(0, -1) : legacy ? undefined : null)},
+            usingTLS: {get: () => legacy && !connected ? null : gateway?.protocol === "https:" || Boolean(bridge && /^rtmps:/i.test(uri))},
             client: {get: () => client, set: value => {
                 if (value == null) throw new TypeError("Client NetConnection invalide.");
                 client = value;
@@ -2096,6 +2096,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         if (transport.peer) { transport.peers.add(view); streams.add(close); }
         if (legacy) {
             view.setBufferTime = value => { bufferTime = Math.max(0,Number(value) || 0); };
+            if (legacy >= 10) view.getInfo = () => playback || publication ? view.info : undefined;
             delete tuning.maxPauseBufferTime;
         }
         for (const key of Object.keys(tuning)) Object.defineProperty(view,key,{

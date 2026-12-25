@@ -9603,9 +9603,12 @@ function legacyNetwork(clip, broadcast) {
         view.addEventListener("asyncError",event=>view.onStatus?.({level:"error", description:event.text}));
         return view;
     };
-    function NetConnection() { return status(nativeObject("NetConnection")); }
+    const version = clip.bundle.scene.swfVersion;
+    function NetConnection() {
+        return status(browserMedia.netConnection(value=>httpAddress(value,source),true));
+    }
     function NetStream(connection) {
-        const stream = status(browserMedia.netStream(connection,undefined,value=>httpAddress(value,source),true));
+        const stream = status(browserMedia.netStream(connection,undefined,value=>httpAddress(value,source),version));
         const pause = stream.pause.bind(stream);
         // togglePause delegates to this.pause, so retain the original unwrapped methods.
         const toggle = stream.togglePause.bind({pause, resume:stream.resume.bind(stream)});
@@ -9616,6 +9619,8 @@ function legacyNetwork(clip, broadcast) {
     function LocalConnection() {
         const local = nativeObject("LocalConnection"), domain = local.domain;
         local.domain = () => domain;
+        if (version < 10) delete local.isPerUser;
+        else local.isPerUser = false;
         local.addEventListener("status",event=>local.onStatus?.({code:event.code,level:event.level}));
         return local;
     }
@@ -9675,7 +9680,7 @@ function legacyNetwork(clip, broadcast) {
     return {NetConnection, NetStream, XMLSocket, LocalConnection, SharedObject,
         net:{FileReference:file("FileReference"), FileReferenceList:file("FileReferenceList")}};
 }
-function legacyDevices() {
+function legacyDevices(version) {
     // Native device methods close over their per-instance stream. Forward prototype
     // calls with an explicit receiver (e.g. Camera.prototype.setMode.call(cam,...)).
     function Camera() {}
@@ -9687,6 +9692,7 @@ function legacyDevices() {
     }
     forward(Camera,"setCursor setKeyFrameInterval setLoopback setMode setMotionLevel setQuality");
     forward(Microphone,"setGain setRate setSilenceLevel setUseEchoSuppression");
+    if (version >= 10) forward(Microphone,"setCodec setEncodeQuality setFramesPerPacket");
     // Opening a collection of scripts must not start any hardware capture.
     Camera.get = index => classHooks.nativeClass("Camera").getCamera(index == null ? null : String(index));
     Microphone.get = index => {
@@ -9694,6 +9700,13 @@ function legacyDevices() {
         if (mic) {
             mic.setRate = n => { mic.rate = Number(n); };
             mic.setGain = n => { mic.gain = Number(n); };
+            if (version >= 10) {
+                mic.setCodec = value => {
+                    if (value === "Speex" || value === "NellyMoser") mic.codec = value;
+                };
+                mic.setEncodeQuality = n => { mic.encodeQuality = Math.max(0,Math.min(10,n|0)); };
+                mic.setFramesPerPacket = n => { mic.framesPerPacket = Math.max(1,Math.min(48,n|0)); };
+            }
         }
         return mic;
     };
@@ -9772,6 +9785,10 @@ const legacy = createLegacyRuntime({
         }
         const m = localDisplayMatrix(clip.node);
         return displayDimension(clip.node,dimension) + (end-start-box[dimension]) * Math.abs(axis === "x" ? m.a : m.d)/20;
+    },
+    loadedBitmap(clip) {
+        const content = legacyLoads.get(clip)?.content;
+        return displayTypes.get(content) === "Bitmap" ? content : undefined;
     },
     button: view => displayTypes.get(view) === "SimpleButton",
     attachBitmap(clip, bitmap, depth, snapping = "auto", smoothing = false) {
@@ -9933,7 +9950,7 @@ const legacy = createLegacyRuntime({
                 set exactSettings(value) { security.exactSettings = Boolean(value); },
                 setClipboard: value=>system.setClipboard(value),
                 showSettings: panel=>security.showSettings(panel)},
-            ...network, ...legacyDevices(), ...classes("PrintJob"),
+            ...network, ...legacyDevices(clip.bundle.scene.swfVersion), ...classes("PrintJob"),
             flash: {
                 text:{TextRenderer:LegacyTextRenderer},
                 geom:classes("Point Rectangle ColorTransform Matrix"),
@@ -10041,6 +10058,7 @@ const legacy = createLegacyRuntime({
         };
         return {
             checkPolicyFile:false,
+            ...(clip.bundle.scene.swfVersion >= 9 ? {areSoundsInaccessible:()=>browserMedia.restrictedAudio} : {}),
             getBytesLoaded: () => sound?.bytesLoaded,
             getBytesTotal: () => sound?.bytesTotal,
             get duration() { return duration ?? sound?.length; },

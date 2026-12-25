@@ -309,9 +309,13 @@ export function createLegacyRuntime(hooks) {
         const Stage = broadcast({});
         const stage = hooks.stage;
         if (stage) {
-            for (const [field,key] of Object.entries({width:"stageWidth",height:"stageHeight",align:"align",
-                scaleMode:"scaleMode",showMenu:"showDefaultContextMenu",displayState:"displayState",
-                fullScreenWidth:"fullScreenWidth",fullScreenHeight:"fullScreenHeight",fullScreenSourceRect:"fullScreenSourceRect"})) {
+            const version = clip.bundle.scene?.swfVersion ?? 8;
+            const properties = {width:"stageWidth",height:"stageHeight",align:"align",
+                scaleMode:"scaleMode",showMenu:"showDefaultContextMenu",displayState:"displayState"};
+            if (version >= 9) Object.assign(properties,{fullScreenWidth:"fullScreenWidth",
+                fullScreenHeight:"fullScreenHeight",fullScreenSourceRect:"fullScreenSourceRect"});
+            if (version >= 10) properties.wmodeGPU = "wmodeGPU";
+            for (const [field,key] of Object.entries(properties)) {
                 Object.defineProperty(Stage,field,{get:()=>stage[key],set:value=>{ Reflect.set(stage,key,value); }});
             }
         }
@@ -475,6 +479,7 @@ export function createLegacyRuntime(hooks) {
                 if (key === "_parent") return wrap(clip?.parent ?? hooks.owner(view));
                 if (key === "_target") return targetPath(result);
                 if (key === "_lockroot" && clip) return Boolean(clip.lockRoot);
+                if (key === normalize("forceSmoothing") && clip) return hooks.loadedBitmap?.(clip)?.smoothing;
                 if (key === "_url") return clip?.bundle.source.href ?? hooks.owner(view)?.bundle.source.href;
                 if (key === "_currentframe") return clip?.id === -1 ? 0 : clip?.frame;
                 if (key === "_totalframes" || key === "_framesloaded") return clip?.id === -1 ? 0 : clip?.data.frames.length;
@@ -573,7 +578,10 @@ export function createLegacyRuntime(hooks) {
                 key = normalize(key);
                 if (protectedKeys.has(key)) return true;
                 if (key === "_lockroot" && clip) clip.lockRoot = Boolean(value);
-                else if (key === "_quality" || key === "_highquality") {
+                else if (key === normalize("forceSmoothing") && clip) {
+                    const image = hooks.loadedBitmap?.(clip);
+                    if (image) image.smoothing = Boolean(value);
+                } else if (key === "_quality" || key === "_highquality") {
                     if (view.stage) view.stage.quality = key === "_quality" ? value : value ? "high" : "low";
                 } else if (aliases.has(key)) {
                     view[aliases.get(key)] = percentages.has(key) ? Number(value) / 100 : value;

@@ -1,0 +1,95 @@
+"""Exercise late AVM1 APIs and state-dependent properties on the same player."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+from host import run
+from probes import array, attempt, discard, make
+from swf import concat, get, method, movie, op, path, put, send, setprop, string, tag, u16, var
+
+VERSIONS = {8:'Eight', 9:'Nine', 10:'Ten', 16:'Sixteen'}
+
+
+def measurements():
+    for key in ('Stage.fullScreenWidth','Stage.fullScreenHeight','Stage.fullScreenSourceRect',
+                'Stage.wmodeGPU','_global.showRedrawRegions'):
+        yield key, b'', path(key)+op(0x44)
+    for cls, keys in [('Microphone','setCodec setEncodeQuality setFramesPerPacket'),
+                      ('Sound','areSoundsInaccessible'), ('NetStream','getInfo checkPolicyFile backBufferTime maxPauseBufferTime'),
+                      ('LocalConnection','isPerUser')]:
+        instance = (path('Microphone.prototype') if cls == 'Microphone' else
+                    make('NetStream',make('NetConnection')) if cls == 'NetStream' else make(cls))
+        for key in keys.split():
+            yield cls+'.prototype.'+key, b'', get(instance,key)+op(0x44)
+    for key in ('xmlDecl','docTypeDecl','loaded'):
+        xml = '<?xml version="1.0"?><!DOCTYPE sample><sample/>'
+        yield 'XML.prototype.'+key, put('doc',make('XML'))+discard(method(var('doc'),'onData',xml)), path('doc.'+key)
+    for cls, target in [('MovieClip','actor'),('Button','btn')]:
+        receiver = var(target)
+        for key, value in [('blendMode','multiply'),('cacheAsBitmap',True),
+                           ('filters',array(make('flash.filters.BlurFilter',4,4))),
+                           ('scale9Grid',make('flash.geom.Rectangle',1,1,1,1)),
+                           ('opaqueBackground',0x771133),('scrollRect',make('flash.geom.Rectangle',0,0,20,20)),
+                           ('tabIndex',7),('forceSmoothing',True)]:
+            if cls == 'Button' and key not in ('blendMode','cacheAsBitmap','filters','scale9Grid'):
+                continue
+            expr = get(receiver,key)
+            if key in ('scale9Grid','scrollRect'): expr = get(expr,'width')
+            if key == 'filters': expr = get(get(expr,0),'blurX')
+            yield cls+'.prototype.'+key, setprop(receiver,key,value), expr
+
+
+def generate(version):
+    actions = [op(7)+send('ready|versions')+put('actor',method(var('_root'),'createEmptyMovieClip','actor',17))]
+    for key,setup,value in measurements():
+        actions.append(attempt(setup+put('reading',value), put('reading','!exception'))+
+                       send(concat('read|',key,'|',var('reading'))))
+    actions.append(send('done|1|versions'))
+    # Named, empty button on depth 4. No click action or external navigation.
+    button = tag(34,u16(1)+bytes(4))
+    place = tag(26,bytes([0x26])+u16(4)+u16(1)+bytes(1)+string('btn'))
+    data = movie([actions],button+place)
+    return data[:3]+bytes([version])+data[4:]
+
+
+def readings(lines):
+    pairs = [row.split('|',2)[1:] for row in lines if row.startswith('read|')]
+    if len(pairs) != len(list(measurements())) or len(dict(pairs)) != len(pairs):
+        raise RuntimeError('Incomplete or duplicate version measurements')
+    return dict(pairs)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cli',type=Path,required=True)
+    parser.add_argument('--electron',type=Path,required=True)
+    parser.add_argument('--plugin',type=Path,required=True)
+    parser.add_argument('--out',type=Path,default=Path('artifacts/avm1-lab/versions'))
+    options = parser.parse_args()
+    options.out.mkdir(parents=True,exist_ok=True)
+    results, failed = {}, False
+    for version, label in VERSIONS.items():
+        name = 'Legacy'+label
+        source = options.out/(name+'.swf')
+        source.write_bytes(generate(version))
+        baseline = readings(run('flash',name,options.out,options.out,options.electron,options.plugin))
+        if '!exception' in baseline.values(): raise RuntimeError(baseline)
+        sample = results[version] = {'flash':baseline}
+        for engine in ('js','wasm'):
+            with TemporaryDirectory(dir=options.out) as temp:
+                target = Path(temp)/name
+                subprocess.run([options.cli,'--owner','export-html5',source,target,'--'+engine],check=True,
+                               stdout=subprocess.DEVNULL)
+                if (target/'export-html5.log').exists(): raise RuntimeError('Export reported unsupported features')
+                web = sample[engine] = readings(run(engine,name,target,options.out))
+                delta = {key:[ref,web[key]] for key,ref in baseline.items() if web[key]!=ref}
+                print(version,engine,len(web)-len(delta),'/',len(web),delta)
+                failed |= bool(delta)
+    (options.out/'report.json').write_text(json.dumps(results,indent=2)+'\n',encoding='utf-8')
+    if failed: raise SystemExit(1)
+
+
+if __name__ == '__main__':
+    main()
