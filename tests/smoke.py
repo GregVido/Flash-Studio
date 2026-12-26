@@ -486,6 +486,30 @@ def check(exe, folder, asc=None):
             struct.pack_into("<h", code, offset + 3, labels[target] - (offset + 5))
         return bytes(code)
 
+    # Rebuild expression trees rather than removing parentheses from strings.
+    def legacy_source(name, actions, init=False):
+        target = folder / (name + ".swf")
+        stream = tag(59, b"\x01\0" + actions) if init else tag(12, actions)
+        data = rectangle(880, 880) + struct.pack("<HH", 24 * 256, 1) + stream + tag(1) + tag(0)
+        target.write_bytes(b"FWS\x07" + struct.pack("<I", len(data) + 8) + data)
+        return run("decompile", target, "0")
+
+    expressions = legacy_branches(
+        legacy_push(1, 2, 3), b"\x0c\x47\x26",
+        legacy_push(1, 2), b"\x47", legacy_push(3), b"\x0c\x26",
+        legacy_push(24, 6, 2), b"\x0d\x0d\x26",
+        legacy_push("prefix", 1, 2), b"\x47\x47\x26",
+        legacy_push("x == y", "z"), b"\x66\x12\x26",
+        legacy_push("value"), b"\x1c", legacy_push(0), b"\x48", (0x9d, "else"),
+        legacy_push("one"), b"\x26", (0x99, "end"),
+        "else", legacy_push("value"), b"\x1c", legacy_push(2), b"\x49", (0x9d, "end"),
+        legacy_push("two"), b"\x26", "end", b"\0")
+    readable = legacy_source("precedence", expressions)
+    for expected in ["trace(1 + 2 * 3);", "trace((1 + 2) * 3);", "trace(24 / (6 / 2));",
+                     'trace("prefix" + (1 + 2));', 'trace("x == y" !== "z");',
+                     "if (!(value < 0)) {", "} else if (value != 2) {"]:
+        assert expected in readable, readable
+
     saved_selector = legacy_action(0x87, b"\x03")
     selector = legacy_action(0x96, b"\x04\x03")
     choose_color = legacy_branches(
@@ -536,7 +560,7 @@ def check(exe, folder, asc=None):
     for expected in ["function selectColor(color)", "var register3 = color;", "switch (register3)",
                      "case 1:", "case palette.second:", "default:", "this.choice = register3;", "while (count < 4)",
                      "while (true) {\n        var register4 = nextItem();", "break;",
-                     "trace((first || (second && third)));", "    sideEffect();",
+                     "trace(first || second && third);", "    sideEffect();",
                      '    firstCall();\n    trace("in between");\n    secondCall();']:
         assert expected in structure_source, structure_source
     assert "reconstruction partielle" not in structure_source and "Saut →" not in structure_source

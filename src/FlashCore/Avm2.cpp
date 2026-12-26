@@ -1502,7 +1502,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
     {
         if (op == 0x11 || op == 0x12)
         {
-            auto value = stack.pop_as3_value();
+            auto value = stack.pop_value();
             validate_expression(value);
             return taken == (op == 0x11) ? std::move(value) : "!(" + value + ')';
         }
@@ -1916,7 +1916,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 if (entry.kind == 0x1B)
                 {
                     if (descendant)
-                        return ".descendants(" + stack.pop_as3_value() + ')';
+                        return ".descendants(" + stack.pop_value() + ')';
                     const auto value = stack.pop();
                     if (value.size() > 2 && value.front() == '"' && value.back() == '"')
                         if (const auto key = identifier(std::string_view(value).substr(1, value.size() - 2), ""); !key.empty())
@@ -1988,7 +1988,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     if (auto declared = local_declarations.extract(index); declared)
                         target = std::move(declared.mapped());
                 }
-                emit(target + " = " + stack.pop_as3_value());
+                emit(target + " = " + stack.pop_value());
                 return local(index);
             };
             const auto read_local = [&](unsigned index)
@@ -2190,7 +2190,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                             item.offset));
                     const auto right = visit(visit, i + 2, end_then, depth + 1, true);
                     stack.push(right);
-                    stack.as3_binary(op == 0x11 ? "||" : "&&");
+                    stack.binary(op == 0x11 ? "||" : "&&");
                     i = end_then - 1;
                     continue;
                 }
@@ -2365,7 +2365,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             switch (op)
             {
             case 0x01: case 0x02: case 0x09: case 0xEF: case 0xF0: case 0xF1: case 0xF2: case 0xF3: break;
-            case 0x03: emit("throw " + stack.pop_as3_value()); break;
+            case 0x03: emit("throw " + stack.pop_value()); break;
             case 0x04:
             {
                 const auto field = property();
@@ -2375,7 +2375,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             }
             case 0x05:
             {
-                const auto value = stack.pop_as3_value();
+                const auto value = stack.pop_value();
                 const auto field = property();
                 stack.pop();
                 emit("super" + field + " = " + value);
@@ -2446,7 +2446,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             }
             case 0x1F:
             {
-                const auto index = stack.pop_as3_value(), object = stack.pop_as3_value();
+                const auto index = stack.pop_value(), object = stack.pop_value();
                 if (nested_methods)
                     stack.push("__flashstudioHasNext(" + object + ", " + index + ')');
                 else
@@ -2498,7 +2498,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                             const auto snapshot = snapshot_name();
                             used_names.insert(snapshot);
                             // The retained operand still contains the value from before the write.
-                            emit("var " + snapshot + ":* = " + stack.pop_as3_value());
+                            emit("var " + snapshot + ":* = " + stack.pop_value());
                             stack.push(snapshot);
                         }
                     }
@@ -2552,11 +2552,11 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 const bool import = names && !used_names.contains(operation) && !names->symbols.contains(operation);
                 if (import) names->imports.emplace(qualified);
                 const auto& callee = import ? operation : qualified;
-                const auto address = stack.pop_as3_value();
+                const auto address = stack.pop_value();
                 if (op < 0x3A)
                     stack.push(callee + '(' + address + ')');
                 else
-                    emit(callee + '(' + stack.pop_as3_value() + ", " + address + ')');
+                    emit(callee + '(' + stack.pop_value() + ", " + address + ')');
                 break;
             }
             case 0x40:
@@ -2641,7 +2641,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     (name(method.result) != "void" && !method.label.ends_with("::<init>")))
                     emit("return");
                 break;
-            case 0x48: emit("return " + stack.pop_as3_value()); break;
+            case 0x48: emit("return " + stack.pop_value()); break;
             case 0x49:
             {
                 const auto arguments = stack.arguments(arg(0), true, true);
@@ -2652,7 +2652,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0x50: case 0x51: case 0x52:
             {
                 const auto shift = op == 0x50 ? 31 : op == 0x51 ? 24 : 16;
-                stack.push(std::format("((int({}) << {}) >> {})", stack.pop_as3_value(), shift, shift));
+                stack.push(std::format("((int({}) << {}) >> {})", stack.pop_value(), shift, shift));
                 break;
             }
             case 0x53:
@@ -2742,7 +2742,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             }
             case 0x61: case 0x68:
             {
-                const auto value = stack.pop_as3_value();
+                const auto value = stack.pop_value();
                 emit(reference() + " = " + value);
                 break;
             }
@@ -2803,7 +2803,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             }
             case 0x6D:
             {
-                const auto value = stack.pop_as3_value();
+                const auto value = stack.pop_value();
                 emit(slot_name(stack.pop()) + " = " + value);
                 break;
             }
@@ -2825,7 +2825,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             {
                 // Both forms consume their input exactly once. Attribute whitespace
                 // must survive the XML parser's normalization on a round trip.
-                const auto value = stack.pop_as3_value();
+                const auto value = stack.pop_value();
                 const bool attribute = op == 0x72;
                 if (nested_methods)
                     stack.push("__flashstudioEscapeXml(" + value + (attribute ? ", true)" : ", false)"));
@@ -2842,13 +2842,13 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 }
                 break;
             }
-            case 0x73: case 0x83: stack.push("int(" + stack.pop_as3_value() + ')'); break;
-            case 0x74: case 0x88: stack.push("uint(" + stack.pop_as3_value() + ')'); break;
-            case 0x75: case 0x84: stack.push("Number(" + stack.pop_as3_value() + ')'); break;
-            case 0x76: case 0x81: stack.push("Boolean(" + stack.pop_as3_value() + ')'); break;
+            case 0x73: case 0x83: stack.push("int(" + stack.pop_value() + ')'); break;
+            case 0x74: case 0x88: stack.push("uint(" + stack.pop_value() + ')'); break;
+            case 0x75: case 0x84: stack.push("Number(" + stack.pop_value() + ')'); break;
+            case 0x76: case 0x81: stack.push("Boolean(" + stack.pop_value() + ')'); break;
             case 0x77: case 0x89:
             {
-                const auto value = stack.pop_as3_value();
+                const auto value = stack.pop_value();
                 if (nested_methods)
                     stack.push(std::string(op == 0x77 ? "__flashstudioNonNull(" : "__flashstudioCoerceObject(") + value + ')');
                 else stack.push(op == 0x77 ? "Object(" + value + ')' : '(' + value + " as Object)");
@@ -2877,10 +2877,10 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 break;
             }
             case 0x82: break;
-            case 0x86: stack.push(qualified_name(arg(0))); stack.as3_binary("as"); break;
-            case 0x87: stack.as3_binary("as"); break;
+            case 0x86: stack.push(qualified_name(arg(0))); stack.binary("as"); break;
+            case 0x87: stack.binary("as"); break;
             case 0x90: stack.push("-(" + stack.pop() + ')'); break;
-            case 0xC4: stack.push("int(-int(" + stack.pop_as3_value() + "))"); break;
+            case 0xC4: stack.push("int(-int(" + stack.pop_value() + "))"); break;
             case 0x91: case 0x93: case 0xC0: case 0xC1:
             {
                 const auto addition = op == 0x91 || op == 0xC0;
@@ -2902,35 +2902,35 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0x95: stack.push("typeof (" + stack.pop() + ')'); break;
             case 0x96: stack.push("!(" + stack.pop() + ')'); break;
             case 0x97: stack.push("~(" + stack.pop() + ')'); break;
-            case 0xA0: stack.as3_binary("+"); break;
-            case 0xA1: stack.as3_binary("-"); break;
-            case 0xA2: stack.as3_binary("*"); break;
+            case 0xA0: stack.binary("+"); break;
+            case 0xA1: stack.binary("-"); break;
+            case 0xA2: stack.binary("*"); break;
             case 0xC5: case 0xC6: case 0xC7:
             {
-                const auto right = stack.pop_as3_value(), left = stack.pop_as3_value();
+                const auto right = stack.pop_value(), left = stack.pop_value();
                 if (op == 0xC7 && nested_methods)
                     stack.push("__flashstudioMultiplyInt(" + left + ", " + right + ')');
                 else stack.push("int(int(" + left + ')' + (op == 0xC5 ? " + " : op == 0xC6 ? " - " : " * ") + "int(" + right + "))");
                 break;
             }
-            case 0xA3: stack.as3_binary("/"); break;
-            case 0xA4: stack.as3_binary("%"); break;
-            case 0xA5: stack.as3_binary("<<"); break;
-            case 0xA6: stack.as3_binary(">>"); break;
-            case 0xA7: stack.as3_binary(">>>"); break;
-            case 0xA8: stack.as3_binary("&"); break;
-            case 0xA9: stack.as3_binary("|"); break;
-            case 0xAA: stack.as3_binary("^"); break;
-            case 0xAB: stack.as3_binary("=="); break;
-            case 0xAC: stack.as3_binary("==="); break;
-            case 0xAD: stack.as3_binary("<"); break;
-            case 0xAE: stack.as3_binary("<="); break;
-            case 0xAF: stack.as3_binary(">"); break;
-            case 0xB0: stack.as3_binary(">="); break;
-            case 0xB1: stack.as3_binary("instanceof"); break;
-            case 0xB2: stack.push(qualified_name(arg(0))); stack.as3_binary("is"); break;
-            case 0xB3: stack.as3_binary("is"); break;
-            case 0xB4: stack.as3_binary("in"); break;
+            case 0xA3: stack.binary("/"); break;
+            case 0xA4: stack.binary("%"); break;
+            case 0xA5: stack.binary("<<"); break;
+            case 0xA6: stack.binary(">>"); break;
+            case 0xA7: stack.binary(">>>"); break;
+            case 0xA8: stack.binary("&"); break;
+            case 0xA9: stack.binary("|"); break;
+            case 0xAA: stack.binary("^"); break;
+            case 0xAB: stack.binary("=="); break;
+            case 0xAC: stack.binary("==="); break;
+            case 0xAD: stack.binary("<"); break;
+            case 0xAE: stack.binary("<="); break;
+            case 0xAF: stack.binary(">"); break;
+            case 0xB0: stack.binary(">="); break;
+            case 0xB1: stack.binary("instanceof"); break;
+            case 0xB2: stack.push(qualified_name(arg(0))); stack.binary("is"); break;
+            case 0xB3: stack.binary("is"); break;
+            case 0xB4: stack.binary("in"); break;
             case 0xD0: case 0xD1: case 0xD2: case 0xD3: stack.push(read_local(op - 0xD0)); break;
             case 0xD4: case 0xD5: case 0xD6: case 0xD7: assign_local(op - 0xD4, i); break;
             default:

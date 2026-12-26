@@ -76,7 +76,7 @@ Expressions::Value Expressions::take()
     return value;
 }
 
-std::string Expressions::pop_as3_value()
+std::string Expressions::pop_value()
 {
     auto value = take();
     if (!value.precedence)
@@ -84,9 +84,9 @@ std::string Expressions::pop_as3_value()
     return std::string(value.ungrouped());
 }
 
-void Expressions::as3_binary(std::string_view op)
+void Expressions::binary(std::string_view op)
 {
-    // AS3 binary operators associate to the left. Keep equal-precedence right operands grouped.
+    // AS2 and AS3 binary operators associate to the left. Keep equal-precedence right operands grouped.
     constexpr std::pair<std::string_view, unsigned> precedence[]{
         {"||", 1}, {"&&", 2}, {"|", 3}, {"^", 4}, {"&", 5},
         {"==", 6}, {"!=", 6}, {"===", 6}, {"!==", 6},
@@ -95,14 +95,45 @@ void Expressions::as3_binary(std::string_view op)
     const auto match = std::ranges::find(precedence, op, &std::pair<std::string_view, unsigned>::first);
     if (match == std::end(precedence))
     {
-        binary(op);
+        const auto right = pop(), left = pop();
+        push(std::format("({} {} {})", left, op, right));
         return;
     }
     const auto level = match->second;
     const auto right = take(), left = take();
     const auto first = left.precedence && *left.precedence >= level ? left.ungrouped() : std::string_view(left.text);
     const auto second = right.precedence && *right.precedence > level ? right.ungrouped() : std::string_view(right.text);
-    push(Value{std::format("({} {} {})", first, op, second), level});
+    push(Value{std::format("({} {} {})", first, op, second), level, {}, level == 6 ? first.size() + 2 : 0});
+}
+
+void Expressions::negate()
+{
+    auto value = take();
+    if (value.equality_offset)
+    {
+        // Only equality is safely invertible. !(a < b) and a >= b differ for NaN.
+        auto& op = value.text[value.equality_offset];
+        op = op == '!' ? '=' : '!';
+        push(std::move(value));
+    }
+    else
+        push(Value{"(!" + value.text + ')', 11, {}, 0, value.precedence.has_value()});
+}
+
+std::string Expressions::pop_condition(bool invert)
+{
+    if (invert && !items_.empty() && items_.back().precedence == 11u)
+    {
+        // A branch consumes the truth value, so the two negations cancel.
+        const auto value = take();
+        const auto operand = value.ungrouped().substr(1);
+        if (value.negated_group)
+            return std::string(operand.substr(1, operand.size() - 2));
+        return std::string(operand);
+    }
+    if (invert)
+        negate();
+    return pop_value();
 }
 
 void Expressions::as3_conditional(std::string_view test, std::string_view yes, std::string_view no)
@@ -116,7 +147,7 @@ std::string Expressions::arguments(unsigned count, bool reverse_pop_order, bool 
         throw std::runtime_error("Nombre d’arguments invalide.");
     std::vector<std::string> args;
     for (unsigned i = 0; i < count; ++i)
-        args.push_back(as3 ? pop_as3_value() : pop());
+        args.push_back(as3 ? pop_value() : pop());
     if (reverse_pop_order)
         std::ranges::reverse(args);
     std::string result;
@@ -139,7 +170,7 @@ std::string Expressions::as3_list(unsigned count, std::string_view open, std::st
     std::size_t size = open.size() + close.size();
     for (auto item = elements.rbegin(); item != elements.rend(); ++item)
     {
-        *item = pop_as3_value();
+        *item = pop_value();
         size += item->size() + 2;
         if (size > limit_)
             throw std::runtime_error("Liste d’expressions trop grande.");

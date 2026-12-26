@@ -52,7 +52,7 @@ public:
     {
         return take().text;
     }
-    std::string pop_as3_value();
+    std::string pop_value();
     std::string_view as3_top_value() const
     {
         if (items_.empty())
@@ -65,12 +65,9 @@ public:
             throw std::runtime_error("Pile d’expressions incomplète.");
         push(Value(items_.back()));
     }
-    void binary(std::string_view op)
-    {
-        const auto right = pop(), left = pop();
-        push(std::format("({} {} {})", left, op, right));
-    }
-    void as3_binary(std::string_view op);
+    void binary(std::string_view op);
+    void negate();
+    std::string pop_condition(bool invert);
     void as3_conditional(std::string_view test, std::string_view yes, std::string_view no);
     std::string arguments(unsigned count, bool reverse_pop_order, bool as3 = false);
     std::string as3_list(unsigned count, std::string_view open, std::string_view close);
@@ -80,6 +77,8 @@ private:
         std::string text;
         std::optional<unsigned> precedence;
         std::optional<std::size_t> origin;
+        std::size_t equality_offset{};
+        bool negated_group{};
         std::string_view ungrouped() const;
     };
     void push(Value value);

@@ -141,46 +141,39 @@ std::string member_expression(std::string_view object, std::string_view key)
     return std::format("{}[{}]", object, key);
 }
 
-bool parenthesized(std::string_view text)
+// Split only top-level logical clauses. A literal, call argument or nested
+// function may contain the same characters without being a break point.
+std::string wrap_condition(std::string_view text, std::size_t indent)
 {
-    if (!text.starts_with('(') || !text.ends_with(')'))
-        return false;
+    if (text.size() + indent <= 104 || text.find('\n') != std::string_view::npos)
+        return std::string(text);
+    std::string result;
+    std::size_t start = 0;
+    int level = 0;
     char quote_mark = 0;
-    bool escaped = false;
-    int depth = 0;
     for (std::size_t i = 0; i < text.size(); ++i)
     {
         const auto c = text[i];
         if (quote_mark)
         {
-            if (escaped) escaped = false;
-            else if (c == '\\') escaped = true;
+            if (c == '\\') ++i;
             else if (c == quote_mark) quote_mark = 0;
         }
         else if (c == '"' || c == '\'') quote_mark = c;
-        else if (c == '(') ++depth;
-        else if (c == ')' && --depth == 0) return i + 1 == text.size();
-    }
-    return false;
-}
-
-std::string condition(std::string_view test, bool negate)
-{
-    for (;;)
-    {
-        if (test.starts_with('!') && parenthesized(test.substr(1)))
+        else if (c == '(' || c == '[' || c == '{') ++level;
+        else if (c == ')' || c == ']' || c == '}') --level;
+        else if (!level && (c == '&' || c == '|') && i + 2 < text.size() &&
+                 text[i+1] == c && text[i+2] == ' ' && i - start + indent >= 66)
         {
-            negate = !negate;
-            test.remove_prefix(1);
+            result += text.substr(start, i + 2 - start);
+            result += '\n';
+            result.append(indent + 4, ' ');
+            start = i + 3;
+            i += 2;
         }
-        else if (parenthesized(test))
-        {
-            test.remove_prefix(1);
-            test.remove_suffix(1);
-        }
-        else break;
     }
-    return negate ? std::format("!({})", test) : std::string(test);
+    result += text.substr(start);
+    return result;
 }
 
 bool condition_expression(unsigned op)
@@ -462,12 +455,12 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
         std::optional<std::string> left;
         std::optional<Switch> selection;
         bool in_case{};
+        std::size_t else_opening{};
     };
     std::vector<Conditional> conditionals;
     struct LogicalExpression
     {
         std::size_t end;
-        std::string left;
         bool conjunction;
         std::size_t depth;
     };
@@ -547,7 +540,7 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             case_depth -= block.in_case;
             if (block.left && output.size() == block.body && stack.size() == block.entry.size() + 1)
             {
-                const auto right = stack.pop();
+                const auto right = stack.pop_value();
                 stack = std::move(block.entry);
                 stack.as3_conditional(block.test, *block.left, right);
                 output.truncate(block.opening);
@@ -631,8 +624,7 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             logical.pop_back();
             if (stack.size() == expression.depth + 1)
             {
-                auto right = stack.pop();
-                stack.push(std::format("({} {} {})", expression.left, expression.conjunction ? "&&" : "||", right));
+                stack.binary(expression.conjunction ? "&&" : "||");
             }
             else
             {
@@ -651,7 +643,8 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             auto block = std::move(conditionals.back());
             conditionals.pop_back();
             if (!block.test.empty() && output.size() == block.body && stack.size() == block.entry.size() + 1)
-                block.left = stack.pop();
+                block.left = stack.pop_value();
+            block.else_opening = output.size();
             statement("} else {");
             block.body = output.size();
             stack = block.entry;
@@ -818,7 +811,7 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
         case 0x0F: case 0x29: case 0x48: stack.binary("<"); break;
         case 0x10: stack.binary("&&"); break;
         case 0x11: stack.binary("||"); break;
-        case 0x12: stack.push("!(" + stack.pop() + ')'); break;
+        case 0x12: stack.negate(); break;
         case 0x14: case 0x31:
             stack.push(std::string(op == 0x14 ? "length(" : "mblength(") + stack.pop() + ')');
             break;
@@ -843,19 +836,19 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
                     statement(value + ';');
             }
             break;
-        case 0x18: stack.push("int(" + stack.pop() + ')'); break;
+        case 0x18: stack.push("int(" + stack.pop_value() + ')'); break;
         case 0x20: statement("setTarget(" + stack.pop() + ");"); break;
         case 0x1C: stack.push(variable(stack.pop())); break;
         case 0x1D: case 0x3C:
         {
-            const auto value = stack.pop();
+            const auto value = stack.pop_value();
             const auto name = variable(stack.pop());
             statement(std::format("{}{} = {};", op == 0x3C ? "var " : "", name, value));
             break;
         }
         case 0x22: case 0x23:
         {
-            const auto value = op == 0x23 ? stack.pop() : std::string{};
+            const auto value = op == 0x23 ? stack.pop_value() : std::string{};
             const auto property = movie_property(stack.pop());
             const auto target = stack.pop();
             const auto object = target == "\"\"" ? "this" : target.starts_with('"') ? "eval(" + target + ')' : target;
@@ -872,7 +865,7 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             break;
         }
         case 0x25: statement("removeMovieClip(" + stack.pop() + ");"); break;
-        case 0x26: statement("trace(" + stack.pop() + ");"); break;
+        case 0x26: statement("trace(" + stack.pop_value() + ");"); break;
         case 0x27:
         {
             const auto target = stack.pop(), lock = stack.pop(), constrained = stack.pop();
@@ -883,14 +876,14 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
                 const auto bottom = stack.pop(), right = stack.pop(), top = stack.pop(), left = stack.pop();
                 if (constrained != "true" && constrained != "1")
                     statement(std::format("if ({}) startDrag({}, {}, {}, {}, {}, {}); else startDrag({}, {});",
-                        condition(constrained, false), target, lock, left, top, right, bottom, target, lock));
+                        constrained, target, lock, left, top, right, bottom, target, lock));
                 else
                     statement(std::format("startDrag({}, {}, {}, {}, {}, {});", target, lock, left, top, right, bottom));
             }
             break;
         }
         case 0x28: statement("stopDrag();"); break;
-        case 0x2A: statement("throw " + stack.pop() + ';'); break;
+        case 0x2A: statement("throw " + stack.pop_value() + ';'); break;
         case 0x2B:
         {
             const auto value = stack.pop(), type = stack.pop();
@@ -901,13 +894,13 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
         {
             const auto type = stack.pop();
             const auto count = literal_count(stack.pop());
-            statement(std::format("// {} implements {}", type, stack.arguments(count, false)));
+            statement(std::format("// {} implements {}", type, stack.arguments(count, false, true)));
             break;
         }
         case 0x2D:
-            stack.push("fscommand2(" + stack.arguments(literal_count(stack.pop()), false) + ')');
+            stack.push("fscommand2(" + stack.arguments(literal_count(stack.pop()), false, true) + ')');
             break;
-        case 0x30: stack.push("random(" + stack.pop() + ')'); break;
+        case 0x30: stack.push("random(" + stack.pop_value() + ')'); break;
         case 0x32: case 0x33: case 0x36: case 0x37:
             stack.push(std::string(op == 0x32 ? "ord(" : op == 0x33 ? "chr(" : op == 0x36 ? "mbord(" : "mbchr(") + stack.pop() + ')');
             break;
@@ -915,7 +908,7 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
         case 0x3A:
         {
             const auto key = stack.pop(), object = stack.pop();
-            stack.push("delete " + object + '[' + key + ']');
+            stack.push("delete " + member_expression(object, key));
             break;
         }
         case 0x3B: stack.push("delete " + variable(stack.pop())); break;
@@ -924,16 +917,16 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             const auto function = variable(stack.pop());
             const auto argument_count = literal_count(stack.pop());
             push_call(offset, std::format("{}{}({})", op == 0x40 ? "new " : "", function,
-                stack.arguments(argument_count, false)));
+                stack.arguments(argument_count, false, true)));
             break;
         }
-        case 0x3E: statement("return " + stack.pop() + ';'); break;
+        case 0x3E: statement("return " + stack.pop_value() + ';'); break;
         case 0x3F: stack.binary("%"); break;
         case 0x41: statement("var " + variable(stack.pop()) + ';'); break;
         case 0x42:
         {
             const auto count = literal_count(stack.pop());
-            stack.push('[' + stack.arguments(count, false) + ']');
+            stack.push('[' + stack.arguments(count, false, true) + ']');
             break;
         }
         case 0x43:
@@ -942,7 +935,7 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             std::vector<std::string> properties;
             for (unsigned i = 0; i < count; ++i)
             {
-                const auto value = stack.pop(), key = stack.pop();
+                const auto value = stack.pop_value(), key = stack.pop();
                 if (!key.starts_with('"'))
                     throw std::runtime_error("Clé d’objet calculée à l’exécution.");
                 properties.push_back(key + ": " + value);
@@ -989,8 +982,8 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             skip_until = first[3].next;
             break;
         }
-        case 0x4A: stack.push("Number(" + stack.pop() + ')'); break;
-        case 0x4B: stack.push("String(" + stack.pop() + ')'); break;
+        case 0x4A: stack.push("Number(" + stack.pop_value() + ')'); break;
+        case 0x4B: stack.push("String(" + stack.pop_value() + ')'); break;
         case 0x4C: stack.duplicate(); break;
         case 0x4D:
         {
@@ -999,14 +992,17 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             stack.push(std::move(left));
             break;
         }
-        case 0x50: stack.push("(Number(" + stack.pop() + ") + 1)"); break;
-        case 0x51: stack.push("(Number(" + stack.pop() + ") - 1)"); break;
+        case 0x50: case 0x51:
+            stack.push("Number(" + stack.pop_value() + ')');
+            stack.push("1");
+            stack.binary(op == 0x50 ? "+" : "-");
+            break;
         case 0x52: case 0x53:
         {
             const auto member = stack.pop(), object = stack.pop();
             const auto count = literal_count(stack.pop());
             auto callable = member == "\"\"" || member == "undefined" ? object : member_expression(object, member);
-            push_call(offset, std::format("{}{}({})", op == 0x53 ? "new " : "", callable, stack.arguments(count, false)));
+            push_call(offset, std::format("{}{}({})", op == 0x53 ? "new " : "", callable, stack.arguments(count, false, true)));
             break;
         }
         case 0x54: stack.binary("instanceof"); break;
@@ -1018,8 +1014,8 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
         case 0x65: stack.binary(">>>"); break;
         case 0x4E: case 0x4F:
         {
-            const auto value = op == 0x4F ? stack.pop() : std::string{};
-            const auto member = stack.pop();
+            const auto value = op == 0x4F ? stack.pop_value() : std::string{};
+            const auto member = stack.pop_value();
             const auto object = stack.pop();
             auto property = member_expression(object, member);
             if (op == 0x4E)
@@ -1040,7 +1036,7 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
         case 0x83: statement("getURL(" + operands + ");"); break;
         case 0x87:
         {
-            const auto value = stack.pop();
+            const auto value = stack.pop_value();
             if (value != operands)
                 statement(std::string(declared_registers.insert(operands).second ? "var " : "") + operands + " = " + value + ';');
             stack.push(operands);
@@ -1108,7 +1104,7 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             if (anonymous)
                 stack.push(std::move(function));
             else
-                statement(function);
+                statement(function + '\n');
             break;
         }
         case 0x94:
@@ -1163,7 +1159,6 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
         }
         case 0x9D:
         {
-            const auto test = stack.pop();
             const auto target = avm1_branch(action);
             const auto destination = at_offset(target);
             const auto explicit_target = destination != actions.end() && static_cast<std::int64_t>(destination->offset) == target;
@@ -1176,14 +1171,15 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
                 target <= static_cast<std::int64_t>(limit) && std::next(fallthrough) < destination &&
                 logical_operand(actions.begin(), std::next(fallthrough), destination))
             {
-                auto left = stack.pop();
-                logical.push_back({static_cast<std::size_t>(target), std::move(left), std::prev(branch)->code == 0x12, stack.size()});
+                stack.pop(); // The duplicate is tested. Keep the original with its precedence.
+                if (stack.empty()) throw std::runtime_error("Opérande logique manquant.");
+                logical.push_back({static_cast<std::size_t>(target), std::prev(branch)->code == 0x12, stack.size()});
                 logical_pop = fallthrough->offset;
                 break;
             }
             if (const auto jump = transfer(target); !jump.empty())
             {
-                statement("if (" + condition(test, false) + ") {");
+                statement("if (" + stack.pop_condition(false) + ") {");
                 output.add(indent + std::string((conditionals.size() + case_depth + 1) * 4, ' ') + std::string(jump) + '\n');
                 statement("}");
                 break;
@@ -1191,6 +1187,7 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             if (conditionals.size() < 64)
                 if (auto selection = switch_dispatch(actions, static_cast<std::size_t>(branch - actions.begin()), limit, constants, bindings))
                 {
+                    stack.pop();
                     skip_until = selection->labels.begin()->first;
                     statement("switch (" + register_name(selection->reg, bindings) + ") {");
                     conditionals.push_back({selection->end, std::nullopt, stack});
@@ -1201,7 +1198,7 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
                 (!explicit_target && target != static_cast<std::int64_t>(end)) || conditionals.size() >= 64)
             {
                 partial = true;
-                statement("if (" + condition(test, false) + ") { /* Saut " + operands + " */ }");
+                statement("if (" + stack.pop_condition(false) + ") { /* Saut " + operands + " */ }");
                 break;
             }
             auto finish = static_cast<std::size_t>(target);
@@ -1223,9 +1220,25 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
                     }
                 }
             }
+            auto positive = stack.pop_condition(true);
+            bool chained = false;
+            if (loop == loops.end() && !conditionals.empty())
+            {
+                const auto& parent = conditionals.back();
+                // The whole else arm must be this one branch, with a matching stack.
+                if (parent.in_else && !parent.left && parent.body == output.size() &&
+                    parent.end == finish && parent.entry.size() == stack.size())
+                {
+                    output.truncate(parent.else_opening);
+                    conditionals.pop_back();
+                    chained = true;
+                }
+            }
             const auto opening = output.size();
-            auto positive = condition(test, true);
-            statement(std::string(loop == loops.end() ? "if (" : "while (") + positive + ") {");
+            const auto base = indent.size() + 4 * (conditionals.size() + case_depth);
+            statement(std::string(chained ? "} else if (" : loop == loops.end() ? "if (" : "while (") +
+                wrap_condition(positive, base) + ") {");
+            if (chained) positive.clear(); // A chain cannot be folded into just its final ternary.
             conditionals.push_back({finish, otherwise, stack, false,
                 loop == loops.end() ? std::nullopt : std::optional{loop->second}, std::move(positive), opening, output.size()});
             break;
