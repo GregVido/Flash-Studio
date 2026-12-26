@@ -118,15 +118,64 @@ constexpr auto names = []
     return result;
 }();
 
+// Flash 4 stores targets such as "../panel/" and variables such as
+// "/panel/:score" as strings. Only resolve literal, unambiguous segments.
+// In particular, never interpret GetMember keys or computed expressions.
+std::string clip_path(std::string_view path)
+{
+    if (path.empty() || path == "." || path == "this")
+        return "this";
+    if (path == "..")
+        return "_parent";
+    const auto separator = path.find('/') != path.npos ? '/' : '.';
+    std::string object;
+    if (path.starts_with('/'))
+    {
+        object = "_root";
+        path.remove_prefix(1);
+    }
+    while (!path.empty())
+    {
+        const auto end = path.find(separator);
+        const auto part = path.substr(0, end);
+        if (part == "..")
+            object += object.empty() ? "_parent" : "._parent";
+        else if (part == "." && separator == '/')
+        {
+            if (object.empty()) object = "this";
+        }
+        else
+        {
+            if (identifier(part, "").empty()) return {};
+            const auto level = part.starts_with("_level") && part.size() > 6 &&
+                part.find_first_not_of("0123456789", 6) == part.npos;
+            if (object.empty() && part != "_global" && part != "_parent" && part != "_root" && !level)
+                object = "this";
+            if (!object.empty()) object += '.';
+            object += part;
+        }
+        if (end == path.npos) break;
+        path.remove_prefix(end + 1);
+    }
+    return object;
+}
+
 std::string variable(std::string_view expression)
 {
     if (expression == "\"this\"")
         return "this";
     if (expression.starts_with('"') && expression.ends_with('"') && expression.size() >= 2)
     {
-        auto name = identifier(expression.substr(1, expression.size() - 2), "");
-        if (!name.empty())
+        const auto literal = expression.substr(1, expression.size() - 2);
+        if (auto name = identifier(literal, ""); !name.empty())
             return name;
+        if (const auto colon = literal.find(':'); colon != literal.npos)
+        {
+            const auto member = identifier(literal.substr(colon + 1), "");
+            const auto target = clip_path(literal.substr(0, colon));
+            if (!target.empty() && !member.empty())
+                return target + '.' + member;
+        }
     }
     return std::format("_root[{}]", expression);
 }
@@ -1172,7 +1221,12 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             const auto value = op == 0x23 ? stack.pop_value() : std::string{};
             const auto property = movie_property(stack.pop());
             const auto target = stack.pop();
-            const auto object = target == "\"\"" ? "this" : target.starts_with('"') ? "eval(" + target + ')' : target;
+            auto object = target;
+            if (target.size() >= 2 && target.starts_with('"') && target.ends_with('"'))
+            {
+                object = clip_path(std::string_view(target).substr(1, target.size() - 2));
+                if (object.empty()) object = "eval(" + target + ')';
+            }
             if (op == 0x23)
                 statement(object + '.' + property + " = " + value + ';');
             else

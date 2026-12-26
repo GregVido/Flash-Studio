@@ -510,6 +510,21 @@ def check(exe, folder, asc=None):
                      "if (!(value < 0)) {", "} else if (value != 2) {"]:
         assert expected in readable, readable
 
+    paths = legacy_source("legacy-paths", (
+        legacy_push("/:score", 10) + b"\x1d" +
+        legacy_push("../../panel/:score") + b"\x1c\x26" +
+        legacy_push("badge:alpha") + b"\x1c\x26" +
+        legacy_push("../", 0) + b"\x22\x26" +
+        legacy_push("/world/hero", 1, 23) + b"\x23" +
+        legacy_push("", 2) + b"\x22\x26" +
+        legacy_push("/not a name", 0) + b"\x22\x26" +
+        legacy_push("obj") + b"\x1c" + legacy_push("/:score") + b"\x4e\x26" +
+        legacy_push("/bad//path:score") + b"\x1c\x26\0"))
+    for expected in ["_root.score = 10;", "trace(_parent._parent.panel.score);", "trace(this.badge.alpha);",
+                     "trace(_parent._x);", "_root.world.hero._y = 23;", "trace(this._xscale);",
+                     'trace(eval("/not a name")._x);', 'trace(obj["/:score"]);', 'trace(_root["/bad//path:score"]);']:
+        assert expected in paths, paths
+
     nested_choice = legacy_branches(
         legacy_push("flag"), b"\x1c\x12", (0x9d, "second"),
         legacy_push("a"), b"\x1c", (0x99, "test"),
