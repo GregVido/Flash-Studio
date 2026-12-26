@@ -1,11 +1,11 @@
 {
-  "swf": "82e980bd55af4c9541d265a7cfc72e10256372ce6584fd682f1e50e1d1ce21c5",
+  "swf": "2f95a1b20afd32a796e83e0c6fbc22c38a9ccf00b324a66d9afb76acbaedd5bb",
   "engines": [
     "Flash Player",
     "JavaScript",
     "WebAssembly"
   ],
-  "scenarios": 248,
+  "scenarios": 258,
   "actions": 102,
   "versions": [
     8,
@@ -13,7 +13,7 @@
     10,
     16
   ],
-  "versionChecks": 296,
+  "versionChecks": 532,
   "members": 861,
   "initialMatches": 831,
   "additional": {
@@ -180,14 +180,13 @@
       16
     ]
   },
-  "hostServices": [
+  "browserServices": [
     "AssetCache.getDiskUsage",
     "AssetCache.purge",
     "Mouse.setTrailer",
     "Mouse.setTrailerMode",
     "Mouse.setTrailerPosition",
     "MovieClip.prototype.beginMeshFill",
-    "MovieClip.prototype.meth",
     "RemoteLSOUsage.getURLPageSupport",
     "System.security.chooseLocalSwfPath",
     "System.security.escapeDomain",
@@ -195,6 +194,22 @@
     "_global.RemoteLSOUsage",
     "flash.net.FileReference.prototype.convertToPPT",
     "flash.net.FileReference.prototype.deleteConvertedPPT"
+  ],
+  "browserChecks": [
+    "domain",
+    "scopedStorage",
+    "requestMethods",
+    "pointerOffset",
+    "pointerStop",
+    "texturePixel",
+    "privateBypass",
+    "cacheHit",
+    "cacheReload",
+    "scopedPurge",
+    "pickerName",
+    "pickerReject",
+    "imageDeck",
+    "restoreOriginal"
   ],
   "differences": {},
   "unresolved": []

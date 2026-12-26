@@ -10,7 +10,7 @@ MEDIA = HERE.parents[1] / 'docs' / 'media'
 def chart(data, fr):
     total = data['members']
     matched = data['initialMatches'] + len(data['additional']) + len(data['descriptors'])
-    host = len(data['hostServices'])
+    browser = len(data['browserServices'])
     gaps, unknown = len(data['differences']), len(data['unresolved'])
     if matched + gaps + unknown != total:
         raise ValueError('Incomplete AVM1 inventory')
@@ -19,10 +19,11 @@ def chart(data, fr):
         ('Scénarios conformes' if fr else 'Matching scenarios', data['scenarios']),
         ('Instructions émises' if fr else 'Actions emitted', data['actions']),
         ('Tests multiversions' if fr else 'Version checks', data['versionChecks']),
+        ('Tests web' if fr else 'Web checks', len(data['browserChecks'])),
     ]
     groups = [
-        ('Lectures' if fr else 'Readings', matched - host, '#54e6cf'),
-        ('Via l’hôte' if fr else 'Host services', host, '#91acff'),
+        ('Standard', matched - browser, '#54e6cf'),
+        ('Mode web' if fr else 'Web mode', browser, '#91acff'),
         ('Écarts' if fr else 'Differences', gaps, '#ffb16e'),
         ('Indéterminés' if fr else 'Inconclusive', unknown, '#b9afff'),
     ]
@@ -41,12 +42,10 @@ def chart(data, fr):
     text(36, 54, title, 36, '#f2f6ff', True)
     text(1084, 51, 'Flash Player   ·   JavaScript   ·   WebAssembly', anchor='end')
     for index, (name, value) in enumerate(metrics):
-        x = 36 + 355 * index
-        lines.append(f'<rect x="{x}" y="80" width="338" height="108" rx="14" fill="#16263d"/>')
+        x = 36 + 266 * index
+        lines.append(f'<rect x="{x}" y="80" width="250" height="108" rx="14" fill="#16263d"/>')
         text(x+21, 114, name)
         text(x+20, 169, value, 46, '#f2f6ff', True)
-        if index == 2:
-            text(x+316, 165, 'SWF ' + ' · '.join(map(str, data['versions'])), 18, anchor='end')
     text(36, 239, 'Catalogue API · types et présence' if fr else 'API catalogue · types and presence', 25, '#f2f6ff', True)
     text(1084, 239, f'{matched} / {total}', 26, '#54e6cf', True, 'end')
     x = 36

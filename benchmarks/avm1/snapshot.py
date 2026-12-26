@@ -6,6 +6,7 @@ from pathlib import Path
 
 from build import HERE, NAME, build, emitted
 from verify import collect, compare
+from browser import REQUIRED, verified_checks
 from versions import VERSIONS, generate, expected_names, extensions
 
 
@@ -58,18 +59,19 @@ def summarize(out):
             if mode == 'connected' and data['flash'].get('set:'+name) == value:
                 continue
             available.setdefault(name,[]).append(version)
-    # Report extension points separately. Observing their type or default
-    # value does not imply that a desktop service is available in a browser.
-    host = {key.removeprefix('host:') for key, _, _ in extensions()}
-    host.update('_global.' + owner for owner in ('AssetCache','RemoteLSOUsage'))
-    if not host <= native['members'].keys() or host & member['differences'].keys():
-        raise ValueError('Missing host extension')
+    checks = verified_checks(load(out / 'browser.json'))
+    private = {key.removeprefix('host:') for key, _, _ in extensions()}
+    private.update('_global.' + owner for owner in ('AssetCache','RemoteLSOUsage'))
+    if private != REQUIRED.keys() | {'MovieClip.prototype.meth'} or not private <= native['members'].keys():
+        raise ValueError('Extension inventory changed')
+    if private & member['differences'].keys() or 'request.mixed' not in native['tests']:
+        raise ValueError('Missing desktop comparison')
     return dict(swf=reference['swf'], engines=['Flash Player','JavaScript','WebAssembly'],
                 scenarios=report['tests']['matches'], actions=len(emitted(swf)),
                 versions=list(VERSIONS), versionChecks=len(VERSIONS)*len(keys),
                 members=len(native['members']), initialMatches=member['matches'],
                 additional=dict(sorted(available.items())), descriptors=dict(sorted(descriptors.items())),
-                hostServices=sorted(host), differences=member['differences'],
+                browserServices=sorted(REQUIRED), browserChecks=checks, differences=member['differences'],
                 unresolved=sorted(set(member['inconclusive']) - available.keys() - descriptors.keys()))
 
 

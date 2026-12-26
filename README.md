@@ -44,7 +44,7 @@ Both targets use JavaScript to interact with browser APIs. They share rendering,
 
 **Try an export**　[Play Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=en)　·　[Explore Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=en)　·　[Run your own SWF](examples/web/README.md)
 
-**ActionScript 2** · Both exports match Flash Player on all [248 AVM1 Lab scenarios](#avm1).
+**ActionScript 2** · Both exports match Flash Player on all [258 AVM1 Lab scenarios](#avm1).
 
 **ActionScript 3** · Both exports pass all [279 AVM2 Lab scenarios](#lab). The [HTML5 guide](docs/html5/README.md) compares [595 SDK types](docs/html5/README.md#class-and-interface-index) against Flash Player and lists [4,827 members](docs/html5/members.md) and [192 bytecode formats](docs/html5/opcodes.md).
 
@@ -135,16 +135,16 @@ Press **1** for tests, **2** for the API catalogue, **3** for bytecode or **4** 
 
 [▶ Run WebAssembly](https://flash-studio.gregvido.com/?demo=LegacyWasm&lang=en)　·　[▶ Run JavaScript](https://flash-studio.gregvido.com/?demo=LegacyJS&lang=en)　·　[Download AvmLab.swf](https://flash-studio.gregvido.com/AvmLab.swf)
 
-[![248 scenarios, 296 version checks, 102 emitted actions. All 861 entries match by type or property presence, including 14 that depend on the host page.](docs/media/avm1-coverage-en.svg)](benchmarks/avm1/results.json)
+[![258 scenarios, 532 version checks, 102 emitted actions. All 861 entries match by type or property presence, including 13 with optional browser features. 14 browser checks passed.](docs/media/avm1-coverage-en.svg)](benchmarks/avm1/results.json)
 
 <details>
 <summary><strong>See the dashboard and read the results</strong></summary>
 
 [![AVM1 Lab compares each observed result with the Flash Player reference.](website/public/avm1-lab.png)](https://flash-studio.gregvido.com/?demo=LegacyWasm&lang=en)
 
-- **Behavior.** Both exports match Flash Player on **248 of 248 scenarios**, including drawing, text, menus, callbacks and local media connections. The SWF contains all **102** action codes in the [inventory](benchmarks/avm1/opcodes.json).
-- **Catalogue.** The initial run matches 831 member types. Across SWF 8, 9, 10 and 16, **296 checks** confirm 28 additional readings and the presence of two properties that initially return `undefined`.
-- **Limits.** The [report](benchmarks/avm1/results.json) separates **14 of 861 entries** that depend on the host page. The lab checks their presence, default responses and callback dispatch. For example, PowerPoint conversion requires a [host service](benchmarks/avm1/README.md#host-services).
+- **Behavior.** Both exports match Flash Player on **258 of 258 scenarios**, including drawing, text, menus, callbacks and local media connections. The SWF contains all **102** action codes in the [inventory](benchmarks/avm1/opcodes.json).
+- **Catalogue.** The initial run matches 831 member types. Across SWF 8, 9, 10 and 16, **532 checks** confirm 28 additional readings and the presence of two properties that initially return `undefined`.
+- **Browser.** `MovieClip.meth` now recognizes GET and POST regardless of case. [Optional web mode](benchmarks/avm1/README.md#host-services) adds functionality to **13 entries**, including image caching and PowerPoint slide creation. **14 browser checks** exercise these features and local requests in JS and WASM.
 
 [Reproduce the benchmark](benchmarks/avm1/README.md) · [Inspect the scenarios](benchmarks/avm1/probes.py)
 

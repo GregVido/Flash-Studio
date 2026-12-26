@@ -1,27 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="354" viewBox="0 0 1120 354" role="img" aria-labelledby="title description">
-<title id="title">ActionScript 2 · AVM1</title><desc id="description">Matching scenarios 248 · Actions emitted 102 · Version checks 296 · Readings 847 · Host services 14 · Differences 0 · Inconclusive 0</desc>
+<title id="title">ActionScript 2 · AVM1</title><desc id="description">Matching scenarios 258 · Actions emitted 102 · Version checks 532 · Web checks 14 · Standard 848 · Web mode 13 · Differences 0 · Inconclusive 0</desc>
 <rect width="1120" height="354" rx="22" fill="#0b1423"/>
 <g font-family="Segoe UI, system-ui, sans-serif">
 <text x="36" y="54" text-anchor="start" font-weight="700" font-size="36" fill="#f2f6ff">ActionScript 2 · AVM1</text>
 <text x="1084" y="51" text-anchor="end" font-weight="500" font-size="21" fill="#afc3df">Flash Player   ·   JavaScript   ·   WebAssembly</text>
-<rect x="36" y="80" width="338" height="108" rx="14" fill="#16263d"/>
+<rect x="36" y="80" width="250" height="108" rx="14" fill="#16263d"/>
 <text x="57" y="114" text-anchor="start" font-weight="500" font-size="21" fill="#afc3df">Matching scenarios</text>
-<text x="56" y="169" text-anchor="start" font-weight="700" font-size="46" fill="#f2f6ff">248</text>
-<rect x="391" y="80" width="338" height="108" rx="14" fill="#16263d"/>
-<text x="412" y="114" text-anchor="start" font-weight="500" font-size="21" fill="#afc3df">Actions emitted</text>
-<text x="411" y="169" text-anchor="start" font-weight="700" font-size="46" fill="#f2f6ff">102</text>
-<rect x="746" y="80" width="338" height="108" rx="14" fill="#16263d"/>
-<text x="767" y="114" text-anchor="start" font-weight="500" font-size="21" fill="#afc3df">Version checks</text>
-<text x="766" y="169" text-anchor="start" font-weight="700" font-size="46" fill="#f2f6ff">296</text>
-<text x="1062" y="165" text-anchor="end" font-weight="500" font-size="18" fill="#afc3df">SWF 8 · 9 · 10 · 16</text>
+<text x="56" y="169" text-anchor="start" font-weight="700" font-size="46" fill="#f2f6ff">258</text>
+<rect x="302" y="80" width="250" height="108" rx="14" fill="#16263d"/>
+<text x="323" y="114" text-anchor="start" font-weight="500" font-size="21" fill="#afc3df">Actions emitted</text>
+<text x="322" y="169" text-anchor="start" font-weight="700" font-size="46" fill="#f2f6ff">102</text>
+<rect x="568" y="80" width="250" height="108" rx="14" fill="#16263d"/>
+<text x="589" y="114" text-anchor="start" font-weight="500" font-size="21" fill="#afc3df">Version checks</text>
+<text x="588" y="169" text-anchor="start" font-weight="700" font-size="46" fill="#f2f6ff">532</text>
+<rect x="834" y="80" width="250" height="108" rx="14" fill="#16263d"/>
+<text x="855" y="114" text-anchor="start" font-weight="500" font-size="21" fill="#afc3df">Web checks</text>
+<text x="854" y="169" text-anchor="start" font-weight="700" font-size="46" fill="#f2f6ff">14</text>
 <text x="36" y="239" text-anchor="start" font-weight="700" font-size="25" fill="#f2f6ff">API catalogue · types and presence</text>
 <text x="1084" y="239" text-anchor="end" font-weight="700" font-size="26" fill="#54e6cf">861 / 861</text>
-<rect x="36.00" y="257" width="1030.96" height="15" fill="#54e6cf"/>
+<rect x="36.00" y="257" width="1032.18" height="15" fill="#54e6cf"/>
 <circle cx="44" cy="309" r="7" fill="#54e6cf"/>
-<text x="64" y="317" text-anchor="start" font-weight="500" font-size="22" fill="#f2f6ff">847  Readings</text>
-<rect x="1066.96" y="257" width="17.04" height="15" fill="#91acff"/>
+<text x="64" y="317" text-anchor="start" font-weight="500" font-size="22" fill="#f2f6ff">848  Standard</text>
+<rect x="1068.18" y="257" width="15.82" height="15" fill="#91acff"/>
 <circle cx="307" cy="309" r="7" fill="#91acff"/>
-<text x="327" y="317" text-anchor="start" font-weight="500" font-size="22" fill="#f2f6ff">14  Host services</text>
+<text x="327" y="317" text-anchor="start" font-weight="500" font-size="22" fill="#f2f6ff">13  Web mode</text>
 <rect x="1084.00" y="257" width="0.00" height="15" fill="#ffb16e"/>
 <circle cx="570" cy="309" r="7" fill="#ffb16e"/>
 <text x="590" y="317" text-anchor="start" font-weight="500" font-size="22" fill="#f2f6ff">0  Differences</text>

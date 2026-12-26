@@ -6,7 +6,7 @@ import './legacy.css'
 const extra = Object.keys(results.additional).length
 const gaps = Object.keys(results.differences)
 const properties = Object.keys(results.descriptors)
-const services = results.hostServices
+const services = results.browserServices
 const observed = results.initialMatches + extra + properties.length
 const total = results.members
 const versions = results.versions.join(' · ')
@@ -19,8 +19,8 @@ export default function LegacyLab({lang,launch,repo}){
     [results.versionChecks,fr?'Tests multiversions':'Version checks']
   ]
   const legend = [
-    [observed-services.length,fr?'Lectures':'Readings'],
-    [services.length,fr?'Via l’hôte':'Host services'],
+    [observed-services.length,'Standard'],
+    [services.length,fr?'Mode web':'Web mode'],
     [gaps.length,fr?'Écarts':'Differences'],
     [results.unresolved.length,fr?'Indéterminés':'Inconclusive']
   ]
@@ -40,8 +40,8 @@ export default function LegacyLab({lang,launch,repo}){
         <div aria-hidden="true" className="legacyBar">{legend.map(([n,label])=><i key={label} hidden={!n} style={{flex:n}}/>)}</div>
         <div className="legacyLegend">{legend.map(([n,label])=><span key={label}><i/>{n} {label}</span>)}</div>
         <p className="legacyHint">{fr
-          ? `${results.initialMatches} types concordent au démarrage. Les autres versions et les objets initialisés confirment ${extra} lectures. Les tests de propriété en confirment ${properties.length} de plus. Le total inclut ${services.length} entrées qui dépendent de la page hôte.`
-          : `${results.initialMatches} types match at startup. Other SWF versions and initialized objects confirm ${extra} more readings. Property checks confirm another ${properties.length}. The total includes ${services.length} entries that depend on the host page.`}</p>
+          ? `Les ${total} entrées concordent en type ou en présence. Le mode web ajoute des fonctions à ${services.length} d’entre elles. Les deux exports passent aussi ${results.browserChecks.length} tests dans le navigateur, sans code à écrire dans la page.`
+          : `All ${total} entries match by type or presence. Web mode adds functionality to ${services.length} of them. Both exports also pass ${results.browserChecks.length} browser checks without custom page code.`}</p>
       </div>
       <div className="legacyPreview">
         <img src="./avm1-lab.png" width="960" height="540" loading="lazy" alt={fr?'Résultats du banc AVM1 dans le navigateur':'AVM1 benchmark running in the browser'}/>
@@ -55,11 +55,13 @@ export default function LegacyLab({lang,launch,repo}){
     <details className="legacyIssues">
       <summary><ChevronDown size={18}/>{fr?'Ce que vérifie le catalogue':'What the catalogue checks'}<span>AVM1</span></summary>
       <div>
-        <div><h4>{fr?'Services fournis par la page':'Services supplied by the page'}</h4>
-          <p>{fr?'Le test vérifie les réponses par défaut du lecteur et les appels vers une page de test. La conversion PowerPoint, par exemple, nécessite un service externe.':'The test checks default player responses and calls into a test page. PowerPoint conversion, for example, requires an external service.'}</p>
+        <div><h4>{fr?'Mode web facultatif':'Optional web mode'}</h4>
+          <p>{fr?'Flash Player laisse ces services inactifs dans nos essais. Active ':'Flash Player leaves these services idle in our tests. Set '}<code>avm1.browserServices</code>{fr?' dans network.json pour utiliser les fonctions du navigateur. Tu peux par exemple créer une diapositive PowerPoint à partir d’une image PNG ou JPEG.':' to true in network.json to use browser features. For example, you can turn a PNG or JPEG into a PowerPoint slide.'}</p>
           <ul>{services.map(name=><li key={name}><code>{name}</code></li>)}</ul>
         </div>
-        <div><h4>{fr?'Propriétés présentes mais illisibles au départ':'Properties that initially read as undefined'}</h4>
+        <div><h4>{fr?'Requêtes de MovieClip':'MovieClip requests'}</h4>
+          <p>{fr?'Le moteur reconnaît directement GET et POST, même en minuscules. Le banc compare les requêtes locales et le rappel onData avec Flash Player.':'The runtime recognizes GET and POST directly, even in lowercase. The lab compares local requests and the onData callback with Flash Player.'}</p>
+          <h4>{fr?'Propriétés présentes mais illisibles au départ':'Properties that initially read as undefined'}</h4>
           <ul>{properties.map(name=><li key={name}><code>{name}</code></li>)}</ul>
           <p>{fr?'Le banc vérifie leur présence avant toute écriture, puis compare les effets d’une affectation et d’une suppression avec Flash Player. Une concordance de type ne garantit pas tous les usages.':'The lab checks ownership before any write, then compares assignment and deletion with Flash Player. A matching type alone cannot verify every use.'}</p>
           {gaps.length>0 && <><h4>{fr?'Écarts de type':'Type differences'}</h4>

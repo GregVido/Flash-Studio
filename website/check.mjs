@@ -151,10 +151,11 @@ try{
     await lab.locator('img').evaluate(i=>i.decode())
     assert.equal(await lab.locator('dd').first().textContent(),String(avm1.scenarios))
     assert.equal(await lab.locator('.legacyCount strong').textContent(),(avm1.members-avm1.unresolved.length-Object.keys(avm1.differences).length)+' / '+avm1.members)
-    assert.equal(await lab.locator('.legacyBar i:visible').count(),[avm1.initialMatches-avm1.hostServices.length,avm1.hostServices.length,avm1.unresolved.length,Object.keys(avm1.differences).length].filter(Boolean).length)
+    assert.equal(await lab.locator('.legacyBar i:visible').count(),[avm1.members-avm1.unresolved.length-Object.keys(avm1.differences).length-avm1.browserServices.length,avm1.browserServices.length,avm1.unresolved.length,Object.keys(avm1.differences).length].filter(Boolean).length)
+    assert.ok((await lab.locator('.legacyHint').textContent()).includes(String(avm1.browserChecks.length)))
     await lab.screenshot({path:'avm1-'+lang+'.png'})
     await lab.locator('summary').click()
-    assert.equal(await lab.locator('li').count(),avm1.hostServices.length+Object.keys(avm1.descriptors).length+Object.keys(avm1.differences).length+avm1.unresolved.length)
+    assert.equal(await lab.locator('li').count(),avm1.browserServices.length+Object.keys(avm1.descriptors).length+Object.keys(avm1.differences).length+avm1.unresolved.length)
     assert.equal(await local.evaluate(()=>document.documentElement.scrollWidth),width)
     for(const engine of ['WebAssembly','JavaScript']){
       await lab.getByRole('button',{name:(lang==='fr'?'Lancer ':'Run ')+engine}).click()
