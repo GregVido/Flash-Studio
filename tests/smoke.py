@@ -525,6 +525,19 @@ def check(exe, folder, asc=None):
                      'trace(eval("/not a name")._x);', 'trace(obj["/:score"]);', 'trace(_root["/bad//path:score"]);']:
         assert expected in paths, paths
 
+    literal = '", + complex(1, 2) && {a: 1, b: 2} || "' * 4
+    fields = [f"field{n}" for n in range(11)]
+    pairs = [part for n, key in enumerate(fields) for part in (key, n)]
+    visual = legacy_source("long-lines", (
+        legacy_push(*pairs, len(fields)) + b"\x43\x26" +
+        legacy_push("last", literal, "first", 3, "display") + b"\x3d\x17" +
+        legacy_push(literal) + b"\x26" +
+        legacy_push("fragment") + (legacy_push("fragment") + b"\x47") * 15 + b"\x26\0"))
+    assert 'trace({\n    "field0": 0,\n    "field1": 1,' in visual and '\n    "field10": 10\n});' in visual, visual
+    escaped = json.dumps(literal)
+    assert 'display(\n    "first",\n    ' + escaped + ',\n    "last"\n);' in visual, visual
+    assert "trace(" + escaped + ");" in visual and '"fragment" +\n    "fragment"' in visual, visual
+
     nested_choice = legacy_branches(
         legacy_push("flag"), b"\x1c\x12", (0x9d, "second"),
         legacy_push("a"), b"\x1c", (0x99, "test"),

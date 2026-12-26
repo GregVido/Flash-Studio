@@ -191,39 +191,118 @@ std::string member_expression(std::string_view object, std::string_view key)
     return std::format("{}[{}]", object, key);
 }
 
-// Split only top-level logical clauses. A literal, call argument or nested
-// function may contain the same characters without being a break point.
-std::string wrap_condition(std::string_view text, std::size_t indent)
+// Lay out the finished source, after class recognition and control-flow
+// reconstruction. Whitespace must not change the emitter's statement spans.
+constexpr std::size_t source_width = 112;
+void layout_line(Output& output, std::string_view line)
 {
-    if (text.size() + indent <= 104 || text.find('\n') != std::string_view::npos)
-        return std::string(text);
-    std::string result;
-    std::size_t start = 0;
-    int level = 0;
-    char quote_mark = 0;
-    for (std::size_t i = 0; i < text.size(); ++i)
+    const auto indent = line.find_first_not_of(' ');
+    if (indent == line.npos || line.size() - indent < 60)
     {
-        const auto c = text[i];
+        output.add(line);
+        return;
+    }
+    struct List
+    {
+        std::size_t first{}, last{};
+        std::vector<std::size_t> commas;
+    };
+    List selected;
+    std::vector<List> groups;
+    std::vector<std::size_t> operators;
+    char quote_mark = 0;
+    for (auto i = indent; i < line.size(); ++i)
+    {
+        const auto c = line[i];
         if (quote_mark)
         {
             if (c == '\\') ++i;
             else if (c == quote_mark) quote_mark = 0;
         }
         else if (c == '"' || c == '\'') quote_mark = c;
-        else if (c == '(' || c == '[' || c == '{') ++level;
-        else if (c == ')' || c == ']' || c == '}') --level;
-        else if (!level && (c == '&' || c == '|') && i + 2 < text.size() &&
-                 text[i+1] == c && text[i+2] == ' ' && i - start + indent >= 66)
+        else if (c == '/' && (line.substr(i, 2) == "//" || line.substr(i, 2) == "/*"))
         {
-            result += text.substr(start, i + 2 - start);
-            result += '\n';
-            result.append(indent + 4, ' ');
-            start = i + 3;
-            i += 2;
+            output.add(line);
+            return;
         }
+        else if (c == '(' || c == '[' || c == '{') groups.push_back({i + 1});
+        else if (c == ')' || c == ']' || c == '}')
+        {
+            if (groups.empty()) continue;
+            auto& current = groups.back();
+            if (i - current.first >= 54 && current.commas.size() > selected.commas.size())
+            {
+                selected = std::move(current);
+                selected.last = i;
+            }
+            groups.pop_back();
+        }
+        else if (c == ',' && !groups.empty() && line.substr(i, 2) == ", ")
+            groups.back().commas.push_back(i + 1);
+        else if (c == ' ' && i >= 2 && (line.substr(i - 2, 3) == " + " ||
+                 (i >= 3 && (line.substr(i - 3, 4) == " && " || line.substr(i - 3, 4) == " || "))))
+            operators.push_back(i);
     }
-    result += text.substr(start);
-    return result;
+    const auto continuation = '\n' + std::string(indent + 4, ' ');
+    if (!selected.commas.empty())
+    {
+        auto start = selected.first;
+        output.add(line.substr(0, start));
+        for (const auto comma : selected.commas)
+        {
+            output.add(continuation);
+            output.add(line.substr(start, comma - start));
+            start = comma + 1;
+        }
+        output.add(continuation);
+        output.add(line.substr(start, selected.last - start));
+        output.add('\n' + std::string(indent, ' '));
+        output.add(line.substr(selected.last));
+        return;
+    }
+
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < operators.size(); ++i)
+    {
+        const auto next = i + 1 < operators.size() ? operators[i + 1] : line.size();
+        if (next - start + (start ? indent + 4 : 0) <= source_width) continue;
+        output.add(line.substr(start, operators[i] - start));
+        output.add(continuation);
+        start = operators[i] + 1;
+    }
+    output.add(line.substr(start));
+}
+
+std::string layout_script(std::string text)
+{
+    if (text.size() <= source_width) return text;
+    Output output;
+    try
+    {
+        const auto source = std::string_view(text);
+        std::size_t start = 0;
+        for (std::size_t pos = 0; pos < source.size();)
+        {
+            const auto end = source.find('\n', pos);
+            const auto line = source.substr(pos, end - pos);
+            if (line.size() > source_width)
+            {
+                output.add(source.substr(start, pos - start));
+                layout_line(output, line);
+                start = pos + line.size();
+            }
+            if (end == source.npos) break;
+            pos = end + 1;
+        }
+        if (!start) return text;
+        output.add(source.substr(start));
+    }
+    catch (const std::runtime_error&)
+    {
+        // Preserve the unwrapped script if indentation exceeds the output limit.
+        return text;
+    }
+    return std::move(output).take();
 }
 
 bool condition_expression(unsigned op)
@@ -1778,9 +1857,8 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
                 }
             }
             const auto opening = output.size();
-            const auto base = indent.size() + 4 * (conditionals.size() + case_depth);
             statement(std::string(chained ? "} else if (" : loop == loops.end() ? "if (" : "while (") +
-                wrap_condition(positive, base) + ") {");
+                positive + ") {");
             if (chained) positive.clear(); // A chain cannot be folded into just its final ternary.
             conditionals.push_back({finish, otherwise, stack, false,
                 loop == loops.end() ? std::nullopt : std::optional{loop->second}, std::move(positive), opening, output.size()});
@@ -1854,6 +1932,7 @@ std::string avm1(ByteView bytes, bool source, std::string_view class_name)
         }
         catch (const std::runtime_error&) { /* Preserve the procedural form on output overflow. */ }
     }
+    if (source && !partial) text = layout_script(std::move(text));
     return heading + text;
 }
 }
