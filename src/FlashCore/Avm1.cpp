@@ -308,6 +308,79 @@ struct Loop
     bool enumeration{};
 };
 
+// DefineFunction2 gives us private registers but usually no local bindings.
+// Name a counter or enumeration key only when every store to that register
+// is accounted for by a recognized loop. Do this before rendering operands,
+// never by replacing occurrences of "registerN" in the generated source.
+void name_loop_registers(const Avm1Function& function, const std::vector<Avm1Action>& actions,
+    const std::map<std::size_t, Loop>& loops, const std::map<std::size_t, Loop>& setups,
+    const std::vector<std::string>& constants, RegisterNames& bindings)
+{
+    if (loops.empty() && setups.empty()) return;
+    struct Usage { unsigned writes{}, counters{}, keys{}; };
+    std::map<unsigned, Usage> usage;
+    std::vector<unsigned> order;
+    for (const auto& action : actions)
+    {
+        if (action.handler || action.code == 0x94) return; // nested shared register scopes
+        if (action.code == 0x87 && action.args.size() == 1)
+        {
+            const auto reg = action.args[0];
+            if (++usage[reg].writes == 1) order.push_back(reg);
+        }
+    }
+    const auto at = [&](std::size_t offset)
+    {
+        return std::ranges::lower_bound(actions, offset, {}, &Avm1Action::offset);
+    };
+    for (const auto& [test, loop] : loops)
+    {
+        const auto head = at(loop.head), latch = at(loop.latch);
+        if (head - actions.begin() < 2 || latch - head < 5 ||
+            head[-2].code != 0x87 || head[-2].args.size() != 1 || head[-1].code != 0x17 ||
+            head->code != 0x96 || head->args.size() < 2 || head->args[0] != 4 ||
+            latch[-4].code != 0x96 || latch[-4].args.size() != 2 || latch[-4].args[0] != 4 ||
+            (latch[-3].code != 0x50 && latch[-3].code != 0x51) || latch[-2].code != 0x87 ||
+            latch[-2].args.size() != 1 || latch[-1].code != 0x17)
+            continue;
+        const auto reg = head[-2].args[0];
+        if (head->args[1] == reg && latch[-4].args[1] == reg && latch[-2].args[0] == reg)
+            usage[reg].counters += 2;
+    }
+    for (const auto& [start, loop] : setups)
+    {
+        const auto first = at(start);
+        if (first != actions.begin() && (first[-1].code == 0x46 || first[-1].code == 0x55) &&
+            actions.end() - first >= 4 && first->code == 0x87 && first->args.size() == 1 &&
+            first[1].code == 0x96 && first[1].args.size() == 1 && first[1].args[0] == 2 &&
+            first[2].code == 0x49 && first[3].code == 0x9D)
+            ++usage[first->args[0]].keys;
+    }
+
+    // Local names can also occur in pushed strings, nested closures and
+    // inherited constant pools. Reserve them even for dynamic lookups.
+    const std::string_view bytes(reinterpret_cast<const char*>(function.body.data()), function.body.size());
+    unsigned next_index = 0, next_key = 0;
+    for (const auto reg : order)
+    {
+        const auto& use = usage.at(reg);
+        if (!bindings[reg].empty() || (use.writes != use.counters && use.writes != use.keys))
+            continue;
+        auto& next = use.keys ? next_key : next_index;
+        while (next < 32)
+        {
+            std::string candidate = use.keys ? "key" : "index";
+            if (++next > 1) candidate += std::to_string(next);
+            if (candidate == function.name || bytes.find(candidate) != bytes.npos ||
+                std::ranges::find(function.parameters, candidate, &std::pair<std::string, unsigned>::first) != function.parameters.end() ||
+                std::ranges::find(constants, candidate) != constants.end())
+                continue;
+            bindings[reg] = std::move(candidate);
+            break;
+        }
+    }
+}
+
 struct Switch
 {
     unsigned reg;
@@ -775,8 +848,8 @@ std::string reconstruct_class(std::string_view name, std::string_view raw, const
 }
 
 void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& partial,
-    std::vector<std::string> constants = {}, const RegisterNames* bindings = nullptr, bool shared_stack = false, std::size_t catchSize = 0,
-    std::vector<InitStatement>* init = nullptr)
+    std::vector<std::string> constants = {}, RegisterNames* bindings = nullptr, bool shared_stack = false, std::size_t catchSize = 0,
+    std::vector<InitStatement>* init = nullptr, const Avm1Function* function_scope = nullptr)
 {
     if (depth > 32)
         throw std::runtime_error("Trop de blocs AVM1 imbriqués.");
@@ -1044,6 +1117,8 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
                         Loop{static_cast<std::size_t>(start), action.offset});
                 }
             }
+    if (function_scope && bindings)
+        name_loop_registers(*function_scope, actions, loops, loop_setups, constants, *bindings);
     const auto transfer = [&](std::int64_t target) -> std::string_view
     {
         bool inner_selection = false;
@@ -1559,7 +1634,8 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
                         if (const auto parameter = function_info.parameters[i].second)
                             locals[parameter] = parameter_name(function_info, i);
                 }
-                render(nested, true, body, body_depth, partial, constants, &locals);
+                render(nested, true, body, body_depth, partial, constants, &locals, false, 0, nullptr,
+                    op == 0x8E ? &function_info : nullptr);
             }
             catch (const std::runtime_error& error)
             {

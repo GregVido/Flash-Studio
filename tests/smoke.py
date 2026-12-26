@@ -648,6 +648,25 @@ def check(exe, folder, asc=None):
     assert "for (var register3 = 5; register3 > 0; register3--) {" in counted, counted
     assert "    trace(register3);" in counted and counted.count("register3--") == 1, counted
 
+    def local_loop(body, parameter="items"):
+        signature = b"walk\0\x01\0\x04\0\0\x01" + parameter.encode() + b"\0"
+        function = legacy_action(0x8e, signature + struct.pack("<H", len(body))) + body
+        return legacy_source("local-loop", function + b"\0")
+
+    private_loop = local_loop(countdown)
+    assert "for (var index = 5; index > 0; index--)" in private_loop and "trace(index);" in private_loop
+    shadowed = local_loop(countdown, "index")
+    assert "function walk(index)" in shadowed and "var index2 = 5" in shadowed, shadowed
+    mixed = local_loop(countdown[:-1] + legacy_push("other") + store + b"\0")
+    assert "var register3 = 5" in mixed, mixed
+    keys = legacy_branches(
+        legacy_action(0x96, b"\x04\x01"), b"\x55", "head", legacy_action(0x87, b"\x03"),
+        legacy_action(0x96, b"\x02"), b"\x49", (0x9d, "end"), reg, b"\x26", (0x99, "head"),
+        "end", legacy_push("register3"), b"\x26\0")
+    enumerated = local_loop(keys)
+    assert "for (var key in items)" in enumerated and "trace(key);" in enumerated, enumerated
+    assert 'trace("register3");' in enumerated
+
     iterate = legacy_branches(
         "head", legacy_push(0, "nextItem"), b"\x3d", legacy_action(0x87, b"\x04"),
         legacy_action(0x96, b"\x03"), b"\x49", (0x9d, "end"),
