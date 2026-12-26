@@ -29,6 +29,7 @@
 #include "WebCompression.hpp"
 #include "WebStage3D.hpp"
 #include "WebAvm1.hpp"
+#include "WebAvm1Browser.hpp"
 #include "WebServer.hpp"
 #include "WebWasmRuntime.hpp"
 
@@ -7635,10 +7636,13 @@ function scriptLoader(owner = mainBundle) {
                     /\.swf$/i.test(url.pathname);
                 if (isSwf)
                     throw new Error("Projet SWF lié introuvable : " + raw);
-                let blob;
+                let blob, store;
                 if (bytes) blob = new Blob([bytes]);
                 else {
-                    const response = await fetch(url, { ...options, signal: current.signal });
+                    const cache = owner === mainBundle && legacyBrowser?.cache;
+                    const entry = cache && await cache.fetch(url,options,current.signal);
+                    const response = entry ? entry.response : await fetch(url, { ...options, signal: current.signal });
+                    store = entry?.store;
                     if (pending !== current) return;
                     info.url = response.url || url.href;
                     recordResponseUrl(request, response);
@@ -7662,6 +7666,7 @@ function scriptLoader(owner = mainBundle) {
                     info.bytes = new ByteArray(stored, true);
                     info.bytesLoaded = info.bytesTotal = blob.size;
                     state.media = {type: imageMime(stored, blob.type), width: image.naturalWidth, height: image.naturalHeight};
+                    if (store) await store(blob);
                 } finally { URL.revokeObjectURL(objectUrl); }
             }
             if (pending === current && context?.requestedContentParent) context.requestedContentParent.addChild(view);
@@ -8030,6 +8035,30 @@ function sharedObjectScope(source, path) {
 }
 
 let preventBackup = false;
+function remoteStorageInfo(source) {
+    // Report sizes only, scoped to this movie's remote persistence keys.
+    // Never return object names, RTMP addresses or the saved values.
+    const prefix = "flashstudio:shared-remote:";
+    let count = 0, bytes = 0;
+    try {
+        for (let i=0; i<localStorage.length; i++) {
+            const key = localStorage.key(i);
+            if (!key?.startsWith(prefix)) continue;
+            try {
+                const [origin,endpoint,,secure,persistent,path] = JSON.parse(key.slice(prefix.length));
+                if (!persistent || origin !== source.origin || (secure && source.protocol !== "https:") ||
+                    !path || sharedObjectScope(source,path) !== path) continue;
+                if (endpoint?.startsWith("/") && endpoint !== source.pathname) continue;
+                const value = localStorage.getItem(key);
+                if (!value) continue;
+                bytes += value.startsWith("sol:") ? atob(value.slice(4)).length : new TextEncoder().encode(value).length;
+                count++;
+            } catch { /* Invalid or unrelated persistence key. */ }
+        }
+        return {available:true,count,bytes};
+    } catch { return {available:false}; }
+}
+
 function sharedStorage(source, url, erase) {
     const target = new URL(url || "/", source);
     if (target.origin !== source.origin) throw new as3Errors.SecurityError("Origine SharedObject interdite.");
@@ -9660,13 +9689,11 @@ function legacyNetwork(clip, broadcast) {
     SharedObject.getLocal = (...args) => sharedObject(getLocalSharedObject(source,...args));
     SharedObject.getRemote = (...args) => sharedObject(getRemoteSharedObject(source,...args));
     const file = type => function LegacyFile() {
-        const view = broadcast(nativeObject(type));
-        // Browser file objects keep their native prototype and internal slots.
-        // Expose the AVM1 extension methods on the wrapper returned by new.
-        for (const name of Object.getOwnPropertyNames(LegacyFile.prototype)) {
-            if (name !== "constructor" && name !== "__proto__" && !(name in view))
-                Object.defineProperty(view,name,Object.getOwnPropertyDescriptor(LegacyFile.prototype,name));
-        }
+        const view = broadcast(type === "FileReference" && legacyBrowser ?
+            browserMedia.fileReference(undefined,null,true) : nativeObject(type));
+        // The dispatcher owns its event methods. Inherit the AVM1 methods so
+        // changes to the prototype also reach previously constructed files.
+        if (type === "FileReference") Object.setPrototypeOf(view,LegacyFile.prototype);
         for (const name of ["select","cancel","complete","open","httpStatus","ioError","securityError","progress"]) {
             const method = {ioError:"onIOError",httpStatus:"onHTTPError"}[name] ?? "on"+name[0].toUpperCase()+name.slice(1);
             view.addEventListener(name,event=>{
@@ -9924,7 +9951,10 @@ function bindLegacyMedia(clip, kind, source) {
     return response.text();
 }
 
+let legacyBrowser;
 const legacy = createLegacyRuntime({
+    browser: () => legacyBrowser,
+    isMain: root => root.bundle === mainBundle,
     external: (name, ...args) => nativeSymbols.ExternalInterface.call(name, ...args),
     expose: (name,callback) => nativeSymbols.ExternalInterface.addCallback(String(name),callback),
     objectID: () => window.frameElement?.id || null,
@@ -10368,7 +10398,7 @@ const legacy = createLegacyRuntime({
                 const context = target.legacyContext();
                 for (const [key, value] of new URLSearchParams(text)) context.setMember(legacy.wrap(target), key, value);
                 const view = legacy.wrap(target), callback = context.member(view, "onData");
-                if (typeof callback === "function") callback.call(view, text);
+                if (typeof callback === "function") callback.call(view);
             }).catch(scriptProblem);
         } else if (flags & 2) {
             if (!target) return;
@@ -11465,6 +11495,10 @@ try {
     loaderInfo.url = mainBundle.source.href;
     loaderInfo.loaderURL = loaderInfo.url;
     const config = network?.ok ? await network.json() : {};
+    if (data.actionScriptVersion === 2 && config.avm1?.browserServices === true) {
+        const {browserServices} = await import("./avm1-browser.js");
+        legacyBrowser = await browserServices(source,browserMedia.legacyFileAction,()=>remoteStorageInfo(source));
+    }
     if (hasMovieRoutes || config.projectMovieRoutes) {
         try {
             const routes = await fetch(new URL("movie-routes.json", import.meta.url));
@@ -12214,41 +12248,52 @@ void apply_web_network(Html5ExportLog& log, const std::filesystem::path& source,
         write_text(log.destination / "__flashstudio/network.json", network);
 }
 
-bool write_web_runtime(const std::filesystem::path& root, const std::filesystem::path& source, WebBackend backend,
+struct WebRuntimeFiles
+{
+    bool project_routes;
+    std::size_t count;
+};
+
+WebRuntimeFiles write_web_runtime(const std::filesystem::path& root, const std::filesystem::path& source, WebBackend backend,
     const std::filesystem::path& project = {})
 {
     const auto shared = root / "__flashstudio";
     std::filesystem::create_directories(shared);
-    write_text(shared / "stage.js", web::stage_script);
-    write_text(shared / "platform.js", web::platform_constants);
-    write_text(shared / "as3.js", web::class_runtime);
-    write_text(shared / "builtins.js", web::builtins_runtime);
-    write_text(shared / "services.js", web::services_runtime);
-    write_text(shared / "groups.js", web::groups_runtime);
-    write_text(shared / "licenses.js", web::licenses_runtime);
-    write_text(shared / "tvplay.js", web::tvplay_runtime);
-    write_text(shared / "tvqos.js", web::tvqos_runtime);
-    write_text(shared / "avplay.js", web::avplay_runtime);
-    write_text(shared / "devices.js", web::devices_runtime);
-    write_text(shared / "context-menu.js", web::context_menu_runtime);
-    write_text(shared / "tvads.js", web::tvads_runtime);
-    write_text(shared / "tvtimeline.js", web::tvtimeline_runtime);
-    write_text(shared / "tvmedia.js", web::tvmedia_runtime);
-    write_text(shared / "streaming.js", web::streaming_runtime);
-    write_text(shared / "workers.js", web::workers_runtime);
-    write_text(shared / "browser-platform.js", web::platform_runtime);
-    write_text(shared / "text.js", web::text_runtime);
-    write_text(shared / "text-engine.js", web::text_engine_runtime);
-    write_text(shared / "events.js", web::event_runtime);
-    write_text(shared / "shaders.js", web::shader_runtime);
-    write_text(shared / "globalization.js", web::globalization_runtime);
-    write_text(shared / "media.js", web::media_runtime);
-    write_text(shared / "flv.js", web::flv_runtime);
-    write_text(shared / "rtmp.js", web::rtmp_runtime);
-    write_text(shared / "compression.js", web::compression_runtime);
-    write_text(shared / "lzma.js", web::lzma_runtime);
-    write_text(shared / "stage3d.js", web::stage3d_runtime);
-    write_text(shared / "avm1.js", web::avm1_runtime);
+    static constexpr std::pair<const char*, std::string_view> scripts[] = {
+        {"stage.js", web::stage_script},
+        {"platform.js", web::platform_constants},
+        {"as3.js", web::class_runtime},
+        {"builtins.js", web::builtins_runtime},
+        {"services.js", web::services_runtime},
+        {"groups.js", web::groups_runtime},
+        {"licenses.js", web::licenses_runtime},
+        {"tvplay.js", web::tvplay_runtime},
+        {"tvqos.js", web::tvqos_runtime},
+        {"avplay.js", web::avplay_runtime},
+        {"devices.js", web::devices_runtime},
+        {"context-menu.js", web::context_menu_runtime},
+        {"tvads.js", web::tvads_runtime},
+        {"tvtimeline.js", web::tvtimeline_runtime},
+        {"tvmedia.js", web::tvmedia_runtime},
+        {"streaming.js", web::streaming_runtime},
+        {"workers.js", web::workers_runtime},
+        {"browser-platform.js", web::platform_runtime},
+        {"text.js", web::text_runtime},
+        {"text-engine.js", web::text_engine_runtime},
+        {"events.js", web::event_runtime},
+        {"shaders.js", web::shader_runtime},
+        {"globalization.js", web::globalization_runtime},
+        {"media.js", web::media_runtime},
+        {"flv.js", web::flv_runtime},
+        {"rtmp.js", web::rtmp_runtime},
+        {"compression.js", web::compression_runtime},
+        {"lzma.js", web::lzma_runtime},
+        {"stage3d.js", web::stage3d_runtime},
+        {"avm1.js", web::avm1_runtime},
+        {"avm1-browser.js", web::avm1_browser},
+    };
+    for (const auto& [name, content] : scripts)
+        write_text(shared / name, content);
     if (backend == WebBackend::webassembly)
     {
         write_file(shared / "engine.wasm", web::wasm_kernels);
@@ -12258,7 +12303,9 @@ bool write_web_runtime(const std::filesystem::path& root, const std::filesystem:
     const auto movie_routes = export_setting(source, project, "flashstudio-movie-routes.json");
     if (!movie_routes.empty())
         write_text(shared / "movie-routes.json", movie_routes);
-    return !movie_routes.empty();
+    // Scripts, local server, optional routes and the shared WASM engine pair.
+    return {!movie_routes.empty(), std::size(scripts) + 1 + !movie_routes.empty() +
+        (backend == WebBackend::webassembly ? 2 : 0)};
 }
 
 void write_web_guide(const std::filesystem::path& root, const std::filesystem::path& entry, WebLanguage language, WebBackend backend,
@@ -12278,6 +12325,7 @@ void write_web_guide(const std::filesystem::path& root, const std::filesystem::p
             "Publish the whole export at the website root to preserve absolute resource URLs.\n"
             "Projects using HTTP or WebSocket services still need their backend.\n"
             "Local connection settings: __flashstudio/network.json\n"
+            "To enable optional AVM1 browser services, add \"avm1\": {{\"browserServices\": true}} to this JSON object.\n"
             "Click the stage to enable sound if the browser blocks autoplay.\n{}\n{}", link, journal, details) :
         std::format("Export HTML5 Flash Studio\n\n"
             "Exécutez py -3 serve.py dans ce dossier pour démarrer le serveur local.\n"
@@ -12288,6 +12336,7 @@ void write_web_guide(const std::filesystem::path& root, const std::filesystem::p
             "Publiez l’export entier à la racine du site pour conserver les URL absolues des ressources.\n"
             "Les projets utilisant des services HTTP ou WebSocket ont toujours besoin de leur serveur.\n"
             "Réglages de connexion locale : __flashstudio/network.json\n"
+            "Pour activer les services web facultatifs d’AVM1, ajoutez \"avm1\": {{\"browserServices\": true}} à cet objet JSON.\n"
             "Cliquez sur la scène pour activer le son si le navigateur bloque la lecture automatique.\n{}\n{}", link, journal, details);
     const auto engine = backend == WebBackend::webassembly ? (english ?
         "\nEach HTML page loads the same-named .wasm file next to it. Keep both files when moving the export.\n"
@@ -12428,8 +12477,8 @@ ExportReport export_html5_movie(const Movie* provided, std::string_view title, c
     routes.insert_or_assign(web_path(original), WebRoute{entry, main_bundle, !movie.recovery_notice().empty()});
     for (const auto& [key, route] : routes)
         write_movie_page(packages.destination, route, route.page == entry ? std::string(title) : utf8_path(route.page.stem()), language, log.backend);
-    const auto project_routes = write_web_runtime(packages.destination, packages.root, log.backend);
-    write_web_catalog(packages.destination, entry, routes, project_routes);
+    const auto runtime = write_web_runtime(packages.destination, packages.root, log.backend);
+    write_web_catalog(packages.destination, entry, routes, runtime.project_routes);
     const auto summary = std::format("{} {}.\n", report.failed, log.english ? "porting notes" : "points de portage signalés");
     auto details = summary;
     if (!log.english)
@@ -12438,8 +12487,8 @@ ExportReport export_html5_movie(const Movie* provided, std::string_view title, c
     log.step = log.english ? "Write export reports" : "Écrire les rapports d’export";
     report.log_file = log.write(summary);
     write_web_guide(packages.destination, entry, language, log.backend, details, report.log_file);
-    report.files += routes.size() + 13 + !report.log_file.empty();
-    if (log.backend == WebBackend::webassembly) report.files += 2;
+    // One HTML file per route, plus the network settings, catalogue and guide.
+    report.files += routes.size() + runtime.count + 3 + !report.log_file.empty();
     return report;
 }
 }
@@ -12577,7 +12626,7 @@ WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::spa
         }
     }
 
-    const auto project_routes = write_web_runtime(output, plan.root, log.backend, plan.project);
+    const auto runtime = write_web_runtime(output, plan.root, log.backend, plan.project);
 
     struct Result
     {
@@ -12750,7 +12799,7 @@ WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::spa
     }
     const auto entry = start == jobs.size() ? std::filesystem::path{} : jobs[start].page;
     log.step = english ? "Write export reports and catalog" : "Écrire les rapports d’export et le catalogue";
-    write_web_catalog(output, entry, routes, project_routes);
+    write_web_catalog(output, entry, routes, runtime.project_routes);
     const auto summary = english ?
         std::format("{} SWFs exported, including {} with conversion issues. {} failed.\n\n", report.converted, report.partial, report.failed) :
         std::format("{} SWF exportés, dont {} avec des points de portage. {} échecs.\n\n", report.converted, report.partial, report.failed);

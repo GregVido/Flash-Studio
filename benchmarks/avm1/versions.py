@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 from host import run
 from probes import array, attempt, discard, make
-from swf import concat, function, get, method, movie, op, path, put, send, setprop, stack, string, tag, u16, var
+from swf import call, concat, function, get, method, movie, op, path, put, send, setprop, stack, string, tag, u16, var
 
 VERSIONS = {8:'Eight', 9:'Nine', 10:'Ten', 16:'Sixteen'}
 
@@ -32,8 +32,31 @@ def extensions():
             yield 'host:'+owner+'.'+name, b'', method(receiver,name,*args)
 
 
+def property_checks():
+    # Probe the same flags on every extension. Read the instance before
+    # and after changing its prototype, then clear the AVM1 flags.
+    own = path('Object.prototype.hasOwnProperty')
+    enum = path('Object.prototype.isPropertyEnumerable')
+    for owner,calls in [*SERVICES.items(), ('_global',[('AssetCache',()),('RemoteLSOUsage',())])]:
+        target = path(owner)
+        instance = {'MovieClip.prototype':var('actor'), 'flash.net.FileReference.prototype':var('file')}.get(owner,target)
+        for key,_ in calls:
+            name = owner+'.'+key
+            fn = get(target,key)
+            yield 'flags:'+name, put('original',fn), concat(
+                method(own,'call',target,key),',',method(enum,'call',target,key),',',
+                method(own,'call',instance,key),',',get(fn,'prototype')+op(0x44))
+            yield 'change:'+name, setprop(target,key,42), concat(
+                fn+op(0x44),',',get(instance,key)+op(0x44),',',stack(target,key)+op(0x3a))
+            clear = discard(call('ASSetPropFlags',target,key,0,7))
+            yield 'clear:'+name, clear+setprop(target,key,'value'), concat(
+                fn+op(0x44),',',method(enum,'call',target,key),',',stack(target,key)+op(0x3a))
+            yield 'restore:'+name, setprop(target,key,var('original')), get(instance,key)+op(0x44)
+
+
 def measurements():
     yield from extensions()
+    yield from property_checks()
     yield 'capabilities.word', b'', path('System.capabilities._internal')
     for key in ('Stage.fullScreenWidth','Stage.fullScreenHeight','Stage.fullScreenSourceRect',
                 'Stage.wmodeGPU','_global.showRedrawRegions'):
@@ -94,9 +117,12 @@ def bitmap_measurements():
         yield ('smooth' if state else 'sharp')+':MovieClip.prototype.forceSmoothing', state
 
 
+REQUESTS = ('gEt','Post','put')
+
+
 def expected_names():
     return ({key for key,_,_ in measurements()} |
-            {key for key,_ in bitmap_measurements()} | {'bitmapWidth'})
+            {key for key,_ in bitmap_measurements()} | {'bitmapWidth'} | {'http:'+v for v in REQUESTS})
 
 
 def generate(version):
@@ -110,6 +136,15 @@ def generate(version):
         loaded += setprop(var('asset'),'forceSmoothing',state)
         loaded += send(concat('read|',key,'|',get(var('asset'),'forceSmoothing')))
     done = send('done|1|versions')
+    # Use a new clip per request and run the next transfer after onData.
+    # This tests the actual HTTP verb, the query/body and callback arity.
+    for i,verb in reversed(list(enumerate(REQUESTS))):
+        target = var('request'+str(i))
+        result = concat('read|http:'+verb+'|',get(var('this'),'verb'),',',get(var('this'),'echo'),',',var('arg')+op(0x44))
+        done = (put('request'+str(i),method(var('_root'),'createEmptyMovieClip','request'+str(i),31+i))+
+                setprop(target,'marker','sent')+
+                setprop(target,'onData',function('',send(result)+done,['arg']))+
+                discard(method(target,'loadVariables','/__bench/variables',verb)))
     actions += [put('loader',make('MovieClipLoader')),
                 setprop(var('loader'),'onLoadInit',function('',loaded+done,['asset'])),
                 setprop(var('loader'),'onLoadError',function('',send('error|image')+done)),

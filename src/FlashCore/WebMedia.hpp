@@ -2373,7 +2373,9 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
         });
     }
 
-)JS" R"JS(    function fileReference(address = resolve, initial = null) {
+)JS" R"JS(    const legacyFiles = new WeakMap();
+    function legacyFileAction(view,convert) { legacyFiles.get(view)?.(convert); }
+    function fileReference(address = resolve, initial = null, legacy = false) {
         const view = dispatcher();
         let file = initial, pending = null, data = null;
         const complete = (size, type = "complete", detail) => {
@@ -2396,7 +2398,30 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
                 if (!controller.signal.aborted) emit(view, "ioError", {text: error.message});
             } finally { if (pending === controller) pending = null; }
         };
+        let original = null, converting = false;
+        if (legacy) legacyFiles.set(view,convert => {
+            if (!convert) {
+                if (converting) pending?.abort();
+                if (original) { file = original; data = original = null; }
+                return;
+            }
+            if (!file || original || pending) return;
+            const source = file;
+            converting = true;
+            void transfer(async signal=>{
+                try {
+                    const result = await convert(source,signal);
+                    if (signal.aborted || source !== file || !result) return;
+                    original = source;
+                    data = null;
+                    file = result;
+                    converting = false;
+                    complete(file.size);
+                } finally { converting = false; }
+            });
+        });
         const select = selected => {
+            original = null;
             file = selected;
             data = null;
             emit(view, "select");
@@ -3142,7 +3167,7 @@ export function mediaAdapters({ dispatcher, emit, resolve, socketEndpoint, rtmpE
     }
 
     return {
-        urlLoader, urlStream, localConnection, socket, sound, requestOptions, fileReference, computeSpectrum, listStreams,
+        urlLoader, urlStream, localConnection, socket, sound, requestOptions, fileReference, legacyFileAction, computeSpectrum, listStreams,
         netConnection, netStream, netStreamInfo, responder, remoteSharedObject,
         transport: connection => netConnections.get(connection),
         openAudio,

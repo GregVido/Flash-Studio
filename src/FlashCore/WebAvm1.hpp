@@ -466,24 +466,45 @@ function draw(view, name, args) {
     return view.graphics[name](...args);
 }
 
-)JS" R"JS(// Private player extensions depend on the embedding host. Keep this
-// registry separate from ExternalInterface and never resolve names from a
-// movie against window. In the PPAPI desktop profile these calls leave
-// drawing and storage untouched when the service is absent.
-function installHostServices(scope, root) {
-    function bind(owner, path, operations) {
+)JS" R"JS(// AS2 native flags are mutable with ASSetPropFlags, even DontDelete.
+// Keeping DontDelete outside the JS descriptor lets a movie clear it again.
+const retained = new WeakMap();
+function retain(owner,key,value) {
+    let keys = retained.get(owner);
+    if (!value) { keys?.delete(key); return; }
+    if (!keys) retained.set(owner,keys=new Set());
+    keys.add(key);
+}
+function legacyMethod(method) {
+    const lower = method?.toLowerCase;
+    if (typeof lower !== "function") return 0;
+    const value = lower.call(method);
+    return value === "get" ? 1 : value === "post" ? 2 : 0;
+}
+
+// A page may override a private extension only for its top-level movie.
+// No movie-controlled name is ever resolved against the global object.
+function installHostServices(scope, root, hooks, objects) {
+    const browser = hooks.browser?.()?.methods(objects,hooks.bitmap);
+    function bind(owner, path, methods, flags, scripted = "") {
         if (!owner) return;
-        for (const spec of operations.split(" ")) {
-            const [name, fallback] = spec.split(":");
+        for (const [name,implementation] of Object.entries(methods)) {
             const key = path + "." + name;
             const invoke = function(...args) {
-                const services = !root.parent && !root.detached && globalThis.flashStudioAvm1Services;
+                if (root.parent || root.detached || hooks.isMain?.(root) === false) {
+                    if (implementation === legacyMethod) return legacyMethod(...args);
+                    return;
+                }
+                const services = globalThis.flashStudioAvm1Services;
                 const fn = services && Object.getOwnPropertyDescriptor(services,key)?.value;
                 if (typeof fn === "function") return Reflect.apply(fn,this,args);
-                // Only apply the desktop player's default without a provider.
-                return fallback === "int" ? 0 : undefined;
+                const fallback = implementation ?? browser?.[key];
+                if (fallback) return Reflect.apply(fallback,this,args);
             };
-            Object.defineProperty(owner,name,{value:invoke,writable:true,configurable:true});
+            if (name !== scripted) invoke.prototype = undefined;
+            Object.defineProperty(invoke,"length",{value:undefined});
+            Object.defineProperty(owner,name,{value:invoke,writable:!(flags&4),enumerable:!(flags&1),configurable:true});
+            if (flags&2) retain(owner,name,true);
         }
     }
     function AssetCache() {}
@@ -492,14 +513,14 @@ function installHostServices(scope, root) {
         AssetCache:{value:AssetCache,writable:true,configurable:true},
         RemoteLSOUsage:{value:RemoteLSOUsage,writable:true,configurable:true}
     });
-    bind(AssetCache,"AssetCache","getDiskUsage purge");
-    bind(RemoteLSOUsage,"RemoteLSOUsage","getURLPageSupport");
-    bind(scope.System?.security,"System.security","chooseLocalSwfPath escapeDomain");
-    bind(scope.MovieClip.prototype,"MovieClip","beginMeshFill meth:int");
-    bind(scope.flash.net?.FileReference?.prototype,"flash.net.FileReference","convertToPPT deleteConvertedPPT");
+    bind(AssetCache,"AssetCache",{getDiskUsage:null,purge:null},1);
+    bind(RemoteLSOUsage,"RemoteLSOUsage",{getURLPageSupport:null},1,"getURLPageSupport");
+    bind(scope.System?.security,"System.security",{chooseLocalSwfPath:null,escapeDomain:null},0);
+    bind(scope.MovieClip.prototype,"MovieClip",{beginMeshFill:null,meth:legacyMethod},3,"meth");
+    bind(scope.flash.net?.FileReference?.prototype,"flash.net.FileReference",{convertToPPT:null,deleteConvertedPPT:null},3);
     // Keep the stage's shared listener list, but bind services to this movie.
     scope.Mouse = Object.create(Object.getPrototypeOf(scope.Mouse),Object.getOwnPropertyDescriptors(scope.Mouse));
-    bind(scope.Mouse,"Mouse","setTrailer setTrailerMode setTrailerPosition");
+    bind(scope.Mouse,"Mouse",{setTrailer:null,setTrailerMode:null,setTrailerPosition:null},7);
 }
 
 )JS" R"JS(export function createLegacyRuntime(hooks) {
@@ -701,7 +722,7 @@ function installHostServices(scope, root) {
             Object.defineProperty(scope,"Error",{value:LegacyError,configurable:true,writable:true});
         }
         AsSetupError();
-        installHostServices(scope,getRoot(clip));
+        installHostServices(scope,getRoot(clip),hooks,objects);
         // Predeclared, non-enumerable slots in the AVM1 global object. Both
         // remain writable and deletable, unlike the MovieClip accessor.
         Object.defineProperties(scope,{
@@ -718,15 +739,15 @@ function installHostServices(scope, root) {
         });
         Object.assign(scope,legacyNatives(scope,clip.bundle.scene?.swfVersion ?? 8,member));
         scope.ASSetPropFlags = (object, properties, set = 0, clear = 0) => {
-            if (object == null) return;
-            const keys = properties == null ? Object.keys(object) : String(properties).split(",");
+            if (object == null || Object(object) !== object) return;
+            const keys = properties == null ? Object.getOwnPropertyNames(object) : String(properties).split(",");
             for (const name of keys) {
                 const key = propertyKey(object, name, foldNames(clip));
                 const descriptor = Object.getOwnPropertyDescriptor(object, key);
                 if (!descriptor?.configurable || protectedKeys.has(key)) continue;
                 if ((Number(set) | Number(clear)) & 1) descriptor.enumerable = !(Number(set) & 1);
                 if ((Number(set) | Number(clear)) & 4 && "writable" in descriptor) descriptor.writable = !(Number(set) & 4);
-                if (Number(set) & 2) descriptor.configurable = false;
+                if ((Number(set) | Number(clear)) & 2) retain(object,key,Boolean(Number(set) & 2));
                 Object.defineProperty(object, key, descriptor);
             }
         };
@@ -848,10 +869,15 @@ function installHostServices(scope, root) {
                 else if (clip && key === normalize("getTextSnapshot")) method = () => view.textSnapshot;
                 else if (clip && key === normalize("getRect")) method = target => hooks.bounds(view, objects.get(resolve(owner,target))?.view);
                 else if (clip && key === normalize("setMask")) method = mask => { view.mask = objects.get(mask)?.view ?? null; };
-                else if (clip && key === normalize("getURL")) method = (url, name) => hooks.navigate(clip,url,name);
-                else if (clip && (key === normalize("loadVariables") || key === normalize("loadMovie")))
-                    method = (url, verb) => hooks.request(clip, clip, url, targetPath(result),
-                        (key === normalize("loadVariables") ? 1 : 2) | (verb === "POST" ? 128 : verb === "GET" ? 64 : 0));
+                else if (clip && (key === normalize("getURL") || key === normalize("loadVariables") || key === normalize("loadMovie"))) {
+                    const kind = key === normalize("getURL") ? 0 : key === normalize("loadVariables") ? 1 : 2;
+                    method = (url, targetOrVerb, verb) => {
+                        const convert = member(result,"meth",folded);
+                        const code = typeof convert === "function" ? convert.call(result,kind ? targetOrVerb : verb) : 0;
+                        if (!kind && !code) return hooks.navigate(clip,url,targetOrVerb);
+                        hooks.request(clip, clip, url, kind ? targetPath(result) : targetOrVerb, kind | ((code & 3) << 6));
+                    };
+                }
                 else if (clip && key === normalize("unloadMovie")) method = () => hooks.unload?.(clip);
                 else if (field && key === normalize("removeTextField")) method = () => hooks.removeField(owner,view);
                 else if (field && key === normalize("getNewTextFormat")) method = () => view.defaultTextFormat;
@@ -1089,7 +1115,8 @@ function installHostServices(scope, root) {
             removeVariable(name) { return api.removeMember(...varAddress(name)); },
             removeMember(object, name) {
                 const key = objects.has(object) ? String(name) : propertyKey(object, name, folded);
-                return has(object,key) && !protectedKeys.has(key) && Reflect.deleteProperty(Object(object),key);
+                return has(object,key) && !protectedKeys.has(key) && !retained.get(object)?.has(key) &&
+                    Reflect.deleteProperty(Object(object),key);
             },
             property(object, index) { return member(resolve(target, object), properties[index], folded); },
             setProperty(object, index, value) { api.setMember(resolve(target, object), properties[index], value); },
@@ -1266,7 +1293,10 @@ function installHostServices(scope, root) {
                 }
             }
         },
-        mouse(name,...args) { if (Mouse._listeners.length) Mouse.broadcastMessage(name,...args); },
+        mouse(name,...args) {
+            if (name === "onMouseMove") hooks.browser?.()?.move();
+            if (Mouse._listeners.length) Mouse.broadcastMessage(name,...args);
+        },
         clearKeys() { keys.clear(); }
     };
 }

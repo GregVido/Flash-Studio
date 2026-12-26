@@ -290,3 +290,10 @@ def api_probes():
     yield 'capabilities.word', b'', path('System.capabilities._internal')
     yield 'capabilities.readOnly', setprop(path('System.capabilities'),'_internal',0), path('System.capabilities._internal')
     yield 'capabilities.delete', b'', stack(path('System.capabilities'),'_internal')+op(0x3a)
+    # MovieClip.meth dispatches through the argument's toLowerCase method.
+    for label,verb in [('get','get'),('post','POST'),('mixed','PoSt'),('other','put'),
+                       ('padded',' get '),('null',None),('numeric',1)]:
+        yield 'request.'+label, b'', method(var('_root'),'meth',verb)
+    for result in ('get','POST','post'):
+        receiver = obj('toLowerCase',function('',push(result)+op(0x3e)))
+        yield 'request.custom.'+result, b'', method(path('MovieClip.prototype.meth'),'call',None,receiver)

@@ -7,6 +7,18 @@ const legacy = engine === "flash";
 if (!/^[A-Za-z]+$/.test(movie)) throw Error("Bad movie name");
 const server = http.createServer((request, response) => {
     const file = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
+    if (file === "/__bench/variables") {
+        const url = new URL(request.url, "http://localhost");
+        let body = "";
+        request.setEncoding("utf8");
+        request.on("data", chunk => { if (body.length < 4096) body+=chunk; });
+        request.on("end", () => {
+            const params = request.method === "GET" ? url.searchParams : new URLSearchParams(body);
+            response.writeHead(200, {"Content-Type":"application/x-www-form-urlencoded","Cache-Control":"no-store"});
+            response.end("verb="+request.method+"&echo="+(params.get("marker")==="sent"?"yes":"no"));
+        });
+        return;
+    }
     if (file === "/favicon.ico") { response.writeHead(204); response.end(); return; }
     if (file === "/__bench/pixel.png") {
         // Fixed one-pixel RGB fixture. Never serve arbitrary files to the plugin.

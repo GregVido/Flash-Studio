@@ -1,5 +1,5 @@
 {
-  "swf": "82e980bd55af4c9541d265a7cfc72e10256372ce6584fd682f1e50e1d1ce21c5",
+  "swf": "2f95a1b20afd32a796e83e0c6fbc22c38a9ccf00b324a66d9afb76acbaedd5bb",
   "tests": {
     "op.0A": "42",
     "op.0B": "42",
@@ -248,6 +248,16 @@
     "capabilities.word": "37",
     "capabilities.readOnly": "37",
     "capabilities.delete": "false",
+    "request.get": "1",
+    "request.post": "2",
+    "request.mixed": "2",
+    "request.other": "0",
+    "request.padded": "0",
+    "request.null": "0",
+    "request.numeric": "0",
+    "request.custom.get": "1",
+    "request.custom.POST": "0",
+    "request.custom.post": "2",
     "workload": "58734592"
   },
   "members": {

@@ -90,6 +90,7 @@
     <ClInclude Include="WebLzma.inc" />
     <ClInclude Include="WebStage3D.hpp" />
     <ClInclude Include="WebAvm1.hpp" />
+    <ClInclude Include="WebAvm1Browser.hpp" />
     <ClInclude Include="Avm1Code.hpp" />
     <ClInclude Include="WebServer.hpp" />
     <ClCompile Include="ActionScript.cpp" />

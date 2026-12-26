@@ -564,9 +564,12 @@ def check(exe, folder, asc=None):
         """], input=structure_source, encoding="utf-8", check=True, timeout=15)
 
     web_legacy = folder / "html5-avm1-branches"
-    run("export-html5", legacy_movie, web_legacy)
     web_legacy_wasm = folder / "html5-avm1-wasm"
-    run("export-html5", legacy_movie, web_legacy_wasm, "--wasm")
+    for target, backend in ((web_legacy, "--js"), (web_legacy_wasm, "--wasm")):
+        summary = run("export-html5", legacy_movie, target, backend)
+        count = sum(item.is_file() for item in target.rglob("*"))
+        assert f"{count} fichiers" in summary, summary
+        assert (target / "__flashstudio/avm1-browser.js").is_file()
     assert (web_legacy_wasm / "Conditions AVM1.wasm").read_bytes().startswith(b"\0asm\x01\0\0\0")
     assert not list((web_legacy_wasm / WEB_BUNDLE).glob("*.js"))
     assert 'data-backend="wasm"' in next(web_legacy_wasm.glob("*.html")).read_text("utf-8")

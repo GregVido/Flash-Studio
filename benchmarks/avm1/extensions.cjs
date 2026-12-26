@@ -14,6 +14,8 @@ async function inspect(page) {
     await page.route("**/*", async route => {
         const url = new URL(route.request().url()), file = resolve(root,"."+url.pathname);
         if (url.origin !== origin || !file.startsWith(root+sep)) return route.abort();
+        if (url.pathname === "/__bench/variables")
+            return route.fulfill({contentType:"application/x-www-form-urlencoded",body:"verb="+route.request().method()});
         if (url.pathname === "/__bench/pixel.png")
             return route.fulfill({contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC","base64")});
         if (!types[extname(file)]) return route.abort();
@@ -40,7 +42,7 @@ async function inspect(page) {
             "flash.net.FileReference.convertToPPT"() { files.add(this); return true; },
             "flash.net.FileReference.deleteConvertedPPT"() { return files.delete(this); },
             "MovieClip.beginMeshFill"() { this.beginFill(0x123456,100); this.endFill(); return this===pointer; },
-            "MovieClip.meth"() { return this._x + this._y; }
+            "MovieClip.meth"(verb) { return verb ? 1 : this._x + this._y; }
         };
         // Inherited entries must never become callable host capabilities.
         window.flashStudioAvm1Services = Object.assign(Object.create({
