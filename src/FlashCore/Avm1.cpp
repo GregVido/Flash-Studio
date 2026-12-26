@@ -522,6 +522,98 @@ std::string_view base_class(std::string_view expression)
     return qualified_identifier(expression) ? expression : std::string_view{};
 }
 
+// An addProperty registration alone does not make its callbacks private.
+// Count names (including quoted references) once, so retained or shared
+// callbacks stay callable. Rejecting a fold on a string match is safe.
+std::map<std::string_view, unsigned> accessor_uses(std::string_view text)
+{
+    std::map<std::string_view, unsigned> uses;
+    for (auto pos = text.find("__"); pos != text.npos; pos = text.find("__", pos))
+    {
+        const auto token = text.substr(pos);
+        pos += 2;
+        if (!token.starts_with("__get__") && !token.starts_with("__set__")) continue;
+        constexpr auto alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$";
+        auto name = token.substr(0, token.find_first_not_of(alphabet));
+        ++uses[name];
+        pos += name.size() - 2;
+    }
+    return uses;
+}
+
+struct ClassMethod
+{
+    std::string prefix, name;
+    std::string_view body;
+    bool needs_closing_brace{};
+};
+
+struct ClassProperty
+{
+    std::string prefix, name;
+    bool writable;
+};
+
+void render_members(Output& result, std::string_view raw, const std::string& qualified,
+    std::vector<ClassMethod>& methods, const std::vector<ClassProperty>& properties)
+{
+    Output wrappers;
+    if (!properties.empty())
+    {
+        const auto uses = accessor_uses(raw);
+        const auto count = [&](std::string_view name)
+        {
+            const auto entry = uses.find(name);
+            return entry == uses.end() ? 0u : entry->second;
+        };
+        std::map<std::string, ClassMethod*> by_name;
+        for (auto& method : methods)
+            by_name.emplace(method.prefix + method.name, &method);
+        for (const auto& [prefix, property, writable] : properties)
+        {
+            const auto getter = "__get__" + property;
+            const auto setter = "__set__" + property;
+            const auto receiver = prefix.empty() ? "this." : qualified + ".";
+            const auto read = by_name[prefix + getter];
+            const auto write = writable ? by_name[prefix + setter] : nullptr;
+            const auto epilogue = "\n        return " + receiver + getter + "();\n    }";
+            const auto automatic_return = write && write->body.ends_with(epilogue);
+            // Keep the original argument name, and strip only the compiler's
+            // final read-back from a setter with no other value returns.
+            auto setter_body = write ? write->body : std::string_view{};
+            if (automatic_return)
+                setter_body.remove_suffix(epilogue.size());
+            const auto close = setter_body.find(") {");
+            if (read && read->body.starts_with("() {") && count(getter) == 2u + automatic_return &&
+                (!writable || (write && count(setter) == 2 && close != setter_body.npos &&
+                    !identifier(setter_body.substr(1, close - 1), "").empty() && setter_body.find("return ") == setter_body.npos)))
+            {
+                read->name = "get " + property;
+                if (write)
+                {
+                    write->name = "set " + property;
+                    write->body = setter_body;
+                    write->needs_closing_brace = automatic_return;
+                }
+                continue;
+            }
+
+            wrappers.add("\n    " + prefix + "function get " + property + "() {\n        return " + receiver + getter + "();\n    }\n");
+            if (writable)
+                wrappers.add("\n    " + prefix + "function set " + property + "(value) {\n        " + receiver + setter + "(value);\n    }\n");
+        }
+    }
+    for (const auto& method : methods)
+    {
+        result.add("\n    " + method.prefix + "function " + method.name);
+        result.add(method.body);
+        if (method.needs_closing_brace)
+            result.add("\n    }");
+        result.add("\n");
+    }
+    result.add(std::move(wrappers).take());
+}
+
 std::string reconstruct_class(std::string_view name, std::string_view raw, const std::vector<InitStatement>& spans)
 {
     if (name.empty() || name.size() > 512 || !qualified_identifier(name) || spans.empty()) return {};
@@ -610,7 +702,9 @@ std::string reconstruct_class(std::string_view name, std::string_view raw, const
         base = " extends " + std::string(type);
     }
 
-    Output fields, methods;
+    Output fields;
+    std::vector<ClassMethod> methods;
+    std::vector<ClassProperty> properties;
     std::set<std::string> seen;
     std::set<std::string> required;
     while (pos < spans.size() && peek() != "ASSetPropFlags(" + path + ".prototype, null, 1);")
@@ -633,13 +727,11 @@ std::string reconstruct_class(std::string_view name, std::string_view raw, const
             const auto start = "addProperty(\"" + property + "\", " + owner + "." + getter + ", ";
             if (!line.starts_with(start)) return {};
             const auto tail = line.substr(start.size());
-            const auto receiver = shared ? qualified + "." : "this.";
             required.insert(prefix + getter);
-            methods.add("\n    " + prefix + "function get " + property + "() {\n        return " + receiver + getter + "();\n    }\n");
-            if (tail == "function() {\n    });") continue;
-            if (tail != owner + "." + setter + ");") return {};
-            required.insert(prefix + setter);
-            methods.add("\n    " + prefix + "function set " + property + "(value) {\n        " + receiver + setter + "(value);\n    }\n");
+            const bool writable = tail == owner + "." + setter + ");";
+            if (writable) required.insert(prefix + setter);
+            else if (tail != "function() {\n    });") return {};
+            properties.push_back({prefix, property, writable});
             continue;
         }
 
@@ -652,9 +744,7 @@ std::string reconstruct_class(std::string_view name, std::string_view raw, const
         {
             value.remove_prefix(8);
             value.remove_suffix(1);
-            methods.add("\n    " + prefix + "function " + member);
-            methods.add(value);
-            methods.add("\n");
+            methods.push_back({prefix, member, value});
         }
         else
         {
@@ -679,7 +769,7 @@ std::string reconstruct_class(std::string_view name, std::string_view raw, const
     result.add("    function " + simple);
     result.add(constructor);
     result.add("\n");
-    result.add(std::move(methods).take());
+    render_members(result, raw, qualified, methods, properties);
     result.add("}\n");
     return std::move(result).take();
 }

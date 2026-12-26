@@ -547,15 +547,23 @@ def check(exe, folder, asc=None):
 
     # A constructor may use arbitrary register numbers. An unrecognized
     # initializer must not drop instructions to make a class-shaped result.
-    def packaged_source(extra=b"", symbol="Widget"):
+    def packaged_source(extra=b"", symbol="Widget", writable=False, retain=False):
         def reg(n):
             return legacy_action(0x96, bytes([4, n]))
 
         def stored(n):
             return legacy_action(0x87, bytes([n]))
 
-        def closure(body):
-            return legacy_action(0x9b, b"\0\0\0" + struct.pack("<H", len(body))) + body
+        def closure(body, args=()):
+            header = b"\0" + struct.pack("<H", len(args)) + b"".join(v.encode() + b"\0" for v in args)
+            return legacy_action(0x9b, header + struct.pack("<H", len(body))) + body
+
+        setter = closure(b"")
+        if writable:
+            write = (legacy_push("points") + b"\x1c\x26" + legacy_push(0, "this") + b"\x1c" +
+                     legacy_push("__get__score") + b"\x52\x3e")
+            setter = (reg(5) + legacy_push("__set__score") + closure(write, ("points",)) + b"\x4f" +
+                      reg(5) + legacy_push("__set__score") + b"\x4e")
 
         scope = legacy_push("_global") + b"\x1c"
         key = legacy_push("Widget")
@@ -565,10 +573,10 @@ def check(exe, folder, asc=None):
             lookup, (0x9d, "end"),
             scope, key, closure(legacy_push("ready") + b"\x26"), stored(8), b"\x4f",
             lookup, legacy_push("prototype", 0, "MovieClip"), b"\x40", stored(5), b"\x4f",
-            reg(5), legacy_push("show"), closure(legacy_push("register5.show") + b"\x26"), b"\x4f",
+            reg(5), legacy_push("show"), closure(legacy_push("__get__score" if retain else "register5.show") + b"\x26"), b"\x4f",
             reg(8), legacy_push("count", 7), b"\x4f",
             reg(5), legacy_push("__get__score"), closure(legacy_push(12) + b"\x3e"), b"\x4f",
-            closure(b""), reg(5), legacy_push("__get__score"), b"\x4e", legacy_push("score", 3),
+            setter, reg(5), legacy_push("__get__score"), b"\x4e", legacy_push("score", 3),
             reg(5), legacy_push("addProperty"), b"\x52\x17",
             extra, legacy_push(1), legacy_action(0x96, b"\x02"), prototype,
             legacy_push(3, "ASSetPropFlags"), b"\x3d\x17", "end", b"\0")
@@ -585,6 +593,12 @@ def check(exe, folder, asc=None):
                      "function show()", 'trace("register5.show");', "function get score()"]:
         assert expected in widget, widget
     assert "ASSetPropFlags" not in widget and "var register8" not in widget
+    assert "function get score() {\n        return 12;" in widget and "__get__score" not in widget, widget
+    mutable = packaged_source(writable=True)
+    assert "function set score(points) {\n        trace(points);\n    }" in mutable, mutable
+    assert "__get__score" not in mutable and "__set__score" not in mutable, mutable
+    retained = packaged_source(retain=True)
+    assert "function __get__score()" in retained and 'trace("__get__score");' in retained, retained
     assert 'trace("side effect");' in packaged_source(legacy_push("side effect") + b"\x26")
     assert "var register8" in packaged_source(symbol="Different")
 
