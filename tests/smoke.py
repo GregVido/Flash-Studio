@@ -510,6 +510,15 @@ def check(exe, folder, asc=None):
                      "if (!(value < 0)) {", "} else if (value != 2) {"]:
         assert expected in readable, readable
 
+    nested_choice = legacy_branches(
+        legacy_push("flag"), b"\x1c\x12", (0x9d, "second"),
+        legacy_push("a"), b"\x1c", (0x99, "test"),
+        "second", legacy_push("b"), b"\x1c",
+        "test", b"\x12", (0x9d, "no"), legacy_push(10), (0x99, "end"),
+        "no", legacy_push(20), "end", b"\x26\0")
+    nested_source = legacy_source("nested", nested_choice)
+    assert "trace((flag ? a : b) ? 10 : 20);" in nested_source, nested_source
+
     factory = legacy_push(0, "factory") + b"\x3d" + legacy_push("x")
     updates = legacy_source("updates", (
         legacy_push("counter", "counter") + b"\x1c\x50\x1d" +
@@ -1933,6 +1942,28 @@ returnvalue
     assert "var local1:int = int(Number(int(int(1) + int(int(int(2) * int(3))))));" in precedence_source, precedence_source
     assert "return int(int(int(int(12) - int(int(int(7) - int(local1))))) - int(2));" in precedence_source, precedence_source
     recompile(precedence_source, "asc-priorite-operateurs")
+
+    loop_pcode.write_text(""".stack 1
+.locals 1
+.scope 0 0
+getlocal0
+getproperty 3
+iffalse alternate
+pushfalse
+jump check
+alternate: pushtrue
+check: iffalse otherwise
+pushbyte 10
+jump result
+otherwise: pushbyte 20
+result: convert_i
+returnvalue
+""", encoding="utf-8")
+    nested_movie = folder / "conditional-test.swf"
+    run("abc-edit", class_movie, "0", "2", loop_pcode, nested_movie)
+    nested_source = run("abc-class", nested_movie, "0", "0")
+    assert "return int((this.value ? false : true) ? 10 : 20);" in nested_source, nested_source
+    recompile(nested_source, "asc-condition-imbriquee")
 
     loop_pcode.write_text(""".stack 2
 .locals 1

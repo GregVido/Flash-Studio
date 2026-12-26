@@ -118,17 +118,25 @@ void Expressions::negate()
         push(std::move(value));
     }
     else
-        push(Value{"(!" + value.text + ')', 11, {}, 0, value.precedence.has_value()});
+    {
+        const bool strip_inner_group = value.precedence && *value.precedence != 0;
+        push(Value{"(!" + value.text + ')', 11, {}, 0, strip_inner_group});
+    }
 }
 
 std::string Expressions::pop_condition(bool invert)
 {
+    // A branch can turn into the test of another conditional expression.
+    // The ternary operator associates to the right, so retain its group
+    // both here and when cancelling a negation below.
+    if (!invert && !items_.empty() && items_.back().precedence == 0u)
+        return pop();
     if (invert && !items_.empty() && items_.back().precedence == 11u)
     {
         // A branch consumes the truth value, so the two negations cancel.
         const auto value = take();
         const auto operand = value.ungrouped().substr(1);
-        if (value.negated_group)
+        if (value.strip_inner_group)
             return std::string(operand.substr(1, operand.size() - 2));
         return std::string(operand);
     }

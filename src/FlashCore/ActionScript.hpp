@@ -83,7 +83,7 @@ private:
         std::optional<unsigned> precedence;
         std::optional<std::size_t> origin;
         std::size_t operator_offset{};
-        bool negated_group{};
+        bool strip_inner_group{};
         std::string_view ungrouped() const;
     };
     void push(Value value);

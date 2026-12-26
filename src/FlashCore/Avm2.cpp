@@ -1541,7 +1541,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
     {
         if (op == 0x11 || op == 0x12)
         {
-            auto value = readable ? stack.pop_condition(taken != (op == 0x11)) : stack.pop_value();
+            auto value = stack.pop_condition(readable && taken != (op == 0x11));
             validate_expression(value);
             return readable || taken == (op == 0x11) ? std::move(value) : "!(" + value + ')';
         }
