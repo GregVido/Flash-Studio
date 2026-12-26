@@ -104,16 +104,16 @@ void Expressions::binary(std::string_view op)
     const auto right = take(), left = take();
     const auto first = left.precedence && *left.precedence >= level ? left.ungrouped() : std::string_view(left.text);
     const auto second = right.precedence && *right.precedence > level ? right.ungrouped() : std::string_view(right.text);
-    push(Value{std::format("({} {} {})", first, op, second), level, {}, level == 6 ? first.size() + 2 : 0});
+    push(Value{std::format("({} {} {})", first, op, second), level, {}, first.size() + 2});
 }
 
 void Expressions::negate()
 {
     auto value = take();
-    if (value.equality_offset)
+    if (value.precedence == 6u && value.operator_offset)
     {
         // Only equality is safely invertible. !(a < b) and a >= b differ for NaN.
-        auto& op = value.text[value.equality_offset];
+        auto& op = value.text[value.operator_offset];
         op = op == '!' ? '=' : '!';
         push(std::move(value));
     }

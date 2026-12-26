@@ -691,6 +691,41 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             init->push_back({output.size(), text.size(), spaces});
         output.add(indent + std::string(spaces, ' ') + std::string(text) + '\n');
     };
+    // Only fold a write back to the same stable location. Never turn
+    // calls, subscripts or chains of getters into a single evaluation.
+    const auto assign = [&](const Avm1Action& action, const std::string& target, const std::string& value,
+                            std::size_t left_size, bool declare)
+    {
+        const auto dot = target.find('.');
+        const bool stable = dot == target.npos ? !identifier(target, "").empty() :
+            ((target.starts_with("this.") || target.starts_with("_root.") || target.starts_with("_global.")) &&
+             !identifier(std::string_view(target).substr(dot + 1), "").empty());
+        if (!declare && stable && &action != actions.data())
+        {
+            const auto prior = (&action - 1)->code;
+            if ((prior == 0x50 || prior == 0x51) &&
+                value == "Number(" + target + (prior == 0x50 ? ") + 1" : ") - 1"))
+            {
+                statement(target + (prior == 0x50 ? "++;" : "--;"));
+                return;
+            }
+            // The operator offset comes from the expression tree. A textual
+            // prefix alone would wrongly rewrite x = (x + a) + b as x += a + b.
+            if (left_size == target.size() && value.starts_with(target) &&
+                (prior == 0x47 || (prior >= 0x0B && prior <= 0x0D) || prior == 0x3F ||
+                 (prior >= 0x60 && prior <= 0x65)))
+            {
+                const auto op = left_size + 1;
+                const auto space = value.find(' ', op);
+                if (space != value.npos)
+                {
+                    statement(value.substr(0, space) + '=' + value.substr(space) + ';');
+                    return;
+                }
+            }
+        }
+        statement(std::string(declare ? "var " : "") + target + " = " + value + ';');
+    };
     const auto at_offset = [&](std::int64_t offset)
     {
         return std::ranges::lower_bound(actions, offset, {}, [](const Avm1Action& action)
@@ -1070,9 +1105,10 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
         case 0x1C: stack.push(variable(stack.pop())); break;
         case 0x1D: case 0x3C:
         {
+            const auto left = stack.left_operand_size();
             const auto value = stack.pop_value();
             const auto name = variable(stack.pop());
-            statement(std::format("{}{} = {};", op == 0x3C ? "var " : "", name, value));
+            assign(action, name, value, left, op == 0x3C);
             break;
         }
         case 0x22: case 0x23:
@@ -1243,6 +1279,7 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
         case 0x65: stack.binary(">>>"); break;
         case 0x4E: case 0x4F:
         {
+            const auto left = stack.left_operand_size();
             const auto value = op == 0x4F ? stack.pop_value() : std::string{};
             const auto member = stack.pop_value();
             const auto object = stack.pop();
@@ -1250,7 +1287,7 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             if (op == 0x4E)
                 stack.push(std::move(property));
             else
-                statement(property + " = " + value + ';');
+                assign(action, property, value, left, false);
             break;
         }
         case 0x66: stack.binary("==="); break;
@@ -1265,9 +1302,10 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
         case 0x83: statement("getURL(" + operands + ");"); break;
         case 0x87:
         {
+            const auto left = stack.left_operand_size();
             const auto value = stack.pop_value();
             if (value != operands)
-                statement(std::string(declared_registers.insert(operands).second ? "var " : "") + operands + " = " + value + ';');
+                assign(action, operands, value, left, declared_registers.insert(operands).second);
             stack.push(operands);
             break;
         }

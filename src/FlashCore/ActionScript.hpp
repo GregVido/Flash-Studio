@@ -67,6 +67,10 @@ public:
     }
     void binary(std::string_view op);
     void negate();
+    std::size_t left_operand_size() const noexcept
+    {
+        return items_.empty() || !items_.back().operator_offset ? 0 : items_.back().operator_offset - 2;
+    }
     std::string pop_condition(bool invert);
     void as3_conditional(std::string_view test, std::string_view yes, std::string_view no);
     std::string arguments(unsigned count, bool reverse_pop_order, bool as3 = false);
@@ -77,7 +81,7 @@ private:
         std::string text;
         std::optional<unsigned> precedence;
         std::optional<std::size_t> origin;
-        std::size_t equality_offset{};
+        std::size_t operator_offset{};
         bool negated_group{};
         std::string_view ungrouped() const;
     };

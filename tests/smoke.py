@@ -510,6 +510,17 @@ def check(exe, folder, asc=None):
                      "if (!(value < 0)) {", "} else if (value != 2) {"]:
         assert expected in readable, readable
 
+    factory = legacy_push(0, "factory") + b"\x3d" + legacy_push("x")
+    updates = legacy_source("updates", (
+        legacy_push("counter", "counter") + b"\x1c\x50\x1d" +
+        legacy_push("this") + b"\x1c" + legacy_push("alpha", "this") + b"\x1c" +
+        legacy_push("alpha") + b"\x4e" + legacy_push(3) + b"\x0b\x4f" +
+        legacy_push("x", "x") + b"\x1c" + legacy_push(1) + b"\x47" + legacy_push(2) + b"\x47\x1d" +
+        factory + factory + b"\x4e\x50\x4f\0"))
+    for expected in ["counter++;", "this.alpha -= 3;", "x = x + 1 + 2;",
+                     "factory().x = Number(factory().x) + 1;"]:
+        assert expected in updates, updates
+
     # A constructor may use arbitrary register numbers. An unrecognized
     # initializer must not drop instructions to make a class-shaped result.
     def packaged_source(extra=b"", symbol="Widget"):
@@ -2150,6 +2161,39 @@ returnvalue
     typed_source = run("abc-class", typed_movie, "0", "0")
     assert "for each (var item:* in [42])" in typed_source and "local3 = int(item);" in typed_source, typed_source
     recompile(typed_source, "asc-enumeration-typee")
+
+    update_code = folder / "update.pcode"
+    field_update = """.stack 2
+.locals 3
+.scope 0 0
+getlocal0
+dup
+setlocal1
+getproperty 3
+increment_i
+setlocal2
+getlocal1
+getlocal2
+setproperty 3
+kill 2
+kill 1
+pushbyte 42
+returnvalue
+"""
+    update_code.write_text(field_update, encoding="utf-8")
+    updated_movie = folder / "field-update.swf"
+    run("abc-edit", class_movie, "0", "2", update_code, updated_movie)
+    updated_source = run("abc-class", updated_movie, "0", "0")
+    assert "this.value++;" in updated_source and "local1" not in updated_source, updated_source
+    recompile(updated_source, "asc-field-update")
+
+    # The receiver also escapes the update. Keep its explicit assignment.
+    reused_code = field_update.replace("kill 1", "getlocal1\npop\nkill 1")
+    update_code.write_text(reused_code, encoding="utf-8")
+    reused_movie = folder / "reused-receiver.swf"
+    run("abc-edit", class_movie, "0", "2", update_code, reused_movie)
+    reused_source = run("abc-class", reused_movie, "0", "0")
+    assert "this.value++;" not in reused_source and "local1" in reused_source, reused_source
 
     loop_pcode.write_text(""".stack 2
 .locals 2

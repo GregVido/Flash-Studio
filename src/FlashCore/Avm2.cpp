@@ -30,6 +30,7 @@ struct Method
     std::vector<std::string> parameters;
     std::vector<std::pair<unsigned, unsigned>> defaults;
     bool rest = false, arguments = false;
+    std::optional<std::size_t> instance_owner;
     std::string label;
 };
 
@@ -451,6 +452,8 @@ private:
     unsigned major_{}, minor_{};
     std::vector<AbcClass> classes_;
     std::vector<unsigned> class_names_, class_bases_;
+    // Field types are scoped by the declaring class as well as the multiname.
+    std::map<std::pair<std::size_t, unsigned>, unsigned> instance_fields_;
     std::map<unsigned, std::vector<unsigned>> class_scripts_;
     std::map<unsigned, std::map<unsigned, unsigned>> script_class_slots_;
     std::map<unsigned, std::pair<std::string, std::string>> static_methods_;
@@ -661,6 +664,7 @@ Abc::Abc(ByteView bytes) : bytes_(bytes)
         }
         const auto constructor = input.u30();
         label(constructor, type.qualified + "::<init>");
+        methods_[constructor].instance_owner = &type - classes_.data();
         read_traits(input, &type);
         if (!type.interface_type)
         {
@@ -817,6 +821,8 @@ void Abc::read_traits(Reader& input, AbcClass* type, bool static_member, ScriptT
             if (type)
             {
                 auto member = name(named, false);
+                if (!static_member && (flags & 15) == 0)
+                    instance_fields_[{static_cast<std::size_t>(type - classes_.data()), named}] = field_type;
                 auto declaration = modifier() + ((flags & 15) == 6 ? "const " : "var ") + member + ':' + name(field_type);
                 const auto& raw = at(strings_, at(multinames_, named).string);
                 const auto string_key = kind == 0x01 && public_name(field_type, "", "String") ?
@@ -849,6 +855,8 @@ void Abc::read_traits(Reader& input, AbcClass* type, bool static_member, ScriptT
             auto member = name(named, false);
             const auto method = input.u30();
             label(method, type ? type->qualified + "::" + member : member);
+            if (type && !static_member && (flags & 15) != 5)
+                methods_[method].instance_owner = type - classes_.data();
             if (type)
             {
                 auto declaration = type->interface_type ? std::string{} : modifier();
@@ -1907,6 +1915,41 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 }
                 return "__flashstudioWithObject(" + scopes + ", " + quote(field.substr(1)) + ", this)";
             };
+            // Recover an unused-result update on a typed field. Both compiler
+            // temporaries must be private to this read/write/kill sequence.
+            if (readable && stack.empty() && !expression && method.instance_owner && register_zero.empty() &&
+                i + 10 < last && load_register(item) == 0u && instructions[i + 1].op == 0x2A &&
+                instructions[i + 3].op == 0x66 && instructions[i + 8].op == 0x61)
+            {
+                const auto receiver_temp = store_register(instructions[i + 2]);
+                const auto value_temp = store_register(instructions[i + 5]);
+                const auto& read = instructions[i + 3];
+                const auto update = instructions[i + 4].op;
+                const auto key = static_cast<unsigned>(read.args[0]);
+                const auto field = instance_fields_.find({*method.instance_owner, key});
+                const auto entry = control_entries.upper_bound(item.offset);
+                if (field != instance_fields_.end() && receiver_temp && value_temp && *receiver_temp != *value_temp &&
+                    *receiver_temp > argument_count && *value_temp > argument_count &&
+                    accesses[*receiver_temp] == 3 && accesses[*value_temp] == 3 &&
+                    load_register(instructions[i + 6]) == receiver_temp && load_register(instructions[i + 7]) == value_temp &&
+                    instructions[i + 8].args[0] == key && instructions[i + 9].op == 0x08 &&
+                    instructions[i + 9].args[0] == *value_temp && instructions[i + 10].op == 0x08 &&
+                    instructions[i + 10].args[0] == *receiver_temp &&
+                    (entry == control_entries.end() || *entry > instructions[i + 10].offset) &&
+                    (((update == 0xC0 || update == 0xC1) && public_name(field->second, "", "int")) ||
+                     ((update == 0x91 || update == 0x93) && public_name(field->second, "", "Number"))))
+                {
+                    const auto id = identifier(name(key, false), "");
+                    if (!id.empty())
+                    {
+                        emit("this." + id + (update == 0xC0 || update == 0x91 ? "++" : "--"));
+                        local_declarations.erase(*receiver_temp);
+                        local_declarations.erase(*value_temp);
+                        i += 10;
+                        continue;
+                    }
+                }
+            }
             if ((op == 0x5D || op == 0x5E) && i + 10 < last && instructions[i + 1].op == 0x2A &&
                 instructions[i + 3].op == 0x66 && instructions[i + 3].args[0] == arg(0) &&
                 (instructions[i + 4].op != 0x2A || i + 11 < last))
@@ -4394,6 +4437,7 @@ AbcClassSource Abc::render_class(std::size_t index) const
     }
     const auto append_body = [&](std::string_view remaining, std::string_view indent = "        ")
     {
+        while (remaining.ends_with("\n\n")) remaining.remove_suffix(1);
         while (!remaining.empty())
         {
             const auto end = remaining.find('\n');
