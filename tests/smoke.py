@@ -591,6 +591,25 @@ def check(exe, folder, asc=None):
         "advance", legacy_push("count", "count"), b"\x1c\x50\x1d", (0x99, "head"),
         "end", b"\0",
     )
+    # A branch back to the test must be able to skip the update.
+    skipped_step = legacy_branches(
+        legacy_push("index", 0), b"\x3c",
+        "test", legacy_push("index"), b"\x1c", legacy_push(3), b"\x48\x12", (0x9d, "done"),
+        legacy_push("skip"), b"\x1c", (0x9d, "test"),
+        legacy_push("index", "index"), b"\x1c\x50\x1d", (0x99, "test"), "done", b"\0")
+    skipped = legacy_source("skip-step", skipped_step)
+    assert "while (index < 3)" in skipped and "continue;" in skipped and "index++;" in skipped, skipped
+
+    # StoreRegister + Pop can also carry a loop counter.
+    reg = legacy_action(0x96, b"\x04\x03")
+    store = legacy_action(0x87, b"\x03") + b"\x17"
+    countdown = legacy_branches(
+        legacy_push(5), store, "test", reg, legacy_push(0), b"\x67\x12", (0x9d, "done"),
+        reg, b"\x26", reg, b"\x51", store, (0x99, "test"), "done", b"\0")
+    counted = legacy_source("counted", countdown)
+    assert "for (var register3 = 5; register3 > 0; register3--) {" in counted, counted
+    assert "    trace(register3);" in counted and counted.count("register3--") == 1, counted
+
     iterate = legacy_branches(
         "head", legacy_push(0, "nextItem"), b"\x3d", legacy_action(0x87, b"\x04"),
         legacy_action(0x96, b"\x03"), b"\x49", (0x9d, "end"),
@@ -612,7 +631,8 @@ def check(exe, folder, asc=None):
     fixture.write_bytes(b"FWS\x07" + struct.pack("<I", len(legacy_structure) + 8) + legacy_structure)
     structure_source = run("decompile", fixture, "0")
     for expected in ["function selectColor(color)", "var register3 = color;", "switch (register3)",
-                     "case 1:", "case palette.second:", "default:", "this.choice = register3;", "while (count < 4)",
+                     "case 1:", "case palette.second:", "default:", "this.choice = register3;",
+                     "for (var count = 0; count < 4; count++) {",
                      "while (true) {\n        var register4 = nextItem();", "break;",
                      "trace(first || second && third);", "    sideEffect();",
                      '    firstCall();\n    trace("in between");\n    secondCall();']:

@@ -5,6 +5,7 @@
 #include <charconv>
 #include <map>
 #include <set>
+#include <utility>
 
 namespace flash::script
 {
@@ -644,6 +645,13 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
     constexpr std::size_t expression_limit = 64 * 1024;
     Expressions stack(expression_limit);
     const std::string indent(depth * 4, ' ');
+    struct CounterWrite
+    {
+        std::size_t next, begin, end;
+        std::string name, text;
+        bool step;
+    };
+    std::optional<CounterWrite> previous_write;
     struct Conditional
     {
         std::size_t end;
@@ -657,6 +665,7 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
         std::optional<Switch> selection;
         bool in_case{};
         std::size_t else_opening{};
+        std::optional<CounterWrite> initializer;
     };
     std::vector<Conditional> conditionals;
     struct LogicalExpression
@@ -700,13 +709,32 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
         const bool stable = dot == target.npos ? !identifier(target, "").empty() :
             ((target.starts_with("this.") || target.starts_with("_root.") || target.starts_with("_global.")) &&
              !identifier(std::string_view(target).substr(dot + 1), "").empty());
+        const auto write = [&](const std::string& text, bool step)
+        {
+            const auto begin = output.size();
+            statement(text);
+            if (init || shared_stack || !stable || dot != target.npos || !stack.empty() ||
+                text.size() > 120 || text.find('\n') != text.npos)
+                return;
+            auto next = action.next;
+            if (action.code == 0x87)
+            {
+                // StoreRegister leaves the value on the stack. A consumed
+                // result would also be part of a surrounding expression.
+                const auto pop = &action + 1;
+                if (pop == actions.data() + actions.size() || pop->code != 0x17)
+                    return;
+                next = pop->next;
+            }
+            previous_write = CounterWrite{next, begin, output.size(), target, text.substr(0, text.size() - 1), step};
+        };
         if (!declare && stable && &action != actions.data())
         {
             const auto prior = (&action - 1)->code;
             if ((prior == 0x50 || prior == 0x51) &&
                 value == "Number(" + target + (prior == 0x50 ? ") + 1" : ") - 1"))
             {
-                statement(target + (prior == 0x50 ? "++;" : "--;"));
+                write(target + (prior == 0x50 ? "++;" : "--;"), true);
                 return;
             }
             // The operator offset comes from the expression tree. A textual
@@ -719,12 +747,12 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
                 const auto space = value.find(' ', op);
                 if (space != value.npos)
                 {
-                    statement(value.substr(0, space) + '=' + value.substr(space) + ';');
+                    write(value.substr(0, space) + '=' + value.substr(space) + ';', prior == 0x47 || prior == 0x0B);
                     return;
                 }
             }
         }
-        statement(std::string(declare ? "var " : "") + target + " = " + value + ';');
+        write(std::string(declare ? "var " : "") + target + " = " + value + ';', false);
     };
     const auto at_offset = [&](std::int64_t offset)
     {
@@ -794,6 +822,33 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
                 statement(stack.pop() + ';');
         }
     };
+    const auto finish_counted_loop = [&](const Conditional& block)
+    {
+        if (partial || !block.initializer || !previous_write || !previous_write->step ||
+            previous_write->name != block.initializer->name || previous_write->end != output.size() ||
+            previous_write->begin < block.body || previous_write->next != block.loop->latch)
+            return;
+        // A continue targeting the test skips the increment in a while,
+        // but executes it in a for. The same applies to a jump to the latch.
+        const auto& loop = *block.loop;
+        const auto latch = at_offset(loop.latch);
+        for (auto it = at_offset(loop.head); it != latch; ++it)
+            if (it->code == 0x99 || it->code == 0x9D)
+            {
+                const auto target = avm1_branch(*it);
+                if (target == static_cast<std::int64_t>(loop.head) || target == static_cast<std::int64_t>(loop.latch))
+                    return;
+            }
+        const auto& start = *block.initializer;
+        auto header = indent + std::string((conditionals.size() + case_depth) * 4, ' ') +
+            "for (" + start.text + "; " + block.test + "; " + previous_write->text + ") {\n";
+        // Only rewrite a pair of adjacent, complete statements. Deferred
+        // calls can only occur after the last jump, outside this loop.
+        output.truncate(previous_write->begin);
+        // Keep the body at its existing indentation.
+        output.replace(start.begin, block.body - start.begin, header);
+        previous_write.reset();
+    };
     const auto close = [&](std::size_t at)
     {
         while (!conditionals.empty() && conditionals.back().end <= at)
@@ -817,6 +872,7 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
                     "// Les branches produisent des piles d’expressions différentes.\n");
                 stack = std::move(block.entry);
             }
+            finish_counted_loop(block);
             statement("}");
         }
     };
@@ -1508,6 +1564,16 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             if (chained) positive.clear(); // A chain cannot be folded into just its final ternary.
             conditionals.push_back({finish, otherwise, stack, false,
                 loop == loops.end() ? std::nullopt : std::optional{loop->second}, std::move(positive), opening, output.size()});
+            if (loop != loops.end() && previous_write && !previous_write->step && stack.empty() &&
+                previous_write->end == opening && previous_write->next == loop->second.head)
+            {
+                auto& block = conditionals.back();
+                auto test = std::string_view(block.test);
+                if (test.starts_with("!(")) test.remove_prefix(2);
+                const auto& name = previous_write->name;
+                if (test.starts_with(name + " ") || test.starts_with("Number(" + name + ") "))
+                    block.initializer = std::exchange(previous_write, std::nullopt);
+            }
             break;
         }
         case 0x9A:

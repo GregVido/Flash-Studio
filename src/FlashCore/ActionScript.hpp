@@ -23,12 +23,13 @@ public:
     std::string take() && { return std::move(value_); }
     std::size_t size() const noexcept { return value_.size(); }
     void truncate(std::size_t size) { value_.resize(size); }
-    void insert(std::size_t offset, std::string_view text)
+    void replace(std::size_t offset, std::size_t count, std::string_view text)
     {
-        if (text.size() > limit_ - value_.size())
+        if (offset > value_.size() || count > value_.size() - offset || text.size() > limit_ - (value_.size() - count))
             throw std::runtime_error("Le texte produit dépasse la limite d’export.");
-        value_.insert(offset, text);
+        value_.replace(offset, count, text);
     }
+    void insert(std::size_t offset, std::string_view text) { replace(offset, 0, text); }
 private:
     std::size_t limit_;
     std::string value_;
