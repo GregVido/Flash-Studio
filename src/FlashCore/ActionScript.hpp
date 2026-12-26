@@ -45,6 +45,16 @@ public:
     {
         push(Value{std::move(value), {}, origin});
     }
+    enum class Numeric { unknown, integer, unsigned_integer, number };
+    void push_numeric(std::string text, Numeric type)
+    {
+        push(std::move(text));
+        items_.back().numeric = type;
+    }
+    Numeric numeric() const noexcept
+    {
+        return items_.empty() ? Numeric::unknown : items_.back().numeric;
+    }
     std::optional<std::size_t> top_origin() const noexcept
     {
         return items_.empty() ? std::nullopt : items_.back().origin;
@@ -84,6 +94,7 @@ private:
         std::optional<std::size_t> origin;
         std::size_t operator_offset{};
         bool strip_inner_group{};
+        Numeric numeric{Numeric::unknown};
         std::string_view ungrouped() const;
     };
     void push(Value value);

@@ -1218,15 +1218,21 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
     const bool readable = !nested_methods && !lower_flow && static_owner.empty();
     const auto body_start = activation ? scope_start + 4 : 0;
     std::map<unsigned, unsigned> accesses;
+    std::set<unsigned> written_parameters;
+    const auto record_write = [&](unsigned reg)
+    {
+        ++accesses[reg];
+        if (reg && reg <= method.types.size()) written_parameters.insert(reg);
+    };
     for (std::size_t i = 0; i < instructions.size(); ++i)
     {
         const auto& item = instructions[i];
         if (readable)
         {
             if (const auto reg = load_register(item)) ++accesses[*reg];
-            if (const auto reg = store_register(item)) ++accesses[*reg];
+            if (const auto reg = store_register(item)) record_write(*reg);
             if (item.op == 0x08 || item.op == 0x32 || item.op == 0x92 || item.op == 0x94 || item.op == 0xC2 || item.op == 0xC3)
-                for (const auto reg : item.args) ++accesses[static_cast<unsigned>(reg)];
+                for (const auto reg : item.args) record_write(static_cast<unsigned>(reg));
         }
         if (direct_calls.skipped[i]) continue;
         switch (item.op)
@@ -1408,6 +1414,27 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
     }
     if (!static_owner.empty() && (!local_names.empty() || activation))
         throw std::runtime_error("Variables locales dans l’initialiseur statique.");
+    using Numeric = Expressions::Numeric;
+    const auto primitive = [](std::string_view type)
+    {
+        if (type == "int") return Numeric::integer;
+        if (type == "uint") return Numeric::unsigned_integer;
+        if (type == "Number") return Numeric::number;
+        return Numeric::unknown;
+    };
+    const auto numeric_register = [&](unsigned reg)
+    {
+        if (!readable || !reg) return Numeric::unknown;
+        if (reg <= method.types.size() && !written_parameters.contains(reg))
+        {
+            const auto type = method.types[reg - 1];
+            if (public_name(type, "", "int")) return Numeric::integer;
+            if (public_name(type, "", "uint")) return Numeric::unsigned_integer;
+            if (public_name(type, "", "Number")) return Numeric::number;
+        }
+        const auto local_type = local_types.find(reg);
+        return local_type == local_types.end() ? Numeric::unknown : primitive(local_type->second);
+    };
     std::map<unsigned, std::string> local_declarations;
     for (const auto& [register_id, name] : local_names)
         if (register_id != activation)
@@ -2637,7 +2664,9 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0x20: stack.push("null"); break;
             case 0x21: stack.push("undefined"); break;
             case 0x22: case 0x2D: case 0x2E: case 0x2F: case 0x54:
-                stack.push(literal(op, arg(0))); break;
+                stack.push_numeric(literal(op, arg(0)), op == 0x2D ? Numeric::integer : op == 0x2E ?
+                    Numeric::unsigned_integer : op == 0x2F ? Numeric::number : Numeric::unknown);
+                break;
             case 0x2C:
             {
                 const auto& text = at(strings_, arg(0));
@@ -2646,8 +2675,8 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 stack.push(quote(text, text.size()));
                 break;
             }
-            case 0x24: stack.push(std::to_string(item.args[0])); break;
-            case 0x25: stack.push(std::to_string(std::bit_cast<std::int16_t>(static_cast<std::uint16_t>(arg(0))))); break;
+            case 0x24: stack.push_numeric(std::to_string(item.args[0]), Numeric::integer); break;
+            case 0x25: stack.push_numeric(std::to_string(std::bit_cast<std::int16_t>(static_cast<std::uint16_t>(arg(0)))), Numeric::integer); break;
             case 0x26: stack.push("true"); break;
             case 0x27: stack.push("false"); break;
             case 0x28: stack.push("NaN"); break;
@@ -2656,7 +2685,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 if (i + 1 < last)
                     if (const auto saved = store_register(instructions[i + 1]))
                     {
-                        stack.push(assign_local(*saved, i + 1));
+                        stack.push_numeric(assign_local(*saved, i + 1), numeric_register(*saved));
                         ++i;
                         break;
                     }
@@ -2734,7 +2763,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 const auto& callee = import ? operation : qualified;
                 const auto address = stack.pop_value();
                 if (op < 0x3A)
-                    stack.push(callee + '(' + address + ')');
+                    stack.push_numeric(callee + '(' + address + ')', op <= 0x37 ? Numeric::integer : Numeric::number);
                 else
                     emit(callee + '(' + stack.pop_value() + ", " + address + ')');
                 break;
@@ -2807,6 +2836,9 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 auto call = std::format("{}{}{}", op == 0x4A ? "new " : "", callee, arguments);
                 if (op == 0x4E || op == 0x4F)
                     emit(std::move(call));
+                else if (readable && (op == 0x46 || op == 0x4C) && primitive(callee) != Numeric::unknown &&
+                         public_name(arg(0), "", callee) && !used_names.contains(callee))
+                    stack.push_numeric(std::move(call), primitive(callee));
                 else
                     stack.push(std::move(call));
                 break;
@@ -2926,7 +2958,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 emit(reference() + " = " + value);
                 break;
             }
-            case 0x62: stack.push(read_local(arg(0))); break;
+            case 0x62: stack.push_numeric(read_local(arg(0)), numeric_register(arg(0))); break;
             case 0x63: assign_local(arg(0), i); break;
             case 0x64: stack.push(std::string(global_scope)); break;
             case 0x65:
@@ -3034,17 +3066,20 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     op == 0x75 || op == 0x84 ? "Number" : "Boolean";
                 if (readable && i > first && !control_entries.contains(item.offset))
                 {
-                    const auto& producer = instructions[i-1];
-                    const auto prior = producer.op;
-                    const auto literal = prior == 0x24 || prior == 0x25 || prior == 0x2D;
-                    if ((type == "int" && (literal || prior == 0x73 || prior == 0x83 || prior == 0xC0 ||
-                                             prior == 0xC1 || (prior >= 0xC4 && prior <= 0xC7))) ||
-                        (type == "uint" && (prior == 0x74 || prior == 0x88 || prior == 0x2E)) ||
-                        (type == "Number" && (literal || prior == 0x75 || prior == 0x84 || prior == 0x2F)) ||
+                    const auto prior = instructions[i-1].op;
+                    const auto numeric = stack.numeric();
+                    // A widened integer may escape through a duplicate, a call or
+                    // a dynamic slot. Keep Number(x) unless the result immediately
+                    // returns to its original integer type or x is an int literal.
+                    const bool round_trip = i + 1 < last && (numeric == Numeric::integer ?
+                        (instructions[i + 1].op == 0x73 || instructions[i + 1].op == 0x83) :
+                        numeric == Numeric::unsigned_integer && (instructions[i + 1].op == 0x74 || instructions[i + 1].op == 0x88));
+                    if ((numeric != Numeric::unknown && primitive(type) == numeric) ||
+                        (type == "Number" && (prior == 0x24 || prior == 0x25 || prior == 0x2D || round_trip)) ||
                         (type == "Boolean" && (prior == 0x76 || prior == 0x81 || prior == 0x26 || prior == 0x27 ||
                                                prior == 0x96 || (prior >= 0xAB && prior <= 0xB4)))) break;
                 }
-                stack.push(type + '(' + stack.pop_value() + ')');
+                stack.push_numeric(type + '(' + stack.pop_value() + ')', primitive(type));
                 break;
             }
             case 0x77: case 0x89:
@@ -3094,13 +3129,13 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0x86: stack.push(qualified_name(arg(0))); stack.binary("as"); break;
             case 0x87: stack.binary("as"); break;
             case 0x90: stack.push("-(" + stack.pop() + ')'); break;
-            case 0xC4: stack.push("int(-int(" + stack.pop_value() + "))"); break;
+            case 0xC4: stack.push_numeric("int(-int(" + stack.pop_value() + "))", Numeric::integer); break;
             case 0x91: case 0x93: case 0xC0: case 0xC1:
             {
                 const auto addition = op == 0x91 || op == 0xC0;
                 auto result = "(Number(" + stack.pop() + (addition ? ") + 1)" : ") - 1)");
                 if (op >= 0xC0) result = "int(" + result + ')';
-                stack.push(std::move(result));
+                stack.push_numeric(std::move(result), op >= 0xC0 ? Numeric::integer : Numeric::number);
                 break;
             }
             case 0x92: case 0x94: case 0xC2: case 0xC3:
@@ -3124,10 +3159,21 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0xA2: stack.binary("*"); break;
             case 0xC5: case 0xC6: case 0xC7:
             {
-                const auto right = stack.pop_value(), left = stack.pop_value();
                 if (op == 0xC7 && nested_methods)
+                {
+                    const auto right = stack.pop_value(), left = stack.pop_value();
                     stack.push("__flashstudioMultiplyInt(" + left + ", " + right + ')');
-                else stack.push("int(int(" + left + ')' + (op == 0xC5 ? " + " : op == 0xC6 ? " - " : " * ") + "int(" + right + "))");
+                    break;
+                }
+                // Omit an operand cast only for proven signed integers. Keep
+                // the result cast at every boundary, including nested overflows.
+                const auto operand = [&]
+                {
+                    if (readable && stack.numeric() == Numeric::integer) return stack.pop();
+                    return "int(" + stack.pop_value() + ')';
+                };
+                const auto right = operand(), left = operand();
+                stack.push_numeric("int(" + left + (op == 0xC5 ? " + " : op == 0xC6 ? " - " : " * ") + right + ')', Numeric::integer);
                 break;
             }
             case 0xA3: stack.binary("/"); break;
@@ -3148,7 +3194,9 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0xB2: stack.push(qualified_name(arg(0))); stack.binary("is"); break;
             case 0xB3: stack.binary("is"); break;
             case 0xB4: stack.binary("in"); break;
-            case 0xD0: case 0xD1: case 0xD2: case 0xD3: stack.push(read_local(op - 0xD0)); break;
+            case 0xD0: case 0xD1: case 0xD2: case 0xD3:
+                stack.push_numeric(read_local(op - 0xD0), numeric_register(op - 0xD0));
+                break;
             case 0xD4: case 0xD5: case 0xD6: case 0xD7: assign_local(op - 0xD4, i); break;
             default:
                 throw std::runtime_error(std::format("Instruction {} à 0x{:04X}. Voir le désassemblage.",

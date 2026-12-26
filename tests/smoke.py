@@ -1961,8 +1961,26 @@ returnvalue
     duplicate = folder / "Duplication et inférence.swf"
     run("abc-edit", class_movie, "0", "2", loop_pcode, duplicate)
     duplicate_source = run("abc-class", duplicate, "0", "0")
-    assert "var local1:int = 19;" in duplicate_source and "return int(int(local1) + int(23));" in duplicate_source
+    assert "var local1:int = 19;" in duplicate_source and "return int(local1 + 23);" in duplicate_source
     recompile(duplicate_source, "asc-duplication")
+
+    # An unsigned operand still needs signed conversion. An untyped property
+    # read must not be inferred from the numeric operand on its left.
+    loop_pcode.write_text(""".stack 2
+.locals 1
+.scope 0 0
+pushbyte -1
+convert_u
+getlocal0
+getproperty 3
+add_i
+returnvalue
+""", encoding="utf-8")
+    casts_movie = folder / "signed-operands.swf"
+    run("abc-edit", class_movie, "0", "2", loop_pcode, casts_movie)
+    casts_source = run("abc-class", casts_movie, "0", "0")
+    assert "return int(int(uint(-1)) + int(this.value));" in casts_source, casts_source
+    recompile(casts_source, "asc-signed-operands")
 
     loop_pcode.write_text(""".stack 3
 .locals 2
@@ -1987,8 +2005,8 @@ returnvalue
     precedence_movie = folder / "Priorité des opérateurs.swf"
     run("abc-edit", class_movie, "0", "2", loop_pcode, precedence_movie)
     precedence_source = run("abc-class", precedence_movie, "0", "0")
-    assert "var local1:int = int(Number(int(int(1) + int(int(int(2) * int(3))))));" in precedence_source, precedence_source
-    assert "return int(int(int(int(12) - int(int(int(7) - int(local1))))) - int(2));" in precedence_source, precedence_source
+    assert "var local1:int = int(1 + int(2 * 3));" in precedence_source, precedence_source
+    assert "return int(int(12 - int(7 - local1)) - 2);" in precedence_source, precedence_source
     recompile(precedence_source, "asc-priorite-operateurs")
 
     loop_pcode.write_text(""".stack 1

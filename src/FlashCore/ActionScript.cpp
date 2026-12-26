@@ -104,7 +104,12 @@ void Expressions::binary(std::string_view op)
     const auto right = take(), left = take();
     const auto first = left.precedence && *left.precedence >= level ? left.ungrouped() : std::string_view(left.text);
     const auto second = right.precedence && *right.precedence > level ? right.ungrouped() : std::string_view(right.text);
-    push(Value{std::format("({} {} {})", first, op, second), level, {}, first.size() + 2});
+    Value result{std::format("({} {} {})", first, op, second), level, {}, first.size() + 2};
+    // Addition may concatenate strings, so a preceding arithmetic opcode
+    // alone does not establish that the result is numeric.
+    if (level >= 9 && left.numeric != Numeric::unknown && right.numeric != Numeric::unknown)
+        result.numeric = Numeric::number;
+    push(std::move(result));
 }
 
 void Expressions::negate()
