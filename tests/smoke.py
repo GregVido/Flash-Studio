@@ -1945,6 +1945,15 @@ returnvalue
     assert "3 corps reconstruits" in run("abc-coverage", loop_movie, "0")
     assert 'label="iflt"' in run("abc-graph", loop_movie, "0", "2")
     recompile(reconstructed, "asc-boucle")
+    for op, direction in (("increment_i", "++"), ("decrement_i", "--")):
+        counted = folder / (op + ".swf")
+        code = loop_pcode.read_text(encoding="utf-8").replace("inclocal_i 1", f"label\ngetlocal1\n{op}\nconvert_i\nsetlocal1")
+        counted_code = folder / (op + ".pcode")
+        counted_code.write_text(code, encoding="utf-8")
+        run("abc-edit", class_movie, "0", "2", counted_code, counted)
+        count_source = run("abc-class", counted, "0", "0")
+        assert f"for (var local1:int = 0; local1 < 3; local1{direction})" in count_source, count_source
+        recompile(count_source, "asc-" + op)
     class_project = folder / "projet-classes"
     run("export-project", loop_movie, class_project)
     assert (class_project / "as3" / "demo" / "Probe.as").read_text(encoding="utf-8") == reconstructed
@@ -2100,9 +2109,9 @@ returnvalue
     recompile(xml_source, "asc-e4x")
 
     for label, opcode, coercion, statement in (
-        ("nextname", "nextname", "coerce_a", "for (local3 in local2)"),
+        ("nextname", "nextname", "coerce_a", "for (local3 in [42])"),
         ("nextvalue-uint", "nextvalue", "convert_u", "local3 = uint(item);"),
-        ("nextvalue", "nextvalue", "coerce_a", "for each (local3 in local2)"),
+        ("nextvalue", "nextvalue", "coerce_a", "for each (local3 in [42])"),
     ):
         loop_pcode.write_text(f""".stack 2
 .locals 4
@@ -2129,7 +2138,8 @@ returnvalue
         enumeration = folder / f"{label}.swf"
         run("abc-edit", class_movie, "0", "2", loop_pcode, enumeration)
         source = run("abc-class", enumeration, "0", "0")
-        assert statement in source and "Corps AVM2 non reconstruit" not in source
+        assert statement in source and "Corps AVM2 non reconstruit" not in source, source
+        assert "local2" not in source and "local1" not in source, source
         recompile(source, f"asc-{label}")
 
     typed_enumeration = loop_pcode.read_text(encoding="utf-8").replace(
@@ -2138,7 +2148,7 @@ returnvalue
     typed_movie = folder / "Énumération typée.swf"
     run("abc-edit", class_movie, "0", "2", loop_pcode, typed_movie)
     typed_source = run("abc-class", typed_movie, "0", "0")
-    assert "for each (var item:* in local2)" in typed_source and "local3 = int(item);" in typed_source, typed_source
+    assert "for each (var item:* in [42])" in typed_source and "local3 = int(item);" in typed_source, typed_source
     recompile(typed_source, "asc-enumeration-typee")
 
     loop_pcode.write_text(""".stack 2

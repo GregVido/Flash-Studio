@@ -1205,12 +1205,22 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
         register_zero = "local0";
         while (!used_names.insert(register_zero).second) register_zero += '_';
     }
+    // Web code generation consumes its own strict representation. Keep the
+    // high-level source rewrites out of that path and the control-flow fallback.
+    const bool readable = !nested_methods && !lower_flow && static_owner.empty();
     const auto body_start = activation ? scope_start + 4 : 0;
+    std::map<unsigned, unsigned> accesses;
     for (std::size_t i = 0; i < instructions.size(); ++i)
     {
-        if (direct_calls.skipped[i])
-            continue;
         const auto& item = instructions[i];
+        if (readable)
+        {
+            if (const auto reg = load_register(item)) ++accesses[*reg];
+            if (const auto reg = store_register(item)) ++accesses[*reg];
+            if (item.op == 0x08 || item.op == 0x32 || item.op == 0x92 || item.op == 0x94 || item.op == 0xC2 || item.op == 0xC3)
+                for (const auto reg : item.args) ++accesses[static_cast<unsigned>(reg)];
+        }
+        if (direct_calls.skipped[i]) continue;
         switch (item.op)
         {
         case 0x32:
@@ -1498,13 +1508,34 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             throw std::runtime_error("Saut vers une adresse sans instruction.");
         return static_cast<std::size_t>(found - instructions.begin());
     };
+    // An update can be written as ++/-- only if it reads and writes the
+    // same numeric local, consumes its result and has no inner entry point.
+    struct Counter { unsigned reg; std::size_t next; bool increment; };
+    const auto counter_update = [&](std::size_t first, std::size_t limit) -> std::optional<Counter>
+    {
+        if (!readable || first + 2 >= limit) return {};
+        const auto reg = load_register(instructions[first]);
+        if (!reg || !local_types.contains(*reg)) return {};
+        const auto op = instructions[first + 1].op;
+        if (op != 0x91 && op != 0x93 && op != 0xC0 && op != 0xC1) return {};
+        const auto& type = local_types.at(*reg);
+        auto store = first + 2;
+        const auto cast = instructions[store].op;
+        if ((cast == 0x73 && type == "int") || (cast == 0x74 && type == "uint") ||
+            (cast == 0x75 && type == "Number" && op < 0xC0)) ++store;
+        else if (op < 0xC0 || type != "int") return {};
+        if (store >= limit || store_register(instructions[store]) != reg) return {};
+        const auto entry = control_entries.upper_bound(instructions[first].offset);
+        if (entry != control_entries.end() && *entry <= instructions[store].offset) return {};
+        return Counter{*reg, store + 1, op == 0x91 || op == 0xC0};
+    };
     const auto branch_condition = [&](unsigned op, Expressions& stack, bool taken)
     {
         if (op == 0x11 || op == 0x12)
         {
-            auto value = stack.pop_value();
+            auto value = readable ? stack.pop_condition(taken != (op == 0x11)) : stack.pop_value();
             validate_expression(value);
-            return taken == (op == 0x11) ? std::move(value) : "!(" + value + ')';
+            return readable || taken == (op == 0x11) ? std::move(value) : "!(" + value + ')';
         }
         constexpr std::string_view comparisons[]{"<", "<=", ">", ">=", "", "", "", "==", "!=", "<", "<=",
             ">", ">=", "===", "!=="};
@@ -1746,6 +1777,13 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             for (std::size_t i = 0; i < flow->input.size(); ++i)
                 stack.push(flow->input[i].empty() ? std::format("{}[{}]", operands, i) : flow->input[i]);
         const std::string indent(depth * 4, ' ');
+        struct StoreSite
+        {
+            std::size_t instruction{}, start{}, end{};
+            unsigned reg{};
+            std::string value, target;
+        };
+        StoreSite prior_store, last_store;
         const auto emit = [&](std::string text)
         {
             if (expression)
@@ -1917,7 +1955,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 {
                     if (descendant)
                         return ".descendants(" + stack.pop_value() + ')';
-                    const auto value = stack.pop();
+                    const auto value = readable ? stack.pop_value() : stack.pop();
                     if (value.size() > 2 && value.front() == '"' && value.back() == '"')
                         if (const auto key = identifier(std::string_view(value).substr(1, value.size() - 2), ""); !key.empty())
                             return '.' + key;
@@ -1988,7 +2026,14 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     if (auto declared = local_declarations.extract(index); declared)
                         target = std::move(declared.mapped());
                 }
-                emit(target + " = " + stack.pop_value());
+                auto value = stack.pop_value();
+                const auto start = out.size();
+                emit(target + " = " + value);
+                if (readable && stack.empty() && index > argument_count && instructions[store].op != 0x08)
+                {
+                    prior_store = std::move(last_store);
+                    last_store = {store, start, out.size(), index, std::move(value), std::move(target)};
+                }
                 return local(index);
             };
             const auto read_local = [&](unsigned index)
@@ -2006,6 +2051,13 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     return owner + '[' + std::to_string(arg(0)) + ']';
                 throw std::runtime_error("Slot de portée non identifié.");
             };
+            if (!expression && stack.empty())
+                if (const auto update = counter_update(i, last))
+                {
+                    emit(local(update->reg) + (update->increment ? "++" : "--"));
+                    i = update->next - 1;
+                    continue;
+                }
             if (loop_test && i + 1 == last)
             {
                 auto result = branch_condition(op, stack, true);
@@ -2112,8 +2164,27 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                                         while (!used_names.insert(entry).second)
                                             entry += '_';
                                     }
+                                    auto collection = local(enumeration->object);
+                                    const auto cursor = static_cast<unsigned>(instructions[target].args[1]);
+                                    // Each private traversal register has exactly four uses:
+                                    // initialization, nextname/nextvalue, hasnext2 and kill.
+                                    const bool fold = readable && test + 2 < last && prior_store.reg == cursor &&
+                                        last_store.reg == enumeration->object && prior_store.value == "0" &&
+                                        accesses[cursor] == 4 && accesses[enumeration->object] == 4 &&
+                                        prior_store.end == last_store.start && last_store.end == out.size() &&
+                                        last_store.instruction + 1 == i && !control_entries.contains(item.offset) &&
+                                        !control_entries.contains(instructions[test + 1].offset) &&
+                                        !control_entries.contains(instructions[test + 2].offset);
+                                    if (fold)
+                                    {
+                                        out.truncate(prior_store.start);
+                                        collection = std::move(last_store.value);
+                                        local_declarations.erase(cursor);
+                                        local_declarations.erase(enumeration->object);
+                                        prior_store = last_store = {};
+                                    }
                                     out.add(indent + (enumeration->values ? "for each (" : "for (") +
-                                        (cast_string || typed ? "var " + entry + ":*" : entry) + " in " + local(enumeration->object) +
+                                        (cast_string || typed ? "var " + entry + ":*" : entry) + " in " + collection +
                                         ")\n" + indent + "{\n");
                                     if (cast_string)
                                         out.add(indent + "    " + variable + " = " + entry + " == null ? null : String(" + entry + ");\n");
@@ -2126,13 +2197,37 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                                     visit(visit, enumeration->body, target, depth + 1, false, false, Loop{target, test + 1},
                                         enumeration->duplicate ? std::optional{variable} : std::nullopt);
                                     out.add(indent + "}\n");
-                                    i = test;
+                                    i = fold ? test + 2 : test;
                                     continue;
                                 }
                             const auto condition = visit(visit, target, test + 1, depth + 1, true, true);
                             auto body_end = target;
                             const auto& tail = instructions[target - 1];
-                            if (target > i + 2 && (tail.op == 0xC2 || tail.op == 0xC3) && control_entries.contains(tail.offset))
+                            std::optional<Counter> step;
+                            if (readable && !shared_entries.contains(instructions[target].offset))
+                                for (const std::size_t count : {4u, 3u})
+                                    if (target > i + count)
+                                        if (auto update = counter_update(target - count, target); update && update->next == target)
+                                        {
+                                            body_end = target - count;
+                                            step = update;
+                                            break;
+                                        }
+                            if (step)
+                            {
+                                std::string init;
+                                if (last_store.reg == step->reg && last_store.instruction + 1 == i &&
+                                    last_store.end == out.size() && !control_entries.contains(item.offset) &&
+                                    last_store.value.find('\n') == std::string::npos)
+                                {
+                                    init = last_store.target + " = " + last_store.value;
+                                    out.truncate(last_store.start);
+                                    prior_store = last_store = {};
+                                }
+                                out.add(indent + "for (" + init + "; " + condition + "; " + local(step->reg) +
+                                    (step->increment ? "++" : "--") + ")\n");
+                            }
+                            else if (target > i + 2 && (tail.op == 0xC2 || tail.op == 0xC3) && control_entries.contains(tail.offset))
                             {
                                 const auto counter = local(static_cast<unsigned>(tail.args[0]));
                                 const auto delta = tail.op == 0xC2 ? " + 1" : " - 1";
@@ -2164,11 +2259,9 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     continue;
                 }
                 std::string condition_value;
+                if ((op == 0x11 || op == 0x12) && stack.size() > 1)
+                    condition_value = stack.as3_top_value();
                 auto condition = branch_condition(op, stack, false);
-                if (op == 0x11)
-                    condition_value = condition.substr(2, condition.size() - 3);
-                else if (op == 0x12)
-                    condition_value = condition;
                 if (loop && !expression && stack.empty() && (end_then == loop->next || end_then == loop->exit) && end_then > last)
                 {
                     out.add(indent + "if (!(" + condition + "))\n" + indent + "{\n" + indent + "    " +
@@ -2842,10 +2935,25 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 }
                 break;
             }
-            case 0x73: case 0x83: stack.push("int(" + stack.pop_value() + ')'); break;
-            case 0x74: case 0x88: stack.push("uint(" + stack.pop_value() + ')'); break;
-            case 0x75: case 0x84: stack.push("Number(" + stack.pop_value() + ')'); break;
-            case 0x76: case 0x81: stack.push("Boolean(" + stack.pop_value() + ')'); break;
+            case 0x73: case 0x83: case 0x74: case 0x88: case 0x75: case 0x84: case 0x76: case 0x81:
+            {
+                const std::string type = op == 0x73 || op == 0x83 ? "int" : op == 0x74 || op == 0x88 ? "uint" :
+                    op == 0x75 || op == 0x84 ? "Number" : "Boolean";
+                if (readable && i > first && !control_entries.contains(item.offset))
+                {
+                    const auto& producer = instructions[i-1];
+                    const auto prior = producer.op;
+                    const auto literal = prior == 0x24 || prior == 0x25 || prior == 0x2D;
+                    if ((type == "int" && (literal || prior == 0x73 || prior == 0x83 || prior == 0xC0 ||
+                                             prior == 0xC1 || (prior >= 0xC4 && prior <= 0xC7))) ||
+                        (type == "uint" && (prior == 0x74 || prior == 0x88 || prior == 0x2E)) ||
+                        (type == "Number" && (literal || prior == 0x75 || prior == 0x84 || prior == 0x2F)) ||
+                        (type == "Boolean" && (prior == 0x76 || prior == 0x81 || prior == 0x26 || prior == 0x27 ||
+                                               prior == 0x96 || (prior >= 0xAB && prior <= 0xB4)))) break;
+                }
+                stack.push(type + '(' + stack.pop_value() + ')');
+                break;
+            }
             case 0x77: case 0x89:
             {
                 const auto value = stack.pop_value();
@@ -2868,10 +2976,23 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                         (prior.op == 0x40 && public_name(arg(0), "", "Function")))
                         break;
                 }
-                const auto value = stack.pop();
                 const auto type = qualified_name(arg(0));
+                if (readable && i > first && !control_entries.contains(item.offset))
+                {
+                    const auto prior = instructions[i-1].op;
+                    if ((prior == 0x56 && type == "Array") || (prior == 0x55 && type == "Object") ||
+                        (prior == 0x20 && type != "Number" && type != "Boolean" && type != "int" && type != "uint"))
+                        break;
+                }
+                const auto value = stack.pop();
                 if (type == "int" || type == "uint" || type == "Number" || type == "Boolean" || type == "String")
                     stack.push(type + '(' + value + ')');
+                else if (readable)
+                {
+                    stack.push(value);
+                    stack.push(type);
+                    stack.binary("as");
+                }
                 else
                     stack.push('(' + value + " as " + type + ')');
                 break;
@@ -2900,7 +3021,10 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 break;
             }
             case 0x95: stack.push("typeof (" + stack.pop() + ')'); break;
-            case 0x96: stack.push("!(" + stack.pop() + ')'); break;
+            case 0x96:
+                if (readable) stack.negate();
+                else stack.push("!(" + stack.pop() + ')');
+                break;
             case 0x97: stack.push("~(" + stack.pop() + ')'); break;
             case 0xA0: stack.binary("+"); break;
             case 0xA1: stack.binary("-"); break;
