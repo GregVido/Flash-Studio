@@ -434,8 +434,209 @@ std::string movie_property(std::string_view index)
     return std::string(properties[id]);
 }
 
+// DoInitAction for a __Packages symbol commonly builds a constructor and
+// its prototype under a namespace guard. Keep statement boundaries from
+// the emitter: a function literal (including nested functions) is one item.
+struct InitStatement
+{
+    std::size_t offset, size, indentation;
+};
+
+bool qualified_identifier(std::string_view path)
+{
+    while (true)
+    {
+        const auto dot = path.find('.');
+        if (identifier(path.substr(0, dot), "").empty()) return false;
+        if (dot == path.npos) return true;
+        path.remove_prefix(dot + 1);
+    }
+}
+
+std::string_view register_declaration(std::string_view line)
+{
+    if (!line.starts_with("var register")) return {};
+    const auto equal = line.find(" = ");
+    if (equal == line.npos || equal <= 12 || equal > 15) return {};
+    const auto digits = line.substr(12, equal - 12);
+    if (digits.find_first_not_of("0123456789") != digits.npos) return {};
+    return line.substr(4, equal - 4);
+}
+
+std::string_view base_class(std::string_view expression)
+{
+    if (!expression.starts_with("new ") || !expression.ends_with("();")) return {};
+    expression.remove_prefix(4);
+    expression.remove_suffix(3);
+    if (expression.starts_with("_global.")) expression.remove_prefix(8);
+    return qualified_identifier(expression) ? expression : std::string_view{};
+}
+
+std::string reconstruct_class(std::string_view name, std::string_view raw, const std::vector<InitStatement>& spans)
+{
+    if (name.empty() || name.size() > 512 || !qualified_identifier(name) || spans.empty()) return {};
+    // Require complete statement coverage before hiding any scaffolding.
+    std::size_t end = 0;
+    for (const auto& item : spans)
+    {
+        if (item.offset != end || item.indentation > 4) return {};
+        end += item.indentation + item.size + 1;
+    }
+    if (end != raw.size()) return {};
+
+    std::size_t pos = 0;
+    const auto peek = [&](std::size_t indent = 4) -> std::string_view
+    {
+        if (pos == spans.size() || spans[pos].indentation != indent) return {};
+        return raw.substr(spans[pos].offset + indent, spans[pos].size);
+    };
+    const auto accept = [&](const std::string& expected, std::size_t indent = 4)
+    {
+        if (peek(indent) != expected) return false;
+        ++pos;
+        return true;
+    };
+    const auto qualified = std::string(name);
+    const auto global = "_global." + qualified;
+    const auto simple = qualified.substr(qualified.rfind('.') + 1);
+    for (auto dot = name.find('.'); dot != name.npos; dot = name.find('.', dot + 1))
+    {
+        const auto path = "_global." + qualified.substr(0, dot);
+        if (!accept("if (!" + path + ") {", 0)) continue;
+        if (!accept(path + " = new Object();") || !accept("}", 0)) return {};
+    }
+
+    // Some authors emit the constructor and Extends directly, without
+    // storing either in a register.
+    const std::string header = "class " + qualified;
+    const auto direct = global + " = function";
+    if (peek(0).starts_with(direct + "(") && peek(0).ends_with("\n};"))
+    {
+        auto body = peek(0).substr(direct.size());
+        body.remove_suffix(1);
+        ++pos;
+        const auto prefix = global + ".prototype = ";
+        std::string base;
+        if (peek(0).starts_with(prefix))
+        {
+            const auto type = base_class(peek(0).substr(prefix.size()));
+            if (type.empty()) return {};
+            base = " extends " + std::string(type);
+            ++pos;
+        }
+        if (pos != spans.size()) return {};
+        std::string result = header + base + " {\n    function " + simple;
+        for (const auto c : body)
+        {
+            result += c;
+            if (c == '\n') result += "    ";
+        }
+        return result + "\n}\n";
+    }
+
+    if (!accept("if (!" + global + ") {", 0)) return {};
+    const auto ctor = std::string(register_declaration(peek()));
+    const auto assignment = "var " + ctor + " = function";
+    if (ctor.empty() || !peek().starts_with(assignment + "(") || !peek().ends_with("\n    };")) return {};
+    auto constructor = peek().substr(assignment.size());
+    constructor.remove_suffix(1);
+    ++pos;
+    std::string path = global;
+    if (!accept(path + " = " + ctor + ";"))
+    {
+        path = qualified;
+        if (!accept(path + " = " + ctor + ";")) return {};
+    }
+
+    const auto proto = std::string(register_declaration(peek()));
+    if (proto.empty() || proto == ctor) return {};
+    const auto initializer = peek().substr(("var " + proto + " = ").size());
+    ++pos;
+    std::string base;
+    if (initializer != ctor + ".prototype;")
+    {
+        const auto type = base_class(initializer);
+        if (type.empty() || !accept(path + ".prototype = " + proto + ";")) return {};
+        base = " extends " + std::string(type);
+    }
+
+    Output fields, methods;
+    std::set<std::string> seen;
+    std::set<std::string> required;
+    while (pos < spans.size() && peek() != "ASSetPropFlags(" + path + ".prototype, null, 1);")
+    {
+        auto line = peek();
+        ++pos;
+        const bool shared = line.starts_with(ctor + ".");
+        if (!shared && !line.starts_with(proto + ".")) return {};
+        const auto& owner = shared ? ctor : proto;
+        const std::string prefix = shared ? "static " : "";
+        line.remove_prefix(owner.size() + 1);
+        if (line.starts_with("addProperty(\""))
+        {
+            const auto stop = line.find('"', 13);
+            if (stop == line.npos) return {};
+            const auto property = identifier(line.substr(13, stop - 13), "");
+            if (property.empty() || !seen.insert(prefix + property).second) return {};
+            const auto getter = "__get__" + property;
+            const auto setter = "__set__" + property;
+            const auto start = "addProperty(\"" + property + "\", " + owner + "." + getter + ", ";
+            if (!line.starts_with(start)) return {};
+            const auto tail = line.substr(start.size());
+            const auto receiver = shared ? qualified + "." : "this.";
+            required.insert(prefix + getter);
+            methods.add("\n    " + prefix + "function get " + property + "() {\n        return " + receiver + getter + "();\n    }\n");
+            if (tail == "function() {\n    });") continue;
+            if (tail != owner + "." + setter + ");") return {};
+            required.insert(prefix + setter);
+            methods.add("\n    " + prefix + "function set " + property + "(value) {\n        " + receiver + setter + "(value);\n    }\n");
+            continue;
+        }
+
+        const auto equal = line.find(" = ");
+        if (equal == line.npos || !line.ends_with(';')) return {};
+        const auto member = identifier(line.substr(0, equal), "");
+        if (member.empty() || !seen.insert(prefix + member).second) return {};
+        auto value = line.substr(equal + 3);
+        if (value.starts_with("function(") && value.ends_with("\n    };"))
+        {
+            value.remove_prefix(8);
+            value.remove_suffix(1);
+            methods.add("\n    " + prefix + "function " + member);
+            methods.add(value);
+            methods.add("\n");
+        }
+        else
+        {
+            if (value.find('\n') != value.npos || value.find(proto) != value.npos || value.find(ctor) != value.npos)
+                return {};
+            fields.add("    " + prefix + "var " + member + " = ");
+            fields.add(value);
+            fields.add("\n");
+        }
+    }
+    if (!accept("ASSetPropFlags(" + path + ".prototype, null, 1);") || !accept("}", 0) || pos != spans.size())
+        return {};
+    for (const auto& helper : required)
+        if (!seen.contains(helper)) return {};
+    Output result;
+    result.add(header + base + " {\n");
+    if (fields.size())
+    {
+        result.add(std::move(fields).take());
+        result.add("\n");
+    }
+    result.add("    function " + simple);
+    result.add(constructor);
+    result.add("\n");
+    result.add(std::move(methods).take());
+    result.add("}\n");
+    return std::move(result).take();
+}
+
 void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& partial,
-    std::vector<std::string> constants = {}, const RegisterNames* bindings = nullptr, bool shared_stack = false, std::size_t catchSize = 0)
+    std::vector<std::string> constants = {}, const RegisterNames* bindings = nullptr, bool shared_stack = false, std::size_t catchSize = 0,
+    std::vector<InitStatement>* init = nullptr)
 {
     if (depth > 32)
         throw std::runtime_error("Trop de blocs AVM1 imbriqués.");
@@ -485,7 +686,10 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
                 declared_registers.insert(name);
     auto statement = [&](std::string_view text)
     {
-        output.add(indent + std::string((conditionals.size() + case_depth) * 4, ' ') + std::string(text) + '\n');
+        const auto spaces = (conditionals.size() + case_depth) * 4;
+        if (init && init->size() < 16384)
+            init->push_back({output.size(), text.size(), spaces});
+        output.add(indent + std::string(spaces, ' ') + std::string(text) + '\n');
     };
     const auto at_offset = [&](std::int64_t offset)
     {
@@ -515,6 +719,31 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
     };
     const auto write_terminal_calls = [&]
     {
+        // A compiler can leave the result of addProperty and other calls
+        // on the stack. Merge them into the initializer in evaluation order.
+        if (init && !discarded_calls.empty())
+        {
+            std::vector<InitStatement> merged;
+            std::size_t next = 0, shift = 0;
+            const auto append_until = [&](std::size_t position)
+            {
+                while (next < init->size() && (*init)[next].offset < position)
+                {
+                    merged.push_back((*init)[next++]);
+                    merged.back().offset += shift;
+                }
+            };
+            for (const auto& [id, text] : discarded_calls)
+            {
+                const auto& site = calls[id];
+                append_until(site.position);
+                const auto spaces = site.indentation * 4;
+                merged.push_back({site.position + shift, text.size() - spaces - 1, spaces});
+                shift += text.size();
+            }
+            append_until(output.size());
+            *init = std::move(merged);
+        }
         for (auto call = discarded_calls.rbegin(); call != discarded_calls.rend(); ++call)
             output.insert(calls[call->first].position, call->second);
     };
@@ -1278,11 +1507,12 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
 }
 }
 
-std::string avm1(ByteView bytes, bool source)
+std::string avm1(ByteView bytes, bool source, std::string_view class_name)
 {
     Output output;
     bool partial = false;
-    try { render(bytes, source, output, 0, partial); }
+    std::vector<InitStatement> init;
+    try { render(bytes, source, output, 0, partial, {}, nullptr, false, 0, class_name.empty() ? nullptr : &init); }
     catch (const std::runtime_error& error)
     {
         partial = true;
@@ -1290,6 +1520,16 @@ std::string avm1(ByteView bytes, bool source)
     }
     const auto heading = !source ? "AVM1 · instructions\n\n" : partial ?
         "// ActionScript 1/2 · reconstruction partielle\n\n" : "// ActionScript 1/2\n\n";
-    return heading + std::move(output).take();
+    auto text = std::move(output).take();
+    if (!partial && !init.empty())
+    {
+        try
+        {
+            auto type = reconstruct_class(class_name, text, init);
+            if (!type.empty()) text = std::move(type);
+        }
+        catch (const std::runtime_error&) { /* Preserve the procedural form on output overflow. */ }
+    }
+    return heading + text;
 }
 }

@@ -5,7 +5,7 @@
 
 namespace flash::script
 {
-std::string avm1(ByteView bytes, bool source);
+std::string avm1(ByteView bytes, bool source, std::string_view class_name = {});
 std::string avm2(ByteView bytes, bool source);
 std::string quote(std::string_view value, std::size_t limit = 1024);
 std::string identifier(std::string_view value, std::string_view fallback);

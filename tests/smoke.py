@@ -487,9 +487,9 @@ def check(exe, folder, asc=None):
         return bytes(code)
 
     # Rebuild expression trees rather than removing parentheses from strings.
-    def legacy_source(name, actions, init=False):
+    def legacy_source(name, actions):
         target = folder / (name + ".swf")
-        stream = tag(59, b"\x01\0" + actions) if init else tag(12, actions)
+        stream = tag(12, actions)
         data = rectangle(880, 880) + struct.pack("<HH", 24 * 256, 1) + stream + tag(1) + tag(0)
         target.write_bytes(b"FWS\x07" + struct.pack("<I", len(data) + 8) + data)
         return run("decompile", target, "0")
@@ -509,6 +509,49 @@ def check(exe, folder, asc=None):
                      'trace("prefix" + (1 + 2));', 'trace("x == y" !== "z");',
                      "if (!(value < 0)) {", "} else if (value != 2) {"]:
         assert expected in readable, readable
+
+    # A constructor may use arbitrary register numbers. An unrecognized
+    # initializer must not drop instructions to make a class-shaped result.
+    def packaged_source(extra=b"", symbol="Widget"):
+        def reg(n):
+            return legacy_action(0x96, bytes([4, n]))
+
+        def stored(n):
+            return legacy_action(0x87, bytes([n]))
+
+        def closure(body):
+            return legacy_action(0x9b, b"\0\0\0" + struct.pack("<H", len(body))) + body
+
+        scope = legacy_push("_global") + b"\x1c"
+        key = legacy_push("Widget")
+        lookup = scope + key + b"\x4e"
+        prototype = lookup + legacy_push("prototype") + b"\x4e"
+        init = legacy_branches(
+            lookup, (0x9d, "end"),
+            scope, key, closure(legacy_push("ready") + b"\x26"), stored(8), b"\x4f",
+            lookup, legacy_push("prototype", 0, "MovieClip"), b"\x40", stored(5), b"\x4f",
+            reg(5), legacy_push("show"), closure(legacy_push("register5.show") + b"\x26"), b"\x4f",
+            reg(8), legacy_push("count", 7), b"\x4f",
+            reg(5), legacy_push("__get__score"), closure(legacy_push(12) + b"\x3e"), b"\x4f",
+            closure(b""), reg(5), legacy_push("__get__score"), b"\x4e", legacy_push("score", 3),
+            reg(5), legacy_push("addProperty"), b"\x52\x17",
+            extra, legacy_push(1), legacy_action(0x96, b"\x02"), prototype,
+            legacy_push(3, "ASSetPropFlags"), b"\x3d\x17", "end", b"\0")
+        sprite = tag(39, struct.pack("<HH", 1, 1) + tag(1) + tag(0))
+        export = tag(56, struct.pack("<HH", 1, 1) + b"__Packages." + symbol.encode() + b"\0")
+        data = (rectangle(880, 880) + struct.pack("<HH", 24 * 256, 1) + sprite + export +
+                tag(59, b"\x01\0" + init) + tag(1) + tag(0))
+        path = folder / "package.swf"
+        path.write_bytes(b"FWS\x07" + struct.pack("<I", len(data) + 8) + data)
+        return run("decompile", path, "4")
+
+    widget = packaged_source()
+    for expected in ["class Widget extends MovieClip {", "static var count = 7;", "function Widget()",
+                     "function show()", 'trace("register5.show");', "function get score()"]:
+        assert expected in widget, widget
+    assert "ASSetPropFlags" not in widget and "var register8" not in widget
+    assert 'trace("side effect");' in packaged_source(legacy_push("side effect") + b"\x26")
+    assert "var register8" in packaged_source(symbol="Different")
 
     saved_selector = legacy_action(0x87, b"\x03")
     selector = legacy_action(0x96, b"\x04\x03")

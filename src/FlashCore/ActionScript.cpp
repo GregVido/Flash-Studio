@@ -1,5 +1,6 @@
 #include "ActionScript.hpp"
 #include "Avm1Code.hpp"
+#include "Avm1Editing.hpp"
 
 namespace flash::script
 {
@@ -306,7 +307,7 @@ std::string render_script(const Movie& movie, std::size_t index, bool source)
     }
     case 59:
         input.skip(2);
-        [[fallthrough]];
+        return script::avm1(input.take(input.remaining()), source, source ? avm1_class_name(movie, index) : std::string_view{});
     case 12:
         return script::avm1(input.take(input.remaining()), source);
     case 82:
