@@ -1418,7 +1418,8 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
         }
     std::map<unsigned, std::string> slot_variables;
     std::map<unsigned, unsigned> variable_slots;
-    Output slot_declarations;
+    struct SlotDeclaration { std::string text; bool initialized; };
+    std::map<unsigned, SlotDeclaration> slot_declarations;
     if (activation)
         for (const auto& slot : body.slots)
         {
@@ -1431,7 +1432,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
     if (activation)
         for (const auto& slot : body.slots)
         {
-            auto variable = "    var " + slot_variables.at(slot.id) + ':' + qualified_name(slot.type);
+            auto variable = "var " + slot_variables.at(slot.id) + ':' + qualified_name(slot.type);
             if (slot.initial)
             {
                 const auto value = initial_value(slot.initial, slot.kind);
@@ -1439,7 +1440,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     throw std::runtime_error("Valeur initiale de slot non représentée.");
                 variable += " = " + value;
             }
-            slot_declarations.add(variable + ";\n");
+            slot_declarations.emplace(slot.id, SlotDeclaration{std::move(variable), slot.initial != 0});
         }
     auto first_statement = body_start;
     if (activation && body.exceptions.empty())
@@ -1476,6 +1477,29 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             if (!default_value)
                 break;
             first_statement = store + 1;
+        }
+    // A closure can capture a local in the activation object instead of
+    // a register. Inline only a linear prefix of parameter/literal stores,
+    // before branches, exception ranges, or reads of any activation slot.
+    std::map<unsigned, std::size_t> inline_slots;
+    if (readable && activation)
+        for (auto i = first_statement; i + 2 < instructions.size(); i += 3)
+        {
+            const auto& scope = instructions[i];
+            const auto& value = instructions[i + 1];
+            const auto& store = instructions[i + 2];
+            const auto entry = control_entries.lower_bound(scope.offset);
+            const auto reg = load_register(value);
+            const bool literal = value.op == 0x20 || value.op == 0x21 || (value.op >= 0x24 && value.op <= 0x28) ||
+                (value.op >= 0x2C && value.op <= 0x2F);
+            if (scope.op != 0x65 || scope.args[0] != static_cast<unsigned>(own_scope) || store.op != 0x6D ||
+                (entry != control_entries.end() && *entry <= store.offset) ||
+                (!literal && (!reg || *reg > argument_count)))
+                break;
+            const auto id = static_cast<unsigned>(store.args[0]);
+            if (!slot_declarations.contains(id) || slot_declarations.at(id).initialized ||
+                !inline_slots.emplace(id, i + 2).second)
+                break;
         }
     CapturedVariables lexical_variables = captured ? *captured : CapturedVariables{};
     for (const auto& [index, slot] : variable_slots)
@@ -1607,6 +1631,26 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
         for (std::size_t i = 1; i < regions.size(); ++i)
             if (regions[i - 1].join > regions[i].first)
                 throw unsupported_try();
+        // The AVM2 exception scope is stored in a temporary. Its reads of
+        // slot 1 are rendered as the catch parameter. Do not lose a local
+        // reused outside the handler or for any other kind of access.
+        if (readable)
+        {
+            std::map<unsigned, unsigned> catch_accesses;
+            for (const auto& region : regions)
+            {
+                const auto reg = static_cast<unsigned>(instructions[region.join - 1].args[0]);
+                auto& used = catch_accesses[reg];
+                used += 2; // store in the prologue and kill in the epilogue
+                for (auto i = region.handler; i + 1 < region.join - 2; ++i)
+                    if (load_register(instructions[i]) == reg && instructions[i + 1].op == 0x6C &&
+                        instructions[i + 1].args[0] == 1 && !control_entries.contains(instructions[i + 1].offset))
+                        ++used;
+            }
+            for (const auto& [reg, used] : catch_accesses)
+                if (accesses.at(reg) == used)
+                    local_declarations.erase(reg);
+        }
     }
     std::set<std::size_t> emitted_try;
     struct SwitchDispatch
@@ -2940,7 +2984,13 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             case 0x6D:
             {
                 const auto value = stack.pop_value();
-                emit(slot_name(stack.pop()) + " = " + value);
+                const auto owner = stack.pop();
+                auto target = slot_name(owner);
+                if (const auto store = inline_slots.find(arg(0)); owner == activation_scope && depth == 1 &&
+                    store != inline_slots.end() && store->second == i)
+                    if (auto declaration = slot_declarations.extract(arg(0)); declaration)
+                        target = std::move(declaration.mapped().text);
+                emit(target + " = " + value);
                 break;
             }
             case 0x70: case 0x85:
@@ -3220,9 +3270,10 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
         output.add("    var " + register_zero + ":* = " + original_receiver + ";\n");
     for (const auto& [index, declaration] : local_declarations)
         output.add("    " + declaration + ";\n");
-    const auto slots = std::move(slot_declarations).take();
-    output.add(slots);
-    if (!local_declarations.empty() || !slots.empty())
+    for (const auto& slot : body.slots)
+        if (const auto entry = slot_declarations.find(slot.id); entry != slot_declarations.end())
+            output.add("    " + entry->second.text + ";\n");
+    if (!local_declarations.empty() || !slot_declarations.empty())
         output.add("\n");
     output.add(std::move(out).take());
 }

@@ -2095,9 +2095,19 @@ returnvalue
     edited_activation = folder / "Activation éditée.swf"
     run("abc-edit", activation_movie, "0", "2", loop_pcode, edited_activation)
     activation_source = run("abc-class", edited_activation, "0", "0")
-    assert "var value:int;" in activation_source and "value = 42;" in activation_source, activation_source
+    assert "var value:int = 42;" in activation_source, activation_source
     assert "return value;" in activation_source, activation_source
     recompile(activation_source, "asc-activation")
+
+    # A previous read must keep the original declaration and initialization order.
+    delayed = folder / "delayed-slot.swf"
+    earlier_read = loop_pcode.read_text(encoding="utf-8").replace(
+        "getscopeobject 1\npushbyte 42", "getscopeobject 1\ngetslot 1\npop\ngetscopeobject 1\npushbyte 42")
+    delayed_code = folder / "delayed.pcode"
+    delayed_code.write_text(earlier_read, encoding="utf-8")
+    run("abc-edit", activation_movie, "0", "2", delayed_code, delayed)
+    delayed_source = run("abc-class", delayed, "0", "0")
+    assert "var value:int;" in delayed_source and "value = 42;" in delayed_source, delayed_source
 
     no_default = folder / "Initialisation implicite d’une variable capturée.swf"
     activation_code = loop_pcode.read_text(encoding="utf-8").replace(
@@ -2349,6 +2359,7 @@ returnvalue
     run("abc-edit", class_movie, "0", "2", loop_pcode, catch_movie)
     catch_source = run("abc-class", catch_movie, "0", "0")
     assert "try\n" in catch_source and "catch (error:*)" in catch_source and "int(error)" in catch_source
+    assert "local2" not in catch_source, catch_source
     recompile(catch_source, "asc-exceptions")
 
     catch_code = loop_pcode.read_text(encoding="utf-8")
@@ -2363,7 +2374,16 @@ returnvalue
     run("abc-edit", class_movie, "0", "2", loop_pcode, twice)
     both_blocks = run("abc-class", twice, "0", "0")
     assert both_blocks.count("catch (error:*)") == 2
+    assert "local2" not in both_blocks, both_blocks
     recompile(both_blocks, "asc-exceptions-successives")
+
+    reclaimed = catch_code.replace("suite: getlocal1", "suite: getlocal1\nsetlocal2\ngetlocal2")
+    loop_pcode.write_text(reclaimed, encoding="utf-8")
+    reused = folder / "reused-catch-register.swf"
+    run("abc-edit", class_movie, "0", "2", loop_pcode, reused)
+    reused_source = run("abc-class", reused, "0", "0")
+    assert "var local2:" in reused_source and "return local2;" in reused_source, reused_source
+    recompile(reused_source, "asc-catch-register-reuse")
 
     opaque_code = catch_code.replace(".locals 3", ".locals 5").replace(
         "getlocal0\npushscope\ndebut: pushbyte 4",
