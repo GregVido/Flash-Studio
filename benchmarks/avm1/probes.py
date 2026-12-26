@@ -267,3 +267,26 @@ def api_probes():
     receiver = obj('scale',7)
     multiply = function('',stack(get(var('this'),'scale'),var('value'))+op(0x0c)+op(0x3e),['value'])
     yield 'bridge.register', b'', method(path('flash.external.ExternalInterface'),'addCallback','scaled',receiver,multiply)
+    # The host returns strings only, including for conversions of numeric results.
+    for name,expr in [('text',"'abc'"),('number','7+5'),('convert','String(7+5*3)'),
+                      ('array','window.String([1,null,true])'),('negative','String(-3.5)'),
+                      ('nested','JSON.stringify([{id:4,active:true},false])'),('escape',r'"a\u0042c"'),
+                      ('concat',"'prefix' + 5"), ('blank','String()')]:
+        setup = put('bridgeValue',marshal('evalJS',expr))
+        yield 'bridge.expression.'+name, setup, concat(var('bridgeValue')+op(0x44),'=',var('bridgeValue'))
+    yield 'error.default', b'', get(make('Error'),'message')
+    yield 'error.defaultOwn', b'', method(make('Error'),'hasOwnProperty','message')
+    yield 'error.inheritedName', b'', get(make('Error','example'),'name')
+    for label,value in [('string','example'),('null',None),('number',12),('flag',False)]:
+        # Include typeof before serializing. A string "12" would otherwise
+        # be indistinguishable from the original numeric message.
+        setup = put('errorValue',method(make('Error',value),'toString'))
+        yield 'error.value.'+label, setup, concat(var('errorValue')+op(0x44),'=',var('errorValue'))
+    yield 'error.call', put('receiver',obj())+discard(method(var('Error'),'call',var('receiver'),'kept')), path('receiver.message')
+    yield 'error.setup', setprop(path('Error.prototype'),'name','Changed')+discard(call('AsSetupError')), get(make('Error'),'name')
+    yield 'error.restore', setprop(path('Error.prototype'),'name','Error'), get(make('Error'),'name')
+    yield 'error.instance', b'', stack(make('Error'),var('Error'))+op(0x54)
+    yield 'error.enumerable', b'', method(path('Error.prototype'),'isPropertyEnumerable','toString')
+    yield 'capabilities.word', b'', path('System.capabilities._internal')
+    yield 'capabilities.readOnly', setprop(path('System.capabilities'),'_internal',0), path('System.capabilities._internal')
+    yield 'capabilities.delete', b'', stack(path('System.capabilities'),'_internal')+op(0x3a)

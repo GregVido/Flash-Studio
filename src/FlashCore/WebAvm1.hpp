@@ -174,9 +174,116 @@ function legacyClass(base, statics, methods) {
     return Object.assign(type,statics);
 }
 
-// Legacy ExternalInterface marshalling is a data format. No input is evaluated
-// as JavaScript. Host calls always go through the explicitly registered callbacks.
-function externalCodec(hooks, api, callbacks) {
+)JS" R"JS(// AVM1 asks the host for a string result. Parse the data expressions used
+// by the bridge and dispatch named calls through the same callback registry
+// as ExternalInterface.call. Never evaluate script supplied by a movie.
+function bridgeExpression(source, api) {
+    if (typeof source !== "string" || source.length > 65536) return null;
+    const token = /\s*(?:(0[xX][\da-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)|("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*')|([a-zA-Z_$][\w$]*)|([+\-*/%(){}\[\],.:;]))/y;
+    let pos = 0, current, remaining = 4096;
+    const invalid = () => { throw new SyntaxError("Invalid bridge expression"); };
+    function next() {
+        token.lastIndex = pos;
+        current = token.exec(source);
+        if (!current) {
+            if (source.slice(pos).trim()) invalid();
+            return;
+        }
+        pos = token.lastIndex;
+        if (--remaining < 0) invalid();
+    }
+    function accept(value) {
+        if (current?.[4] !== value) return false;
+        next();
+        return true;
+    }
+    function need(value) { if (!accept(value)) invalid(); }
+    function string() {
+        const input = current[2].slice(1,-1);
+        next();
+        return input.replace(/\\(u[\da-fA-F]{4}|x[\da-fA-F]{2}|.)/g,(_,s)=>{
+            if (s.length > 1) return String.fromCharCode(parseInt(s.slice(1),16));
+            return ({n:"\n",r:"\r",t:"\t",f:"\f",b:"\b",v:"\v","0":"\0"})[s] ?? s;
+        });
+    }
+    function identifier() {
+        const key = current?.[3];
+        if (!key || protectedKeys.has(key) || key === "prototype") invalid();
+        next();
+        return key;
+    }
+    function list(end,depth) {
+        const items = [];
+        if (!accept(end)) {
+            do { items.push(parse(depth+1)); } while (accept(","));
+            need(end);
+        }
+        return items;
+    }
+    function atom(depth) {
+        if (depth > 48 || !current) invalid();
+        if (accept("(")) { const value=parse(depth+1); need(")"); return value; }
+        if (accept("[")) return list("]",depth);
+        if (accept("{")) {
+            const object = {};
+            if (!accept("}")) {
+                do {
+                    const key = current?.[2] ? string() : identifier();
+                    if (protectedKeys.has(key) || key==="prototype") invalid();
+                    need(":");
+                    object[key] = parse(depth+1);
+                } while (accept(","));
+                need("}");
+            }
+            return object;
+        }
+        if (accept("-")) return -atom(depth+1);
+        if (accept("+")) return +atom(depth+1);
+        if (current[1]) { const value=Number(current[1]); next(); return value; }
+        if (current[2]) return string();
+        let name=identifier();
+        if (name==="null") return null;
+        if (name==="undefined") return undefined;
+        if (name==="true" || name==="false") return name==="true";
+        if (name==="window" && accept(".")) name=identifier();
+        while (accept(".")) name+="."+identifier();
+        need("(");
+        const args=list(")",depth);
+        if (name==="String") return args.length ? String(args[0]) : "";
+        if (name==="Number") return args.length ? Number(args[0]) : 0;
+        if (name==="Boolean") return Boolean(args[0]);
+        if (name==="JSON.stringify") {
+            const json = JSON.stringify(args[0]);
+            if (json?.length > 65536) invalid();
+            return json;
+        }
+        // A registered host callback must be a complete top-level expression.
+        if (depth) invalid();
+        accept(";");
+        if (current) invalid();
+        return api.call(name,...args);
+    }
+    function parse(depth, prec=0) {
+        let left = atom(depth);
+        for (;;) {
+            const op = current?.[4];
+            const weight = op==="+" || op==="-" ? 1 : op==="*" || op==="/" || op==="%" ? 2 : 0;
+            if (weight <= prec) return left;
+            next();
+            const right=parse(depth+1,weight);
+            left = op==="+" ? left+right : op==="-" ? left-right : op==="*" ? left*right : op==="/" ? left/right : left%right;
+            if (typeof left==="string" && left.length > 65536) invalid();
+        }
+    }
+    try {
+        next();
+        const value = parse(0);
+        accept(";");
+        return !current && typeof value==="string" ? value : null;
+    } catch { return null; }
+}
+
+)JS" R"JS(function externalCodec(hooks, api, callbacks) {
     const entities = {"&":"amp", "<":"lt", ">":"gt", '"':"quot", "'":"apos"};
     const escapes = Object.fromEntries(Object.entries(entities).map(([k,v])=>[v,k]));
     const escape = value => String(value).replace(/[&<>"']/g, ch=>"&"+entities[ch]+";");
@@ -243,6 +350,7 @@ function externalCodec(hooks, api, callbacks) {
         _argumentsToAS: node=>children(node).map(n=>decode(n)),
         _toAS: node=>decode(node), _arrayToAS: node=>properties(node,true,0), _objectToAS: node=>properties(node,false,0),
         _addCallback: (name,receiver,fn)=>api.addCallback(name,receiver,fn),
+        _evalJS: source=>bridgeExpression(source,api),
         _objectID: () => hooks.objectID?.() ?? null,
         _useSetReturnValueHack: () => false, // The browser bridge returns values directly.
         _callIn(request) {
@@ -358,7 +466,43 @@ function draw(view, name, args) {
     return view.graphics[name](...args);
 }
 
-export function createLegacyRuntime(hooks) {
+)JS" R"JS(// Private player extensions depend on the embedding host. Keep this
+// registry separate from ExternalInterface and never resolve names from a
+// movie against window. In the PPAPI desktop profile these calls leave
+// drawing and storage untouched when the service is absent.
+function installHostServices(scope, root) {
+    function bind(owner, path, operations) {
+        if (!owner) return;
+        for (const spec of operations.split(" ")) {
+            const [name, fallback] = spec.split(":");
+            const key = path + "." + name;
+            const invoke = function(...args) {
+                const services = !root.parent && !root.detached && globalThis.flashStudioAvm1Services;
+                const fn = services && Object.getOwnPropertyDescriptor(services,key)?.value;
+                if (typeof fn === "function") return Reflect.apply(fn,this,args);
+                // Only apply the desktop player's default without a provider.
+                return fallback === "int" ? 0 : undefined;
+            };
+            Object.defineProperty(owner,name,{value:invoke,writable:true,configurable:true});
+        }
+    }
+    function AssetCache() {}
+    function RemoteLSOUsage() {}
+    Object.defineProperties(scope,{
+        AssetCache:{value:AssetCache,writable:true,configurable:true},
+        RemoteLSOUsage:{value:RemoteLSOUsage,writable:true,configurable:true}
+    });
+    bind(AssetCache,"AssetCache","getDiskUsage purge");
+    bind(RemoteLSOUsage,"RemoteLSOUsage","getURLPageSupport");
+    bind(scope.System?.security,"System.security","chooseLocalSwfPath escapeDomain");
+    bind(scope.MovieClip.prototype,"MovieClip","beginMeshFill meth:int");
+    bind(scope.flash.net?.FileReference?.prototype,"flash.net.FileReference","convertToPPT deleteConvertedPPT");
+    // Keep the stage's shared listener list, but bind services to this movie.
+    scope.Mouse = Object.create(Object.getPrototypeOf(scope.Mouse),Object.getOwnPropertyDescriptors(scope.Mouse));
+    bind(scope.Mouse,"Mouse","setTrailer setTrailerMode setTrailerPosition");
+}
+
+)JS" R"JS(export function createLegacyRuntime(hooks) {
     const regularDraw = new Map(Array.from(drawMethods, name => [name,name]));
     const foldedDraw = new Map(Array.from(drawMethods, name => [name.toLowerCase(),name]));
     const foldedFields = new Map([...textFields].map(name => [name.toLowerCase(),name]));
@@ -522,7 +666,7 @@ export function createLegacyRuntime(hooks) {
         Object.defineProperty(LegacyFunction,Symbol.hasInstance,{value:value => typeof value === "function"});
         const flash = Object.assign(bridgeFor(clip).flash, platform.flash);
         const api = {
-            Math, Key, Mouse, Stage, AsBroadcaster, Selection, MovieClipLoader, Button, Object:LegacyObject, Array:LegacyArray, Number, String, Boolean, Date:LegacyDate, Error,
+            Math, Key, Mouse, Stage, AsBroadcaster, Selection, MovieClipLoader, Button, Object:LegacyObject, Array:LegacyArray, Number, String, Boolean, Date:LegacyDate,
             Function:LegacyFunction, parseInt, parseFloat, isNaN, isFinite, escape:encodeForm, unescape:decodeForm,
             addRequestHeader(name,value) { addHeaders(hooks.headers(clip),name,value); },
             clearRequestHeaders() { hooks.headers(clip).length = 0; },
@@ -541,6 +685,36 @@ export function createLegacyRuntime(hooks) {
             NaN, Infinity, MovieClip: function MovieClip() {},
             Sound: function(target) { return hooks.sound(clip, objects.get(target)?.clip); },
             Color: function(target) { return hooks.color(objects.get(target)?.view); }
+        });
+        // Install once per movie. Repeating the setup must preserve changes
+        // made by scripts to Error.prototype, including deleted properties.
+        let errorInstalled = false;
+        function AsSetupError() {
+            if (errorInstalled) return;
+            errorInstalled = true;
+            function LegacyError(message) {
+                if (message !== undefined && this != null && !objects.has(this)) Reflect.set(Object(this),"message",message);
+            }
+            Object.assign(LegacyError.prototype,{
+                name:"Error", message:"Error", toString() { return this.message; }
+            });
+            Object.defineProperty(scope,"Error",{value:LegacyError,configurable:true,writable:true});
+        }
+        AsSetupError();
+        installHostServices(scope,getRoot(clip));
+        // Predeclared, non-enumerable slots in the AVM1 global object. Both
+        // remain writable and deletable, unlike the MovieClip accessor.
+        Object.defineProperties(scope,{
+            AsSetupError:{value:AsSetupError,writable:true,configurable:true},
+            o:{value:null,writable:true,configurable:true},
+            showRedrawRegions:{value:undefined,writable:true,configurable:true}
+        });
+        Object.defineProperty(scope.MovieClip.prototype,"forceSmoothing",{
+            set(value) {
+                const owner = objects.get(this)?.clip;
+                const image = owner && hooks.loadedBitmap?.(owner);
+                if (image) image.smoothing = Boolean(value);
+            }
         });
         Object.assign(scope,legacyNatives(scope,clip.bundle.scene?.swfVersion ?? 8,member));
         scope.ASSetPropFlags = (object, properties, set = 0, clear = 0) => {
@@ -631,9 +805,6 @@ export function createLegacyRuntime(hooks) {
                 if (key === "_parent") return wrap(clip?.parent ?? hooks.owner(view));
                 if (key === "_target") return targetPath(result);
                 if (key === "_lockroot" && clip) return Boolean(clip.lockRoot);
-                // The MovieClip proxy exposes a write-only switch even after
-                // onLoadInit. Reading Bitmap.smoothing here leaks an AS3 property.
-                if (key === normalize("forceSmoothing") && clip) return undefined;
                 if (key === "_url") return clip?.bundle.source.href ?? hooks.owner(view)?.bundle.source.href;
                 if (key === "_currentframe") return clip?.id === -1 ? 0 : clip?.frame;
                 if (key === "_totalframes" || key === "_framesloaded") return clip?.id === -1 ? 0 : clip?.data.frames.length;
@@ -734,9 +905,8 @@ export function createLegacyRuntime(hooks) {
                 key = normalize(key);
                 if (protectedKeys.has(key)) return true;
                 if (key === "_lockroot" && clip) clip.lockRoot = Boolean(value);
-                else if (key === normalize("forceSmoothing") && clip) {
-                    const image = hooks.loadedBitmap?.(clip);
-                    if (image) image.smoothing = Boolean(value);
+                else if (clip && key === normalize("forceSmoothing")) {
+                    Reflect.set(globalScope(clip).MovieClip.prototype,"forceSmoothing",value,result);
                 } else if (key === "_quality" || key === "_highquality") {
                     if (view.stage) view.stage.quality = key === "_quality" ? value : value ? "high" : "low";
                 } else if (aliases.has(key)) {
@@ -763,7 +933,7 @@ export function createLegacyRuntime(hooks) {
                 key = normalize(key);
                 listen(key,null);
                 if (key === frameKey && clip) activeFrames.delete(clip);
-                return delete values[key];
+                return Reflect.deleteProperty(values,key);
             },
         });
         wrappers.set(view, result);
@@ -894,7 +1064,9 @@ export function createLegacyRuntime(hooks) {
                 if (object == null) return;
                 const name = objects.has(object) ? String(key) : propertyKey(object, key, folded);
                 if (name === "rgb" && hooks.isColorTransform?.(object)) object.color = value;
-                else if (!protectedKeys.has(name)) object[name] = value;
+                // Read-only AS2 properties ignore assignment. Let property setters
+                // still run, and propagate any exception they explicitly throw.
+                else if (!protectedKeys.has(name)) Reflect.set(Object(object),name,value);
             },
             variable(name) {
                 if (folded) name = String(name).toLowerCase();
@@ -917,7 +1089,7 @@ export function createLegacyRuntime(hooks) {
             removeVariable(name) { return api.removeMember(...varAddress(name)); },
             removeMember(object, name) {
                 const key = objects.has(object) ? String(name) : propertyKey(object, name, folded);
-                return object != null && !protectedKeys.has(key) && delete object[key];
+                return has(object,key) && !protectedKeys.has(key) && Reflect.deleteProperty(Object(object),key);
             },
             property(object, index) { return member(resolve(target, object), properties[index], folded); },
             setProperty(object, index, value) { api.setMember(resolve(target, object), properties[index], value); },

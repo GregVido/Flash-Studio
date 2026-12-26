@@ -7,15 +7,51 @@ from tempfile import TemporaryDirectory
 
 from host import run
 from probes import array, attempt, discard, make
-from swf import concat, function, get, method, movie, op, path, put, send, setprop, string, tag, u16, var
+from swf import concat, function, get, method, movie, op, path, put, send, setprop, stack, string, tag, u16, var
 
 VERSIONS = {8:'Eight', 9:'Nine', 10:'Ten', 16:'Sixteen'}
 
 
+# These desktop extension points are inert in the standalone Pepper host.
+# Compare the unconfigured profile here. extensions.cjs exercises callbacks
+# separately, because an embedding page is not part of the Flash reference.
+SERVICES = {
+    'AssetCache': [('getDiskUsage', ()), ('purge', ())],
+    'RemoteLSOUsage': [('getURLPageSupport', ('local',))],
+    'Mouse': [('setTrailer', (var('actor'),)), ('setTrailerMode', (True,)), ('setTrailerPosition', (12,34))],
+    'System.security': [('escapeDomain', ('example.invalid',)), ('chooseLocalSwfPath', ())],
+    'flash.net.FileReference.prototype': [('convertToPPT', ()), ('deleteConvertedPPT', ())],
+    'MovieClip.prototype': [('beginMeshFill', ()), ('meth', ())]
+}
+
+
+def extensions():
+    for owner, calls in SERVICES.items():
+        receiver = {'MovieClip.prototype':var('actor'), 'flash.net.FileReference.prototype':var('file')}.get(owner,path(owner))
+        for name, args in calls:
+            yield 'host:'+owner+'.'+name, b'', method(receiver,name,*args)
+
+
 def measurements():
+    yield from extensions()
+    yield 'capabilities.word', b'', path('System.capabilities._internal')
     for key in ('Stage.fullScreenWidth','Stage.fullScreenHeight','Stage.fullScreenSourceRect',
                 'Stage.wmodeGPU','_global.showRedrawRegions'):
         yield key, b'', path(key)+op(0x44)
+    # Read the descriptor before any writes. A missing slot and a write-only
+    # property both return undefined. Only the latter is present on its owner.
+    for owner, name in [('_global','showRedrawRegions'), ('_global','o'),
+                        ('MovieClip.prototype','forceSmoothing')]:
+        obj, member = path(owner), owner+'.'+name
+        own = path('Object.prototype.hasOwnProperty')
+        enumerable = path('Object.prototype.isPropertyEnumerable')
+        yield 'own:'+member, b'', method(own,'call',obj,name)
+        yield 'enum:'+member, b'', method(enumerable,'call',obj,name)
+        yield 'missing:'+member, b'', method(own,'call',obj,'__missing_property__')
+        yield 'write:'+member, setprop(obj,name,42), get(obj,name)
+        yield 'delete:'+member, b'', stack(obj,name)+op(0x3a)
+        yield 'retained:'+member, b'', method(own,'call',obj,name)
+    yield 'deleteMissing', b'', stack(var('_global'),'__missing_property__')+op(0x3a)
     for cls, keys in [('Microphone','setCodec setEncodeQuality setFramesPerPacket'),
                       ('Sound','areSoundsInaccessible'), ('NetStream','getInfo checkPolicyFile backBufferTime maxPauseBufferTime'),
                       ('LocalConnection','isPerUser')]:
@@ -65,6 +101,7 @@ def expected_names():
 
 def generate(version):
     actions = [op(7)+send('ready|versions')+put('actor',method(var('_root'),'createEmptyMovieClip','actor',17))]
+    actions.append(put('file',make('flash.net.FileReference')))
     for key,setup,value in measurements():
         actions.append(attempt(setup+put('reading',value), put('reading','!exception'))+
                        send(concat('read|',key,'|',var('reading'))))
@@ -120,6 +157,8 @@ def main():
                 delta = {key:[ref,web[key]] for key,ref in baseline.items() if web[key]!=ref}
                 print(version,engine,len(web)-len(delta),'/',len(web),delta)
                 failed |= bool(delta)
+                if version == 8:
+                    subprocess.run(['node', Path(__file__).with_name('extensions.cjs'), target, name], check=True)
     (options.out/'report.json').write_text(json.dumps(results,indent=2)+'\n',encoding='utf-8')
     if failed: raise SystemExit(1)
 

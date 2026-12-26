@@ -38,6 +38,36 @@ async function inspect(browser, engine, root, out) {
             return [api.scaled(5),api.CallFunction('<invoke name="scaled"><arguments><number>6</number></arguments></invoke>')];
         });
         assert.deepEqual(result,[35,"<number>42</number>"]);
+        const bridge = await page.evaluate(async () => {
+            const {createLegacyRuntime} = await import("/__flashstudio/avm1.js");
+            const calls = [];
+            const bitmap = {smoothing:false};
+            const runtime = createLegacyRuntime({
+                loadedBitmap: () => bitmap,
+                external(...args) { calls.push(args); return "ok"; }
+            });
+            const clip = {view:{},variables:Object.create(null),bundle:{scene:{swfVersion:8}},namedLayer(){}};
+            const ctx = runtime.context(clip);
+            const scope = ctx.variable("_global");
+            const movie = ctx.variable("this");
+            const smoothing = [true,false].map(flag => {
+                ctx.setMember(movie,"forceSmoothing",flag);
+                return [bitmap.smoothing,ctx.member(movie,"forceSmoothing") === undefined];
+            });
+            const evaluate = scope.flash.external.ExternalInterface._evalJS;
+            const outputs = [
+                'window.player.label("x", 3);', 'window.player.label(3);alert("bad")',
+                'window.constructor("bad")', 'player.__proto__.call()', 'String(1+2*3)',
+                'window.location.href', 'String(player.label(1))', 'player.label({"__proto__":{}})',
+                '('.repeat(80) + '1' + ')'.repeat(80)
+            ].map(evaluate);
+            window.flashStudioAvm1Services = {"AssetCache.purge"() { calls.push(["purge"]); }};
+            const child = {...clip,parent:clip,view:{},bundle:{scene:{swfVersion:8}}};
+            runtime.context(child).variable("_global").AssetCache.purge();
+            delete window.flashStudioAvm1Services;
+            return [outputs,calls,smoothing];
+        });
+        assert.deepEqual(bridge,[["ok",null,null,null,"7",null,null,null,null],[["player.label","x",3]],[[true,true],[false,true]]]);
         assert.match(start,/Actions in movie(\d+) \/ \1/);
         const commands = await page.evaluate(() => window.commandLog);
         assert.deepEqual(commands, ["direct","stack","invoked"].map(value =>

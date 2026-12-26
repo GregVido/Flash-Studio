@@ -50,7 +50,7 @@ def main():
     parser.add_argument('--cli', required=True, type=Path)
     parser.add_argument('--electron', type=Path)
     parser.add_argument('--plugin', type=Path)
-    parser.add_argument('--strict', action='store_true', help='Fail on any functional mismatch')
+    parser.add_argument('--strict', action='store_true', help='Fail on any functional or member type mismatch')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     data = build()
@@ -86,8 +86,10 @@ def main():
     (args.out / 'report.json').write_text(json.dumps(reports, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     if reports['js'] != reports['wasm']:
         raise RuntimeError('JS and WASM differ')
-    if args.strict and reports['js']['tests']['differences']:
-        raise RuntimeError('Functional mismatch. Inspect report.json')
+    if args.strict:
+        for group, result in reports['js'].items():
+            if result['differences']:
+                raise RuntimeError(f'{group} differ from Flash Player. Inspect report.json')
 
 
 if __name__ == '__main__':

@@ -9659,8 +9659,14 @@ function legacyNetwork(clip, broadcast) {
     SharedObject.deleteAll = url => sharedStorage(source,url,true);
     SharedObject.getLocal = (...args) => sharedObject(getLocalSharedObject(source,...args));
     SharedObject.getRemote = (...args) => sharedObject(getRemoteSharedObject(source,...args));
-    const file = type => function() {
+    const file = type => function LegacyFile() {
         const view = broadcast(nativeObject(type));
+        // Browser file objects keep their native prototype and internal slots.
+        // Expose the AVM1 extension methods on the wrapper returned by new.
+        for (const name of Object.getOwnPropertyNames(LegacyFile.prototype)) {
+            if (name !== "constructor" && name !== "__proto__" && !(name in view))
+                Object.defineProperty(view,name,Object.getOwnPropertyDescriptor(LegacyFile.prototype,name));
+        }
         for (const name of ["select","cancel","complete","open","httpStatus","ioError","securityError","progress"]) {
             const method = {ioError:"onIOError",httpStatus:"onHTTPError"}[name] ?? "on"+name[0].toUpperCase()+name.slice(1);
             view.addEventListener(name,event=>{
@@ -10139,13 +10145,15 @@ const legacy = createLegacyRuntime({
             sendEvent:(target,...args)=>scriptAccessibility.sendEvent(unwrap(target),...args)
         };
         return {
-            TextFormat, Error, TextSnapshot, Accessibility, ContextMenu, ContextMenuItem,
+            TextFormat, TextSnapshot, Accessibility, ContextMenu, ContextMenuItem,
             textRenderer:LegacyTextRenderer,
             TextField:Object.assign(function TextField() { return nativeObject("TextField"); }, {
                 StyleSheet:LegacyStyleSheet, getFontList: () => [...new Set([...registeredFonts.values()].map(font => font.fontName))]
             }),
             System: {capabilities:Object.create(nativeSymbols.Capabilities, {
-                    windowlessDisable:{value:false}
+                    // Read-only AVM1 desktop player capability word (PPAPI 32).
+                    // The AS3 Capabilities object exposes a string instead.
+                    _internal:{value:0x25}, windowlessDisable:{value:false,enumerable:true}
                 }),security, IME, Product:LegacyProduct,
                 get privateBytes() { return system.privateMemory; },
                 get useCodepage() { return system.useCodePage; },
