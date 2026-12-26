@@ -5,7 +5,9 @@ import './legacy.css'
 
 const extra = Object.keys(results.additional).length
 const gaps = Object.keys(results.differences)
-const observed = results.initialMatches + extra
+const properties = Object.keys(results.descriptors)
+const services = results.hostServices
+const observed = results.initialMatches + extra + properties.length
 const total = results.members
 const versions = results.versions.join(' · ')
 
@@ -17,7 +19,8 @@ export default function LegacyLab({lang,launch,repo}){
     [results.versionChecks,fr?'Tests multiversions':'Version checks']
   ]
   const legend = [
-    [observed,fr?'Concordances':'Matches'],
+    [observed-services.length,fr?'Lectures':'Readings'],
+    [services.length,fr?'Via l’hôte':'Host services'],
     [gaps.length,fr?'Écarts':'Differences'],
     [results.unresolved.length,fr?'Indéterminés':'Inconclusive']
   ]
@@ -33,12 +36,12 @@ export default function LegacyLab({lang,launch,repo}){
         <p>{fr?'Les deux exports reproduisent les résultats des tests fonctionnels de Flash Player. Relance le banc d’essai dans ton navigateur.':'Both exports match Flash Player on the functional tests. Run the same suite in your browser.'}</p>
         <dl>{metrics.map(([value,title])=><div key={title}><dt>{title}</dt><dd>{value}</dd></div>)}</dl>
         <div className="legacyVersions">SWF &nbsp; {versions}</div>
-        <div className="legacyCount"><b>{fr?'Catalogue API':'API catalogue'}</b><strong>{observed} / {total}</strong></div>
-        <div aria-hidden="true" className="legacyBar">{legend.map(([n,label])=><i key={label} style={{flex:n}}/>)}</div>
+        <div className="legacyCount"><b>{fr?'Types et présence':'Types and presence'}</b><strong>{observed} / {total}</strong></div>
+        <div aria-hidden="true" className="legacyBar">{legend.map(([n,label])=><i key={label} hidden={!n} style={{flex:n}}/>)}</div>
         <div className="legacyLegend">{legend.map(([n,label])=><span key={label}><i/>{n} {label}</span>)}</div>
         <p className="legacyHint">{fr
-          ? `${results.initialMatches} types concordent au démarrage. Les essais sur d’autres versions et objets initialisés confirment ${extra} lectures de plus. Un type identique ne garantit pas tous les comportements.`
-          : `${results.initialMatches} types match at startup. Other SWF versions and initialized objects confirm ${extra} more readings. Matching types do not guarantee identical behaviour.`}</p>
+          ? `${results.initialMatches} types concordent au démarrage. Les autres versions et les objets initialisés confirment ${extra} lectures. Les tests de propriété en confirment ${properties.length} de plus. Le total inclut ${services.length} entrées qui dépendent de la page hôte.`
+          : `${results.initialMatches} types match at startup. Other SWF versions and initialized objects confirm ${extra} more readings. Property checks confirm another ${properties.length}. The total includes ${services.length} entries that depend on the host page.`}</p>
       </div>
       <div className="legacyPreview">
         <img src="./avm1-lab.png" width="960" height="540" loading="lazy" alt={fr?'Résultats du banc AVM1 dans le navigateur':'AVM1 benchmark running in the browser'}/>
@@ -50,14 +53,19 @@ export default function LegacyLab({lang,launch,repo}){
       </div>
     </div>
     <details className="legacyIssues">
-      <summary><ChevronDown size={18}/>{fr?'Voir les écarts et les lectures indéterminées':'Inspect differences and inconclusive readings'}<span>{gaps.length+results.unresolved.length}</span></summary>
+      <summary><ChevronDown size={18}/>{fr?'Ce que vérifie le catalogue':'What the catalogue checks'}<span>AVM1</span></summary>
       <div>
-        <div><h4>{fr?'Écarts de type':'Type differences'}</h4>
-          <ul>{gaps.map(name=><li key={name}><code>{name}</code></li>)}</ul>
+        <div><h4>{fr?'Services fournis par la page':'Services supplied by the page'}</h4>
+          <p>{fr?'Le test vérifie les réponses par défaut du lecteur et les appels vers une page de test. La conversion PowerPoint, par exemple, nécessite un service externe.':'The test checks default player responses and calls into a test page. PowerPoint conversion, for example, requires an external service.'}</p>
+          <ul>{services.map(name=><li key={name}><code>{name}</code></li>)}</ul>
         </div>
-        <div><h4>{fr?'Indéterminés dans les trois moteurs':'Inconclusive in all three runtimes'}</h4>
-          <ul>{results.unresolved.map(name=><li key={name}><code>{name}</code></li>)}</ul>
-          <p>{fr?'Ces lectures renvoient toujours undefined, même après les essais complémentaires.':'These readings still return undefined after the additional checks.'}</p>
+        <div><h4>{fr?'Propriétés présentes mais illisibles au départ':'Properties that initially read as undefined'}</h4>
+          <ul>{properties.map(name=><li key={name}><code>{name}</code></li>)}</ul>
+          <p>{fr?'Le banc vérifie leur présence avant toute écriture, puis compare les effets d’une affectation et d’une suppression avec Flash Player. Une concordance de type ne garantit pas tous les usages.':'The lab checks ownership before any write, then compares assignment and deletion with Flash Player. A matching type alone cannot verify every use.'}</p>
+          {gaps.length>0 && <><h4>{fr?'Écarts de type':'Type differences'}</h4>
+            <ul>{gaps.map(name=><li key={name}><code>{name}</code></li>)}</ul></>}
+          {results.unresolved.length>0 && <><h4>{fr?'Indéterminés':'Inconclusive'}</h4>
+            <ul>{results.unresolved.map(name=><li key={name}><code>{name}</code></li>)}</ul></>}
           <a className="more" href={repo+'/tree/main/benchmarks/avm1'}>{fr?'Protocole et résultats':'Method and results'} <ArrowUpRight size={16}/></a>
         </div>
       </div>

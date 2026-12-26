@@ -6,7 +6,7 @@ from pathlib import Path
 
 from build import HERE, NAME, build, emitted
 from verify import collect, compare
-from versions import VERSIONS, generate, expected_names
+from versions import VERSIONS, generate, expected_names, extensions
 
 
 def load(path):
@@ -33,6 +33,7 @@ def summarize(out):
         raise ValueError('Resolve engine or scenario differences before publishing')
     member = report['members']
     available = {}
+    descriptors = {}
     versions = load(out / 'versions' / 'report.json')
     keys = expected_names()
     for version, label in VERSIONS.items():
@@ -44,19 +45,32 @@ def summarize(out):
             raise ValueError(f'SWF {version} differs across hosts')
         for key, value in data['flash'].items():
             mode, _, name = key.rpartition(':')
-            # Writing an arbitrary dynamic property does not prove a native API exists.
-            if mode == 'set' or value in ('undefined','!exception') or name not in member['inconclusive']:
+            if name not in member['inconclusive'] or value in ('undefined','!exception'):
+                continue
+            # A positive ownership test must distinguish an existing built-in
+            # from an unknown name on a fresh object, before any assignment.
+            if mode == 'own' and value == 'true' and data['flash'].get('missing:'+name) == 'false':
+                descriptors.setdefault(name,[]).append(version)
+                continue
+            # Writes to an arbitrary dynamic property alone prove nothing.
+            if mode not in ('','connected'):
                 continue
             if mode == 'connected' and data['flash'].get('set:'+name) == value:
                 continue
             available.setdefault(name,[]).append(version)
+    # Report extension points separately. Observing their type or default
+    # value does not imply that a desktop service is available in a browser.
+    host = {key.removeprefix('host:') for key, _, _ in extensions()}
+    host.update('_global.' + owner for owner in ('AssetCache','RemoteLSOUsage'))
+    if not host <= native['members'].keys() or host & member['differences'].keys():
+        raise ValueError('Missing host extension')
     return dict(swf=reference['swf'], engines=['Flash Player','JavaScript','WebAssembly'],
                 scenarios=report['tests']['matches'], actions=len(emitted(swf)),
                 versions=list(VERSIONS), versionChecks=len(VERSIONS)*len(keys),
                 members=len(native['members']), initialMatches=member['matches'],
-                additional=dict(sorted(available.items())),
-                differences=member['differences'],
-                unresolved=sorted(set(member['inconclusive']) - available.keys()))
+                additional=dict(sorted(available.items())), descriptors=dict(sorted(descriptors.items())),
+                hostServices=sorted(host), differences=member['differences'],
+                unresolved=sorted(set(member['inconclusive']) - available.keys() - descriptors.keys()))
 
 
 if __name__ == '__main__':
@@ -65,4 +79,5 @@ if __name__ == '__main__':
     data = summarize(parser.parse_args().out)
     (HERE / 'results.json').write_text(json.dumps(data,indent=2,ensure_ascii=False)+'\n',encoding='utf-8',newline='\n')
     print(data['initialMatches'], 'initial matches,',len(data['additional']), 'additional readings,',
+          len(data['descriptors']), 'confirmed descriptors,',
           len(data['differences']), 'differences,',len(data['unresolved']), 'unresolved')

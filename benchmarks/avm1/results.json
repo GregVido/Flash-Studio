@@ -1,11 +1,11 @@
 {
-  "swf": "41c478720af619504a83a30e7526ee5c124b097cb43116c89c4fc8e6553ff799",
+  "swf": "82e980bd55af4c9541d265a7cfc72e10256372ce6584fd682f1e50e1d1ce21c5",
   "engines": [
     "Flash Player",
     "JavaScript",
     "WebAssembly"
   ],
-  "scenarios": 224,
+  "scenarios": 248,
   "actions": 102,
   "versions": [
     8,
@@ -13,9 +13,9 @@
     10,
     16
   ],
-  "versionChecks": 168,
+  "versionChecks": 296,
   "members": 861,
-  "initialMatches": 813,
+  "initialMatches": 831,
   "additional": {
     "Button.prototype.blendMode": [
       8,
@@ -166,82 +166,36 @@
       16
     ]
   },
-  "differences": {
-    "AssetCache.getDiskUsage": [
-      "function",
-      "undefined"
+  "descriptors": {
+    "MovieClip.prototype.forceSmoothing": [
+      8,
+      9,
+      10,
+      16
     ],
-    "AssetCache.purge": [
-      "function",
-      "undefined"
-    ],
-    "Mouse.setTrailer": [
-      "function",
-      "undefined"
-    ],
-    "Mouse.setTrailerMode": [
-      "function",
-      "undefined"
-    ],
-    "Mouse.setTrailerPosition": [
-      "function",
-      "undefined"
-    ],
-    "MovieClip.prototype.beginMeshFill": [
-      "function",
-      "undefined"
-    ],
-    "MovieClip.prototype.meth": [
-      "function",
-      "undefined"
-    ],
-    "RemoteLSOUsage.getURLPageSupport": [
-      "function",
-      "undefined"
-    ],
-    "System.capabilities._internal": [
-      "number",
-      "string"
-    ],
-    "System.security.chooseLocalSwfPath": [
-      "function",
-      "undefined"
-    ],
-    "System.security.escapeDomain": [
-      "function",
-      "undefined"
-    ],
-    "_global.AsSetupError": [
-      "function",
-      "undefined"
-    ],
-    "_global.AssetCache": [
-      "function",
-      "undefined"
-    ],
-    "_global.RemoteLSOUsage": [
-      "function",
-      "undefined"
-    ],
-    "_global.o": [
-      "null",
-      "undefined"
-    ],
-    "flash.external.ExternalInterface._evalJS": [
-      "function",
-      "undefined"
-    ],
-    "flash.net.FileReference.prototype.convertToPPT": [
-      "function",
-      "undefined"
-    ],
-    "flash.net.FileReference.prototype.deleteConvertedPPT": [
-      "function",
-      "undefined"
+    "_global.showRedrawRegions": [
+      8,
+      9,
+      10,
+      16
     ]
   },
-  "unresolved": [
-    "MovieClip.prototype.forceSmoothing",
-    "_global.showRedrawRegions"
-  ]
+  "hostServices": [
+    "AssetCache.getDiskUsage",
+    "AssetCache.purge",
+    "Mouse.setTrailer",
+    "Mouse.setTrailerMode",
+    "Mouse.setTrailerPosition",
+    "MovieClip.prototype.beginMeshFill",
+    "MovieClip.prototype.meth",
+    "RemoteLSOUsage.getURLPageSupport",
+    "System.security.chooseLocalSwfPath",
+    "System.security.escapeDomain",
+    "_global.AssetCache",
+    "_global.RemoteLSOUsage",
+    "flash.net.FileReference.prototype.convertToPPT",
+    "flash.net.FileReference.prototype.deleteConvertedPPT"
+  ],
+  "differences": {},
+  "unresolved": []
 }

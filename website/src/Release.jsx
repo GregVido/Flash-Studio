@@ -1,17 +1,17 @@
 import React from 'react'
-import {ArrowUpRight, Bot, FileLock2, MemoryStick, ScanSearch, Terminal} from 'lucide-react'
+import {ArrowUpRight, Code2, FileLock2, MousePointer2, FlaskConical, Terminal} from 'lucide-react'
 import tourFr from '../../docs/media/studio-guide-fr.png?inline'
 import tourEn from '../../docs/media/studio-guide.png?inline'
 import './release.css'
 
-export const version='1.3.0'
+export const version='1.4.0'
 const project='https://github.com/GregVido/Flash-Studio'
 const copy={
   fr:{
     notes:'Notes de version', title:'Nouveautés', preview:'Voir le robot en action',
-    guide:'Visite guidée', flight:'Le robot décolle, se tourne et pointe le prochain outil. Les bulles apparaissent à son arrivée. La visite respecte le réglage des animations de Windows.',
-    search:'Recherche et renommage', symbols:'Recherchez du texte dans les scripts AS2 et AS3 de tous les SWF ouverts. En AS3, retrouvez les références avec Maj + F12 et renommez un symbole dans le SWF actif avec F2.',
-    wasm:'Mémoire WebAssembly', buffers:'Les filtres réutilisent de petits blocs de mémoire. Les objets ActionScript créent leurs méthodes liées à la première utilisation.',
+    exportTitle:'ActionScript 2 sur le web', exportText:'Exportez vos SWF en JavaScript ou en WebAssembly avec leurs dessins, leurs images et leurs champs de texte dynamiques.',
+    interaction:'Interactions', events:'Les clips réagissent à la souris, au clavier et au redimensionnement de la scène. Les scripts peuvent échanger des données avec la page.',
+    lab:'AVM1 Lab', benchmark:'Lancez le même banc d’essai dans les deux exports et comparez les résultats à ceux enregistrés dans Flash Player.',
     tour:'Le studio en neuf étapes', alt:'Visite de Flash Studio, de la bibliothèque de ressources à la scène.',
     steps:'Ouvrez Visite guidée sur l’accueil ou dans Paramètres. Suivez le robot dans deux exemples intégrés. Utilisez les flèches pour changer d’étape et Échap pour revenir à votre projet.',
     files:'À l’ouverture, vous pouvez mémoriser votre choix pour un fichier ou un dossier. La case est décochée par défaut.',
@@ -20,9 +20,9 @@ const copy={
   },
   en:{
     notes:'Release notes', title:'What’s new', preview:'Watch the robot in action',
-    guide:'Guided tour', flight:'The robot lifts off, turns and points to the next tool. Speech bubbles appear as it lands. The tour respects your Windows animation settings.',
-    search:'Search and rename', symbols:'Search AS2 and AS3 scripts across open SWFs. In AS3, press Shift + F12 to find references and F2 to rename a symbol in the active movie.',
-    wasm:'WebAssembly memory', buffers:'Filters reuse small blocks of memory. ActionScript objects now bind methods on first use.',
+    exportTitle:'ActionScript 2 on the web', exportText:'Export SWFs to JavaScript or WebAssembly with their drawings, bitmaps and dynamic text fields.',
+    interaction:'Interactions', events:'Movie clips respond to mouse, keyboard and stage resize events. Scripts can exchange data with the hosting page.',
+    lab:'AVM1 Lab', benchmark:'Run the same suite in both exports and compare the results with the reference recorded in Flash Player.',
     tour:'The studio in nine steps', alt:'Flash Studio guided tour from the asset library to the stage.',
     steps:'Choose Guided tour on the home screen or in Settings. Follow the robot through two built-in examples. Use the arrow keys to change steps and Esc to return to your project.',
     files:'When opening a file or folder, you can ask Flash Studio to remember your choice. The box is unchecked by default.',
@@ -39,9 +39,9 @@ export default function Release({lang}){
       <a className="source" href={project+'/releases/tag/'+version}>{t.notes}<ArrowUpRight size={16}/></a>
     </div>
     <div className="releaseGrid">
-      <article><Bot/><h3>{t.guide}</h3><p>{t.flight}</p></article>
-      <article><ScanSearch/><h3>{t.search}</h3><p>{t.symbols}</p></article>
-      <article><MemoryStick/><h3>{t.wasm}</h3><p>{t.buffers}</p></article>
+      <article><Code2/><h3>{t.exportTitle}</h3><p>{t.exportText}</p></article>
+      <article><MousePointer2/><h3>{t.interaction}</h3><p>{t.events}</p></article>
+      <article><FlaskConical/><h3>{t.lab}</h3><p>{t.benchmark}</p></article>
     </div>
     <details onToggle={event=>{
       if(!event.currentTarget.open) event.currentTarget.querySelector('video').pause()

@@ -44,7 +44,7 @@ Les deux modes utilisent JavaScript pour les interactions avec le navigateur. Il
 
 **Essaie l’export**　[Jouer à Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=fr)　·　[Explorer Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=fr)　·　[Tester ton propre SWF](examples/web/README.md)
 
-**ActionScript 2** · Les deux exports reproduisent les résultats de Flash Player sur les [224 scénarios de l’AVM1 Lab](#avm1).
+**ActionScript 2** · Les deux exports reproduisent les résultats de Flash Player sur les [248 scénarios de l’AVM1 Lab](#avm1).
 
 **ActionScript 3** · Les deux exports réussissent les [279 scénarios de l’AVM2 Lab](#lab). Le [guide HTML5 en anglais](docs/html5/README.md) compare les [595 types](docs/html5/README.md#class-and-interface-index) du SDK à Flash Player et détaille les [4 827 membres](docs/html5/members.md) et les [192 formats de bytecode](docs/html5/opcodes.md).
 
@@ -135,15 +135,16 @@ Appuie sur **1** pour les tests, **2** pour le catalogue des API, **3** pour le 
 
 [▶ Lancer WebAssembly](https://flash-studio.gregvido.com/?demo=LegacyWasm&lang=fr)　·　[▶ Lancer JavaScript](https://flash-studio.gregvido.com/?demo=LegacyJS&lang=fr)　·　[Télécharger AvmLab.swf](https://flash-studio.gregvido.com/AvmLab.swf)
 
-[![Les deux exports reproduisent les résultats de Flash Player sur 224 scénarios et 168 contrôles. Le SWF contient 102 instructions distinctes. Sur 861 membres, 841 concordent, 18 diffèrent et 2 restent indéterminés.](docs/media/avm1-coverage-fr.svg)](benchmarks/avm1/results.json)
+[![248 scénarios, 296 contrôles multiversions, 102 instructions émises. Les 861 entrées concordent en type ou en présence, dont 14 dépendent de la page hôte.](docs/media/avm1-coverage-fr.svg)](benchmarks/avm1/results.json)
 
 <details>
 <summary><strong>Voir le banc d’essai et comprendre les résultats</strong></summary>
 
 [![AVM1 Lab compare chaque résultat observé à la valeur de référence de Flash Player.](website/public/avm1-lab.png)](https://flash-studio.gregvido.com/?demo=LegacyWasm&lang=fr)
 
-- **Comportement.** Les deux exports reproduisent les résultats de Flash Player pour les **224 scénarios**, dont le dessin, le texte, les menus, les fonctions de rappel et les connexions multimédias locales. Le SWF contient les **102** codes d’instruction du [référentiel](benchmarks/avm1/opcodes.json).
-- **Catalogue.** Au démarrage du SWF 8, les types de 813 membres concordent. Les **168 comparaisons** en SWF 8, 9, 10 et 16 confirment 28 lectures supplémentaires après initialisation des objets ou changement de version. Le [rapport](benchmarks/avm1/results.json) détaille les 18 écarts et les deux lectures indéterminées. Un type identique ne garantit pas que tous les appels se comportent de la même façon.
+- **Comportement.** Les deux exports reproduisent les résultats de Flash Player pour les **248 scénarios**, dont le dessin, le texte, les menus, les fonctions de rappel et les connexions multimédias locales. Le SWF contient les **102** codes d’instruction du [référentiel](benchmarks/avm1/opcodes.json).
+- **Catalogue.** Les types de 831 membres concordent au démarrage. Les **296 contrôles** en SWF 8, 9, 10 et 16 confirment 28 lectures supplémentaires et la présence de deux propriétés qui renvoient `undefined` à la première lecture.
+- **Limites.** Le [rapport](benchmarks/avm1/results.json) distingue **14 entrées sur 861** qui dépendent de la page hôte. Le banc vérifie leur présence, leur réponse par défaut et la transmission des appels. La conversion PowerPoint, par exemple, nécessite un [service fourni par la page](benchmarks/avm1/README.md#host-services).
 
 [Reproduire les tests (EN)](benchmarks/avm1/README.md) · [Voir les scénarios](benchmarks/avm1/probes.py)
 

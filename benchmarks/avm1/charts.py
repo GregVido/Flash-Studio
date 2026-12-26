@@ -9,7 +9,8 @@ MEDIA = HERE.parents[1] / 'docs' / 'media'
 
 def chart(data, fr):
     total = data['members']
-    matched = data['initialMatches'] + len(data['additional'])
+    matched = data['initialMatches'] + len(data['additional']) + len(data['descriptors'])
+    host = len(data['hostServices'])
     gaps, unknown = len(data['differences']), len(data['unresolved'])
     if matched + gaps + unknown != total:
         raise ValueError('Incomplete AVM1 inventory')
@@ -20,7 +21,8 @@ def chart(data, fr):
         ('Tests multiversions' if fr else 'Version checks', data['versionChecks']),
     ]
     groups = [
-        ('Concordances' if fr else 'Matches', matched, '#54e6cf'),
+        ('Lectures' if fr else 'Readings', matched - host, '#54e6cf'),
+        ('Via l’hôte' if fr else 'Host services', host, '#91acff'),
         ('Écarts' if fr else 'Differences', gaps, '#ffb16e'),
         ('Indéterminés' if fr else 'Inconclusive', unknown, '#b9afff'),
     ]
@@ -45,15 +47,15 @@ def chart(data, fr):
         text(x+20, 169, value, 46, '#f2f6ff', True)
         if index == 2:
             text(x+316, 165, 'SWF ' + ' · '.join(map(str, data['versions'])), 18, anchor='end')
-    text(36, 239, 'Catalogue API' if fr else 'API catalogue', 25, '#f2f6ff', True)
+    text(36, 239, 'Catalogue API · types et présence' if fr else 'API catalogue · types and presence', 25, '#f2f6ff', True)
     text(1084, 239, f'{matched} / {total}', 26, '#54e6cf', True, 'end')
     x = 36
     for index, (name, count, color) in enumerate(groups):
         width = 1048 * count / total
         lines.append(f'<rect x="{x:.2f}" y="257" width="{width:.2f}" height="15" fill="{color}"/>')
         x += width
-        lines.append(f'<circle cx="{44 + 355*index}" cy="309" r="7" fill="{color}"/>')
-        text(64 + 355*index, 317, f'{count}  {name}', 22, '#f2f6ff')
+        lines.append(f'<circle cx="{44 + 263*index}" cy="309" r="7" fill="{color}"/>')
+        text(64 + 263*index, 317, f'{count}  {name}', 22, '#f2f6ff')
     return '\n'.join(lines + ['</g></svg>', ''])
 
 

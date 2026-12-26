@@ -14,7 +14,8 @@
 .legacyCount strong{font:500 15px var(--mono);color:var(--aqua)}
 .legacyBar{height:9px;overflow:hidden;border-radius:6px;gap:2px}
 .legacyBar i,.legacyLegend i{background:var(--aqua);min-width:3px;height:100%}
-.legacyBar i:nth-child(2),.legacyLegend span:nth-child(2) i{background:var(--orange)}
+.legacyBar i:nth-child(2),.legacyLegend span:nth-child(2) i{background:#91acff}
+.legacyBar i:nth-child(3),.legacyLegend span:nth-child(3) i{background:var(--orange)}
 .legacyBar i:last-child,.legacyLegend span:last-child i{background:#a6a8f9}
 .legacyLegend{flex-wrap:wrap;gap:7px 15px;margin-top:12px;font-size:13px;font-weight:500}
 .legacyLegend span{gap:7px}
