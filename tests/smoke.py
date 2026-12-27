@@ -1763,6 +1763,27 @@ def check(exe, folder, asc=None):
     run("export-html5-classes", class_movie, web_classes)
     assert '["demo.Probe"]:' in web_classes.read_text(encoding="utf-8")
 
+    # Invalid u30 bytes can be literal padding. A conditional edge into
+    # the same bytes must remain an explicit error in source and P-code.
+    def raw_method(stem, code):
+        abc = class_abc.replace(b"\x03\x24\x2a\x48\x00\x00", bytes([len(code)]) + code + b"\0\0")
+        body = class_header + tag(82, abc_header + abc) + class_suffix
+        path = folder / (stem + ".swf")
+        path.write_bytes(swf(b"CWS", body, zlib.compress(body)))
+        return path
+
+    malformed = b"\x58\xff\xff\xff\xff\x0f"
+    tail = malformed + b"\x24\x2a\x48"
+    unreachable = raw_method("skipped-data", b"\x10\x06\0\0" + tail)
+    recovered = run("abc-class", unreachable, "0", "0")
+    assert "return 42;" in recovered and "non reconstruit" not in recovered, recovered
+    recompile(recovered, "asc-skipped-data")
+    reachable = raw_method("live-data", b"\xd0\x11\x06\0\0" + tail)
+    assert "newclass à 0x0005" in run("abc-coverage", reachable, "0")
+    assert "non reconstruit" in run("abc-class", reachable, "0", "0")
+    overlapping = raw_method("overlap", b"\xd0\x11\x01\0\0\x24\x47\x48" + malformed)
+    assert "non reconstruit" in run("abc-class", overlapping, "0", "0")
+
     loop_pcode = folder / "boucle.pcode"
     loop_pcode.write_text(""".stack 2
 .locals 3

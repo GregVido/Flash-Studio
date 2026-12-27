@@ -50,8 +50,18 @@ Instruction decode(Reader& code)
     else if (op == 0x25)
         item.args.push_back(code.v32());
     else
-        for (unsigned i = 0; i < opcodes[op].count; ++i)
-            item.args.push_back(code.u30());
+    {
+        try
+        {
+            for (unsigned i = 0; i < opcodes[op].count; ++i)
+                item.args.push_back(code.u30());
+        }
+        catch (const std::runtime_error& error)
+        {
+            throw std::runtime_error(std::format("{} à 0x{:04X}, opérande {} · {}",
+                opcodes[op].name, item.offset, item.args.size() + 1, error.what()));
+        }
+    }
     return item;
 }
 

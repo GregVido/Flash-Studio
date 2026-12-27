@@ -406,19 +406,21 @@ public:
     const auto& strings() const { return strings_; }
     const auto& classes() const { return classes_; }
 
+    void collect_debug_local(const Instruction& op, unsigned locals, std::map<unsigned, std::string>& result) const
+    {
+        if (op.op != 0xEF || op.args[0] != 1 || static_cast<std::size_t>(op.args[1]) >= strings_.size()) return;
+        const auto reg = static_cast<unsigned>(op.args[2]) + 1;
+        const auto name = identifier(strings_[static_cast<std::size_t>(op.args[1])], "");
+        if (!name.empty() && reg < locals) result.try_emplace(reg, name);
+    }
+
     std::map<unsigned,std::string> debug_locals(unsigned id) const
     {
         std::map<unsigned,std::string> result;
         const auto& method_body = body(id);
         Reader input(method_body.code);
         while (input.remaining())
-        {
-            const auto op = decode(input);
-            if (op.op != 0xEF || op.args[0] != 1 || static_cast<std::size_t>(op.args[1]) >= strings_.size()) continue;
-            const auto reg = static_cast<unsigned>(op.args[2]) + 1;
-            const auto name = identifier(strings_[static_cast<std::size_t>(op.args[1])], "");
-            if (!name.empty() && reg < method_body.locals) result.try_emplace(reg, name);
-        }
+            collect_debug_local(decode(input), method_body.locals, result);
         return result;
     }
 private:
@@ -1117,6 +1119,52 @@ void Abc::assembly(const Body& body, Output& out) const
     }
 }
 
+// A linear disassembly can hit arbitrary data between two basic blocks.
+// On a decoding failure, follow only proven entries and every possible
+// successor. Never skip a malformed reachable operand or an overlapping edge.
+static std::vector<Instruction> reachable_source(const Body& body)
+{
+    constexpr std::size_t limit = 65'536;
+    std::set<std::size_t> pending{0};
+    struct Decoded { std::size_t end; Instruction instruction; };
+    std::map<std::size_t, Decoded> decoded;
+    const auto schedule = [&](std::int64_t address) {
+        if (address < 0 || static_cast<std::uint64_t>(address) > body.code.size())
+            throw std::runtime_error("Destination AVM2 hors du corps de méthode.");
+        const auto offset = static_cast<std::size_t>(address);
+        if (offset < body.code.size() && !decoded.contains(offset))
+        {
+            pending.insert(offset);
+            if (pending.size() + decoded.size() > limit)
+                throw std::runtime_error("Trop d’instructions pour reconstruire cette méthode.");
+        }
+    };
+    for (const auto& entry : body.exceptions) schedule(entry.target);
+    while (!pending.empty())
+    {
+        const auto offset = *pending.begin();
+        pending.erase(pending.begin());
+        const auto next = decoded.lower_bound(offset);
+        if (next != decoded.begin() && std::prev(next)->second.end > offset)
+            throw std::runtime_error("Saut au milieu d’une instruction AVM2.");
+        Reader input(body.code);
+        input.skip(offset);
+        auto instruction = decode(input);
+        if (next != decoded.end() && input.position() > next->first)
+            throw std::runtime_error("Instructions AVM2 superposées.");
+        const auto op = instruction.op;
+        const auto position = decoded.emplace_hint(next, offset, Decoded{input.position(), std::move(instruction)});
+        if (op >= 0x0C && op <= 0x1B)
+            for (const auto address : position->second.instruction.args) schedule(address);
+        if (op != 0x03 && op != 0x10 && op != 0x1B && op != 0x47 && op != 0x48)
+            schedule(static_cast<std::int64_t>(input.position()));
+    }
+    std::vector<Instruction> result;
+    result.reserve(decoded.size());
+    for (auto& [offset, entry] : decoded) result.push_back(std::move(entry.instruction));
+    return result;
+}
+
 void Abc::source(const Body& body, Output& output, SourceNames* names, std::string_view static_owner,
     const CapturedVariables* captured, unsigned nesting, bool lower_flow, std::set<unsigned>* nested_methods) const
 {
@@ -1166,10 +1214,16 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
     {
         if (instructions.size() == 65'536)
             throw std::runtime_error("Trop d’instructions pour reconstruire cette méthode.");
-        instructions.push_back(decode(code));
+        try { instructions.push_back(decode(code)); }
+        catch (const std::runtime_error&)
+        {
+            if (nested_methods) throw;
+            instructions = reachable_source(body);
+            break;
+        }
     }
-    if (std::ranges::any_of(instructions, [](const auto& inst){ return inst.op == 0xEF; }))
-        debug_names = debug_locals(body.method);
+    for (const auto& op : instructions)
+        collect_debug_local(op, body.locals, debug_names);
     const auto first_local = static_cast<unsigned>(argument_count + 1);
     // A dispatcher can precede the normal receiver/activation prologue.
     // Simplify a private instruction list, retaining exception boundaries
