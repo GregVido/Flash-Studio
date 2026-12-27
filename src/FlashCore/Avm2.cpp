@@ -1164,8 +1164,15 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
     }
     if (std::ranges::any_of(instructions, [](const auto& inst){ return inst.op == 0xEF; }))
         debug_names = debug_locals(body.method);
-    if (body.exceptions.empty())
-        simplify_source_flow(instructions, body.code.size(), static_cast<unsigned>(argument_count + 1), body.locals);
+    const auto first_local = static_cast<unsigned>(argument_count + 1);
+    // A dispatcher can precede the normal receiver/activation prologue.
+    // Simplify a private instruction list, retaining exception boundaries
+    // and leaving the original ABC and the disassembly untouched.
+    if (!instructions.empty() && (instructions[0].op == 0x26 || instructions[0].op == 0x27) &&
+        has_boolean_prelude(body.code, first_local, body.locals))
+        deobfuscate_flow(instructions, body.code.size(), body.exceptions, first_local, body.locals);
+    else if (body.exceptions.empty())
+        simplify_source_flow(instructions, body.code.size(), first_local, body.locals);
     if (!lower_flow)
         order_between_handlers(instructions, body);
     std::set<std::size_t> control_entries;

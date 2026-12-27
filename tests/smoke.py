@@ -1803,8 +1803,32 @@ jump exit
     assert run("obfuscation-info", clean_movie).strip() == "0"
     clean_source = run("abc-class", clean_movie, "0", "0")
     assert "return 42;" in clean_source and "return 7;" not in clean_source
+    assert run("abc-class", obfuscated_movie, "0", "0") == clean_source
+    assert "pushbyte 99" in run("abc-pcode", obfuscated_movie, "0", "2")
     assert "0 en échec" in run("abc-audit", clean_movie, "0")
     recompile(clean_source, "asc-desobfuscation")
+
+    # Dispatch flags can be stored immediately before the receiver scope.
+    dispatch_pcode = folder / "dispatch.pcode"
+    dispatch_pcode.write_text(""".stack 2
+.locals 3
+.scope 0 1
+pushfalse
+pushtrue
+setlocal1
+setlocal2
+getlocal0
+pushscope
+getlocal2
+iftrue dead
+pushbyte 42
+returnvalue
+dead: pushbyte 7
+returnvalue
+""", encoding="utf-8")
+    direct_flags = folder / "Dispatch.swf"
+    run("abc-edit", class_movie, "0", "2", dispatch_pcode, direct_flags)
+    assert run("abc-class", direct_flags, "0", "0") == clean_source
 
     closure = folder / "Fausse fermeture.swf"
     closure_clean = folder / "Fausse fermeture nettoyée.swf"
@@ -2502,6 +2526,7 @@ returnvalue
     run("deobfuscate", opaque_catch, cleaned_catch)
     clean_catch_source = run("abc-class", cleaned_catch, "0", "0")
     assert "try\n" in clean_catch_source and "catch (error:*)" in clean_catch_source
+    assert run("abc-class", opaque_catch, "0", "0") == clean_catch_source
     assert "0 en échec" in run("abc-audit", cleaned_catch, "0")
     recompile(clean_catch_source, "asc-desobfuscation-exceptions")
 

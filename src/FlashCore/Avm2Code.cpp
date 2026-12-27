@@ -563,12 +563,17 @@ bool has_boolean_prelude(ByteView bytes, unsigned first_local, unsigned locals)
         while (input.remaining() && prefix.size() < 8)
         {
             auto item = decode(input);
-            if (item.op == jump && item.args[0] >= static_cast<std::int64_t>(input.position()) + 4 &&
-                item.args[0] < static_cast<std::int64_t>(bytes.size()))
+            const auto skips_payload = item.op == jump &&
+                item.args[0] >= static_cast<std::int64_t>(input.position()) + 4 &&
+                item.args[0] < static_cast<std::int64_t>(bytes.size());
+            if (skips_payload || (item.op == 0xD0 && prefix.size() >= 4 && input.remaining() && input.u8() == 0x30))
             {
-                input.skip(static_cast<std::size_t>(item.args[0]) - input.position());
-                for (unsigned i = 0; i < 2 && input.remaining(); ++i)
-                    prefix.push_back(decode(input));
+                if (skips_payload)
+                {
+                    input.skip(static_cast<std::size_t>(item.args[0]) - input.position());
+                    for (unsigned i = 0; i < 2 && input.remaining(); ++i)
+                        prefix.push_back(decode(input));
+                }
                 const auto stores = boolean_stores(prefix, {}, first_local, locals);
                 return stores.stores.size() == 2 && stores.stores[0].reg != stores.stores[1].reg &&
                     stores.stores[0].value != stores.stores[1].value;
