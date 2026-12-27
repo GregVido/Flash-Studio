@@ -1948,6 +1948,32 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             const auto op = item.op;
             if (flow && branch_opcode(op))
             {
+                // Even in an unstructured method, a compiler enumeration can
+                // be a self-contained AS3 loop. Keep it native so the editor
+                // does not require the web runtime's enumeration helpers.
+                if (!nested_methods && op == 0x10 && stack.empty() && !with_depth)
+                {
+                    const auto test = destination(item.args[0]);
+                    if (test > i + 1 && test + 1 < instructions.size() &&
+                        enumeration_loop(instructions, i, test, activation) &&
+                        destination(instructions[test + 1].args[0]) == i + 1)
+                    {
+                        const auto after = test + 2;
+                        const auto inside = [&](unsigned address) {
+                            return address > item.offset && address < instructions[after].offset;
+                        };
+                        const bool split = std::ranges::any_of(body.exceptions, [&](const auto& region) {
+                            return inside(region.from) || inside(region.to) || inside(region.target);
+                        });
+                        if (!split)
+                        {
+                            visit(visit, i, after, depth);
+                            flow_edge(after, {}, 0);
+                            emit(state + " = " + std::to_string(after));
+                            return {};
+                        }
+                    }
+                }
                 if (op == 0x1B)
                     emit(selector + " = int(" + stack.pop() + ')');
                 else if (op != 0x10)

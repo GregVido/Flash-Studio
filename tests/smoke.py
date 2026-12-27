@@ -2423,6 +2423,19 @@ returnvalue
         assert "local2" not in source and "local1" not in source, source
         recompile(source, f"asc-{label}")
 
+    # A backwards exit forces the graph renderer, but the self-contained
+    # enumeration should still be valid AS3 with no runtime helper calls.
+    irregular = loop_pcode.read_text(encoding="utf-8").replace(
+        "pushbyte 0", "jump begin\nexit: label\nreturnvalue\nbegin: pushbyte 0", 1)
+    irregular = irregular.replace("pushbyte 42\nreturnvalue", "pushbyte 42\njump exit")
+    irregular_pcode = folder / "irregular.pcode"
+    irregular_pcode.write_text(irregular, encoding="utf-8")
+    irregular_movie = folder / "irregular.swf"
+    run("abc-edit", class_movie, "0", "2", irregular_pcode, irregular_movie)
+    irregular_source = run("abc-class", irregular_movie, "0", "0")
+    assert "for each (local3 in local2)" in irregular_source and "__flashstudio" not in irregular_source, irregular_source
+    recompile(irregular_source, "asc-graph-enumeration")
+
     typed_enumeration = loop_pcode.read_text(encoding="utf-8").replace(
         "coerce_a\nsetlocal3", "coerce 4\ndup\nsetlocal3\nconvert_i\nsetlocal3")
     loop_pcode.write_text(typed_enumeration, encoding="utf-8")
