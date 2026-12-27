@@ -1752,6 +1752,22 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
         }
         return {};
     };
+    // Saving a literal in a temporary would turn a newobject key
+    // into a dynamic expression. Only skip complete literals.
+    const auto immutable = [](std::string_view value)
+    {
+        if (value.starts_with('"'))
+        {
+            for (std::size_t i = 1; i < value.size(); ++i)
+            {
+                if (value[i] == '\\') ++i;
+                else if (value[i] == '"') return i + 1 == value.size();
+            }
+            return false;
+        }
+        if (value.starts_with('-')) value.remove_prefix(1);
+        return !value.empty() && value.find_first_not_of("0123456789") == std::string_view::npos;
+    };
     unsigned snapshot_count = 0;
     const auto snapshot_name = [&]
     {
@@ -2610,22 +2626,6 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     auto values = flow_values(stack);
                     // Clearing a register must not change an operand already on the AVM2 stack,
                     // including a property read or other expression that used that register.
-                    // Saving a literal in a temporary would turn a newobject key
-                    // into a dynamic expression. Only skip complete literals.
-                    const auto immutable = [](std::string_view value)
-                    {
-                        if (value.starts_with('"'))
-                        {
-                            for (std::size_t i = 1; i < value.size(); ++i)
-                            {
-                                if (value[i] == '\\') ++i;
-                                else if (value[i] == '"') return i + 1 == value.size();
-                            }
-                            return false;
-                        }
-                        if (value.starts_with('-')) value.remove_prefix(1);
-                        return !value.empty() && value.find_first_not_of("0123456789") == std::string_view::npos;
-                    };
                     const auto references = [&](std::string_view value)
                     {
                         if (immutable(value)) return false;
@@ -2911,32 +2911,56 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             {
                 if (arg(0) > 128)
                     throw std::runtime_error("Objet littéral trop grand.");
-                std::vector<std::string> fields;
-                for (unsigned field = 0; field < arg(0); ++field)
-                {
-                    auto value = stack.pop();
-                    auto key = stack.pop();
-                    if (key.starts_with("String(") && key.ends_with(')'))
-                        key = key.substr(7, key.size() - 8);
-                    const auto digits = std::string_view(key).substr(key.starts_with('-') ? 1 : 0);
-                    if (!digits.empty() && std::ranges::all_of(digits, [](char digit) { return digit >= '0' && digit <= '9'; }))
-                        key = quote(key == "-0" ? "0" : key);
-                    if (!key.starts_with('"'))
-                        throw std::runtime_error("Clé d’objet non littérale.");
-                    fields.push_back(key + ": " + value);
-                }
+                std::vector<std::pair<std::string, std::string>> fields(arg(0));
                 std::size_t width = 0;
-                for (const auto& field : fields)
-                    width += field.size() + 2;
+                bool computed = false;
+                for (auto field = fields.rbegin(); field != fields.rend(); ++field)
+                {
+                    auto& [key, value] = *field;
+                    value = stack.pop();
+                    key = stack.pop();
+                    if (key.starts_with("String(") && key.ends_with(')') &&
+                        immutable(std::string_view(key).substr(7, key.size() - 8)))
+                        key = key.substr(7, key.size() - 8);
+                    if (!immutable(key))
+                        computed = true;
+                    else if (!key.starts_with('"'))
+                        key = quote(key == "-0" ? "0" : key);
+                    width += key.size() + value.size() + 4;
+                }
+                if (computed)
+                {
+                    // AS3 has no computed names in object literals. Evaluate earlier
+                    // operands before lifting the initializer into ordered writes.
+                    for (auto& pending : flow_values(stack))
+                    {
+                        if (pending.starts_with('\x01') || pending == "this" || immutable(pending))
+                            stack.push(std::move(pending));
+                        else
+                        {
+                            const auto saved = snapshot_name();
+                            used_names.insert(saved);
+                            emit("var " + saved + ":* = " + pending);
+                            stack.push(saved);
+                        }
+                    }
+                    const auto result = snapshot_name();
+                    used_names.insert(result);
+                    emit("var " + result + ":Object = {}");
+                    for (const auto& [key, value] : fields)
+                        emit(result + '[' + key + "] = " + value);
+                    stack.push(result);
+                    break;
+                }
                 if (width > 4096)
                     throw std::runtime_error("Objet littéral trop grand.");
                 const bool multiline = fields.size() > 1 && width > 100;
                 std::string object = multiline ? "({\n    " : "({ ";
-                for (auto field = fields.rbegin(); field != fields.rend(); ++field)
+                for (auto field = fields.begin(); field != fields.end(); ++field)
                 {
-                    if (field != fields.rbegin())
+                    if (field != fields.begin())
                         object += multiline ? ",\n    " : ", ";
-                    object += *field;
+                    object += field->first + ": " + field->second;
                 }
                 stack.push(object + (multiline ? "\n})" : " })"));
                 break;

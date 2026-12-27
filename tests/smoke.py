@@ -2055,6 +2055,32 @@ returnvalue
     assert '"value": savedValue' in key_source and " = local1;" in key_source, key_source
     recompile(key_source, "asc-object-key")
 
+    # A computed name cannot be written in an AS3 literal. Preserve the
+    # getter already on the stack, then the order of both properties.
+    loop_pcode.write_text(""".stack 5
+.locals 1
+.scope 0 0
+getlocal0
+getproperty 3
+getlocal0
+getproperty 3
+convert_s
+pushbyte 7
+pushstring 4
+pushbyte 42
+newobject 2
+getproperty 3
+add_i
+returnvalue
+""", encoding="utf-8")
+    dynamic = folder / "Computed fields.swf"
+    run("abc-edit", class_movie, "0", "2", loop_pcode, dynamic)
+    computed = run("abc-class", dynamic, "0", "0")
+    assert computed.count("this.value") == 2, computed
+    assert computed.index(" = this.value;") < computed.index(" = 7;") < computed.index('["value"] = 42;'), computed
+    assert ":Object = {};" in computed, computed
+    recompile(computed, "asc-computed-fields")
+
     # An unsigned operand still needs signed conversion. An untyped property
     # read must not be inferred from the numeric operand on its left.
     loop_pcode.write_text(""".stack 2
