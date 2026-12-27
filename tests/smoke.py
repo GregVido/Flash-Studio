@@ -494,6 +494,27 @@ def check(exe, folder, asc=None):
         target.write_bytes(b"FWS\x07" + struct.pack("<I", len(data) + 8) + data)
         return run("decompile", target, "0")
 
+    for op, frame in [(0x8a, b"\x02\0"), (0x8d, b"")]:
+        prefix = legacy_push(3) if op == 0x8d else b""
+        assignment = legacy_push("loaded") + legacy_push(17) + b"\x1d"
+        for count in (1, 2, 3):
+            guard = prefix + legacy_action(op, frame + bytes([count]))
+            guarded = legacy_source("wait", guard + assignment + legacy_push("loaded") + b"\x1c\x26\0")
+            assert "ifFrameLoaded (3) {\n    loaded = 17;\n}\ntrace(loaded);" in guarded, guarded
+            assert "partielle" not in guarded, guarded
+        # A complete guard must not absorb a following independent write.
+        short = prefix + legacy_action(op, frame + b"\x01")
+        isolated = legacy_source("wait-independent", short + b"\x07" + assignment + b"\0")
+        assert "    stop();\n}\nloaded = 17;" in isolated, isolated
+
+    # Keep the loop's only back edge distinct from a forward jump's destination.
+    post_test = legacy_branches((0x99, "live"), legacy_push("n", 99), b"\x1d",
+                                "live", legacy_push("n", 4), b"\x1d",
+                                "count", legacy_push("n", "n"), b"\x1c\x51\x1d", legacy_push("n"),
+                                b"\x1c", legacy_push(0), b"\x67", (0x9d, "count"), b"\0")
+    structured = legacy_source("post-test", post_test)
+    assert "n = 4;\ndo {\n    n--;\n} while (n > 0);" in structured and "99" not in structured, structured
+
     expressions = legacy_branches(
         legacy_push(1, 2, 3), b"\x0c\x47\x26",
         legacy_push(1, 2), b"\x47", legacy_push(3), b"\x0c\x26",

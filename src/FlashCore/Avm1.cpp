@@ -1168,6 +1168,39 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
         }
     };
     const auto end = actions.empty() ? 0 : (actions.back().code ? actions.back().next : actions.back().offset);
+    // Record entry points including the action-count branches of both
+    // WaitForFrame variants. Crossing one could hide a live statement.
+    std::map<std::size_t, unsigned> entries;
+    std::map<std::size_t, Loop> post_tests;
+    if (source)
+        for (auto it = actions.begin(); it != actions.end(); ++it)
+        {
+            if (it->code == 0x8A || it->code == 0x8D)
+            {
+                Reader args(it->args);
+                if (it->code == 0x8A) args.skip(2);
+                const auto count = args.u8();
+                if (actions.end() - it > 1 + count)
+                    ++entries[it[1 + count].offset];
+            }
+            if (it->code != 0x99 && it->code != 0x9D) continue;
+            const auto target = avm1_branch(*it);
+            if (target < 0 || target > static_cast<std::int64_t>(end)) continue;
+            const auto start = static_cast<std::size_t>(target);
+            ++entries[start];
+            if (it->code == 0x9D && start < it->offset)
+                post_tests.emplace(start, Loop{start, it->offset});
+        }
+    const auto has_entry = [&](std::size_t start, std::size_t finish)
+    {
+        const auto first = entries.lower_bound(start);
+        return first != entries.end() && first->first < finish;
+    };
+    const auto block_limit = [&]
+    {
+        return conditionals.empty() ? end : conditionals.back().in_else ? conditionals.back().end :
+            conditionals.back().otherwise.value_or(conditionals.back().end);
+    };
     std::map<std::size_t, Loop> loops;
     std::map<std::size_t, Loop> loop_setups;
     if (source)
@@ -1264,6 +1297,24 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             block.in_else = true;
             conditionals.push_back(std::move(block));
         }
+        // An enumeration drains unused keys before a return or throw.
+        if (source && op == 0x96 && action.args.size() == 1 && action.args.front() == 2 &&
+            std::ranges::any_of(conditionals, [](const Conditional& block) { return block.loop && block.loop->enumeration; }))
+            if (const auto next = enumeration_cleanup(at_offset(offset), actions.end()))
+            {
+                skip_until = *next;
+                continue;
+            }
+        if (const auto post = post_tests.find(offset); post != post_tests.end() && entries.at(offset) == 1 &&
+            stack.empty() && conditionals.size() < 64 && !loop_setups.contains(offset))
+        {
+            const auto latch = at_offset(post->second.latch);
+            if (latch->next <= block_limit())
+            {
+                statement("do {");
+                conditionals.push_back({latch->next, std::nullopt, stack, false, post->second});
+            }
+        }
         if (const auto setup = loop_setups.find(offset); setup != loop_setups.end())
         {
             const auto finish = at_offset(setup->second.latch)->next;
@@ -1300,13 +1351,6 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
         }
         else if (op == 0x96)
         {
-            if (source && action.args.size() == 1 && action.args.front() == 2 &&
-                std::ranges::any_of(conditionals, [](const Conditional& block) { return block.loop && block.loop->enumeration; }))
-                if (const auto next = enumeration_cleanup(at_offset(offset), actions.end()))
-                {
-                    skip_until = *next;
-                    continue;
-                }
             while (args.remaining())
             {
                 auto value = push_value(args, constants, source ? bindings : nullptr);
@@ -1672,7 +1716,30 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             const auto frame = op == 0x8A ? std::to_string(unsigned{wait.u16()} + 1) : stack.pop();
             const auto count = wait.u8();
             const auto remain = static_cast<std::size_t>(actions.end() - first - 1);
-            const auto finish = count < remain ? (first + 1 + count)->offset : end;
+            auto finish = count < remain ? (first + 1 + count)->offset : end;
+            // A short skip can fall in the middle of a literal assignment.
+            // If the skipped pushes are the only possible source of its
+            // operands, keep the complete write inside the frame guard.
+            if (count && count < remain && stack.empty())
+            {
+                auto cursor = first + 1;
+                unsigned values = 0;
+                while (cursor != actions.end() && cursor->code == 0x96 && values <= 3)
+                {
+                    Reader pushed(cursor->args);
+                    while (pushed.remaining() && values <= 3)
+                    {
+                        push_value(pushed, constants, bindings);
+                        ++values;
+                    }
+                    ++cursor;
+                }
+                if (cursor != actions.end() && cursor->offset >= finish && cursor->next <= block_limit() &&
+                    entries.at(finish) == 1 && !has_entry(action.next, finish) && !has_entry(finish + 1, cursor->next) &&
+                    ((values == 2 && (cursor->code == 0x1D || cursor->code == 0x3C)) ||
+                     (values == 3 && (cursor->code == 0x4F || cursor->code == 0x23))))
+                    finish = cursor->next;
+            }
             if (finish > action.next)
             {
                 statement("ifFrameLoaded (" + frame + ") {");
@@ -1772,6 +1839,12 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             }
             if (const auto jump = transfer(target); !jump.empty())
                 statement(jump);
+            else if (target > static_cast<std::int64_t>(action.next) &&
+                     target <= static_cast<std::int64_t>(block_limit()) &&
+                     (target == static_cast<std::int64_t>(end) ||
+                      (at_offset(target) != actions.end() && at_offset(target)->offset == static_cast<std::size_t>(target))) &&
+                     !has_entry(action.next, static_cast<std::size_t>(target)))
+                skip_until = static_cast<std::size_t>(target);
             else
             {
                 partial = true;
@@ -1782,6 +1855,14 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
         case 0x9D:
         {
             const auto target = avm1_branch(action);
+            if (!conditionals.empty() && conditionals.back().loop &&
+                conditionals.back().loop->latch == offset && stack.size() == conditionals.back().entry.size() + 1)
+            {
+                const auto test = stack.pop_condition(false);
+                conditionals.pop_back();
+                statement("} while (" + test + ");");
+                break;
+            }
             const auto destination = at_offset(target);
             const auto explicit_target = destination != actions.end() && static_cast<std::int64_t>(destination->offset) == target;
             const auto limit = conditionals.empty() ? end :
