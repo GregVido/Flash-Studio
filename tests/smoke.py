@@ -1830,6 +1830,19 @@ returnvalue
     run("abc-edit", class_movie, "0", "2", dispatch_pcode, direct_flags)
     assert run("abc-class", direct_flags, "0", "0") == clean_source
 
+    flags = dispatch_pcode.read_text(encoding="utf-8")
+    save = "getlocal1\ngetlocal2\nkill 1\nkill 2\nsetlocal2\nsetlocal1\n"
+    dispatch_pcode.write_text(flags.replace("pushscope\n", "pushscope\n" + save), encoding="utf-8")
+    restored = folder / "Restore.swf"
+    run("abc-edit", class_movie, "0", "2", dispatch_pcode, restored)
+    assert run("abc-class", restored, "0", "0") == clean_source
+    # A swap writes different values. It cannot be reduced to the original branches.
+    swap = save.replace("setlocal2\nsetlocal1", "setlocal1\nsetlocal2")
+    dispatch_pcode.write_text(flags.replace("pushscope\n", "pushscope\n" + swap), encoding="utf-8")
+    changed = folder / "Swap.swf"
+    run("abc-edit", class_movie, "0", "2", dispatch_pcode, changed)
+    assert run("abc-class", changed, "0", "0") != clean_source
+
     closure = folder / "Fausse fermeture.swf"
     closure_clean = folder / "Fausse fermeture nettoyée.swf"
     closure_pcode = folder / "fermeture.pcode"

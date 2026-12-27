@@ -251,6 +251,59 @@ std::size_t remove_discarded_closures(std::vector<Instruction>& code, std::span<
     return removed;
 }
 
+// A stack save followed by kills and an exact reverse restore leaves
+// every register and operand unchanged. A branch into the middle or a
+// mismatched restore makes this proof invalid.
+std::size_t remove_register_roundtrips(std::vector<Instruction>& code,
+    std::span<const ExceptionEntry> exceptions, unsigned locals)
+{
+    if (std::ranges::none_of(code, [](const auto& item) { return item.op == 0x08; }))
+        return 0;
+    auto boundaries = incoming_offsets(code, exceptions);
+    for (const auto& handler : exceptions)
+    {
+        boundaries.insert(handler.from);
+        boundaries.insert(handler.to);
+    }
+    std::size_t removed = 0;
+    for (std::size_t i = 0; i < code.size();)
+    {
+        if (code[i].op != 0x08)
+        {
+            ++i;
+            continue;
+        }
+        const auto first_kill = i;
+        while (i < code.size() && code[i].op == 0x08) ++i;
+        const auto count = i - first_kill;
+        if (count > first_kill || count > code.size() - i)
+            continue;
+        const auto first = first_kill - count;
+        const auto end = i + count;
+        const auto entry = boundaries.upper_bound(static_cast<std::int64_t>(code[first].offset));
+        if (entry != boundaries.end() && *entry <= static_cast<std::int64_t>(code[end - 1].offset))
+            continue;
+        std::set<unsigned> saved;
+        for (std::size_t j = 0; j < count; ++j)
+        {
+            const auto reg = register_read(code[first + j]);
+            if (!reg || *reg >= locals || register_store(code[end - 1 - j]) != reg)
+            {
+                saved.clear();
+                break;
+            }
+            saved.insert(*reg);
+        }
+        if (saved.empty() || !std::all_of(code.begin() + first_kill, code.begin() + i,
+            [&](const auto& kill) { return saved.contains(static_cast<unsigned>(kill.args[0])); }))
+            continue;
+        for (auto j = first; j < end; ++j) erase_instruction(code[j]);
+        removed += end - first;
+        i = end;
+    }
+    return removed;
+}
+
 std::vector<std::size_t> unwritten_local_tests(std::span<const Instruction> code,
     unsigned first_local, unsigned locals)
 {
@@ -617,6 +670,7 @@ FlowChanges deobfuscate_flow(std::vector<Instruction>& code, std::size_t end,
 {
     FlowChanges total;
     total.removed = remove_discarded_closures(code, exceptions);
+    total.removed += remove_register_roundtrips(code, exceptions, local_count);
     for (unsigned pass = 0; pass < 32; ++pass)
     {
         const auto cleaned = simplify_flow(code, end, exceptions);
