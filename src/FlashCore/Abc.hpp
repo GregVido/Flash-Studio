@@ -49,6 +49,7 @@ struct AbcClassSource
 
     std::string text;
     std::vector<MemberRange> members;
+    std::vector<std::string> display_aliases;
 };
 
 struct DeobfuscationReport

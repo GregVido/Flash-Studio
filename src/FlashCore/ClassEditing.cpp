@@ -442,9 +442,9 @@ Movie compile_as3_class(const Movie& movie, std::size_t tag, std::string_view na
         throw std::runtime_error("The selected class was not found in the requested ABC.");
     const auto abc = abc_bytecode(movie, tag);
     const AbcModule previous(abc);
+    const auto original = previous.decompile_class(location->index);
     if (source.size() <= 1024 * 1024)
     {
-        const auto original = previous.decompile_class(location->index);
         const auto edited = normalized_source(source);
         if (edited == original.text)
             return movie;
@@ -453,6 +453,15 @@ Movie compile_as3_class(const Movie& movie, std::size_t tag, std::string_view na
     }
     const auto compiled = compile(movie, location, name, source, compiler, french);
     const AbcModule replacement(compiled);
+    // Never link a generated display name into the movie as an actual symbol.
+    if (!original.display_aliases.empty())
+    {
+        const std::unordered_set<std::string_view> names(replacement.strings().begin(), replacement.strings().end());
+        if (std::ranges::any_of(original.display_aliases, [&](const auto& alias) { return names.contains(alias); }))
+            throw std::runtime_error(french ?
+                "Le texte contient des alias d’affichage. Désobfusquez les identifiants avant de recompiler." :
+                "Source contains display aliases. Deobfuscate identifiers before recompiling.");
+    }
     if (previous.classes()[location->index].declaration != replacement.classes()[0].declaration)
         throw std::runtime_error("Class editing requires the original superclass, interfaces and class modifiers.");
     const auto& old_class = previous.classes()[location->index];

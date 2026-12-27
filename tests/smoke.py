@@ -1955,6 +1955,19 @@ returnvalue
     name_original = swf(b"CWS", name_body, zlib.compress(name_body))
     name_movie.write_bytes(name_original)
     assert run("obfuscation-info", name_movie).strip() == "2"
+    preview = run("abc-class", name_movie, "0", "0")
+    assert "class Class_2" in preview and "var symbol_1:int;" in preview, preview
+    assert '// symbol_1 = "_e_-_-"' in preview, preview
+    # The string constant and the field below deliberately share one pool entry.
+    alias_abc = obfuscated_names.replace(b"\x02\x01\x01\x00\x00\x03\x24\x2a\x48",
+                                         b"\x02\x02\x01\x00\x00\x08\x2c\x04\xd0\x66\x03\xa0\x73\x48")
+    alias_body = class_header + tag(82, abc_header + alias_abc) + class_suffix
+    alias_swf = folder / "Shared alias.swf"
+    alias_swf.write_bytes(swf(b"CWS", alias_body, zlib.compress(alias_body)))
+    shared_preview = run("abc-class", alias_swf, "0", "0")
+    assert '"_e_-_-" + this.symbol_1' in shared_preview, shared_preview
+    assert "_e_-_-" in run("abc-pcode", alias_swf, "0", "2")
+    assert name_movie.read_bytes() == name_original
     assert "2 identifiants renommés" in run("deobfuscate", name_movie, renamed, "0", "0", "--names")
     assert run("obfuscation-info", renamed).strip() == "0"
     assert "Classe du document : demo.Class_2" in run("info", renamed)

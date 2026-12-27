@@ -8,6 +8,7 @@
 #include <cmath>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <set>
 #include <utility>
 #include <variant>
@@ -379,7 +380,8 @@ std::optional<EnumerationLoop> enumeration_loop(const std::vector<Instruction>& 
 class Abc
 {
 public:
-    explicit Abc(ByteView bytes);
+    explicit Abc(ByteView bytes, NameReplacements aliases = {});
+    NameReplacements display_aliases() const;
     std::string render(bool source) const;
     std::string render(unsigned method, bool source, bool strict = false, std::set<unsigned>* nested_methods = nullptr) const;
     std::string lower_control_flow(unsigned method, std::set<unsigned>* nested_methods) const;
@@ -470,6 +472,7 @@ private:
     std::map<unsigned, std::string> field_names_;
     std::size_t strings_begin_{}, strings_end_{};
     std::vector<std::pair<std::size_t, std::size_t>> string_ranges_{{0, 0}};
+    NameReplacements aliases_;
     std::vector<Multiname> multinames_;
     std::vector<AbcMetadata> metadata_;
     std::size_t metadata_bytes_{};
@@ -480,7 +483,7 @@ private:
     std::vector<std::optional<std::size_t>> body_by_method_;
 };
 
-Abc::Abc(ByteView bytes) : bytes_(bytes)
+Abc::Abc(ByteView bytes, NameReplacements aliases) : bytes_(bytes), aliases_(std::move(aliases))
 {
     Reader input(bytes);
     minor_ = input.u16();
@@ -549,7 +552,8 @@ Abc::Abc(ByteView bytes) : bytes_(bytes)
         if (entry.kind != 0x07 || entry.ns >= namespaces_.size() || namespace_kinds_[entry.ns] != 0x16 ||
             entry.string >= strings_.size() || namespaces_[entry.ns] >= strings_.size())
             continue;
-        const auto& local = strings_[entry.string];
+        const auto alias = aliases_.find(strings_[entry.string]);
+        const auto& local = alias == aliases_.end() ? strings_[entry.string] : alias->second;
         if (identifier(local, "").empty())
             continue;
         const auto& package = strings_[namespaces_[entry.ns]];
@@ -940,7 +944,9 @@ std::string Abc::name(unsigned index, bool qualified, unsigned depth) const
     }
     if (!entry.string)
         return "*";
-    auto result = at(strings_, entry.string).substr(0, 256);
+    const auto& raw = at(strings_, entry.string);
+    const auto alias = aliases_.find(raw);
+    auto result = alias == aliases_.end() ? raw.substr(0, 256) : alias->second;
     if (qualified && entry.ns)
     {
         const auto& prefix = at(strings_, at(namespaces_, entry.ns));
@@ -3901,6 +3907,29 @@ void Abc::collect_obfuscated_names(SymbolNames& symbols, SymbolNames* classes) c
             collect(*classes, at(multinames_, index).string);
 }
 
+// Only multinames are spelled differently for source display. A string
+// constant can share its pool index with a trait and must stay byte-exact.
+NameReplacements Abc::display_aliases() const
+{
+    SymbolNames invalid, classes;
+    collect_obfuscated_names(invalid, &classes);
+    std::erase_if(invalid, [](const auto& word) { return !identifier(word, "").empty(); });
+    if (invalid.empty()) return {};
+    std::set<std::string_view> occupied(strings_.begin(), strings_.end());
+    NameReplacements aliases;
+    unsigned types = 0, fields = 0;
+    for (const auto& word : invalid)
+    {
+        const auto type = classes.contains(word);
+        std::string alias;
+        do
+            alias = type ? std::format("Class_{}", ++types) : std::format("symbol_{}", ++fields);
+        while (occupied.contains(alias));
+        aliases.emplace(word, std::move(alias));
+    }
+    return aliases;
+}
+
 void Abc::collect_renamed_classes(const NameReplacements& symbols, NameReplacements& links) const
 {
     for (const auto index : class_names_)
@@ -4702,6 +4731,30 @@ AbcClassSource Abc::render_class(std::size_t index) const
                 range.past_last_line += names.imports.size() + 1;
         }
     }
+    if (!aliases_.empty())
+    {
+        // Only annotate aliases actually used by this class. Keep all member
+        // line ranges unchanged by putting the legend after the package.
+        std::set<std::string_view> words;
+        const std::string_view text(result.text);
+        for (std::size_t i = 0; i < text.size();)
+        {
+            const auto first = i;
+            while (i < text.size() && (std::isalnum(static_cast<unsigned char>(text[i])) ||
+                text[i] == '_' || text[i] == '$')) ++i;
+            if (i == first) ++i;
+            else words.insert(text.substr(first, i - first));
+        }
+        std::string legend;
+        for (const auto& [raw, alias] : aliases_)
+            if (words.contains(alias))
+            {
+                result.display_aliases.push_back(alias);
+                legend += "// " + alias + " = " + quote(raw) + "\n";
+            }
+        if (!legend.empty())
+            result.text += "\n// Alias ABC\n" + legend;
+    }
     return result;
 }
 
@@ -4731,6 +4784,18 @@ struct AbcModule::State
     Bytes bytes;
     script::Abc program;
     std::vector<AbcMethod> methods;
+
+    const script::Abc& display() const
+    {
+        std::call_once(display_once, [this] {
+            auto aliases = program.display_aliases();
+            if (!aliases.empty())
+                readable = std::make_unique<script::Abc>(bytes, std::move(aliases));
+        });
+        return readable ? *readable : program;
+    }
+    mutable std::once_flag display_once;
+    mutable std::unique_ptr<script::Abc> readable;
 };
 
 AbcModule::AbcModule(ByteView abc) : state_(std::make_shared<const State>(abc)) {}
@@ -4741,17 +4806,18 @@ const std::vector<AbcClass>& AbcModule::classes() const noexcept { return state_
 const std::vector<std::string>& AbcModule::strings() const noexcept { return state_->program.strings(); }
 std::string AbcModule::decompile(unsigned method, bool strict, std::set<unsigned>* nested_methods) const
 {
-    return state_->program.render(method, true, strict, nested_methods);
+    const auto& program = strict || nested_methods ? state_->program : state_->display();
+    return program.render(method, true, strict, nested_methods);
 }
 std::string AbcModule::lower_control_flow(unsigned method, std::set<unsigned>* nested_methods) const
 {
     return state_->program.lower_control_flow(method, nested_methods);
 }
-AbcClassSource AbcModule::decompile_class(std::size_t index) const { return state_->program.render_class(index); }
+AbcClassSource AbcModule::decompile_class(std::size_t index) const { return state_->display().render_class(index); }
 std::string AbcModule::disassemble(unsigned method) const { return state_->program.render(method, false); }
 std::string AbcModule::pcode(unsigned method, bool simplify) const { return state_->program.pcode(method, simplify); }
 std::string AbcModule::flow_graph(unsigned method) const { return state_->program.flow_graph(method); }
-std::optional<std::string> AbcModule::source_problem(unsigned method) const { return state_->program.source_problem(method); }
+std::optional<std::string> AbcModule::source_problem(unsigned method) const { return state_->display().source_problem(method); }
 bool AbcModule::declares_classes(unsigned method) const { return state_->program.class_script(method) != nullptr; }
 std::optional<unsigned> AbcModule::local_register(unsigned method, std::string_view name) const
 {
