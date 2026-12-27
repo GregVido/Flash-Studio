@@ -968,6 +968,10 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
     std::vector<LogicalExpression> logical;
     std::optional<std::size_t> logical_pop;
     std::size_t skip_until = 0;
+    // A one-field object produces precisely one key and the null sentinel.
+    // Keep that fact only through a direct assignment and literal pushes.
+    std::optional<std::size_t> single_field;
+    std::string single_binding;
     unsigned case_depth = 0;
     struct CallSite { std::size_t position, indentation; };
     std::vector<CallSite> calls;
@@ -1251,6 +1255,10 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
         if (offset < skip_until)
             continue;
         close(offset);
+        if (single_field && (entries.contains(offset) || (single_binding.empty()
+            ? offset != *single_field || (op != 0x55 && op != 0x1D && op != 0x3C)
+            : op != 0x96 && op != 0x46)))
+            single_field.reset();
         if (!conditionals.empty() && conditionals.back().selection)
         {
             auto& block = conditionals.back();
@@ -1501,6 +1509,12 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             const auto left = stack.left_operand_size();
             const auto value = stack.pop_value();
             const auto name = variable(stack.pop());
+            if (single_field == offset && single_binding.empty() && stack.empty() && !identifier(name, "").empty())
+            {
+                single_binding = name;
+                single_field = action.next;
+            }
+            else single_field.reset();
             assign(action, name, value, left, op == 0x3C);
             break;
         }
@@ -1607,6 +1621,10 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             for (auto item = properties.rbegin(); item != properties.rend(); ++item)
                 object += (item == properties.rbegin() ? "" : ", ") + *item;
             stack.push(object + '}');
+            single_binding.clear();
+            single_field.reset();
+            if (count == 1 && !properties.front().starts_with("\"__proto__\":"))
+                single_field = action.next;
             break;
         }
         case 0x44: stack.push("typeof (" + stack.pop() + ')'); break;
@@ -1617,6 +1635,26 @@ void render(ByteView bytes, bool source, Output& output, unsigned depth, bool& p
             if (op == 0x46)
                 object = variable(object);
             const auto first = std::next(at_offset(offset));
+            // Swap/pop may discard just the sentinel instead of testing it
+            // in a loop. Unknown key counts have a different stack effect.
+            const bool one_key = single_field && (op == 0x55 ? *single_field == offset && single_binding.empty() :
+                !single_binding.empty() && object == single_binding);
+            single_field.reset();
+            if (one_key && stack.size() == 1 && actions.end() - first >= 3 &&
+                first[0].code == 0x4D && first[1].code == 0x17 && (first[2].code == 0x1D || first[2].code == 0x3C) &&
+                first[2].next <= block_limit() && !has_entry(action.next, first[2].next))
+            {
+                const auto target = variable(stack.as3_top_value());
+                if (!identifier(target, "").empty())
+                {
+                    stack.pop();
+                    statement(std::format("for ({}{} in {}) {{", first[2].code == 0x3C ? "var " : "", target, object));
+                    statement("    break;");
+                    statement("}");
+                    skip_until = first[2].next;
+                    break;
+                }
+            }
             if (actions.end() - first < 4 || first[0].code != 0x87 || first[1].code != 0x96 ||
                 first[1].args.size() != 1 || first[1].args[0] != 2 || first[2].code != 0x49 || first[3].code != 0x9D)
             {

@@ -515,6 +515,19 @@ def check(exe, folder, asc=None):
     structured = legacy_source("post-test", post_test)
     assert "n = 4;\ndo {\n    n--;\n} while (n > 0);" in structured and "99" not in structured, structured
 
+    # Enumerate and Enumerate2 can unpack a single key without a sentinel loop.
+    single = legacy_push("field", 7, 1) + b"\x43"
+    extract = b"\x4d\x17\x1d\0"
+    direct = legacy_source("single-direct", legacy_push("found") + single + b"\x55" + extract)
+    named = legacy_source("single-named", legacy_push("data") + single + b"\x1d" +
+                          legacy_push("found", "data") + b"\x46" + extract)
+    assert 'for (found in {"field": 7}) {' in direct and "partielle" not in direct, direct
+    assert "for (found in data) {" in named and "partielle" not in named, named
+    multiple = legacy_push("found", "field", 7, "other", 8, 2) + b"\x43\x55" + extract
+    assert "partielle" in legacy_source("multiple-keys", multiple)
+    overwritten = legacy_push("data") + single + b"\x1d" + legacy_push("data", 42) + b"\x1d"
+    assert "partielle" in legacy_source("new-value", overwritten + legacy_push("found", "data") + b"\x46" + extract)
+
     expressions = legacy_branches(
         legacy_push(1, 2, 3), b"\x0c\x47\x26",
         legacy_push(1, 2), b"\x47", legacy_push(3), b"\x0c\x26",
