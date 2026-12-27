@@ -561,7 +561,13 @@ bool order_acyclic_fragments(std::vector<Instruction>& code)
             for (const auto address : code[i].args)
             {
                 const auto target = destination(address);
-                if (target == code.size() || (owner[target] == owner[i] && target <= i))
+                if (target == code.size())
+                    return false;
+                // A conditional back edge to a loop label is not a layout
+                // dependency. Preserve the edge when remapping the targets.
+                if (target < i && code[target].op == 0x09 && code[i].op != jump && code[i].op != 0x1B)
+                    continue;
+                if (owner[target] == owner[i] && target <= i)
                     return false;
                 if (owner[target] == owner[i])
                     continue;

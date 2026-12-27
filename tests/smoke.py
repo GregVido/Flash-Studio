@@ -2436,6 +2436,52 @@ returnvalue
     assert "for each (local3 in local2)" in irregular_source and "__flashstudio" not in irregular_source, irregular_source
     recompile(irregular_source, "asc-graph-enumeration")
 
+    # An explicit loop back edge must not prevent reordering disjoint
+    # unconditional fragments inside the loop.
+    shuffled = """.stack 2
+.locals 6
+.scope 0 1
+pushfalse
+pushtrue
+setlocal 4
+setlocal 5
+getlocal0
+pushscope
+pushbyte 0
+setlocal1
+pushbyte 42
+newarray 1
+setlocal2
+jump test
+repeat: label
+getlocal 4
+iftrue body
+update: label
+getlocal3
+convert_i
+setlocal3
+jump test
+body: getlocal2
+getlocal1
+nextvalue
+coerce_a
+setlocal3
+jump update
+test: hasnext2 2 1
+iftrue repeat
+kill 2
+kill 1
+getlocal3
+convert_i
+returnvalue
+"""
+    irregular_pcode.write_text(shuffled, encoding="utf-8")
+    shuffled_movie = folder / "Loop fragments.swf"
+    run("abc-edit", class_movie, "0", "2", irregular_pcode, shuffled_movie)
+    shuffled_source = run("abc-class", shuffled_movie, "0", "0")
+    assert "for each (" in shuffled_source and "int(local3)" in shuffled_source, shuffled_source
+    recompile(shuffled_source, "asc-shuffled-enumeration")
+
     typed_enumeration = loop_pcode.read_text(encoding="utf-8").replace(
         "coerce_a\nsetlocal3", "coerce 4\ndup\nsetlocal3\nconvert_i\nsetlocal3")
     loop_pcode.write_text(typed_enumeration, encoding="utf-8")
