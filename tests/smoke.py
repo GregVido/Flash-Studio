@@ -2011,6 +2011,26 @@ returnvalue
     assert "var local1:int = 19;" in duplicate_source and "return int(local1 + 23);" in duplicate_source
     recompile(duplicate_source, "asc-duplication")
 
+    # A kill snapshots a live operand, but must keep the literal key of newobject.
+    loop_pcode.write_text(""".stack 2
+.locals 2
+.scope 0 0
+pushbyte 42
+setlocal1
+pushstring 4
+getlocal1
+kill 1
+newobject 1
+getproperty 3
+convert_i
+returnvalue
+""", encoding="utf-8")
+    keys = folder / "Object keys.swf"
+    run("abc-edit", class_movie, "0", "2", loop_pcode, keys)
+    key_source = run("abc-class", keys, "0", "0")
+    assert '"value": savedValue' in key_source and " = local1;" in key_source, key_source
+    recompile(key_source, "asc-object-key")
+
     # An unsigned operand still needs signed conversion. An untyped property
     # read must not be inferred from the numeric operand on its left.
     loop_pcode.write_text(""".stack 2

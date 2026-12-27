@@ -2603,8 +2603,25 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     auto values = flow_values(stack);
                     // Clearing a register must not change an operand already on the AVM2 stack,
                     // including a property read or other expression that used that register.
+                    // Saving a literal in a temporary would turn a newobject key
+                    // into a dynamic expression. Only skip complete literals.
+                    const auto immutable = [](std::string_view value)
+                    {
+                        if (value.starts_with('"'))
+                        {
+                            for (std::size_t i = 1; i < value.size(); ++i)
+                            {
+                                if (value[i] == '\\') ++i;
+                                else if (value[i] == '"') return i + 1 == value.size();
+                            }
+                            return false;
+                        }
+                        if (value.starts_with('-')) value.remove_prefix(1);
+                        return !value.empty() && value.find_first_not_of("0123456789") == std::string_view::npos;
+                    };
                     const auto references = [&](std::string_view value)
                     {
+                        if (immutable(value)) return false;
                         const auto identifier_character = [](char c) {
                             return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$';
                         };
@@ -2619,7 +2636,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     };
                     const auto retained = std::find_if(values.rbegin(), values.rend(), references).base();
                     for (auto operand = values.begin(); operand != values.end(); ++operand)
-                        if (operand < retained && !operand->starts_with('\x01') && *operand != "this")
+                        if (operand < retained && !operand->starts_with('\x01') && *operand != "this" && !immutable(*operand))
                         {
                             const auto snapshot = snapshot_name();
                             used_names.insert(snapshot);
