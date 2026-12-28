@@ -432,9 +432,8 @@ class Project
         bitmaps.insert(id);
     }
 
-    void sound(unsigned id, std::size_t tag)
+    void sound(unsigned id, std::optional<Asset> audio)
     {
-        auto audio = extract(movie, tag);
         if (!audio) throw std::runtime_error("Codec audio non pris en charge.");
         if (audio->extension == L".mp3")
         {
@@ -510,13 +509,64 @@ class Project
     std::string sound_layers(std::optional<std::size_t> index, unsigned count, unsigned& layerIndex)
     {
         std::map<unsigned, std::map<unsigned, Cue>> channels;
+        // A StreamHead alone is common even in silent clips. Materialize a track only on real blocks.
+        Bytes samples;
+        unsigned trackId = 0, settings = 0, first = 0, last = 0, offset = 0;
+        const auto flush = [&]
+        {
+            if (samples.empty()) return;
+            try
+            {
+                if (settings >> 4 == 2) sound(trackId, Asset{L".mp3", std::move(samples)});
+                else sound(trackId, pcm_audio(settings, samples));
+                auto& cue = channels[trackId][first];
+                cue.attributes = std::format(" soundName=\"Sound_{}.wav\" soundSync=\"stream\" inPoint44=\"{}\"",
+                    trackId, offset);
+                cue.body = "<SoundEnvelope><SoundEnvelopePoint level0=\"32768\" level1=\"32768\"/></SoundEnvelope>";
+                if (last + 1 < count) channels[trackId].try_emplace(last + 1);
+            }
+            catch (const std::ios_base::failure&) { throw; }
+            catch (const std::runtime_error& ex)
+            {
+                warn(std::format("Piste audio {} : {}", trackId, ex.what()));
+            }
+            samples.clear();
+        };
         unsigned frame = 0;
         for (auto i = index ? *index + 1 : 0; i < movie.tags().size() && frame < count; i = movie.tags()[i].next_sibling)
         {
             const auto code = movie.tags()[i].code;
             if (!code) break;
             if (code == 1) ++frame;
-            if (code == 18 || code == 45) warn("Piste audio en flux non reconstruite.");
+            if (code == 18 || code == 45)
+            {
+                flush();
+                Reader head(movie.data(i));
+                head.skip(1);
+                settings = head.u8();
+                trackId = static_cast<unsigned>(65536 + i);
+                offset = 0;
+            }
+            if (code == 19 && trackId)
+            {
+                Reader block(movie.data(i));
+                const auto codec = settings >> 4;
+                if (codec == 2)
+                {
+                    block.skip(2);
+                    const auto skip = std::bit_cast<std::int16_t>(block.u16());
+                    if (samples.empty() && skip > 0) offset = static_cast<unsigned>(skip) << (3 - ((settings >> 2) & 3));
+                }
+                else if (codec != 0 && codec != 3)
+                {
+                    warn(std::format("Codec audio en flux {} non pris en charge.", codec));
+                    continue;
+                }
+                if (!block.remaining()) continue;
+                if (samples.empty()) first = frame;
+                last = frame;
+                append(samples, block.take(block.remaining()));
+            }
             if (code != 15) continue;
             Reader input(movie.data(i));
             const auto id = input.u16();
@@ -539,6 +589,7 @@ class Project
             }
             cue.body += "</SoundEnvelope>";
         }
+        flush();
         std::string result;
         for (auto& [id, cues] : channels)
         {
@@ -725,7 +776,7 @@ public:
             try
             {
                 if (is_bitmap_tag(tag.code)) bitmap(*tag.character_id, i);
-                if (tag.code == 14) sound(*tag.character_id, i);
+                if (tag.code == 14) sound(*tag.character_id, extract(movie, i));
             }
             catch (const std::ios_base::failure&) { throw; }
             catch (const std::runtime_error& ex)

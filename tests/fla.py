@@ -2,7 +2,10 @@
 from pathlib import Path
 import struct
 import subprocess
-import sys
+import argparse
+import json
+import re
+import time
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
@@ -103,6 +106,14 @@ def check(cli, root):
     assert doc.find(".//characters").text == "Hello <&>"
     assert files["LIBRARY/Shape_10.xml"].find(".//BitmapFill").get("bitmapPath") == "Bitmap_5.png"
 
+    head = tag(45, b"\x0a\x3a\x97\x03")
+    files = project(cli, root, "Stream", movie(head + tag(1) + tag(19, bytes(160)) + tag(1) +
+                                                tag(19, bytes(160)) + tag(1), 3))
+    doc = files["DOMDocument.xml"]
+    assert doc.find(".//DOMSoundItem").get("sampleCount") == "160"
+    stream = doc.find(".//DOMFrame[@soundSync='stream']")
+    assert stream.get("index") == "1" and stream.get("duration") == "2"
+
     # A legacy action must stay attached to the correct keyframe, including a literal CDATA terminator.
     script = tag(12, b"\x96\x05\0\x00]]>\0\x26\0")
     legacy = root / "Legacy.swf"
@@ -122,6 +133,84 @@ def check(cli, root):
     assert (root / "Linked/PrismTone.as").exists()
 
 
+def animate_roundtrip(cli, root, animate):
+    """Only publish generated fixtures and the project's own examples, never arbitrary inputs."""
+    repo = Path(__file__).resolve().parents[1]
+    fixtures = ["Motion", "Media", "Mask"]
+    for path in [repo / "benchmarks/avm2/Studio-Robot.swf", *sorted((repo / "examples/web").glob("*.swf"))]:
+        project(cli, root, path.stem, path.read_bytes())
+        fixtures.append(path.stem)
+
+    uri = root.resolve().as_uri()
+    uri = re.sub(r"^file:///([a-zA-Z]):", r"file:///\1|", uri) + "/"
+    script = root / "publish.jsfl"
+    script.write_text("var base=" + json.dumps(uri) + ";var names=" + json.dumps(fixtures) + ";\n" + """
+try {
+    for (var i = 0; i < names.length; ++i) {
+        var path = base + names[i] + "/" + names[i];
+        var doc = fl.openDocument(path + ".fla");
+        if (!doc) throw new Error("Open failed " + path);
+        try {
+            fl.compilerErrors.clear();
+            doc.publish();
+            fl.compilerErrors.save(path + "-compiler.txt");
+            if (!FLfile.exists(path + ".swf")) throw new Error("Publish failed " + path);
+        } finally { fl.closeDocument(doc, false); }
+    }
+    FLfile.write(base + "result.txt", "OK");
+} catch (error) { FLfile.write(base + "result.txt", String(error)); }
+""", encoding="utf-8")
+    info = subprocess.STARTUPINFO()
+    info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    info.wShowWindow = subprocess.SW_HIDE
+    subprocess.Popen([animate, str(script.resolve())], cwd=Path(animate).parent, startupinfo=info)
+    deadline = time.monotonic() + 180
+    result = root / "result.txt"
+    while not result.exists() and time.monotonic() < deadline:
+        time.sleep(0.3)
+    assert result.exists(), "No response from Animate"
+    assert result.read_text(encoding="utf-8-sig") == "OK", result.read_text(encoding="utf-8-sig")
+
+    def listing(path):
+        return subprocess.check_output([cli, "--owner", "list", path]).decode("utf-8")
+
+    def render(path, frame, symbol=None):
+        target = root / "frame.png"
+        action = ["frame", path] if symbol is None else ["sprite-frame", path, symbol]
+        subprocess.run([cli, "--owner", *action, str(frame), target], check=True)
+        return target.read_bytes()
+
+    for name in fixtures:
+        original = root / (name + ".swf")
+        published = root / name / (name + ".swf")
+        tags = listing(published)
+        if name == "Motion":
+            for frame in range(1, 5):
+                assert render(original, frame) == render(published, frame), (name, frame)
+        elif name == "Media":
+            for kind in ["DefineBitsLossless", "DefineSound", "StartSound", "DefineEditText"]:
+                assert kind in tags, (name, kind)
+        elif name == "Mask":
+            assert render(original, 1) == render(published, 1)
+        elif name == "Studio-Robot":
+            def clip(text):
+                return next(row.split("\t")[0] for row in text.splitlines() if row.endswith("\tdocs.StudioRobot"))
+            source, target = clip(listing(original)), clip(tags)
+            for frame in range(1, 61):
+                assert render(original, frame, source) == render(published, frame, target), (name, frame)
+        else:
+            assert "DoABC" in tags and "SymbolClass" in tags
+            assert tags.count("DefineSound") == listing(original).count("DefineSound")
+        print("Animate round trip OK", name)
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("cli")
+    parser.add_argument("--animate", help="Path to Animate.exe for optional Windows publication tests")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        check(sys.argv[1], Path(folder))
+        root = Path(folder)
+        check(args.cli, root)
+        if args.animate:
+            animate_roundtrip(args.cli, root, args.animate)
