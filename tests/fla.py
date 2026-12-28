@@ -224,6 +224,14 @@ try {
             assert render(original, 1) == render(published, 1)
         elif name == lab.stem:
             assert "DoABC" in tags and published.stat().st_size > 100_000
+            source = (folder / "studio/lab/LabData.as").read_text(encoding="utf-8")
+            chunks = re.findall(r'"([0-9a-f]{2,4096})"', source)
+            assert chunks
+            binary = next((folder / "binary").glob("*.bin")).read_bytes()
+            assert zlib.decompress(bytes.fromhex("".join(chunks))) == binary
+            swf = published.read_bytes()
+            body = zlib.decompress(swf[8:]) if swf.startswith(b"CWS") else swf[8:]
+            assert all(chunk.encode("ascii") in body for chunk in chunks)
         elif name == "Studio-Robot":
             def clip(text):
                 return next(row.split("\t")[0] for row in text.splitlines() if row.endswith("\tdocs.StudioRobot"))

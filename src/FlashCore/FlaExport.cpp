@@ -381,6 +381,46 @@ class Project
             }
     }
 
+    std::set<std::size_t> restoredData;
+
+    std::optional<std::size_t> embed_bytes(const AbcClass& type, std::string& code)
+    {
+        if (type.base != "flash.utils.ByteArray") return {};
+        const auto tags = movie.script_resources(type.qualified);
+        if (tags.size() != 1 || movie.tags()[tags.front()].code != 87) return {};
+        const auto tag = tags.front();
+        const auto payload = movie.data(tag);
+        if (payload.size() < 6 || payload.size() > 8 * 1024 * 1024) return {};
+        // Animate doesn't expose DefineBinaryData as a library item. Seed the ByteArray
+        // immediately after its base constructor, leaving any subsequent user code intact.
+        const auto constructor = code.find(" function " + type.name + "(");
+        if (constructor == std::string::npos) return {};
+        constexpr std::string_view call = "\n            super();";
+        const auto start = code.find(call, constructor);
+        if (start == std::string::npos || start >= code.find("\n        }", constructor)) return {};
+        const auto compressed = deflate_zlib(payload.subspan(6), true);
+        constexpr auto digits = "0123456789abcdef";
+        std::string prefix = "__embedded";
+        while (code.find(prefix) != std::string::npos) prefix += '_';
+        std::string data = "\n            var " + prefix + "Parts:Array = [";
+        // Keep individual string constants below the compiler's literal size limit.
+        for (std::size_t i = 0; i < compressed.size(); ++i)
+        {
+            if (i % 2048 == 0) data += i ? "\",\n                \"" : "\n                \"";
+            data += digits[compressed[i] >> 4];
+            data += digits[compressed[i] & 15];
+        }
+        data += std::format(R"as("
+            ];
+            for each (var {0}Part:String in {0}Parts)
+                for (var {0}Index:int = 0; {0}Index < {0}Part.length; {0}Index += 2)
+                    this.writeByte(parseInt({0}Part.substr({0}Index, 2), 16));
+            this.uncompress();
+            this.position = 0;)as", prefix);
+        code.insert(start + call.size(), data);
+        return tag;
+    }
+
     void classes(std::size_t tag)
     {
         const AbcModule abc(abc_bytecode(movie, tag));
@@ -391,7 +431,7 @@ class Project
             const auto& type = abc.classes()[i];
             try
             {
-                const auto code = abc.decompile_class(i);
+                auto code = abc.decompile_class(i);
                 auto path = project_class_path(type);
                 auto qualified = path.generic_string();
                 qualified.resize(qualified.size() - 3);
@@ -402,7 +442,9 @@ class Project
                     path = std::format("recovered/abc-{}-{}.as", tag, i);
                     warn(std::format("ABC {} : classe {} à renommer dans {}.", tag, type.qualified, path.generic_string()));
                 }
+                const auto embedded = embed_bytes(type, code.text);
                 source(path, code.text);
+                if (embedded) restoredData.insert(*embedded);
                 constexpr std::string_view prefix = "avm2.intrinsics.memory.";
                 std::string_view remaining(code.text);
                 for (auto pos = remaining.find(prefix); pos != std::string_view::npos; pos = remaining.find(prefix))
@@ -426,6 +468,7 @@ class Project
     {
         as3 = supports_as3_class_creation(movie);
         bool legacy = false;
+        std::vector<std::size_t> binary;
         for (std::size_t i = 0; i < movie.tags().size(); ++i)
         {
             const auto code = movie.tags()[i].code;
@@ -461,7 +504,7 @@ class Project
                         std::filesystem::create_directories(destination / "binary");
                         write_file(destination / "binary" / std::format("data-{}.bin", i), data->bytes);
                         ++report.files;
-                        warn("Données binaires enregistrées séparément dans binary, liaison à rétablir.");
+                        binary.push_back(i);
                     }
                 }
                 else if (code == 60 || code == 61) warn("Vidéo incorporée non reconstruite.");
@@ -471,6 +514,9 @@ class Project
                 warn(std::format("Tag {} ({}) : {}", i, tag_name(code), ex.what()));
             }
         }
+        for (const auto i : binary)
+            if (!restoredData.contains(i))
+                warn(std::format("Tag {} : données dans binary, liaison à rétablir.", i));
         memory_sources();
         if (legacy)
             warn("AS1/AS2 : les actions d’image nécessitent Flash Professional compatible. "
@@ -706,7 +752,9 @@ class Project
             "difference", "add", "subtract", "invert", "alpha", "erase", "overlay", "hardlight"};
         if (item.blend > 1 && item.blend < modes.size())
             attributes += std::format(" blendMode=\"{}\"", modes[item.blend]);
-        if (item.unsupported || item.blend >= modes.size() || !item.metadata.empty())
+        if (!item.metadata.empty())
+            warn(std::format("Symbole #{} : métadonnées de placement AMF non transférées.", item.id));
+        if (item.unsupported || item.blend >= modes.size())
             warn(std::format("Symbole #{} : vérifier les effets de placement.", item.id));
         std::string body = matrix(p);
         if (item.color != ColorTransform{})
@@ -963,7 +1011,9 @@ ExportReport export_fla(const Movie& movie, const std::filesystem::path& destina
     if (fs::exists(destination) && (!fs::is_directory(destination) || !fs::is_empty(destination)))
         throw std::runtime_error("Choisissez un dossier vide pour le projet Adobe Animate.");
     fs::create_directories(destination);
-    const auto target = destination / (source.stem().empty() ? fs::path(L"Document.fla") : source.stem() += L".fla");
+    auto filename = source.stem();
+    if (filename.empty()) filename = L"Document";
+    const auto target = destination / (filename += L".fla");
     const auto temporary = destination / L"archive.part";
     try
     {
