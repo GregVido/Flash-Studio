@@ -106,6 +106,15 @@ def check(cli, root):
     assert doc.find(".//characters").text == "Hello <&>"
     assert files["LIBRARY/Shape_10.xml"].find(".//BitmapFill").get("bitmapPath") == "Bitmap_5.png"
 
+    scenes = tag(86, b"\x02\0First\0\x02Second\0\x01\x03after\0")
+    data = movie(scenes + shape() + place(1, 10, 200, 400) + tag(1) * 3 +
+                 tag(26, b"\x05\x01\0" + matrix(440, 240)) + tag(1), 4)
+    doc = project(cli, root, "Scenes", data)["DOMDocument.xml"]
+    first, second = doc.findall(".//DOMTimeline")
+    assert [first.get("name"), second.get("name")] == ["First", "Second"]
+    assert [m.get("tx") for m in second.iter("Matrix")] == ["10", "22"]
+    assert second.find(".//DOMFrame[@name='after']").get("index") == "1"
+
     head = tag(45, b"\x0a\x3a\x97\x03")
     files = project(cli, root, "Stream", movie(head + tag(1) + tag(19, bytes(160)) + tag(1) +
                                                 tag(19, bytes(160)) + tag(1), 3))
@@ -136,7 +145,7 @@ def check(cli, root):
 def animate_roundtrip(cli, root, animate):
     """Only publish generated fixtures and the project's own examples, never arbitrary inputs."""
     repo = Path(__file__).resolve().parents[1]
-    fixtures = ["Motion", "Media", "Mask"]
+    fixtures = ["Motion", "Media", "Mask", "Scenes"]
     for path in [repo / "benchmarks/avm2/Studio-Robot.swf", *sorted((repo / "examples/web").glob("*.swf"))]:
         project(cli, root, path.stem, path.read_bytes())
         fixtures.append(path.stem)
@@ -184,7 +193,7 @@ try {
         original = root / (name + ".swf")
         published = root / name / (name + ".swf")
         tags = listing(published)
-        if name == "Motion":
+        if name in ("Motion", "Scenes"):
             for frame in range(1, 5):
                 assert render(original, frame) == render(published, frame), (name, frame)
         elif name == "Media":

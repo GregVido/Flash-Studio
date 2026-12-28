@@ -268,11 +268,11 @@ class Project
         return is_button_tag(code) ? " symbolType=\"button\"" : " symbolType=\"graphic\"";
     }
 
-    void symbol(unsigned code, unsigned id, std::string title, const std::string& layers)
+    void symbol(unsigned code, unsigned id, std::string title, const std::string& timeline)
     {
         const auto filename = title + ".xml";
         archive.add("LIBRARY/" + filename, std::format("<DOMSymbolItem {} name=\"{}\"{}><timeline>{}</timeline></DOMSymbolItem>",
-            xfl, title, symbol_type(code) + linkage(id), track(title, layers)));
+            xfl, title, symbol_type(code) + linkage(id), timeline));
         symbols += "<Include href=\"" + filename + "\"/>";
     }
 
@@ -506,9 +506,11 @@ class Project
         std::string attributes, body;
     };
 
-    std::string sound_layers(std::optional<std::size_t> index, unsigned count, unsigned& layerIndex)
+    using Channels = std::map<unsigned, std::map<unsigned, Cue>>;
+
+    Channels sound_tracks(std::optional<std::size_t> index, unsigned count)
     {
-        std::map<unsigned, std::map<unsigned, Cue>> channels;
+        Channels channels;
         // A StreamHead alone is common even in silent clips. Materialize a track only on real blocks.
         Bytes samples;
         unsigned trackId = 0, settings = 0, first = 0, last = 0, offset = 0;
@@ -590,21 +592,7 @@ class Project
             cue.body += "</SoundEnvelope>";
         }
         flush();
-        std::string result;
-        for (auto& [id, cues] : channels)
-        {
-            std::string frames;
-            cues.try_emplace(0);
-            for (auto it = cues.begin(); it != cues.end(); ++it)
-            {
-                const auto next = std::next(it);
-                frames += key(it->first, (next == cues.end() ? count : next->first) - it->first, {},
-                    it->second.attributes, it->second.body);
-            }
-            result += layer(std::format("Sound_{}", id), frames);
-            ++layerIndex;
-        }
-        return result;
+        return channels;
     }
 
     std::string element(const Instance& item, bool root)
@@ -661,22 +649,45 @@ class Project
             name(code, item.id, item.ratio), symbol_type(code), attributes, body);
     }
 
-    std::string layers(std::optional<std::size_t> index)
+    using Changes = std::map<unsigned, Instance>;
+    using Depths = std::map<unsigned, Changes, std::greater<>>;
+
+    struct Sequence
+    {
+        std::map<unsigned, std::string> scenes, labels, actions;
+        Channels sounds;
+        Depths depths;
+    };
+
+    static void scene_info(ByteView data, Sequence& sequence, unsigned count)
+    {
+        Reader input(data);
+        for (auto target : {&sequence.scenes, &sequence.labels})
+        {
+            const auto entries = input.v32();
+            if (entries > input.remaining() / 2)
+                throw std::runtime_error("Nombre de scènes ou d’étiquettes invalide.");
+            for (unsigned i = 0; i < entries; ++i)
+            {
+                const auto offset = input.v32();
+                const auto name = input.cstring();
+                if (offset < count && !name.empty()) target->try_emplace(offset, xml(name));
+            }
+        }
+    }
+
+    std::string timelines(std::optional<std::size_t> index, const std::string& title)
     {
         const auto button = index && is_button_tag(movie.tags()[*index].code);
         const auto count = button ? 4u : std::max(1u, frame_count(movie, index));
-        // Retain deltas, not a full copy of the display list for every ShowFrame.
-        std::map<unsigned, std::map<unsigned, Instance>, std::greater<>> depths;
+        Sequence sequence;
         visit_placements(movie, index, [&](unsigned frame, unsigned depth, const Instance& item)
         {
-            if (frame < count) depths[depth][frame] = item;
+            if (frame < count) sequence.depths[depth][frame] = item;
         });
-        std::string output;
-        unsigned layerIndex = 0;
         if (!button)
         {
-            output += sound_layers(index, count, layerIndex);
-            std::map<unsigned, std::string> labels, scriptsByFrame;
+            sequence.sounds = sound_tracks(index, count);
             unsigned frame = 0;
             for (auto i = index ? *index + 1 : 0; i < movie.tags().size() && frame < count; i = movie.tags()[i].next_sibling)
             {
@@ -684,35 +695,65 @@ class Project
                 if (!code) break;
                 if (code == 1) ++frame;
                 if (const auto script = frameScripts.find(i); script != frameScripts.end())
-                    scriptsByFrame[frame] += script->second + '\n';
-                if (code == 43) labels[frame] = xml(Reader(movie.data(i)).cstring());
+                    sequence.actions[frame] += script->second + '\n';
+                if (code == 43) sequence.labels[frame] = xml(Reader(movie.data(i)).cstring());
+                if (code == 86 && !index) scene_info(movie.data(i), sequence, count);
             }
-            if (!scriptsByFrame.empty())
+        }
+        sequence.scenes.try_emplace(0, title);
+        std::string result;
+        if (sequence.scenes.size() * sequence.depths.size() > 2'000'000)
+            throw std::runtime_error("Trop de calques à répartir entre les scènes.");
+        for (auto it = sequence.scenes.begin(); it != sequence.scenes.end(); ++it)
+        {
+            const auto next = std::next(it);
+            const auto start = it->first, end = next == sequence.scenes.end() ? count : next->first;
+            result += track(it->second, layers(sequence, start, end, !index));
+            if (result.size() > max_file_size) throw std::runtime_error("Timeline XFL trop volumineuse.");
+        }
+        return result;
+    }
+
+    std::string layers(const Sequence& sequence, unsigned start, unsigned end, bool root)
+    {
+        const auto count = end - start;
+        std::string output;
+        unsigned layerIndex = 0;
+        // Actions, labels and sound triggers fire only once. Never replay a previous scene's cue.
+        const auto addCues = [&](std::string title, const auto& events, auto describe)
+        {
+            auto it = events.lower_bound(start);
+            if (it == events.end() || it->first >= end) return;
+            std::string frames;
+            if (it->first > start) frames = key(0, it->first - start, {});
+            for (; it != events.end() && it->first < end; ++it)
             {
-                std::string frames;
-                scriptsByFrame.try_emplace(0);
-                for (auto it = scriptsByFrame.begin(); it != scriptsByFrame.end(); ++it)
-                {
-                    const auto next = std::next(it);
-                    frames += key(it->first, (next == scriptsByFrame.end() ? count : next->first) - it->first,
-                        {}, {}, it->second.empty() ? "" : actions(it->second));
-                }
-                output += layer("Actions", frames);
-                ++layerIndex;
+                const auto next = std::next(it);
+                const auto duration = (next == events.end() ? end : std::min(end, next->first)) - it->first;
+                const auto& cue = describe(it->second);
+                frames += key(it->first - start, duration, {}, cue.attributes, cue.body);
             }
-            if (!labels.empty())
-            {
-                std::string frames;
-                labels.try_emplace(0);
-                for (auto it = labels.begin(); it != labels.end(); ++it)
-                {
-                    const auto next = std::next(it);
-                    frames += key(it->first, (next == labels.end() ? count : next->first) - it->first, {},
-                        it->second.empty() ? "" : " name=\"" + it->second + "\" labelType=\"name\"");
-                }
-                output += layer("Labels", frames);
-                ++layerIndex;
-            }
+            output += layer(title, frames);
+            ++layerIndex;
+        };
+        for (const auto& [id, cues] : sequence.sounds)
+            addCues(std::format("Sound_{}", id), cues, [](const Cue& cue) -> const Cue& { return cue; });
+        addCues("Actions", sequence.actions, [](const auto& code) { return Cue{{}, actions(code)}; });
+        addCues("Labels", sequence.labels, [](const auto& label)
+        {
+            return Cue{" name=\"" + label + "\" labelType=\"name\"", {}};
+        });
+
+        // A display object is persistent. Recreate active placements at the start of each scene
+        // even if its first SWF tag is only a move or a ShowFrame.
+        Depths depths;
+        for (const auto& [depth, changes] : sequence.depths)
+        {
+            auto it = changes.lower_bound(start);
+            if (it != changes.begin() && (it == changes.end() || it->first > start) && std::prev(it)->second.id)
+                depths[depth][0] = std::prev(it)->second;
+            for (; it != changes.end() && it->first < end; ++it)
+                depths[depth][it->first - start] = it->second;
         }
         // SWF stores a mask below the depths it clips. Animate requires a parent layer above them.
         std::map<unsigned, unsigned> masks;
@@ -734,7 +775,7 @@ class Project
             {
                 const auto next = std::next(it);
                 const auto end = next == changes.end() ? count : next->first;
-                frames += key(it->first, end - it->first, element(it->second, !index));
+                frames += key(it->first, end - it->first, element(it->second, root));
             }
             output += layer(std::format("Depth_{}", depth), frames, properties);
             emitted.insert(depth);
@@ -784,12 +825,12 @@ public:
                 warn(std::format("Média #{} : {}", *tag.character_id, ex.what()));
             }
         }
-        const auto root = track("Scene 1", layers({}));
+        const auto root = timelines({}, "Scene 1");
         for (std::size_t i = 0; i < movie.tags().size(); ++i)
         {
             const auto& tag = movie.tags()[i];
             if (tag.character_id && (tag.code == 39 || is_button_tag(tag.code)))
-                symbol(tag.code, *tag.character_id, name(tag.code, *tag.character_id), layers(i));
+                symbol(tag.code, *tag.character_id, name(tag.code, *tag.character_id), timelines(i, name(tag.code, *tag.character_id)));
         }
         for (std::size_t i = 0; i < movie.tags().size(); ++i)
         {
@@ -798,7 +839,8 @@ public:
             const auto id = *tag.character_id;
             const auto draw = [&](const ShapeDrawing& shape, unsigned ratio)
             {
-                symbol(tag.code, id, name(tag.code, id, ratio), layer("Art", key(0, 1, vector_art(shape))));
+                const auto title = name(tag.code, id, ratio);
+                symbol(tag.code, id, title, track(title, layer("Art", key(0, 1, vector_art(shape)))));
             };
             if (is_editable_shape(tag.code))
                 draw(read_shape_drawing(tag.code, movie.data(i)), 0);
