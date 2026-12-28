@@ -1,4 +1,5 @@
 #include "Binary.hpp"
+#include "TimelineData.hpp"
 #include "Avm1Code.hpp"
 #include "ClassEditing.hpp"
 #include "ResourceEditing.hpp"
@@ -17,11 +18,9 @@ namespace flash
 {
 namespace
 {
-struct Position
-{
-    double a = 1, b = 0, c = 0, d = 1, x = 0, y = 0;
-    bool operator==(const Position&) const = default;
-};
+using timeline::Position;
+using timeline::Instance;
+using timeline::ColorTransform;
 
 Position operator*(const Position& l, const Position& r)
 {
@@ -63,30 +62,6 @@ struct Bounds
             for (const auto y : {shape.y1, shape.y2})
                 add(p.a * x + p.c * y + p.x, p.b * x + p.d * y + p.y);
     }
-};
-
-struct ColorTransform
-{
-    std::array<int, 4> multiplier{256, 256, 256, 256};
-    std::array<int, 4> addition{};
-    bool operator==(const ColorTransform&) const = default;
-
-    double opacity() const { return std::clamp(multiplier[3] / 256.0 + addition[3] / 255.0, 0.0, 1.0); }
-};
-
-struct Instance
-{
-    unsigned id{}, placed{}, clip_end{}, ratio{};
-    Position transform;
-    double opacity = 1.0;
-    ColorTransform color;
-    bool unsupported = false, visible = true;
-    std::string name;
-    std::string filters;
-    std::string metadata;
-    unsigned blend{};
-    std::vector<std::array<unsigned, 3>> clip_actions;
-    bool operator==(const Instance&) const = default;
 };
 
 struct Display
@@ -409,8 +384,8 @@ void read_button(const Movie& movie, std::size_t index, Accept accept)
         {
             item.color = read_color_transform(input, true);
             item.opacity = item.color.opacity();
-            if (flags & 16) read_filters(input, nullptr);
-            if (flags & 32) input.skip(1);
+            if (flags & 16) item.filters = read_filters(input, &item.unsupported);
+            if (flags & 32) item.blend = input.u8();
         }
         accept(flags, depth, std::move(item));
     }
@@ -1044,6 +1019,51 @@ TimelinePreview::Frame TimelinePreview::render(Pose pose)
     const auto& bounds = hits->viewport;
     const auto aspect = std::max(20.0, bounds.x2 - bounds.x1) / std::max(20.0, bounds.y2 - bounds.y1);
     return {std::move(picture), {std::move(hits), state.scene.nested_animation(), aspect}};
+}
+
+void timeline::visit_placements(const Movie& movie, std::optional<std::size_t> symbol, const PlacementVisitor& visit)
+{
+    if (symbol && is_button_tag(movie.tags().at(*symbol).code))
+    {
+        std::array<Display, 4> states;
+        std::set<unsigned> depths;
+        read_button(movie, *symbol, [&](unsigned flags, unsigned depth, const Instance& item)
+        {
+            depths.insert(depth);
+            for (unsigned i = 0; i < states.size(); ++i)
+                if (flags & (1u << i))
+                    states[i].layers[depth] = item;
+        });
+        for (auto depth : depths)
+            for (unsigned i = 0; i < states.size(); ++i)
+                visit(i, depth, states[i].layers[depth]);
+        return;
+    }
+
+    Display display;
+    unsigned frame = 0;
+    for (std::size_t i = symbol ? *symbol + 1 : 0; i < movie.tags().size(); i = movie.tags()[i].next_sibling)
+    {
+        const auto code = movie.tags()[i].code;
+        if (!code) break;
+        if (code == 1) { ++frame; continue; }
+        if (code != 4 && code != 26 && code != 70 && code != 94 && code != 5 && code != 28) continue;
+        Reader input(movie.data(i));
+        input.skip(code == 28 ? 0 : code == 26 ? 1 : 2);
+        const auto depth = input.u16();
+        if (code == 5 || code == 28)
+        {
+            display.layers.erase(depth);
+            visit(frame, depth, {});
+        }
+        else
+        {
+            bool omitted = false;
+            place_object(display, code, movie.data(i), frame, &omitted);
+            if (const auto it = display.layers.find(depth); it != display.layers.end())
+                visit(frame, depth, it->second);
+        }
+    }
 }
 
 bool is_button_tag(unsigned code) noexcept { return code == 7 || code == 34; }

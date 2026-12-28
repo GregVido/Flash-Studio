@@ -1,4 +1,5 @@
 #include "../FlashCore/Swf.hpp"
+#include "../FlashCore/FlaExport.hpp"
 #include "../FlashCore/Abc.hpp"
 #include "../FlashCore/Search.hpp"
 #include "../FlashCore/Symbols.hpp"
@@ -160,6 +161,7 @@ void usage()
   FlashTool class-edit <film.swf> <tag-abc> <classe> <source.as> <copie.swf> <asc.jar>
   FlashTool class-new <film.swf> <classe> <source.as> <copie.swf> <asc.jar>
   FlashTool export-all <film.swf> <dossier>
+  FlashTool --owner export-fla <film.swf> <dossier vide>
   FlashTool export-project <film.swf> <dossier vide>
   FlashTool export-html5 <film.swf> <dossier vide> [espace de travail] [--js|--wasm]
   FlashTool export-html5-classes <film.swf> <classes.js>
@@ -426,6 +428,14 @@ int wmain(int argc, wchar_t** argv)
             const auto report = command == L"export-visuals" ? flash::export_visuals(movie, argv[3], argv[4]) :
                 command == L"export-all" ? flash::export_all(movie, argv[3]) : flash::export_project(movie, argv[3]);
             std::cout << std::format("{} fichiers exportés, {} tags en échec.\n", report.files, report.failed);
+            for (const auto& error : report.errors)
+                std::cerr << error << '\n';
+            return report.failed ? 3 : 0;
+        }
+        else if (argc == 4 && command == L"export-fla")
+        {
+            const auto report = flash::export_fla(flash::Movie::open(argv[2]), argv[3], argv[2]);
+            std::cout << std::format("Projet Adobe Animate : {} fichiers, {} avertissements.\n", report.files, report.failed);
             for (const auto& error : report.errors)
                 std::cerr << error << '\n';
             return report.failed ? 3 : 0;

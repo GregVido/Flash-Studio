@@ -1,0 +1,42 @@
+#pragma once
+
+#include "Swf.hpp"
+
+#include <algorithm>
+
+namespace flash::timeline
+{
+struct Position
+{
+    double a = 1, b = 0, c = 0, d = 1, x = 0, y = 0;
+    bool operator==(const Position&) const = default;
+};
+
+struct ColorTransform
+{
+    std::array<int, 4> multiplier{256, 256, 256, 256};
+    std::array<int, 4> addition{};
+    bool operator==(const ColorTransform&) const = default;
+
+    double opacity() const { return std::clamp(multiplier[3] / 256.0 + addition[3] / 255.0, 0.0, 1.0); }
+};
+
+struct Instance
+{
+    unsigned id{}, placed{}, clip_end{}, ratio{};
+    Position transform;
+    double opacity = 1.0;
+    ColorTransform color;
+    bool unsupported = false, visible = true;
+    std::string name;
+    std::string filters;
+    std::string metadata;
+    unsigned blend{};
+    std::vector<std::array<unsigned, 3>> clip_actions;
+    bool operator==(const Instance&) const = default;
+};
+
+// Frame indices here are zero-based. An empty instance removes the occupant of a depth.
+using PlacementVisitor = std::function<void(unsigned frame, unsigned depth, const Instance& item)>;
+void visit_placements(const Movie& movie, std::optional<std::size_t> symbol, const PlacementVisitor& visit);
+}

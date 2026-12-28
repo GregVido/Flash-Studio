@@ -1,0 +1,482 @@
+#include "FlaExport.hpp"
+#include "Compression.hpp"
+#include "ShapeEditing.hpp"
+#include "TimelineData.hpp"
+
+#include <format>
+#include <fstream>
+#include <map>
+#include <set>
+
+namespace flash
+{
+namespace
+{
+using namespace timeline;
+constexpr auto xfl = "xmlns=\"http://ns.adobe.com/xfl/2008/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"";
+
+// FLA is a ZIP of XFL files. Keep only the directory and one compressed entry in memory.
+class Archive
+{
+    std::ofstream out;
+    Bytes directory;
+    unsigned count{};
+
+    std::uint32_t offset()
+    {
+        const auto pos = static_cast<std::streamoff>(out.tellp());
+        if (pos < 0 || pos > UINT32_MAX)
+            throw std::runtime_error("Le projet dépasse la limite ZIP32 de 4 Gio.");
+        return static_cast<std::uint32_t>(pos);
+    }
+
+    void write(ByteView data)
+    {
+        out.write(reinterpret_cast<const char*>(data.data()), data.size());
+    }
+
+    static std::uint32_t checksum(ByteView data)
+    {
+        static constexpr auto table = []
+        {
+            std::array<std::uint32_t, 256> values{};
+            for (unsigned i = 0; i < values.size(); ++i)
+            {
+                auto crc = i;
+                for (int j = 0; j < 8; ++j)
+                    crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0u);
+                values[i] = crc;
+            }
+            return values;
+        }();
+        std::uint32_t crc = UINT32_MAX;
+        for (auto byte : data)
+            crc = (crc >> 8) ^ table[(crc ^ byte) & 255];
+        return ~crc;
+    }
+
+public:
+    explicit Archive(const std::filesystem::path& path)
+    {
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        out.open(path, std::ios::binary);
+        add("mimetype", "application/vnd.adobe.xfl");
+        add("Document.xfl", "PROXY-CS5");
+    }
+
+    void add(std::string_view name, ByteView data, bool compress = false)
+    {
+        if (count >= 65534 || name.size() > UINT16_MAX || data.size() > UINT32_MAX)
+            throw std::runtime_error("Limite du format ZIP32 atteinte.");
+        const auto start = offset();
+        const auto zipped = compress ? deflate_zlib(data) : Bytes{};
+        const auto content = compress ? ByteView(zipped).subspan(2, zipped.size() - 6) : data;
+        Bytes common;
+        put16(common, 20);
+        put16(common, 0x800);
+        put16(common, compress ? 8 : 0);
+        put16(common, 0);
+        put16(common, 33);
+        put32(common, checksum(data));
+        put32(common, static_cast<std::uint32_t>(content.size()));
+        put32(common, static_cast<std::uint32_t>(data.size()));
+        put16(common, static_cast<std::uint16_t>(name.size()));
+        put16(common, 0);
+        Bytes header;
+        put32(header, 0x04034b50);
+        append(header, common);
+        header.insert(header.end(), name.begin(), name.end());
+        write(header);
+        write(content);
+        put32(directory, 0x02014b50);
+        put16(directory, 20);
+        append(directory, common);
+        directory.insert(directory.end(), 10, 0);
+        put32(directory, start);
+        directory.insert(directory.end(), name.begin(), name.end());
+        ++count;
+    }
+
+    void add(std::string_view name, std::string_view text)
+    {
+        add(name, ByteView(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()), text.size() >= 128);
+    }
+
+    void finish()
+    {
+        const auto start = offset();
+        const auto size = static_cast<std::uint32_t>(directory.size());
+        put32(directory, 0x06054b50);
+        put32(directory, 0);
+        put16(directory, static_cast<std::uint16_t>(count));
+        put16(directory, static_cast<std::uint16_t>(count));
+        put32(directory, size);
+        put32(directory, start);
+        put16(directory, 0);
+        write(directory);
+        offset();
+        out.close();
+    }
+};
+
+std::string xml(std::string_view value)
+{
+    std::string out;
+    for (unsigned char c : value)
+        switch (c)
+        {
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '&': out += "&amp;"; break;
+        case '"': out += "&quot;"; break;
+        case '\n': out += "&#10;"; break;
+        case '\r': out += "&#13;"; break;
+        case '\t': out += "&#9;"; break;
+        default: if (c >= 32) out += static_cast<char>(c);
+        }
+    return out;
+}
+
+std::string matrix(const Position& p)
+{
+    // Edge geometry and gradient bases stay in twips. Matrix translation is in stage pixels.
+    return std::format("<matrix><Matrix a=\"{}\" b=\"{}\" c=\"{}\" d=\"{}\" tx=\"{}\" ty=\"{}\"/></matrix>",
+        p.a, p.b, p.c, p.d, p.x / 20, p.y / 20);
+}
+
+std::string paint(const ShapePaint& fill)
+{
+    const auto rgba = [](ShapeColor color)
+    {
+        return std::format("color=\"#{:02X}{:02X}{:02X}\" alpha=\"{}\"", color[0], color[1], color[2], color[3] / 255.0);
+    };
+    if (!fill.type)
+        return "<SolidColor " + rgba(fill.color) + "/>";
+    const auto& m = fill.matrix;
+    const auto transform = matrix({m.scale_x, m.skew_y, m.skew_x, m.scale_y, double(m.x), double(m.y)});
+    if (fill.type >= 0x40)
+        return std::format("<BitmapFill bitmapPath=\"Bitmap_{}.png\" bitmapIsClipped=\"{}\">{}</BitmapFill>",
+            fill.bitmap, bool(fill.type & 1), transform);
+    const auto kind = fill.type == 0x10 ? "LinearGradient" : "RadialGradient";
+    const auto spread = fill.gradient_flags >> 6;
+    auto result = std::format("<{} spreadMethod=\"{}\"", kind, spread == 1 ? "reflect" : spread == 2 ? "repeat" : "pad");
+    if (fill.type == 0x13) result += std::format(" focalPointRatio=\"{}\"", fill.focal / 256.0);
+    if (fill.gradient_flags & 0x10) result += " interpolationMethod=\"linearRGB\"";
+    result += ">" + transform;
+    for (const auto& stop : fill.stops)
+        result += std::format("<GradientEntry {} ratio=\"{}\"/>", rgba(stop.color), stop.ratio / 255.0);
+    return result + "</" + kind + ">";
+}
+
+std::string vector_art(const ShapeDrawing& shape)
+{
+    std::string styles = "<fills>";
+    for (std::size_t i = 1; i < shape.fills.size(); ++i)
+        styles += std::format("<FillStyle index=\"{}\">{}</FillStyle>", i, paint(shape.fills[i]));
+    styles += "</fills><strokes>";
+    for (std::size_t i = 1; i < shape.strokes.size(); ++i)
+    {
+        const auto& line = shape.strokes[i];
+        constexpr auto caps = std::array{"round", "none", "square", "round"};
+        constexpr auto joints = std::array{"round", "bevel", "miter", "round"};
+        constexpr auto scales = std::array{"normal", "horizontal", "vertical", "none"};
+        styles += std::format("<StrokeStyle index=\"{}\"><SolidStroke weight=\"{}\" scaleMode=\"{}\" caps=\"{}\""
+            " joints=\"{}\" miterLimit=\"{}\"><fill>{}</fill></SolidStroke></StrokeStyle>", i, line.width / 20.0,
+            scales[(line.flags >> 9) & 3], caps[line.flags >> 14], joints[(line.flags >> 12) & 3],
+            line.miter / 256.0, paint(line.paint));
+    }
+    styles += "</strokes>";
+    std::string result;
+    const ShapeEdge* previous = nullptr;
+    for (const auto& edge : shape.edges)
+    {
+        const bool layer = !previous || previous->layer != edge.layer;
+        if (layer || previous->fill0 != edge.fill0 || previous->fill1 != edge.fill1 ||
+            previous->stroke != edge.stroke || previous->to != edge.from)
+        {
+            if (previous) result += "\"/>";
+            if (layer)
+            {
+                if (previous) result += "</edges></DOMShape>";
+                if (styles.size() + result.size() > max_file_size)
+                    throw std::runtime_error("Forme XFL trop complexe.");
+                result += "<DOMShape>" + styles + "<edges>";
+            }
+            result += "<Edge";
+            if (edge.fill0) result += std::format(" fillStyle0=\"{}\"", edge.fill0);
+            if (edge.fill1) result += std::format(" fillStyle1=\"{}\"", edge.fill1);
+            if (edge.stroke) result += std::format(" strokeStyle=\"{}\"", edge.stroke);
+            result += std::format(" edges=\"!{} {}", edge.from.x, edge.from.y);
+        }
+        if (edge.control) result += std::format("[{} {} ", edge.control->x, edge.control->y);
+        else result += '|';
+        result += std::format("{} {}", edge.to.x, edge.to.y);
+        previous = &edge;
+    }
+    if (previous) result += "\"/></edges></DOMShape>";
+    return result;
+}
+
+std::string key(unsigned index, unsigned duration, std::string elements, std::string attributes = {}, std::string body = {})
+{
+    return std::format("<DOMFrame index=\"{}\" duration=\"{}\" keyMode=\"9728\"{}>{}<elements>{}</elements></DOMFrame>",
+        index, duration, attributes, body, elements);
+}
+
+std::string layer(std::string_view name, const std::string& frames, std::string attributes = {})
+{
+    return std::format("<DOMLayer name=\"{}\" color=\"#6088D2\"{}><frames>{}</frames></DOMLayer>", name, attributes, frames);
+}
+
+std::string track(std::string_view name, const std::string& layers)
+{
+    return std::format("<DOMTimeline name=\"{}\"><layers>{}</layers></DOMTimeline>", name, layers);
+}
+
+class Project
+{
+    const Movie& movie;
+    Archive& archive;
+    ExportReport report;
+    std::set<std::string> warnings;
+    std::string symbols, media;
+    std::map<unsigned, std::set<unsigned>> ratios;
+
+    void warn(std::string reason)
+    {
+        if (warnings.insert(reason).second)
+        {
+            ++report.failed;
+            report.errors.push_back(std::move(reason));
+        }
+    }
+
+    static std::string name(unsigned code, unsigned id, unsigned ratio = 0)
+    {
+        if (code == 39) return std::format("Clip_{}", id);
+        if (is_button_tag(code)) return std::format("Button_{}", id);
+        if (code == 46 || code == 84) return std::format("Morph_{}_{}", id, ratio);
+        return std::format("Shape_{}", id);
+    }
+
+    static std::string symbol_type(unsigned code)
+    {
+        if (code == 39) return {};
+        return is_button_tag(code) ? " symbolType=\"button\"" : " symbolType=\"graphic\"";
+    }
+
+    void symbol(unsigned code, std::string title, const std::string& layers)
+    {
+        const auto filename = title + ".xml";
+        archive.add("LIBRARY/" + filename, std::format("<DOMSymbolItem {} name=\"{}\"{}><timeline>{}</timeline></DOMSymbolItem>",
+            xfl, title, symbol_type(code), track(title, layers)));
+        symbols += "<Include href=\"" + filename + "\"/>";
+    }
+
+    std::string element(const Instance& item, bool root)
+    {
+        if (!item.id) return {};
+        const auto index = movie.character(item.id);
+        if (!index)
+        {
+            warn(std::format("Symbole #{} introuvable.", item.id));
+            return {};
+        }
+        const auto code = movie.tags()[*index].code;
+        auto p = item.transform;
+        if (root)
+        {
+            p.x -= movie.header().left;
+            p.y -= movie.header().top;
+        }
+        std::string attributes;
+        if (!item.name.empty()) attributes += " name=\"" + xml(item.name) + "\"";
+        if (!item.visible) attributes += " isVisible=\"false\"";
+        constexpr auto modes = std::array{"normal", "normal", "layer", "multiply", "screen", "lighten", "darken",
+            "difference", "add", "subtract", "invert", "alpha", "erase", "overlay", "hardlight"};
+        if (item.blend > 1 && item.blend < modes.size())
+            attributes += std::format(" blendMode=\"{}\"", modes[item.blend]);
+        if (!item.filters.empty() || (item.unsupported && !item.blend))
+            warn(std::format("Symbole #{} : vérifier les effets de placement.", item.id));
+        std::string body = matrix(p);
+        if (item.color != ColorTransform{})
+        {
+            constexpr auto channels = std::array{"red", "green", "blue", "alpha"};
+            body += "<color><Color";
+            for (unsigned i = 0; i < channels.size(); ++i)
+                body += std::format(" {}Multiplier=\"{}\" {}Offset=\"{}\"", channels[i], item.color.multiplier[i] / 256.0,
+                    channels[i], item.color.addition[i]);
+            body += "/></color>";
+        }
+        if (code == 46 || code == 84)
+            ratios[item.id].insert(item.ratio);
+        else if (!is_editable_shape(code) && code != 39 && !is_button_tag(code))
+        {
+            warn(std::format("Symbole #{} ({}) non représenté.", item.id, tag_name(code)));
+            return {};
+        }
+        if (code != 39 && !is_button_tag(code)) attributes += " loop=\"single frame\"";
+        return std::format("<DOMSymbolInstance libraryItemName=\"{}\"{}{}>{}</DOMSymbolInstance>",
+            name(code, item.id, item.ratio), symbol_type(code), attributes, body);
+    }
+
+    std::string layers(std::optional<std::size_t> index)
+    {
+        const auto button = index && is_button_tag(movie.tags()[*index].code);
+        const auto count = button ? 4u : std::max(1u, frame_count(movie, index));
+        // Retain deltas, not a full copy of the display list for every ShowFrame.
+        std::map<unsigned, std::map<unsigned, Instance>, std::greater<>> depths;
+        visit_placements(movie, index, [&](unsigned frame, unsigned depth, const Instance& item)
+        {
+            if (frame < count) depths[depth][frame] = item;
+        });
+        std::string output;
+        unsigned layerIndex = 0;
+        if (!button)
+        {
+            std::map<unsigned, std::string> labels;
+            unsigned frame = 0;
+            for (auto i = index ? *index + 1 : 0; i < movie.tags().size() && frame < count; i = movie.tags()[i].next_sibling)
+            {
+                const auto code = movie.tags()[i].code;
+                if (!code) break;
+                if (code == 1) ++frame;
+                if (code == 43) labels[frame] = xml(Reader(movie.data(i)).cstring());
+            }
+            if (!labels.empty())
+            {
+                std::string frames;
+                labels.try_emplace(0);
+                for (auto it = labels.begin(); it != labels.end(); ++it)
+                {
+                    const auto next = std::next(it);
+                    frames += key(it->first, (next == labels.end() ? count : next->first) - it->first, {},
+                        it->second.empty() ? "" : " name=\"" + it->second + "\" labelType=\"name\"");
+                }
+                output += layer("Labels", frames);
+                ++layerIndex;
+            }
+        }
+        // SWF stores a mask below the depths it clips. Animate requires a parent layer above them.
+        std::map<unsigned, unsigned> masks;
+        std::set<unsigned> emitted;
+        for (const auto& [depth, frames] : depths)
+            for (const auto& [frame, item] : frames)
+                if (item.clip_end > depth)
+                {
+                    if (masks.contains(depth) && masks[depth] != item.clip_end)
+                        warn(std::format("Masque de profondeur {} : plage variable.", depth));
+                    masks[depth] = item.clip_end;
+                }
+        const auto emit = [&](unsigned depth, std::string properties)
+        {
+            auto& changes = depths.at(depth);
+            changes.try_emplace(0);
+            std::string frames;
+            for (auto it = changes.begin(); it != changes.end(); ++it)
+            {
+                const auto next = std::next(it);
+                const auto end = next == changes.end() ? count : next->first;
+                frames += key(it->first, end - it->first, element(it->second, !index));
+            }
+            output += layer(std::format("Depth_{}", depth), frames, properties);
+            emitted.insert(depth);
+            ++layerIndex;
+        };
+        std::map<unsigned, unsigned> parents;
+        for (const auto& [depth, changes] : depths)
+        {
+            if (emitted.contains(depth)) continue;
+            const auto upper = masks.lower_bound(depth);
+            if (upper != masks.begin() && std::prev(upper)->second >= depth)
+            {
+                const auto mask = std::prev(upper)->first;
+                if (!emitted.contains(mask))
+                {
+                    parents[mask] = layerIndex;
+                    emit(mask, " layerType=\"mask\" locked=\"true\"");
+                }
+                emit(depth, std::format(" parentLayerIndex=\"{}\" locked=\"true\"", parents.at(mask)));
+            }
+            else emit(depth, {});
+        }
+        if (depths.empty()) output += layer("Layer_1", key(0, count, {}));
+        return output;
+    }
+
+public:
+    Project(const Movie& movie, Archive& archive) : movie(movie), archive(archive) {}
+
+    ExportReport build()
+    {
+        const auto stage = movie.stage_settings();
+        const auto root = track("Scene 1", layers({}));
+        for (std::size_t i = 0; i < movie.tags().size(); ++i)
+        {
+            const auto& tag = movie.tags()[i];
+            if (tag.character_id && (tag.code == 39 || is_button_tag(tag.code)))
+                symbol(tag.code, name(tag.code, *tag.character_id), layers(i));
+        }
+        for (std::size_t i = 0; i < movie.tags().size(); ++i)
+        {
+            const auto& tag = movie.tags()[i];
+            if (!tag.character_id) continue;
+            const auto id = *tag.character_id;
+            const auto draw = [&](const ShapeDrawing& shape, unsigned ratio)
+            {
+                symbol(tag.code, name(tag.code, id, ratio), layer("Art", key(0, 1, vector_art(shape))));
+            };
+            if (is_editable_shape(tag.code))
+                draw(read_shape_drawing(tag.code, movie.data(i)), 0);
+            else if (tag.code == 46 || tag.code == 84)
+            {
+                auto& used = ratios[id];
+                if (used.empty()) used.insert(0);
+                for (const auto ratio : used)
+                    draw(read_morph_drawing(tag.code, movie.data(i), ratio), ratio);
+            }
+        }
+        const auto& bg = stage.background;
+        archive.add("DOMDocument.xml", std::format("<DOMDocument {} width=\"{}\" height=\"{}\" frameRate=\"{}\""
+            " backgroundColor=\"#{:02X}{:02X}{:02X}\" currentTimeline=\"1\" xflVersion=\"2.3\">"
+            "<media>{}</media><symbols>{}</symbols><timelines>{}</timelines></DOMDocument>", xfl,
+            (double(stage.right) - stage.left) / 20, (double(stage.bottom) - stage.top) / 20,
+            stage.fps, bg[0], bg[1], bg[2], media, symbols, root));
+        archive.finish();
+        ++report.files;
+        return report;
+    }
+};
+}
+
+ExportReport export_fla(const Movie& movie, const std::filesystem::path& destination, const std::filesystem::path& source)
+{
+    namespace fs = std::filesystem;
+    if (fs::exists(destination) && (!fs::is_directory(destination) || !fs::is_empty(destination)))
+        throw std::runtime_error("Choisissez un dossier vide pour le projet Adobe Animate.");
+    fs::create_directories(destination);
+    const auto target = destination / (source.stem().empty() ? fs::path(L"Document.fla") : source.stem() += L".fla");
+    const auto temporary = destination / L"archive.part";
+    try
+    {
+        Archive archive(temporary);
+        auto report = Project(movie, archive).build();
+        if (report.failed)
+        {
+            std::string messages;
+            for (const auto& error : report.errors) messages += error + '\n';
+            report.log_file = destination / "export-fla.log";
+            write_text(report.log_file, messages);
+            ++report.files;
+        }
+        fs::rename(temporary, target);
+        return report;
+    }
+    catch (...)
+    {
+        std::error_code ignored;
+        fs::remove(temporary, ignored);
+        throw;
+    }
+}
+}
