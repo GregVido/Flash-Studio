@@ -41,6 +41,8 @@ struct Effect
     unsigned kind{}, flags{};
     double x{}, y{}, angle{}, distance{}, strength{};
     std::array<unsigned, 4> color{}, highlight{};
+    std::span<const std::array<unsigned, 4>> colors{};
+    ByteView ratios{};
 };
 using FormatEffect = std::string(*)(const Effect&);
 

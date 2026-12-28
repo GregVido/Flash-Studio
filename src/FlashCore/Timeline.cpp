@@ -101,7 +101,7 @@ std::string read_filters(Reader& input, bool* omitted, timeline::FormatEffect fo
     for (unsigned i = 0; i < count; ++i)
     {
         const auto kind = input.u8();
-        if (omitted && (!format || kind <= 3))
+        if (omitted && (!format || kind <= 4 || kind == 7))
             switch (kind)
             {
             case 0: case 1: case 2: case 3:
@@ -157,21 +157,26 @@ std::string read_filters(Reader& input, bool* omitted, timeline::FormatEffect fo
                 for (auto& color : colors)
                     for (auto& channel : color)
                         channel = input.u8();
-                std::string stops;
-                for (const auto& color : colors)
-                {
-                    if (!stops.empty())
-                        stops += ',';
-                    stops += std::format("[{},{},{},{},{}]", input.u8(), color[0], color[1], color[2], color[3]);
-                }
+                const auto ratios = input.take(stop_count);
                 const auto x = fixed(), y = fixed(), angle = fixed(), distance = fixed();
                 const auto strength = input.u16() / 256.0;
                 const auto flags = input.u8();
                 if (!stop_count || x < 0 || y < 0 || x > 255 || y > 255 || std::abs(distance) > 255)
                     *omitted = true;
+                else if (format)
+                    filters += format({kind, flags, x, y, angle, distance, strength, {}, {}, colors, ratios});
                 else
+                {
+                    std::string stops;
+                    for (std::size_t j = 0; j < colors.size(); ++j)
+                    {
+                        const auto& color = colors[j];
+                        if (j) stops += ',';
+                        stops += std::format("[{},{},{},{},{}]", ratios[j], color[0], color[1], color[2], color[3]);
+                    }
                     emit(std::format("[{},{:g},{:g},{:g},{:g},[{}],{:g},{},{}]", kind, x, y,
                         distance * std::cos(angle), distance * std::sin(angle), stops, strength, flags & 0xf0, flags & 15));
+                }
                 continue;
             }
             case 5:

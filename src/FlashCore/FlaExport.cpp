@@ -150,15 +150,27 @@ std::string matrix(const Position& p)
 
 std::string filter_xml(const Effect& filter)
 {
-    constexpr auto names = std::array{"DropShadowFilter", "BlurFilter", "GlowFilter", "BevelFilter"};
+    constexpr auto names = std::array{"DropShadowFilter", "BlurFilter", "GlowFilter", "BevelFilter",
+        "GradientGlowFilter", "", "", "GradientBevelFilter"};
     const auto flags = filter.flags;
-    const auto quality = filter.kind == 1 ? flags >> 3 : filter.kind == 3 ? flags & 15 : flags & 31;
+    const auto quality = filter.kind == 1 ? flags >> 3 : filter.kind >= 3 ? flags & 15 : flags & 31;
     auto result = std::format("<{} blurX=\"{}\" blurY=\"{}\" quality=\"{}\"", names.at(filter.kind),
         filter.x, filter.y, quality);
     if (filter.kind == 1) return result + "/>";
     result += std::format(" strength=\"{}\" knockout=\"{}\"", filter.strength, bool(flags & 64));
-    if (filter.kind == 0 || filter.kind == 3)
+    if (filter.kind == 0 || filter.kind >= 3)
         result += std::format(" angle=\"{}\" distance=\"{}\"", filter.angle * 180 / std::numbers::pi, filter.distance);
+    if (!filter.colors.empty())
+    {
+        result += std::format(" type=\"{}\">", flags & 128 ? "inner" : flags & 16 ? "full" : "outer");
+        for (std::size_t i = 0; i < filter.colors.size(); ++i)
+        {
+            const auto& color = filter.colors[i];
+            result += std::format("<GradientEntry color=\"#{:02X}{:02X}{:02X}\" alpha=\"{}\" ratio=\"{}\"/>",
+                color[0], color[1], color[2], color[3] / 255.0, filter.ratios[i] / 255.0);
+        }
+        return result + "</" + names[filter.kind] + ">";
+    }
     const auto& c = filter.color;
     if (filter.kind == 3)
     {
@@ -302,7 +314,7 @@ class Project
     {
         const auto filename = title + ".xml";
         archive.add("LIBRARY/" + filename, std::format("<DOMSymbolItem {} name=\"{}\"{}><timeline>{}</timeline></DOMSymbolItem>",
-            xfl, title, symbol_type(code) + linkage(id), timeline));
+            xfl, title, symbol_type(code) + (id ? linkage(id) : ""), timeline));
         symbols += "<Include href=\"" + filename + "\"/>";
     }
 
@@ -546,6 +558,7 @@ class Project
     }
 
     std::set<unsigned> bitmaps, sounds;
+    std::set<std::string> containers;
     std::map<unsigned, std::string> faces;
 
     void bitmap(unsigned id, std::size_t tag)
@@ -782,9 +795,27 @@ class Project
             warn(std::format("Symbole #{} ({}) non représenté.", item.id, tag_name(code)));
             return {};
         }
-        if (code != 39 && !is_button_tag(code)) attributes += " loop=\"single frame\"";
+        auto title = name(code, item.id, item.ratio);
+        auto type = symbol_type(code);
+        if (code != 39 && !is_button_tag(code))
+        {
+            // Animate flattens graphic symbols on publish. A one-frame clip is needed
+            // for filters, blend modes, instance names and runtime visibility to survive.
+            if (!item.filters.empty() || item.blend > 1 || !item.name.empty() || !item.visible)
+            {
+                const auto wrapper = "Instance_" + title;
+                if (containers.insert(wrapper).second)
+                {
+                    const auto art = std::format("<DOMSymbolInstance libraryItemName=\"{}\"{} loop=\"single frame\"/>", title, type);
+                    symbol(39, 0, wrapper, track(wrapper, layer("Art", key(0, 1, art))));
+                }
+                title = wrapper;
+                type.clear();
+            }
+            else attributes += " loop=\"single frame\"";
+        }
         return std::format("<DOMSymbolInstance libraryItemName=\"{}\"{}{}>{}</DOMSymbolInstance>",
-            name(code, item.id, item.ratio), symbol_type(code), attributes, body);
+            title, type, attributes, body);
     }
 
     using Changes = std::map<unsigned, Instance>;

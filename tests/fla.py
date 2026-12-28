@@ -224,6 +224,11 @@ try {
             assert render(original, 1) == render(published, 1)
         elif name == lab.stem:
             assert "DoABC" in tags and published.stat().st_size > 100_000
+            assert tags.count("PlaceObject3") >= 2
+            with zipfile.ZipFile(folder / (name + ".fla")) as archive:
+                symbols = b"".join(archive.read(path) for path in archive.namelist()
+                                   if path.startswith("LIBRARY/") and path.endswith(".xml"))
+                assert b"<GradientGlowFilter" in symbols and b"<GradientBevelFilter" in symbols
             source = (folder / "studio/lab/LabData.as").read_text(encoding="utf-8")
             chunks = re.findall(r'"([0-9a-f]{2,4096})"', source)
             assert chunks
