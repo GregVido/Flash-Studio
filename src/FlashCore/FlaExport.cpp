@@ -1,5 +1,7 @@
 #include "FlaExport.hpp"
 #include "FlaMedia.hpp"
+#include "ClassEditing.hpp"
+#include "ProjectExport.hpp"
 #include "Compression.hpp"
 #include "ShapeEditing.hpp"
 #include "TimelineData.hpp"
@@ -266,15 +268,149 @@ class Project
         return is_button_tag(code) ? " symbolType=\"button\"" : " symbolType=\"graphic\"";
     }
 
-    void symbol(unsigned code, std::string title, const std::string& layers)
+    void symbol(unsigned code, unsigned id, std::string title, const std::string& layers)
     {
         const auto filename = title + ".xml";
         archive.add("LIBRARY/" + filename, std::format("<DOMSymbolItem {} name=\"{}\"{}><timeline>{}</timeline></DOMSymbolItem>",
-            xfl, title, symbol_type(code), track(title, layers)));
+            xfl, title, symbol_type(code) + linkage(id), track(title, layers)));
         symbols += "<Include href=\"" + filename + "\"/>";
     }
 
     std::filesystem::path destination;
+    std::map<unsigned, std::string> identifiers;
+    std::map<std::size_t, std::string> frameScripts;
+    bool as3 = false;
+
+    std::string linkage(unsigned id)
+    {
+        if (const auto i = movie.character(id))
+            for (const auto& script : movie.resource_scripts(*i))
+                if (const auto type = std::get_if<std::string>(&script); type && valid_as3_class_name(*type))
+                    return std::format(" linkageExportForAS=\"true\" linkageExportInFirstFrame=\"true\""
+                        " linkageClassName=\"{}\" linkageBaseClass=\"{}\"", xml(*type), as3_resource_base(movie.tags()[*i].code));
+        if (const auto it = identifiers.find(id); it != identifiers.end())
+            return std::format(" linkageExportForAS=\"true\" linkageIdentifier=\"{}\"", xml(it->second));
+        return {};
+    }
+
+    void source(const std::filesystem::path& file, std::string_view text)
+    {
+        const auto path = destination / file;
+        std::filesystem::create_directories(path.parent_path());
+        if (std::filesystem::exists(path))
+            throw std::runtime_error("Nom de fichier de script en conflit.");
+        write_text(path, text);
+        ++report.files;
+    }
+
+    void classes(std::size_t tag)
+    {
+        const AbcModule abc(abc_bytecode(movie, tag));
+        if (abc.classes().empty() && !abc.methods().empty())
+            warn(std::format("ABC {} : code sans classe de document.", tag));
+        for (std::size_t i = 0; i < abc.classes().size(); ++i)
+        {
+            const auto& type = abc.classes()[i];
+            try
+            {
+                const auto code = abc.decompile_class(i);
+                auto path = project_class_path(type);
+                auto qualified = path.generic_string();
+                qualified.resize(qualified.size() - 3);
+                std::replace(qualified.begin(), qualified.end(), '/', '.');
+                if (!valid_as3_class_name(type.qualified) || qualified != type.qualified ||
+                    std::filesystem::exists(destination / path))
+                {
+                    path = std::format("recovered/abc-{}-{}.as", tag, i);
+                    warn(std::format("ABC {} : classe {} à renommer dans {}.", tag, type.qualified, path.generic_string()));
+                }
+                source(path, code.text);
+                if (code.text.find("Corps AVM2 non reconstruit") != std::string::npos || !code.display_aliases.empty())
+                    warn(std::format("Classe {} : vérifier le code AS3 reconstruit.", type.qualified));
+            }
+            catch (const std::exception& ex)
+            {
+                warn(std::format("Classe {} : {}", type.qualified, ex.what()));
+            }
+        }
+    }
+
+    void scripts()
+    {
+        as3 = supports_as3_class_creation(movie);
+        bool legacy = false;
+        for (std::size_t i = 0; i < movie.tags().size(); ++i)
+        {
+            const auto code = movie.tags()[i].code;
+            try
+            {
+                if (code == 56)
+                {
+                    Reader names(movie.data(i));
+                    const auto count = names.u16();
+                    for (unsigned j = 0; j < count; ++j)
+                    {
+                        const auto id = names.u16();
+                        identifiers[id] = names.cstring();
+                    }
+                }
+                else if (code == 72 || code == 82)
+                {
+                    as3 = true;
+                    classes(i);
+                }
+                else if (has_avm1_actions(movie, i))
+                {
+                    legacy = true;
+                    const auto text = decompile(movie, i);
+                    if (code == 12) frameScripts[i] = text;
+                    else source(std::format("avm1/{}-{}.as", tag_name(code), i), text);
+                }
+                else if (code == 87)
+                {
+                    const auto data = extract(movie, i);
+                    if (data)
+                    {
+                        std::filesystem::create_directories(destination / "binary");
+                        write_file(destination / "binary" / std::format("data-{}.bin", i), data->bytes);
+                        ++report.files;
+                        warn("Données binaires enregistrées séparément dans binary, liaison à rétablir.");
+                    }
+                }
+                else if (code == 60 || code == 61) warn("Vidéo incorporée non reconstruite.");
+            }
+            catch (const std::exception& ex)
+            {
+                warn(std::format("Tag {} ({}) : {}", i, tag_name(code), ex.what()));
+            }
+        }
+        if (legacy)
+            warn("AS1/AS2 : les actions d’image nécessitent Flash Professional compatible. "
+                "Les autres actions sont fournies séparément dans avm1 et doivent être rattachées.");
+        auto document = movie.document_class().value_or("");
+        if (!document.empty() && !valid_as3_class_name(document))
+        {
+            warn("Nom de classe du document non compilable.");
+            document.clear();
+        }
+        // Only relative source paths. Never inherit an output path or command from the input.
+        archive.add("PublishSettings.xml", std::format(
+            "<flash_profiles><flash_profile version=\"1.0\" name=\"Default\" current=\"true\">"
+            "<PublishFormatProperties enabled=\"true\"><defaultNames>1</defaultNames><flash>1</flash>"
+            "<html>0</html><flashDefaultName>1</flashDefaultName></PublishFormatProperties>"
+            "<PublishFlashProperties enabled=\"true\"><Version>{}</Version><ActionScriptVersion>{}</ActionScriptVersion>"
+            "<AS3PackagePaths>.</AS3PackagePaths><DocumentClass>{}</DocumentClass><CompressMovie>1</CompressMovie>"
+            "<AS3AutoDeclare>4096</AS3AutoDeclare><AS3ExportFrame>1</AS3ExportFrame>"
+            "</PublishFlashProperties></flash_profile></flash_profiles>", as3 ? 43 : 10, as3 ? 3 : 2, xml(document)));
+    }
+
+    static std::string actions(std::string script)
+    {
+        for (auto pos = script.find("]]>"); pos != std::string::npos; pos = script.find("]]>", pos + 15))
+            script.replace(pos, 3, "]]]]><![CDATA[>");
+        return "<Actionscript><script><![CDATA[" + script + "]]></script></Actionscript>";
+    }
+
     std::set<unsigned> bitmaps, sounds;
     std::map<unsigned, std::string> faces;
 
@@ -292,7 +428,7 @@ class Project
         archive.add("bin/" + file, cache);
         media += std::format("<DOMBitmapItem name=\"{0}\" href=\"{0}\" bitmapDataHRef=\"{1}\""
             " frameRight=\"{2}\" frameBottom=\"{3}\" allowSmoothing=\"true\" useImportedJPEGData=\"false\""
-            " compressionType=\"lossless\" originalCompressionType=\"lossless\"/>", title, file, width * 20, height * 20);
+            " compressionType=\"lossless\" originalCompressionType=\"lossless\"{4}/>", title, file, width * 20, height * 20, linkage(id));
         bitmaps.insert(id);
     }
 
@@ -325,8 +461,8 @@ class Project
         archive.add("LIBRARY/" + title, audio->bytes, true);
         archive.add("bin/" + file, samples, true);
         media += std::format("<DOMSoundItem name=\"{0}\" href=\"{0}\" soundDataHRef=\"{1}\""
-            " format=\"{2}kHz {3}bit {4}\" sampleCount=\"{5}\" dataLength=\"{6}\"/>", title, file,
-            rate / 1000, bits, channels == 1 ? "Mono" : "Stereo", size / (channels * bits / 8), size);
+            " format=\"{2}kHz {3}bit {4}\" sampleCount=\"{5}\" dataLength=\"{6}\"{7}/>", title, file,
+            rate / 1000, bits, channels == 1 ? "Mono" : "Stereo", size / (channels * bits / 8), size, linkage(id));
         sounds.insert(id);
     }
 
@@ -489,14 +625,29 @@ class Project
         if (!button)
         {
             output += sound_layers(index, count, layerIndex);
-            std::map<unsigned, std::string> labels;
+            std::map<unsigned, std::string> labels, scriptsByFrame;
             unsigned frame = 0;
             for (auto i = index ? *index + 1 : 0; i < movie.tags().size() && frame < count; i = movie.tags()[i].next_sibling)
             {
                 const auto code = movie.tags()[i].code;
                 if (!code) break;
                 if (code == 1) ++frame;
+                if (const auto script = frameScripts.find(i); script != frameScripts.end())
+                    scriptsByFrame[frame] += script->second + '\n';
                 if (code == 43) labels[frame] = xml(Reader(movie.data(i)).cstring());
+            }
+            if (!scriptsByFrame.empty())
+            {
+                std::string frames;
+                scriptsByFrame.try_emplace(0);
+                for (auto it = scriptsByFrame.begin(); it != scriptsByFrame.end(); ++it)
+                {
+                    const auto next = std::next(it);
+                    frames += key(it->first, (next == scriptsByFrame.end() ? count : next->first) - it->first,
+                        {}, {}, it->second.empty() ? "" : actions(it->second));
+                }
+                output += layer("Actions", frames);
+                ++layerIndex;
             }
             if (!labels.empty())
             {
@@ -566,6 +717,7 @@ public:
     ExportReport build()
     {
         const auto stage = movie.stage_settings();
+        scripts();
         for (std::size_t i = 0; i < movie.tags().size(); ++i)
         {
             const auto& tag = movie.tags()[i];
@@ -586,7 +738,7 @@ public:
         {
             const auto& tag = movie.tags()[i];
             if (tag.character_id && (tag.code == 39 || is_button_tag(tag.code)))
-                symbol(tag.code, name(tag.code, *tag.character_id), layers(i));
+                symbol(tag.code, *tag.character_id, name(tag.code, *tag.character_id), layers(i));
         }
         for (std::size_t i = 0; i < movie.tags().size(); ++i)
         {
@@ -595,7 +747,7 @@ public:
             const auto id = *tag.character_id;
             const auto draw = [&](const ShapeDrawing& shape, unsigned ratio)
             {
-                symbol(tag.code, name(tag.code, id, ratio), layer("Art", key(0, 1, vector_art(shape))));
+                symbol(tag.code, id, name(tag.code, id, ratio), layer("Art", key(0, 1, vector_art(shape))));
             };
             if (is_editable_shape(tag.code))
                 draw(read_shape_drawing(tag.code, movie.data(i)), 0);

@@ -103,6 +103,24 @@ def check(cli, root):
     assert doc.find(".//characters").text == "Hello <&>"
     assert files["LIBRARY/Shape_10.xml"].find(".//BitmapFill").get("bitmapPath") == "Bitmap_5.png"
 
+    # A legacy action must stay attached to the correct keyframe, including a literal CDATA terminator.
+    script = tag(12, b"\x96\x05\0\x00]]>\0\x26\0")
+    legacy = root / "Legacy.swf"
+    legacy.write_bytes(movie(tag(1) + script + tag(1), 2).replace(tag(69, b"\x08\0\0\0"), tag(69, bytes(4))))
+    out = root / "Legacy"
+    assert subprocess.run([cli, "--owner", "export-fla", legacy, out], capture_output=True).returncode == 3
+    with zipfile.ZipFile(out / "Legacy.fla") as archive:
+        doc = ET.fromstring(archive.read("DOMDocument.xml"))
+        assert "]]>" in doc.find(".//{*}DOMFrame[@index='1']/{*}Actionscript/{*}script").text
+        assert ET.fromstring(archive.read("PublishSettings.xml")).findtext(".//ActionScriptVersion") == "2"
+
+    example = Path(__file__).resolve().parents[1] / "examples/web/Prism.swf"
+    files = project(cli, root, "Linked", example.read_bytes())
+    assert files["PublishSettings.xml"].findtext(".//DocumentClass") == "Prism"
+    assert files["DOMDocument.xml"].find(".//DOMSoundItem").get("linkageClassName") == "PrismTone"
+    assert "class Prism extends Sprite" in (root / "Linked/Prism.as").read_text(encoding="utf-8")
+    assert (root / "Linked/PrismTone.as").exists()
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:

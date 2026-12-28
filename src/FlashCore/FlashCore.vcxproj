@@ -50,6 +50,7 @@
     <ClCompile Include="FlaExport.cpp" />
     <ClInclude Include="FlaExport.hpp" />
     <ClInclude Include="FlaMedia.hpp" />
+    <ClInclude Include="ProjectExport.hpp" />
     <ClInclude Include="TimelineData.hpp" />
     <ClCompile Include="BatchExport.cpp" />
     <ClCompile Include="ProjectExport.cpp" />

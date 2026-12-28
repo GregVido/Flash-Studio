@@ -1,4 +1,4 @@
-#include "Abc.hpp"
+#include "ProjectExport.hpp"
 #include "Binary.hpp"
 
 #include <format>
@@ -26,7 +26,7 @@ std::string component(std::string_view name)
     for (const auto c : name.substr(0, 85))
     {
         const auto ascii = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
+            (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' || c == '$';
         safe += ascii ? c : '_';
     }
     while (safe.ends_with('.'))
@@ -41,7 +41,9 @@ std::string component(std::string_view name)
     return safe.empty() ? "scripts" : safe;
 }
 
-std::filesystem::path class_path(const AbcClass& type)
+}
+
+std::filesystem::path project_class_path(const AbcClass& type)
 {
     std::filesystem::path relative;
     auto package = std::string_view(type.package);
@@ -54,6 +56,8 @@ std::filesystem::path class_path(const AbcClass& type)
     return relative / (component(type.name) + ".as");
 }
 
+namespace
+{
 std::size_t export_classes(const AbcModule& abc, const std::filesystem::path& destination)
 {
     std::map<std::string, std::vector<unsigned>> classes;
@@ -132,7 +136,7 @@ ExportReport export_project(const Movie& movie, const std::filesystem::path& des
                 for (std::size_t index = 0; index < abc.classes().size(); ++index)
                 {
                     const auto& type = abc.classes()[index];
-                    const auto relative = class_path(type);
+                    const auto relative = project_class_path(type);
                     auto file = std::filesystem::path("as3") / relative;
                     if (std::filesystem::exists(destination / file))
                         file = std::filesystem::path("as3-doublons") / std::format("abc-{}-classe-{}", i, index) / relative;
