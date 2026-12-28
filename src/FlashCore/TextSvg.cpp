@@ -1,4 +1,5 @@
 #include "Binary.hpp"
+#include "FlaMedia.hpp"
 #include "WebExport.hpp"
 
 #include <array>
@@ -68,7 +69,7 @@ GlyphTable font_glyphs(const Movie& movie, unsigned font)
     return {shapes, std::move(offsets), code == 75 ? 20480u : 1024u};
 }
 
-std::string glyph_path(const GlyphTable& table, unsigned index)
+Bytes glyph_shape(const GlyphTable& table, unsigned index)
 {
     if (table.offsets.empty() || index >= table.offsets.size() - 1)
         throw std::runtime_error("Indice de glyphe SWF hors limites.");
@@ -78,6 +79,13 @@ std::string glyph_path(const GlyphTable& table, unsigned index)
     const std::array<std::uint8_t, 10> prefix{0, 0, 0, 1, 0, 255, 255, 255, 255, 0};
     Bytes shape(prefix.begin(), prefix.end());
     append(shape, bytes);
+    return shape;
+}
+
+std::string glyph_path(const GlyphTable& table, unsigned index)
+{
+    const auto shape = glyph_shape(table, index);
+    if (shape.empty()) return {};
     const auto asset = export_shape(32, shape, nullptr);
     const std::string_view svg(reinterpret_cast<const char*>(asset.bytes.data()), asset.bytes.size());
     std::string geometry;
@@ -95,7 +103,7 @@ std::string glyph_path(const GlyphTable& table, unsigned index)
 }
 
 static Asset build_text_svg(const Movie& movie, std::size_t index, std::map<unsigned, FontPreview>* previews,
-    std::string* layout)
+    std::string* layout, ShapeDrawing* outlines = nullptr)
 {
     const auto code = movie.tags().at(index).code;
     if (code != 11 && code != 33)
@@ -126,6 +134,7 @@ static Asset build_text_svg(const Movie& movie, std::size_t index, std::map<unsi
     unsigned font = 0, height = 0;
     std::int64_t x = 0, y = 0;
     std::size_t glyph_total = 0;
+    std::map<std::uint64_t, ShapeDrawing> letters;
     while (const auto flags = input.u8())
     {
         if (!(flags & 128))
@@ -168,6 +177,12 @@ static Asset build_text_svg(const Movie& movie, std::size_t index, std::map<unsi
             const auto descent = preview->metrics ? std::to_string(std::lround((*preview->metrics)[1] * scale)) : "null";
             *layout += std::format("[{},{},{},{},{},{},{},[", x, y, height, argb, web::json_string(preview->name), ascent, descent);
         }
+        if (outlines)
+        {
+            ShapePaint fill;
+            for (unsigned c = 0; c < 4; ++c) fill.color[c] = static_cast<std::uint8_t>(color[c]);
+            outlines->fills.push_back(fill);
+        }
         svg += std::format("<g fill=\"#{:02X}{:02X}{:02X}\" fill-opacity=\"{:g}\">\n",
             color[0], color[1], color[2], color[3] / 255.0);
         for (unsigned i = 0; i < count; ++i)
@@ -181,6 +196,38 @@ static Asset build_text_svg(const Movie& movie, std::size_t index, std::map<unsi
                 *layout += std::format("{},{}", static_cast<unsigned>(character), advance);
             }
             const auto key = (std::uint64_t{font} << 32) | glyph;
+            if (outlines)
+            {
+                // Preserve the actual subset glyph, its baseline and the per-character SWF advance.
+                auto [letter, fresh] = letters.try_emplace(key);
+                if (fresh)
+                {
+                    const auto shape = glyph_shape(table->second, glyph);
+                    if (!shape.empty()) letter->second = read_shape_drawing(32, shape);
+                }
+                const auto point = [&](ShapePoint p)
+                {
+                    const auto px = x + p.x * scale, py = y + p.y * scale;
+                    const auto tx = matrix.scale_x * px + matrix.skew_x * py + matrix.x;
+                    const auto ty = matrix.skew_y * px + matrix.scale_y * py + matrix.y;
+                    if (std::abs(tx) > shape_coordinate_limit || std::abs(ty) > shape_coordinate_limit)
+                        throw std::runtime_error("Glyphe hors limites.");
+                    return ShapePoint{static_cast<int>(std::lround(tx)), static_cast<int>(std::lround(ty))};
+                };
+                for (auto edge : letter->second.edges)
+                {
+                    if (outlines->edges.size() >= shape_edge_limit)
+                        throw std::runtime_error("Texte vectoriel trop complexe.");
+                    edge.from = point(edge.from);
+                    edge.to = point(edge.to);
+                    if (edge.control) edge.control = point(*edge.control);
+                    if (edge.fill0) edge.fill0 = static_cast<unsigned>(outlines->fills.size() - 1);
+                    if (edge.fill1) edge.fill1 = static_cast<unsigned>(outlines->fills.size() - 1);
+                    outlines->edges.push_back(edge);
+                }
+                x += advance;
+                continue;
+            }
             auto [path, inserted] = paths.try_emplace(key);
             if (inserted)
                 path->second = glyph_path(table->second, glyph);
@@ -197,6 +244,13 @@ static Asset build_text_svg(const Movie& movie, std::size_t index, std::map<unsi
     svg += "</g>\n</svg>\n";
     if (layout) *layout += "]}";
     return {L".svg", Bytes(svg.begin(), svg.end())};
+}
+
+ShapeDrawing fla::outlined_text(const Movie& movie, std::size_t tag)
+{
+    ShapeDrawing result;
+    build_text_svg(movie, tag, nullptr, nullptr, &result);
+    return result;
 }
 
 Asset text_svg(const Movie& movie, std::size_t index)

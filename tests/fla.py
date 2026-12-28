@@ -6,6 +6,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 from smoke import bits, rectangle, shape, tag
 
@@ -39,6 +40,16 @@ def motion():
                  tag(28, b"\x07\0") + tag(1), 4)
 
 
+def media():
+    pixels = bytes((255, 247, 0, 3, 128, 5, 15, 20)) * 32
+    bitmap = tag(36, struct.pack("<HBHH", 5, 5, 8, 8) + zlib.compress(pixels))
+    sound = tag(14, struct.pack("<HBI", 6, 0x3a, 2205) + bytes(4410))
+    field = tag(37, struct.pack("<H", 7) + rectangle(3200, 600) +
+                b"\x84\x00\x02\x03\x05\xff\0Hello <&>\0")
+    return movie(bitmap + sound + field + shape(10, texture=5, repeat=True) + place(1, 10, 100, 140) +
+                 place(2, 7, 1200, 1600, b"message") + tag(15, struct.pack("<HBH", 6, 4, 2)) + tag(1))
+
+
 def project(cli, root, filename, data):
     path = root / (filename + ".swf")
     path.write_bytes(data)
@@ -52,6 +63,10 @@ def project(cli, root, filename, data):
     assert (folder / (filename + ".fla")).read_bytes() == previous
     with zipfile.ZipFile(folder / (filename + ".fla")) as archive:
         assert archive.testzip() is None
+        if filename == "Media":
+            assert len(archive.read("bin/M 6 1.dat")) == 4410
+            data = archive.read("bin/M 5 1.dat")
+            assert zlib.decompress(data[28:30] + data[32:-2])[:4] == bytes((255, 247, 0, 3))
         assert archive.read("mimetype") == b"application/vnd.adobe.xfl"
         return {name: ET.fromstring(archive.read(name).replace(b' xmlns="http://ns.adobe.com/xfl/2008/"', b""))
                 for name in archive.namelist() if name.endswith(".xml")}
@@ -78,6 +93,15 @@ def check(cli, root):
     layers = files["DOMDocument.xml"].findall(".//DOMLayer")
     assert layers[0].get("layerType") == "mask" and layers[1].get("parentLayerIndex") == "0"
     assert len(files["LIBRARY/Shape_15.xml"].findall(".//GradientEntry")) == 2
+
+    files = project(cli, root, "Media", media())
+    doc = files["DOMDocument.xml"]
+    assert doc.find(".//DOMBitmapItem").get("frameRight") == "160"
+    assert doc.find(".//DOMSoundItem").get("sampleCount") == "2205"
+    assert doc.find(".//DOMFrame").get("soundLoop") == "2"
+    assert doc.find(".//DOMInputText").get("name") == "message"
+    assert doc.find(".//characters").text == "Hello <&>"
+    assert files["LIBRARY/Shape_10.xml"].find(".//BitmapFill").get("bitmapPath") == "Bitmap_5.png"
 
 
 if __name__ == "__main__":

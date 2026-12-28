@@ -1,4 +1,5 @@
 #include "FlaExport.hpp"
+#include "FlaMedia.hpp"
 #include "Compression.hpp"
 #include "ShapeEditing.hpp"
 #include "TimelineData.hpp"
@@ -273,6 +274,152 @@ class Project
         symbols += "<Include href=\"" + filename + "\"/>";
     }
 
+    std::filesystem::path destination;
+    std::set<unsigned> bitmaps, sounds;
+    std::map<unsigned, std::string> faces;
+
+    void bitmap(unsigned id, std::size_t tag)
+    {
+        const auto image = convert_image(visual_asset(movie, tag), L".png");
+        const auto cache = fla::bitmap_cache(image.bytes);
+        Reader header(cache);
+        header.skip(4);
+        const auto width = header.u16(), height = header.u16();
+        const auto title = std::format("Bitmap_{}.png", id);
+        // Animate rewrites non-numeric cache names on load and silently drops their data on publish.
+        const auto file = std::format("M {} 1.dat", id);
+        archive.add("LIBRARY/" + title, image.bytes);
+        archive.add("bin/" + file, cache);
+        media += std::format("<DOMBitmapItem name=\"{0}\" href=\"{0}\" bitmapDataHRef=\"{1}\""
+            " frameRight=\"{2}\" frameBottom=\"{3}\" allowSmoothing=\"true\" useImportedJPEGData=\"false\""
+            " compressionType=\"lossless\" originalCompressionType=\"lossless\"/>", title, file, width * 20, height * 20);
+        bitmaps.insert(id);
+    }
+
+    void sound(unsigned id, std::size_t tag)
+    {
+        auto audio = extract(movie, tag);
+        if (!audio) throw std::runtime_error("Codec audio non pris en charge.");
+        if (audio->extension == L".mp3")
+        {
+            const auto temp = destination / "decode.mp3";
+            struct Cleanup
+            {
+                std::filesystem::path path;
+                ~Cleanup() { std::error_code ec; std::filesystem::remove(path, ec); }
+            } cleanup{temp};
+            write_file(temp, audio->bytes);
+            audio = fla::wave_audio(temp);
+        }
+        // extract() and wave_audio() both generate canonical PCM RIFF headers.
+        Reader header(audio->bytes);
+        header.skip(22);
+        const auto channels = header.u16();
+        const auto rate = header.u32();
+        header.skip(6);
+        const auto bits = header.u16();
+        header.skip(4);
+        const auto size = header.u32();
+        const auto samples = header.take(size);
+        const auto title = std::format("Sound_{}.wav", id), file = std::format("M {} 1.dat", id);
+        archive.add("LIBRARY/" + title, audio->bytes, true);
+        archive.add("bin/" + file, samples, true);
+        media += std::format("<DOMSoundItem name=\"{0}\" href=\"{0}\" soundDataHRef=\"{1}\""
+            " format=\"{2}kHz {3}bit {4}\" sampleCount=\"{5}\" dataLength=\"{6}\"/>", title, file,
+            rate / 1000, bits, channels == 1 ? "Mono" : "Stereo", size / (channels * bits / 8), size);
+        sounds.insert(id);
+    }
+
+    std::string field(std::size_t tag, Position p, const std::string& attributes)
+    {
+        const auto data = fla::text_field(movie, tag);
+        const auto [left, right, top, bottom] = data.bounds;
+        // Animate measures its text rectangle from inside the two-pixel TextField gutter.
+        p.x += p.a * (left + 40.0) + p.c * (top + 40.0);
+        p.y += p.b * (left + 40.0) + p.d * (top + 40.0);
+        auto face = data.font_class;
+        if (const auto index = movie.character(data.font_id))
+        {
+            auto [entry, inserted] = faces.try_emplace(data.font_id);
+            if (inserted)
+            {
+                try { entry->second = font_preview(movie, *index).name; }
+                catch (const std::runtime_error& ex) { warn(ex.what()); }
+            }
+            if (!entry->second.empty()) face = entry->second;
+        }
+        constexpr auto align = std::array{"left", "right", "center", "justify"};
+        const auto kind = data.flags & 8 ? "DOMDynamicText" : "DOMInputText";
+        const auto& c = data.color;
+        const auto type = data.flags & 16 ? "password" : data.flags & 32 ?
+            (data.flags & 64 ? "multiline" : "multiline no wrap") : "single line";
+        return std::format("<{}{} width=\"{}\" height=\"{}\" lineType=\"{}\" isSelectable=\"{}\" border=\"{}\""
+            " renderAsHTML=\"{}\" maxCharacters=\"{}\" variableName=\"{}\" useDeviceFonts=\"{}\">{}"
+            "<textRuns><DOMTextRun><characters>{}</characters><textAttrs>"
+            "<DOMTextAttrs face=\"{}\" size=\"{}\" bitmapSize=\"{}\" fillColor=\"#{:02X}{:02X}{:02X}\" alpha=\"{}\""
+            " alignment=\"{}\" leftMargin=\"{}\" rightMargin=\"{}\" indent=\"{}\" lineSpacing=\"{}\"/>"
+            "</textAttrs></DOMTextRun></textRuns></{}>", kind, attributes,
+            std::max(1.0, (double(right) - left) / 20 - 4), std::max(1.0, (double(bottom) - top) / 20 - 4),
+            type, !(data.layout & 16), bool(data.layout & 8), bool(data.layout & 2), data.maximum,
+            xml(data.variable), !(data.layout & 1), matrix(p), xml(data.initial), xml(face.empty() ? "_sans" : face),
+            data.font_height / 20.0, data.font_height, c[0], c[1], c[2], c[3] / 255.0, align[data.alignment & 3],
+            data.left_margin / 20.0, data.right_margin / 20.0, data.indent / 20.0, data.leading / 20.0, kind);
+    }
+
+    struct Cue
+    {
+        std::string attributes, body;
+    };
+
+    std::string sound_layers(std::optional<std::size_t> index, unsigned count, unsigned& layerIndex)
+    {
+        std::map<unsigned, std::map<unsigned, Cue>> channels;
+        unsigned frame = 0;
+        for (auto i = index ? *index + 1 : 0; i < movie.tags().size() && frame < count; i = movie.tags()[i].next_sibling)
+        {
+            const auto code = movie.tags()[i].code;
+            if (!code) break;
+            if (code == 1) ++frame;
+            if (code == 18 || code == 45) warn("Piste audio en flux non reconstruite.");
+            if (code != 15) continue;
+            Reader input(movie.data(i));
+            const auto id = input.u16();
+            if (!sounds.contains(id)) { warn(std::format("Son #{} absent.", id)); continue; }
+            auto& cue = channels[id][frame];
+            const auto flags = input.u8();
+            cue.attributes = std::format(" soundName=\"Sound_{}.wav\" soundSync=\"{}\"", id,
+                flags & 32 ? "stop" : flags & 16 ? "start" : "event");
+            if (flags & 1) cue.attributes += std::format(" inPoint44=\"{}\"", input.u32());
+            if (flags & 2) cue.attributes += std::format(" outPoint44=\"{}\"", input.u32());
+            if (flags & 4) cue.attributes += std::format(" soundLoop=\"{}\"", input.u16());
+            cue.body = "<SoundEnvelope>";
+            const auto points = flags & 8 ? input.u8() : 0;
+            if (!points) cue.body += "<SoundEnvelopePoint level0=\"32768\" level1=\"32768\"/>";
+            for (int j = 0; j < points; ++j)
+            {
+                const auto mark = input.u32();
+                const auto l = input.u16(), r = input.u16();
+                cue.body += std::format("<SoundEnvelopePoint mark44=\"{}\" level0=\"{}\" level1=\"{}\"/>", mark, l, r);
+            }
+            cue.body += "</SoundEnvelope>";
+        }
+        std::string result;
+        for (auto& [id, cues] : channels)
+        {
+            std::string frames;
+            cues.try_emplace(0);
+            for (auto it = cues.begin(); it != cues.end(); ++it)
+            {
+                const auto next = std::next(it);
+                frames += key(it->first, (next == cues.end() ? count : next->first) - it->first, {},
+                    it->second.attributes, it->second.body);
+            }
+            result += layer(std::format("Sound_{}", id), frames);
+            ++layerIndex;
+        }
+        return result;
+    }
+
     std::string element(const Instance& item, bool root)
     {
         if (!item.id) return {};
@@ -308,9 +455,16 @@ class Project
                     channels[i], item.color.addition[i]);
             body += "/></color>";
         }
+        if (code == 37) return field(*index, p, attributes);
+        if (is_bitmap_tag(code))
+        {
+            if (!bitmaps.contains(item.id)) return {};
+            return std::format("<DOMBitmapInstance libraryItemName=\"Bitmap_{}.png\"{}>{}</DOMBitmapInstance>",
+                item.id, attributes, body);
+        }
         if (code == 46 || code == 84)
             ratios[item.id].insert(item.ratio);
-        else if (!is_editable_shape(code) && code != 39 && !is_button_tag(code))
+        else if (!is_editable_shape(code) && code != 11 && code != 33 && code != 39 && !is_button_tag(code))
         {
             warn(std::format("Symbole #{} ({}) non représenté.", item.id, tag_name(code)));
             return {};
@@ -334,6 +488,7 @@ class Project
         unsigned layerIndex = 0;
         if (!button)
         {
+            output += sound_layers(index, count, layerIndex);
             std::map<unsigned, std::string> labels;
             unsigned frame = 0;
             for (auto i = index ? *index + 1 : 0; i < movie.tags().size() && frame < count; i = movie.tags()[i].next_sibling)
@@ -405,11 +560,27 @@ class Project
     }
 
 public:
-    Project(const Movie& movie, Archive& archive) : movie(movie), archive(archive) {}
+    Project(const Movie& input, Archive& file, const std::filesystem::path& folder)
+        : movie(input), archive(file), destination(folder) {}
 
     ExportReport build()
     {
         const auto stage = movie.stage_settings();
+        for (std::size_t i = 0; i < movie.tags().size(); ++i)
+        {
+            const auto& tag = movie.tags()[i];
+            if (!tag.character_id) continue;
+            try
+            {
+                if (is_bitmap_tag(tag.code)) bitmap(*tag.character_id, i);
+                if (tag.code == 14) sound(*tag.character_id, i);
+            }
+            catch (const std::ios_base::failure&) { throw; }
+            catch (const std::runtime_error& ex)
+            {
+                warn(std::format("Média #{} : {}", *tag.character_id, ex.what()));
+            }
+        }
         const auto root = track("Scene 1", layers({}));
         for (std::size_t i = 0; i < movie.tags().size(); ++i)
         {
@@ -428,6 +599,8 @@ public:
             };
             if (is_editable_shape(tag.code))
                 draw(read_shape_drawing(tag.code, movie.data(i)), 0);
+            else if (tag.code == 11 || tag.code == 33)
+                draw(fla::outlined_text(movie, i), 0);
             else if (tag.code == 46 || tag.code == 84)
             {
                 auto& used = ratios[id];
@@ -460,7 +633,7 @@ ExportReport export_fla(const Movie& movie, const std::filesystem::path& destina
     try
     {
         Archive archive(temporary);
-        auto report = Project(movie, archive).build();
+        auto report = Project(movie, archive, destination).build();
         if (report.failed)
         {
             std::string messages;

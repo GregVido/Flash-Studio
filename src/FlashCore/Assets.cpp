@@ -1,4 +1,5 @@
 #include "Binary.hpp"
+#include "FlaMedia.hpp"
 #include "ResourceEditing.hpp"
 #include "Compression.hpp"
 
@@ -942,6 +943,40 @@ Bytes encode_sound(unsigned character, const std::filesystem::path& audio)
         payload[3 + i] = static_cast<std::uint8_t>(samples >> (8 * i));
     return payload;
 }
+}
+
+Asset fla::wave_audio(const std::filesystem::path& audio)
+{
+    return sound(encode_sound(1, audio)).value();
+}
+
+Bytes fla::bitmap_cache(ByteView png)
+{
+    // Both formats use zlib over premultiplied ARGB, but XFL wraps it in length-prefixed chunks.
+    const auto encoded = encode_bitmap(1, png, true);
+    Reader input(encoded);
+    input.skip(3);
+    const auto width = input.u16(), height = input.u16();
+    if (width > UINT16_MAX / 4) throw std::runtime_error("Bitmap trop large pour le format XFL.");
+    Bytes result{3, 5};
+    put16(result, static_cast<std::uint16_t>(width * 4));
+    put16(result, width);
+    put16(result, height);
+    put32(result, 0);
+    put32(result, width * 20);
+    put32(result, 0);
+    put32(result, height * 20);
+    result.insert(result.end(), {1, 1});
+    put16(result, 2);
+    append(result, input.take(2));
+    while (input.remaining())
+    {
+        const auto count = static_cast<std::uint16_t>(std::min<std::size_t>(input.remaining(), 8192));
+        put16(result, count);
+        append(result, input.take(count));
+    }
+    put16(result, 0);
+    return result;
 }
 
 Movie Movie::replace_image(std::size_t index, ByteView encoded) const

@@ -1,3 +1,4 @@
+#include "FlaMedia.hpp"
 #include "Binary.hpp"
 #include "ResourceEditing.hpp"
 #include "WebExport.hpp"
@@ -43,20 +44,7 @@ std::string encode_string(std::wstring_view value, unsigned page)
     return result;
 }
 
-struct Field
-{
-    std::size_t flags_offset;
-    std::size_t text_offset;
-    std::size_t end_offset;
-    std::string initial, variable;
-    std::array<int, 4> bounds{};
-    unsigned font_height = 240;
-    unsigned font_id{};
-    std::string font_class;
-    std::array<unsigned, 4> color{0, 0, 0, 255};
-    unsigned alignment{}, left_margin{}, right_margin{}, maximum{}, flags{}, layout{};
-    int indent{}, leading{};
-};
+using fla::Field;
 
 Field edit_field(ByteView bytes)
 {
@@ -501,6 +489,17 @@ Asset edit_text_svg(const Movie& movie, std::size_t index)
     }
     svg += "</text></g></svg>";
     return {L".svg", Bytes(svg.begin(), svg.end())};
+}
+
+fla::Field fla::text_field(const Movie& movie, std::size_t tag)
+{
+    auto field = edit_field(movie.data(tag));
+    if (movie.header().version < 6)
+    {
+        field.initial = encode_string(decode_string(field.initial, windows_latin), CP_UTF8);
+        field.variable = encode_string(decode_string(field.variable, windows_latin), CP_UTF8);
+    }
+    return field;
 }
 
 std::string web::text_field_json(const Movie& movie, std::size_t index)
