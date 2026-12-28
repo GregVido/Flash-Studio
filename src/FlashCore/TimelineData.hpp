@@ -36,7 +36,16 @@ struct Instance
     bool operator==(const Instance&) const = default;
 };
 
+struct Effect
+{
+    unsigned kind{}, flags{};
+    double x{}, y{}, angle{}, distance{}, strength{};
+    std::array<unsigned, 4> color{}, highlight{};
+};
+using FormatEffect = std::string(*)(const Effect&);
+
 // Frame indices here are zero-based. An empty instance removes the occupant of a depth.
 using PlacementVisitor = std::function<void(unsigned frame, unsigned depth, const Instance& item)>;
-void visit_placements(const Movie& movie, std::optional<std::size_t> symbol, const PlacementVisitor& visit);
+void visit_placements(const Movie& movie, std::optional<std::size_t> symbol, const PlacementVisitor& visit,
+    FormatEffect format);
 }

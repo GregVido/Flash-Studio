@@ -9,6 +9,7 @@
 #include <format>
 #include <fstream>
 #include <map>
+#include <numbers>
 #include <set>
 
 namespace flash
@@ -145,6 +146,35 @@ std::string matrix(const Position& p)
     // Edge geometry and gradient bases stay in twips. Matrix translation is in stage pixels.
     return std::format("<matrix><Matrix a=\"{}\" b=\"{}\" c=\"{}\" d=\"{}\" tx=\"{}\" ty=\"{}\"/></matrix>",
         p.a, p.b, p.c, p.d, p.x / 20, p.y / 20);
+}
+
+std::string filter_xml(const Effect& filter)
+{
+    constexpr auto names = std::array{"DropShadowFilter", "BlurFilter", "GlowFilter", "BevelFilter"};
+    const auto flags = filter.flags;
+    const auto quality = filter.kind == 1 ? flags >> 3 : filter.kind == 3 ? flags & 15 : flags & 31;
+    auto result = std::format("<{} blurX=\"{}\" blurY=\"{}\" quality=\"{}\"", names.at(filter.kind),
+        filter.x, filter.y, quality);
+    if (filter.kind == 1) return result + "/>";
+    result += std::format(" strength=\"{}\" knockout=\"{}\"", filter.strength, bool(flags & 64));
+    if (filter.kind == 0 || filter.kind == 3)
+        result += std::format(" angle=\"{}\" distance=\"{}\"", filter.angle * 180 / std::numbers::pi, filter.distance);
+    const auto& c = filter.color;
+    if (filter.kind == 3)
+    {
+        const auto& h = filter.highlight;
+        result += std::format(" type=\"{}\" shadowColor=\"#{:02X}{:02X}{:02X}\" shadowAlpha=\"{}\""
+            " highlightColor=\"#{:02X}{:02X}{:02X}\" highlightAlpha=\"{}\"",
+            flags & 128 ? "inner" : flags & 16 ? "full" : "outer", c[0], c[1], c[2], c[3] / 255.0,
+            h[0], h[1], h[2], h[3] / 255.0);
+    }
+    else
+    {
+        result += std::format(" color=\"#{:02X}{:02X}{:02X}\" alpha=\"{}\" inner=\"{}\"",
+            c[0], c[1], c[2], c[3] / 255.0, bool(flags & 128));
+        if (filter.kind == 0 && !(flags & 32)) result += " hideObject=\"true\"";
+    }
+    return result + "/>";
 }
 
 std::string paint(const ShapePaint& fill)
@@ -465,7 +495,7 @@ class Project
         sounds.insert(id);
     }
 
-    std::string field(std::size_t tag, Position p, const std::string& attributes)
+    std::string field(std::size_t tag, Position p, const std::string& attributes, const std::string& filters)
     {
         const auto data = fla::text_field(movie, tag);
         const auto [left, right, top, bottom] = data.bounds;
@@ -493,12 +523,12 @@ class Project
             "<textRuns><DOMTextRun><characters>{}</characters><textAttrs>"
             "<DOMTextAttrs face=\"{}\" size=\"{}\" bitmapSize=\"{}\" fillColor=\"#{:02X}{:02X}{:02X}\" alpha=\"{}\""
             " alignment=\"{}\" leftMargin=\"{}\" rightMargin=\"{}\" indent=\"{}\" lineSpacing=\"{}\"/>"
-            "</textAttrs></DOMTextRun></textRuns></{}>", kind, attributes,
+            "</textAttrs></DOMTextRun></textRuns>{}</{}>", kind, attributes,
             std::max(1.0, (double(right) - left) / 20 - 4), std::max(1.0, (double(bottom) - top) / 20 - 4),
             type, !(data.layout & 16), bool(data.layout & 8), bool(data.layout & 2), data.maximum,
             xml(data.variable), !(data.layout & 1), matrix(p), xml(data.initial), xml(face.empty() ? "_sans" : face),
             data.font_height / 20.0, data.font_height, c[0], c[1], c[2], c[3] / 255.0, align[data.alignment & 3],
-            data.left_margin / 20.0, data.right_margin / 20.0, data.indent / 20.0, data.leading / 20.0, kind);
+            data.left_margin / 20.0, data.right_margin / 20.0, data.indent / 20.0, data.leading / 20.0, filters, kind);
     }
 
     struct Cue
@@ -618,7 +648,7 @@ class Project
             "difference", "add", "subtract", "invert", "alpha", "erase", "overlay", "hardlight"};
         if (item.blend > 1 && item.blend < modes.size())
             attributes += std::format(" blendMode=\"{}\"", modes[item.blend]);
-        if (!item.filters.empty() || (item.unsupported && !item.blend))
+        if (item.unsupported || item.blend >= modes.size() || !item.metadata.empty())
             warn(std::format("Symbole #{} : vérifier les effets de placement.", item.id));
         std::string body = matrix(p);
         if (item.color != ColorTransform{})
@@ -630,7 +660,9 @@ class Project
                     channels[i], item.color.addition[i]);
             body += "/></color>";
         }
-        if (code == 37) return field(*index, p, attributes);
+        const auto filters = item.filters.empty() ? "" : "<filters>" + item.filters + "</filters>";
+        body += filters;
+        if (code == 37) return field(*index, p, attributes, filters);
         if (is_bitmap_tag(code))
         {
             if (!bitmaps.contains(item.id)) return {};
@@ -684,7 +716,7 @@ class Project
         visit_placements(movie, index, [&](unsigned frame, unsigned depth, const Instance& item)
         {
             if (frame < count) sequence.depths[depth][frame] = item;
-        });
+        }, filter_xml);
         if (!button)
         {
             sequence.sounds = sound_tracks(index, count);

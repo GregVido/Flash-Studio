@@ -86,7 +86,7 @@ ColorTransform read_color_transform(Reader& input, bool alpha)
     return color;
 }
 
-std::string read_filters(Reader& input, bool* omitted)
+std::string read_filters(Reader& input, bool* omitted, timeline::FormatEffect format = nullptr)
 {
     std::string filters;
     const auto emit = [&](std::string filter)
@@ -101,18 +101,22 @@ std::string read_filters(Reader& input, bool* omitted)
     for (unsigned i = 0; i < count; ++i)
     {
         const auto kind = input.u8();
-        if (omitted)
+        if (omitted && (!format || kind <= 3))
             switch (kind)
             {
-            case 0: case 1: case 2:
+            case 0: case 1: case 2: case 3:
             {
-                std::array<unsigned, 4> color{};
+                if (kind == 3 && !format) { *omitted = true; break; }
+                std::array<unsigned, 4> color{}, highlight{};
                 if (kind != 1)
                     for (auto& channel : color)
                         channel = input.u8();
+                if (kind == 3)
+                    for (auto& channel : highlight)
+                        channel = input.u8();
                 const auto x = fixed(), y = fixed();
-                const auto angle = kind == 0 ? fixed() : 0;
-                const auto distance = kind == 0 ? fixed() : 0;
+                const auto angle = kind == 0 || kind == 3 ? fixed() : 0;
+                const auto distance = kind == 0 || kind == 3 ? fixed() : 0;
                 const auto strength = kind == 1 ? 1.0 : input.u16() / 256.0;
                 const auto flags = input.u8();
                 if (x < 0 || y < 0 || x > 255 || y > 255 || std::abs(distance) > 255)
@@ -120,7 +124,9 @@ std::string read_filters(Reader& input, bool* omitted)
                     *omitted = true;
                     continue;
                 }
-                if (kind == 1)
+                if (format)
+                    filters += format({kind, flags, x, y, angle, distance, strength, color, highlight});
+                else if (kind == 1)
                     emit(std::format("[1,{:g},{:g},{}]", x, y, flags >> 3));
                 else
                     emit(std::format("[{},{:g},{:g},{:g},{:g},\"#{:02x}{:02x}{:02x}\",{:g},{},{}]",
@@ -199,6 +205,7 @@ std::string read_filters(Reader& input, bool* omitted)
             }
             default: *omitted = true; break;
             }
+        if (format && omitted) *omitted = true;
         switch (kind)
         {
         case 0: input.skip(23); break;
@@ -232,7 +239,7 @@ std::string_view blend_name(unsigned mode)
 }
 
 void place_object(Display& display, unsigned code, ByteView payload, unsigned frame, bool* omitted = nullptr,
-    ByteView* actions = nullptr)
+    ByteView* actions = nullptr, timeline::FormatEffect format = nullptr)
 {
     Reader input(payload);
     if (code == 4)
@@ -286,11 +293,11 @@ void place_object(Display& display, unsigned code, ByteView payload, unsigned fr
     if ((extra & 32) || omitted || code == 94)
     {
         if (extra & 1)
-            item.filters = read_filters(input, omitted);
+            item.filters = read_filters(input, omitted, format);
         if (extra & 2)
         {
             item.blend = input.u8();
-            if (omitted && item.blend > 1 && blend_name(item.blend).empty())
+            if (omitted && !format && item.blend > 1 && blend_name(item.blend).empty())
                 *omitted = true;
         }
         if (extra & 4)
@@ -322,8 +329,8 @@ void place_object(Display& display, unsigned code, ByteView payload, unsigned fr
             input.skip(4);
         *actions = input.take(input.remaining());
     }
-    if (extra & 67)
-        item.unsupported = true;
+    if (format && omitted) item.unsupported |= *omitted;
+    else if (extra & 67) item.unsupported = true;
     display.layers[depth] = item;
 }
 
@@ -368,7 +375,7 @@ Display display_at(const Movie& movie, std::optional<std::size_t> sprite, unsign
 }
 
 template<class Accept>
-void read_button(const Movie& movie, std::size_t index, Accept accept)
+void read_button(const Movie& movie, std::size_t index, Accept accept, timeline::FormatEffect format = nullptr)
 {
     const bool version_two = movie.tags()[index].code == 34;
     Reader input(movie.data(index));
@@ -384,7 +391,7 @@ void read_button(const Movie& movie, std::size_t index, Accept accept)
         {
             item.color = read_color_transform(input, true);
             item.opacity = item.color.opacity();
-            if (flags & 16) item.filters = read_filters(input, &item.unsupported);
+            if (flags & 16) item.filters = read_filters(input, format ? &item.unsupported : nullptr, format);
             if (flags & 32) item.blend = input.u8();
         }
         accept(flags, depth, std::move(item));
@@ -1021,7 +1028,8 @@ TimelinePreview::Frame TimelinePreview::render(Pose pose)
     return {std::move(picture), {std::move(hits), state.scene.nested_animation(), aspect}};
 }
 
-void timeline::visit_placements(const Movie& movie, std::optional<std::size_t> symbol, const PlacementVisitor& visit)
+void timeline::visit_placements(const Movie& movie, std::optional<std::size_t> symbol, const PlacementVisitor& visit,
+    FormatEffect format)
 {
     if (symbol && is_button_tag(movie.tags().at(*symbol).code))
     {
@@ -1033,7 +1041,7 @@ void timeline::visit_placements(const Movie& movie, std::optional<std::size_t> s
             for (unsigned i = 0; i < states.size(); ++i)
                 if (flags & (1u << i))
                     states[i].layers[depth] = item;
-        });
+        }, format);
         for (auto depth : depths)
             for (unsigned i = 0; i < states.size(); ++i)
                 visit(i, depth, states[i].layers[depth]);
@@ -1059,7 +1067,7 @@ void timeline::visit_placements(const Movie& movie, std::optional<std::size_t> s
         else
         {
             bool omitted = false;
-            place_object(display, code, movie.data(i), frame, &omitted);
+            place_object(display, code, movie.data(i), frame, &omitted, nullptr, format);
             if (const auto it = display.layers.find(depth); it != display.layers.end())
                 visit(frame, depth, it->second);
         }

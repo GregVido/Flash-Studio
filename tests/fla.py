@@ -106,6 +106,15 @@ def check(cli, root):
     assert doc.find(".//characters").text == "Hello <&>"
     assert files["LIBRARY/Shape_10.xml"].find(".//BitmapFill").get("bitmapPath") == "Bitmap_5.png"
 
+    clip = tag(39, struct.pack("<HH", 12, 1) + place(1, 10, 0, 0) + tag(1) + tag(0))
+    effects = b"\x02" + struct.pack("<BIIB", 1, 2 << 16, 5 << 16, 8)
+    effects += struct.pack("<B4BIIHB", 2, 0, 255, 128, 128, 4 << 16, 6 << 16, 512, 33)
+    placement = tag(70, struct.pack("<BBHH", 6, 3, 1, 12) + matrix(650, 400) + effects + b"\x03")
+    doc = project(cli, root, "Effects", movie(shape() + clip + placement + tag(1)))["DOMDocument.xml"]
+    assert doc.find(".//BlurFilter").get("blurY") == "5"
+    assert doc.find(".//GlowFilter").get("color") == "#00FF80"
+    assert doc.find(".//DOMSymbolInstance").get("blendMode") == "multiply"
+
     scenes = tag(86, b"\x02\0First\0\x02Second\0\x01\x03after\0")
     data = movie(scenes + shape() + place(1, 10, 200, 400) + tag(1) * 3 +
                  tag(26, b"\x05\x01\0" + matrix(440, 240)) + tag(1), 4)
@@ -145,7 +154,7 @@ def check(cli, root):
 def animate_roundtrip(cli, root, animate):
     """Only publish generated fixtures and the project's own examples, never arbitrary inputs."""
     repo = Path(__file__).resolve().parents[1]
-    fixtures = ["Motion", "Media", "Mask", "Scenes"]
+    fixtures = ["Motion", "Media", "Mask", "Scenes", "Effects"]
     for path in [repo / "benchmarks/avm2/Studio-Robot.swf", *sorted((repo / "examples/web").glob("*.swf"))]:
         project(cli, root, path.stem, path.read_bytes())
         fixtures.append(path.stem)
@@ -199,6 +208,8 @@ try {
         elif name == "Media":
             for kind in ["DefineBitsLossless", "DefineSound", "StartSound", "DefineEditText"]:
                 assert kind in tags, (name, kind)
+        elif name == "Effects":
+            assert "PlaceObject3" in tags
         elif name == "Mask":
             assert render(original, 1) == render(published, 1)
         elif name == "Studio-Robot":
