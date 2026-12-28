@@ -1784,6 +1784,39 @@ def check(exe, folder, asc=None):
     overlapping = raw_method("overlap", b"\xd0\x11\x01\0\0\x24\x47\x48" + malformed)
     assert "non reconstruit" in run("abc-class", overlapping, "0", "0")
 
+    # Class display uses the same fallback as individual methods. An
+    # unconditional superclass call must occur before the dispatch loop.
+    init_pcode = folder / "initializer.pcode"
+    init_pcode.write_text(""".stack 1
+.locals 1
+.scope 0 1
+getlocal0
+pushscope
+returnvoid
+returnvoid
+""", encoding="utf-8")
+    initializers = folder / "Initializers.swf"
+    run("abc-edit", class_movie, "0", "1", init_pcode, initializers)
+    init_pcode.write_text(""".stack 1
+.locals 1
+.scope 0 1
+getlocal0
+pushscope
+jump enter
+exit: label
+returnvoid
+enter: getlocal0
+constructsuper 0
+jump exit
+""", encoding="utf-8")
+    constructor = folder / "Constructor.swf"
+    run("abc-edit", initializers, "0", "0", init_pcode, constructor)
+    constructor_source = run("abc-class", constructor, "0", "0")
+    assert "non reconstruit" not in constructor_source, constructor_source
+    assert constructor_source.count("super();") == 1, constructor_source
+    assert constructor_source.index("super();") < constructor_source.index("switch ("), constructor_source
+    recompile(constructor_source, "asc-graph-constructor")
+
     loop_pcode = folder / "boucle.pcode"
     loop_pcode.write_text(""".stack 2
 .locals 3

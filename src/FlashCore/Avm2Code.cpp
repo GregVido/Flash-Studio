@@ -335,8 +335,14 @@ std::vector<std::size_t> unwritten_local_tests(std::span<const Instruction> code
         if (!local || *local < first_local || *local >= locals || written.contains(*local))
             continue;
         auto consumer = i + 1;
-        if (code[consumer].op == 0x96)
+        // A discarded closure and its jump can leave padding between
+        // an unwritten register and its sole Boolean consumer.
+        while (consumer < code.size() && padding(code[consumer].op)) ++consumer;
+        if (consumer < code.size() && code[consumer].op == 0x96)
+        {
             ++consumer;
+            while (consumer < code.size() && padding(code[consumer].op)) ++consumer;
+        }
         if (consumer == code.size() || (code[consumer].op != if_true && code[consumer].op != if_false))
             continue;
         tests.push_back(i);
@@ -635,7 +641,8 @@ bool has_boolean_prelude(ByteView bytes, unsigned first_local, unsigned locals)
             const auto skips_payload = item.op == jump &&
                 item.args[0] >= static_cast<std::int64_t>(input.position()) + 4 &&
                 item.args[0] < static_cast<std::int64_t>(bytes.size());
-            if (skips_payload || (item.op == 0xD0 && prefix.size() >= 4 && input.remaining() && input.u8() == 0x30))
+            if (skips_payload || (prefix.size() >= 4 &&
+                (item.op == 0x47 || (item.op == 0xD0 && input.remaining() && input.u8() == 0x30))))
             {
                 if (skips_payload)
                 {
@@ -734,6 +741,14 @@ FlowChanges deobfuscate_flow(std::vector<Instruction>& code, std::size_t end,
 void simplify_source_flow(std::vector<Instruction>& code, std::size_t end,
     unsigned first_local, unsigned locals)
 {
+    // Ignore duplicate terminal returns only when none is a separate entry.
+    if (code.size() >= 2 && code.back().op == 0x47 && code[code.size() - 2].op == 0x47)
+    {
+        const auto entries = incoming_offsets(code, {});
+        while (code.size() >= 2 && code[code.size() - 2].op == 0x47 &&
+            !entries.contains(static_cast<std::int64_t>(code.back().offset)))
+            code.pop_back();
+    }
     // Some compilers leave a jump between a return and the next block.
     // If the jump is unreachable, even an unaligned destination has no effect on the program.
     for (std::size_t i = 1; i < code.size();)

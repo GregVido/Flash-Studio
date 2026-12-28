@@ -1634,6 +1634,46 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             throw std::runtime_error("Saut vers une adresse sans instruction.");
         return static_cast<std::size_t>(found - instructions.begin());
     };
+    // A superclass call cannot be left inside a generated switch. Lift
+    // only a unique, unconditional zero-argument call on the entry path.
+    // Keep instruction offsets stable for the graph and exception table.
+    if (lower_flow && !nested_methods && method.label.ends_with("::<init>") &&
+        std::ranges::count(instructions, 0x49u, &Instruction::op) == 1)
+    {
+        auto cursor = (std::max)(first_statement, scope_start);
+        bool from_jump = false;
+        while (cursor + 1 < instructions.size())
+        {
+            const auto& current = instructions[cursor];
+            if (shared_entries.contains(current.offset) || (!from_jump && control_entries.contains(current.offset)))
+                break;
+            from_jump = false;
+            if (current.op == 0x10)
+            {
+                const auto next = destination(current.args[0]);
+                if (next <= cursor) break;
+                cursor = next;
+                from_jump = true;
+            }
+            else if (current.op == 0x02 || current.op == 0x09 || (current.op >= 0xEF && current.op <= 0xF2))
+                ++cursor;
+            else
+            {
+                const auto& call = instructions[cursor + 1];
+                if (current.op == 0xD0 && call.op == 0x49 && call.args[0] == 0 &&
+                    !control_entries.contains(call.offset) &&
+                    std::ranges::none_of(body.exceptions, [&](const auto& region) {
+                        return region.target == current.offset || (region.from <= call.offset && call.offset < region.to);
+                    }))
+                {
+                    output.add("    super();\n");
+                    instructions[cursor].op = instructions[cursor + 1].op = 0x02;
+                    instructions[cursor + 1].args.clear();
+                }
+                break;
+            }
+        }
+    }
     // An update can be written as ++/-- only if it reads and writes the
     // same numeric local, consumes its result and has no inner entry point.
     struct Counter { unsigned reg; std::size_t next; bool increment; };
@@ -2968,6 +3008,8 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             {
                 const auto arguments = stack.arguments(arg(0), true, true);
                 stack.pop();
+                if (lower_flow && !nested_methods && method.label.ends_with("::<init>"))
+                    throw std::runtime_error("Appel du constructeur parent hors du prologue.");
                 emit("super(" + arguments + ')');
                 break;
             }
@@ -4776,14 +4818,7 @@ AbcClassSource Abc::render_class(std::size_t index) const
         try
         {
             SourceNames body_names{public_symbols_, qualified_class_names_, type.package, {}};
-            if (member.name == type.name)
-            {
-                Output constructor;
-                source(body(*member.method), constructor, &body_names);
-                append_body(std::move(constructor).take());
-            }
-            else
-                append_body(editor_source(body(*member.method), &body_names));
+            append_body(editor_source(body(*member.method), &body_names));
             names.imports.merge(body_names.imports);
         }
         catch (const std::runtime_error&)
