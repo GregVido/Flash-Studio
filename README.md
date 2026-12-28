@@ -82,11 +82,29 @@ Open [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) and scrub through the 
 | Inspect resources | [Glyph grid](docs/media/font-preview.jpg), [binary hex and text](docs/media/binary-preview.jpg), image and audio previews, symbol links |
 | Create and edit | SWF stage and FPS, shapes, resource replacement, timelines and linked scripts |
 | Extract assets | SVG, PNG, GIF, APNG, animated SVG, raw tags and project export |
+| Continue in Adobe Animate | [Editable FLA, library symbols and ActionScript sources](#animate) |
 | Find and navigate | `Ctrl+O` open, `Ctrl+Shift+O` open a folder, `Ctrl+Shift+F` search open SWFs, `F1` all shortcuts |
 
 Set language and theme in **Settings**. For connected HTML5 projects, keep `flashstudio-network.json` in the source folder. The export’s readme and `export-html5.log` describe setup and porting notes.
 
 </details>
+
+<a id="animate"></a>
+
+## Export an editable Adobe Animate project
+
+Open a SWF you own and choose **Export → Export for Adobe Animate (.fla)…**. Select a parent folder. Open the `.fla` in the new `-fla` folder, keep the generated `.as` files alongside it in their package folders and choose **File → Publish** in Animate. Review `export-fla.log` if present.
+
+| SWF data | What you can edit |
+| --- | --- |
+| Display list | Scenes, depth layers, masks, labels, keyframes, instance names and transforms |
+| Artwork | Vector paths, gradients, bitmap fills, clips, four button states, common filters and blends |
+| Text and audio | Input and dynamic text fields, static glyph outlines, sound cues and PCM or MP3 streams |
+| ActionScript | AS3 document class, library linkage and reconstructed source files. AS1/2 frame actions stay on the timeline and other legacy scripts are saved separately |
+
+A compiled SWF loses authoring information. Layer names are generated, morphs use the sampled ratios and static text becomes vector artwork. Dynamic fonts may require installation. Check the result for unsupported filters, video, instance metadata and code that needs editing. Publishing AS1/2 requires a compatible legacy authoring tool. Animate 2023 can publish the AS3 examples.
+
+Run `python tests/fla.py <FlashTool.exe> --animate "<path to Animate.exe>"` on Windows to publish the supplied fixtures and compare rendered frames, including all 60 frames of the robot clip. Omit `--animate` for the archive tests alone.
 
 ## Play the WebAssembly exports
 
@@ -183,6 +201,7 @@ Flash Studio asks whether you own the file you open. For a folder, one answer co
 | --- | :---: | :---: |
 | Preview, inspect scripts, search, extract assets and export project files | ✓ | ✓ |
 | Edit the movie, deobfuscate or save a copy | ✓ | — |
+| Export an editable Adobe Animate project (.fla) | ✓ | — |
 | Export HTML5 with JavaScript or WebAssembly | ✓ | — |
 
 **Remember my choice** is off by default. It saves either choice locally for the same file and content, or for the indexed folder and its file inventory. Clear saved choices in Settings. The CLI remains independent. New movies you create start editable. **FlashTool** also prompts in an interactive terminal starting with version 1.3.0. Automated commands default to read-only. Use `--read-only` to enforce it or put `--owner` before the command to confirm ownership of the file or all SWFs in the folder. Refused operations return exit code 3. Extract assets to new files in read-only mode.
@@ -213,6 +232,7 @@ msbuild FlashStudio.slnx -restore -m -p:Configuration=Release -p:Platform=x64
 .\artifacts\bin\x64\Release\FlashStudio\FlashStudio.exe
 $flash = ".\artifacts\bin\x64\Release\FlashTool\FlashTool.exe"
 & $flash info movie.swf
+& $flash --owner export-fla movie.swf movie-fla
 & $flash --owner export-html5 movie.swf site --wasm
 & $flash references examples/web/OrbitHop.swf OrbitHop 14 21
 & $flash --owner rename-symbol examples/web/OrbitHop.swf OrbitHop 14 21 mist demo.swf

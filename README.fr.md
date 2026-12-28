@@ -82,11 +82,29 @@ Ouvre [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) et parcours les 60 im
 | Inspecter | [Grille de glyphes](docs/media/font-preview.jpg), [aperçu hexadécimal et texte](docs/media/binary-preview.jpg), images, sons et liaisons |
 | Créer et éditer | Scène et cadence du SWF, formes, remplacement de ressources, timelines et scripts liés |
 | Extraire | SVG, PNG, GIF, APNG, SVG animé, tags bruts et export du projet |
+| Continuer dans Adobe Animate | [FLA modifiable, bibliothèque et sources ActionScript](#animate) |
 | Naviguer | `Ctrl+O` ouvrir, `Ctrl+Maj+O` ouvrir un dossier, `Ctrl+Maj+F` rechercher dans les SWF ouverts, `F1` tous les raccourcis |
 
 La langue et le thème se règlent dans **Paramètres**. Pour un projet HTML5 connecté, garde `flashstudio-network.json` dans le dossier source. Le guide exporté et `export-html5.log` détaillent la configuration et les points de portage.
 
 </details>
+
+<a id="animate"></a>
+
+## Exporter un projet Adobe Animate modifiable
+
+Ouvre un SWF dont tu es propriétaire et choisis **Exporter → Exporter pour Adobe Animate (.fla)…**. Sélectionne un dossier de destination. Dans le nouveau dossier `-fla`, ouvre le `.fla` en laissant les fichiers `.as` dans leurs sous-dossiers de packages. Choisis ensuite **Fichier → Publier** dans Animate. Consulte `export-fla.log` s’il est présent.
+
+| Données du SWF | Ce que tu peux modifier |
+| --- | --- |
+| Affichage | Scènes, calques par profondeur, masques, étiquettes, images clés, noms et transformations des instances |
+| Graphismes | Tracés vectoriels, dégradés, textures bitmap, clips, quatre états des boutons, filtres et modes de fusion courants |
+| Texte et audio | Champs de saisie et textes dynamiques, contours des glyphes statiques, déclenchements de sons et pistes PCM ou MP3 |
+| ActionScript | Classe du document AS3, liaisons et fichiers sources reconstruits. Les actions d’image AS1/2 restent sur la timeline et les autres scripts anciens sont enregistrés séparément |
+
+La compilation du SWF fait perdre des informations d’édition. Les noms de calques sont générés, les formes interpolées reprennent les états utilisés et les textes statiques deviennent des tracés. Les polices dynamiques peuvent nécessiter une installation. Vérifie les filtres non pris en charge, les vidéos, les métadonnées des instances et le code à reprendre. La publication AS1/2 nécessite un ancien outil compatible. Animate 2023 permet de republier les exemples AS3.
+
+Sous Windows, lance `python tests/fla.py <FlashTool.exe> --animate "<chemin vers Animate.exe>"` pour republier les projets de test et comparer les rendus, dont les 60 images du clip du robot. Sans `--animate`, le test vérifie les archives seules.
 
 ## Joue avec les exports WebAssembly
 
@@ -183,6 +201,7 @@ Flash Studio te demande si tu es propriétaire du fichier que tu ouvres. Pour un
 | --- | :---: | :---: |
 | Prévisualiser, lire les scripts, rechercher, extraire des ressources et exporter les fichiers du projet | ✓ | ✓ |
 | Modifier le SWF, le désobfusquer ou enregistrer une copie | ✓ | — |
+| Exporter un projet Adobe Animate modifiable (.fla) | ✓ | — |
 | Exporter en HTML5 avec JavaScript ou WebAssembly | ✓ | — |
 
 **Mémoriser mon choix** est décoché par défaut. Les deux réponses sont mémorisables en local pour le même fichier et son contenu, ou le dossier et son inventaire. Tu peux effacer ces choix dans Paramètres. Le CLI reste indépendant. Les nouveaux SWF que tu crées sont modifiables dès le départ. **FlashTool** pose aussi la question dans un terminal interactif depuis la version 1.3.0. En mode automatisé, la lecture seule est le choix par défaut. Utilise `--read-only` pour l’imposer ou `--owner` avant la commande pour déclarer que tu es propriétaire du fichier ou de tous les SWF du dossier. Une opération refusée renvoie le code 3. En lecture seule, extrais les ressources vers de nouveaux fichiers.
@@ -213,6 +232,7 @@ msbuild FlashStudio.slnx -restore -m -p:Configuration=Release -p:Platform=x64
 .\artifacts\bin\x64\Release\FlashStudio\FlashStudio.exe
 $flash = ".\artifacts\bin\x64\Release\FlashTool\FlashTool.exe"
 & $flash info film.swf
+& $flash --owner export-fla film.swf film-fla
 & $flash --owner export-html5 film.swf site --wasm
 & $flash references examples/web/OrbitHop.swf OrbitHop 14 21
 & $flash --owner rename-symbol examples/web/OrbitHop.swf OrbitHop 14 21 mist demo.swf
