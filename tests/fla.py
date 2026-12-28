@@ -154,7 +154,14 @@ def check(cli, root):
 def animate_roundtrip(cli, root, animate):
     """Only publish generated fixtures and the project's own examples, never arbitrary inputs."""
     repo = Path(__file__).resolve().parents[1]
-    fixtures = ["Motion", "Media", "Mask", "Scenes", "Effects"]
+    lab = repo / "benchmarks/avm2/FlashStudio-Lab.swf"
+    folder = root / lab.stem
+    result = subprocess.run([cli, "--owner", "export-fla", lab, folder], capture_output=True)
+    assert result.returncode in (0, 3) and (folder / (lab.stem + ".fla")).exists()
+    record = (folder / "studio/lab/ExternalRecord.as").read_text(encoding="utf-8")
+    assert "import flash.utils.IExternalizable;" in record
+    assert len(list((folder / "avm2/intrinsics/memory").glob("*.as"))) == 10
+    fixtures = ["Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
     for path in [repo / "benchmarks/avm2/Studio-Robot.swf", *sorted((repo / "examples/web").glob("*.swf"))]:
         project(cli, root, path.stem, path.read_bytes())
         fixtures.append(path.stem)
@@ -202,6 +209,9 @@ try {
         original = root / (name + ".swf")
         published = root / name / (name + ".swf")
         tags = listing(published)
+        diagnostics = (root / name / (name + "-compiler.txt")).read_text(encoding="utf-8-sig", errors="replace")
+        # A compiler error can still produce a valid but almost empty SWF.
+        assert "**Error**" not in diagnostics, diagnostics[:1000]
         if name in ("Motion", "Scenes"):
             for frame in range(1, 5):
                 assert render(original, frame) == render(published, frame), (name, frame)
@@ -212,6 +222,8 @@ try {
             assert "PlaceObject3" in tags
         elif name == "Mask":
             assert render(original, 1) == render(published, 1)
+        elif name == lab.stem:
+            assert "DoABC" in tags and published.stat().st_size > 100_000
         elif name == "Studio-Robot":
             def clip(text):
                 return next(row.split("\t")[0] for row in text.splitlines() if row.endswith("\tdocs.StudioRobot"))

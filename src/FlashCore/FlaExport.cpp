@@ -333,6 +333,54 @@ class Project
         ++report.files;
     }
 
+    std::set<std::string> memoryFunctions;
+
+    void memory_sources()
+    {
+        // Animate does not ship ASC's avm2.intrinsics.memory package. Only supply the
+        // intrinsics referenced by reconstructed classes, preserving the ByteArray cursor.
+        struct Access { std::string_view suffix, read, write; int width; };
+        constexpr Access types[]{
+            {"i8", "UnsignedByte", "Byte", 1}, {"i16", "UnsignedShort", "Short", 2},
+            {"i32", "Int", "Int", 4}, {"f32", "Float", "Float", 4}, {"f64", "Double", "Double", 8}
+        };
+        for (auto type : types)
+            for (const bool load : {false, true})
+            {
+                const auto op = std::format("{}{}", load ? 'l' : 's', type.suffix);
+                if (!memoryFunctions.contains(op)) continue;
+                const auto path = std::format("avm2/intrinsics/memory/{}.as", op);
+                if (std::filesystem::exists(destination / path)) continue;
+                const auto valueType = type.suffix.front() == 'i' ? "int" : "Number";
+                const auto signature = load ? "address:int" : std::format("value:{}, address:int", valueType);
+                const auto operation = load ? std::format("var result:{} = data.read{}();", valueType, type.read) :
+                    std::format("data.write{}(value);", type.write);
+                source(path, std::format(R"as(package avm2.intrinsics.memory
+{{
+    import flash.system.ApplicationDomain;
+    import flash.utils.ByteArray;
+    import flash.utils.Endian;
+
+    public function {}({}):{}
+    {{
+        var data:ByteArray = ApplicationDomain.currentDomain.domainMemory;
+        if (!data || address < 0 || address > data.length - {}) throw new RangeError();
+        var pos:uint = data.position;
+        var order:String = data.endian;
+        try {{
+            data.position = address;
+            data.endian = Endian.LITTLE_ENDIAN;
+            {}
+        }} finally {{
+            data.position = pos;
+            data.endian = order;
+        }}{}
+    }}
+}}
+)as", op, signature, load ? valueType : "void", type.width, operation, load ? "\n        return result;" : ""));
+            }
+    }
+
     void classes(std::size_t tag)
     {
         const AbcModule abc(abc_bytecode(movie, tag));
@@ -355,6 +403,15 @@ class Project
                     warn(std::format("ABC {} : classe {} à renommer dans {}.", tag, type.qualified, path.generic_string()));
                 }
                 source(path, code.text);
+                constexpr std::string_view prefix = "avm2.intrinsics.memory.";
+                std::string_view remaining(code.text);
+                for (auto pos = remaining.find(prefix); pos != std::string_view::npos; pos = remaining.find(prefix))
+                {
+                    remaining.remove_prefix(pos + prefix.size());
+                    const auto end = remaining.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789");
+                    if (end <= 4 && (remaining[end] == ';' || remaining[end] == '('))
+                        memoryFunctions.emplace(remaining.substr(0, end));
+                }
                 if (code.text.find("Corps AVM2 non reconstruit") != std::string::npos || !code.display_aliases.empty())
                     warn(std::format("Classe {} : vérifier le code AS3 reconstruit.", type.qualified));
             }
@@ -414,6 +471,7 @@ class Project
                 warn(std::format("Tag {} ({}) : {}", i, tag_name(code), ex.what()));
             }
         }
+        memory_sources();
         if (legacy)
             warn("AS1/AS2 : les actions d’image nécessitent Flash Professional compatible. "
                 "Les autres actions sont fournies séparément dans avm1 et doivent être rattachées.");

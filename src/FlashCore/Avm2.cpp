@@ -665,7 +665,26 @@ Abc::Abc(ByteView bytes, NameReplacements aliases) : bytes_(bytes), aliases_(std
         for (unsigned j = 0; j < interfaces; ++j)
         {
             type.declaration += j ? ", " : type.interface_type ? " extends " : " implements ";
-            type.interfaces.push_back(name(input.u30()));
+            const auto interfaceIndex = input.u30();
+            auto interfaceName = name(interfaceIndex);
+            // ASC may emit an interface as a Multiname rather than a QName. Only shorten
+            // an unambiguous public reference whose package is in this namespace set.
+            if (const auto& entry = at(multinames_, interfaceIndex); entry.set)
+            {
+                const auto match = public_symbols_.find(interfaceName);
+                if (match != public_symbols_.end() && !match->second.empty())
+                    for (auto ns : at(namespace_sets_, entry.set))
+                    {
+                        if (at(namespace_kinds_, ns) != 0x16) continue;
+                        const auto& package = at(strings_, at(namespaces_, ns));
+                        if (match->second == package + '.' + interfaceName)
+                        {
+                            interfaceName = match->second;
+                            break;
+                        }
+                    }
+            }
+            type.interfaces.push_back(std::move(interfaceName));
             type.declaration += type.interfaces.back();
         }
         const auto constructor = input.u30();
