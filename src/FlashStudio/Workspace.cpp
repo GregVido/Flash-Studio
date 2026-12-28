@@ -1,6 +1,7 @@
 #include "Workspace.hpp"
 #include "../FlashCore/Avm1Editing.hpp"
 #include "../FlashCore/ClassEditing.hpp"
+#include "../FlashCore/FlaExport.hpp"
 #include "../FlashCore/ShapeEditing.hpp"
 #include "UiStyle.hpp"
 #include "Updates.hpp"
@@ -1112,11 +1113,20 @@ void Workspace::build()
     options.Items().Append(batch);
     MenuFlyoutItem project;
     project.Text(tr(L"Exporter le projet…"));
-    project.Click([this](auto&&, auto&&) { export_all(true); });
+    project.Click([this](auto&&, auto&&) { export_all(ExportKind::project); });
     options.Items().Append(project);
+    MenuFlyoutItem animate;
+    animate.Text(tr(L"Exporter pour Adobe Animate (.fla)…"));
+    animate.Click([this](auto&&, auto&&) { export_all(ExportKind::fla); });
+    options.Items().Append(animate);
     MenuFlyoutItem html5;
     html5.Text(tr(L"Exporter en HTML5…"));
-    html5.Click([this](auto&&, auto&&) { export_all(false, {}, true); });
+    html5.Click([this](auto&&, auto&&) { export_all(ExportKind::html5); });
+    options.Opening([this, animate, html5](auto&&, auto&&)
+    {
+        animate.IsEnabled(can_edit());
+        html5.IsEnabled(can_edit());
+    });
     options.Items().Append(html5);
     export_.Flyout(options);
     export_.IsEnabled(false);
@@ -2557,7 +2567,7 @@ fire_and_forget Workspace::choose_visual_batch()
         prompt.PrimaryButtonText(tr(L"Choisir le dossier…"));
         prompt.CloseButtonText(tr(L"Annuler"));
         if (co_await prompt.ShowAsync() == ContentDialogResult::Primary && !closed_ && formats.SelectedIndex() >= 0)
-            export_all(false, extensions[formats.SelectedIndex()]);
+            export_all(ExportKind::visuals, extensions[formats.SelectedIndex()]);
     }
     catch (const hresult_error& error) { if (!closed_) status(error.message(), true); }
 }
@@ -2817,11 +2827,14 @@ fire_and_forget Workspace::export_folder_html5()
     }
 }
 
-fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, bool html5)
+fire_and_forget Workspace::export_all(ExportKind kind, std::wstring visual_format)
 {
+    const bool project = kind == ExportKind::project;
+    const bool html5 = kind == ExportKind::html5;
+    const bool fla = kind == ExportKind::fla;
     if (!movie_ || busy_)
         co_return;
-    if (html5 && !can_edit()) co_return;
+    if ((html5 || fla) && !can_edit()) co_return;
     if (html5 && html5_export_running())
     {
         show_html5_progress();
@@ -2867,7 +2880,7 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
     const auto folder = html5 ? folder_root() : std::filesystem::path{};
     const auto title = source.empty() ? documents_[*active_document_].unsaved_name : source.stem().wstring();
     const auto html_suffix = backend == flash::WebBackend::webassembly ? L"-html5-wasm" : L"-html5";
-    const auto name = title + (html5 ? html_suffix : !visual_format.empty() ? tr(L"-visuels-") + visual_format.substr(1) :
+    const auto name = title + (fla ? L"-fla" : html5 ? html_suffix : !visual_format.empty() ? tr(L"-visuels-") + visual_format.substr(1) :
         project ? tr(L"-projet") : tr(L"-ressources"));
     auto target = *destination / name;
     std::shared_ptr<Html5Progress> progress;
@@ -2878,7 +2891,7 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
         export_.IsEnabled(false);
     }
     const auto locale = language() == Language::english ? flash::WebLanguage::english : flash::WebLanguage::french;
-    status(html5 ? tr(L"Export HTML5…") : project ? tr(L"Export du projet…") : tr(L"Export des ressources…"));
+    status(fla ? tr(L"Création du projet Adobe Animate…") : html5 ? tr(L"Export HTML5…") : project ? tr(L"Export du projet…") : tr(L"Export des ressources…"));
     const apartment_context ui;
     co_await resume_background();
     std::wstring failure;
@@ -2892,6 +2905,7 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
             throw std::filesystem::filesystem_error("create_directory", target, directory_error);
         report = html5 ? flash::export_html5(*movie, target, to_string(hstring(title)), source, folder, locale, backend,
             [progress](const auto& update) { progress->post(update); }) :
+            fla ? flash::export_fla(*movie, target, title + L".swf") :
             !visual_format.empty() ? flash::export_visuals(*movie, target, visual_format) :
             project ? flash::export_project(*movie, target) : flash::export_all(*movie, target);
     }
@@ -2921,6 +2935,12 @@ fire_and_forget Workspace::export_all(bool project, std::wstring visual_format, 
         }
         progress->finish(message, L"", report.log_file);
         status(message);
+    }
+    else if (fla)
+    {
+        auto message = format_message(L"Projet Adobe Animate exporté dans {} · {} avertissements", target.wstring(), report.failed);
+        if (!report.log_file.empty()) message += format_message(L" · Journal {}", report.log_file.filename().wstring());
+        status(message, report.failed != 0);
     }
     else
         status(format_message(L"{} fichiers exportés dans {} · {} tags en échec", report.files,

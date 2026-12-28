@@ -254,7 +254,8 @@ private:
     void show_hex(std::shared_ptr<const flash::Movie> movie, std::size_t tag, bool payload);
     void render_hex();
     winrt::fire_and_forget export_tag(Export format);
-    winrt::fire_and_forget export_all(bool project = false, std::wstring visual_format = {}, bool html5 = false);
+    enum class ExportKind { resources, project, visuals, html5, fla };
+    winrt::fire_and_forget export_all(ExportKind kind = ExportKind::resources, std::wstring visual_format = {});
     winrt::fire_and_forget export_folder_html5();
     struct Html5Progress;
     std::shared_ptr<Html5Progress> begin_html5_export(std::vector<std::wstring> files, flash::WebBackend backend);
