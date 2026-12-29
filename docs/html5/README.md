@@ -2,7 +2,7 @@
 
 [English home](../../README.md)　·　[Accueil en français](../../README.fr.md)　·　[Type index](#class-and-interface-index)　·　[Member lists](members.md)　·　[AVM2 instructions](opcodes.md)
 
-**Start with a SWF. Ship a web page that runs its timeline and ActionScript.** SWF Nova converts the movie ahead of time. Visitors open the result in a browser without installing Flash Player. You can try [Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=en) or [Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=en), then open the [original movies and scripts](../../examples/web/) to see how they work.
+**Start with a SWF. Ship a web page that runs its timeline and ActionScript.** SWF Nova converts the movie ahead of time. Visitors open the result in a browser without installing Flash Player. You can try [Orbit Hop](https://swf-nova.gregvido.com/?demo=OrbitHop&lang=en) or [Prism](https://swf-nova.gregvido.com/?demo=Prism&lang=en), then open the [original movies and scripts](../../examples/web/) to see how they work.
 
 [![A folder export from SWF Nova through to the running WebAssembly application](../media/studio-html5-loop.gif)](../media/studio-backend.jpg)
 

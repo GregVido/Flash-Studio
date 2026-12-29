@@ -6,7 +6,7 @@
 <p align="center">
   <a href="https://github.com/GregVido/Flash-Studio/releases/latest"><strong>↓ Télécharger pour Windows</strong></a>　·
   <a href="README.md">English</a>　·
-  <a href="https://flash-studio.gregvido.com/#demos">Démos en ligne</a>　·
+  <a href="https://swf-nova.gregvido.com/#demos">Démos en ligne</a>　·
   <a href="docs/html5/README.md">Référence HTML5 (EN)</a>　·
   <a href="#performance">Performances</a>　·
   <a href="#avm1">AVM1 Lab</a>　·
@@ -46,7 +46,7 @@ Ouvre un SWF ou sélectionne tout un dossier. **Exporter → HTML5** crée une p
 
 Les deux modes utilisent JavaScript pour les interactions avec le navigateur. Ils partagent le rendu, le son, les entrées et le réseau. Les actions AS3 du **clic droit** fonctionnent aussi. Essaie [le compteur interactif](examples/web/MenuActions.swf) et son [code source](examples/web/MenuActions.as).
 
-**Essaie l’export**　[Jouer à Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=fr)　·　[Explorer Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=fr)　·　[Tester ton propre SWF](examples/web/README.md)
+**Essaie l’export**　[Jouer à Orbit Hop](https://swf-nova.gregvido.com/?demo=OrbitHop&lang=fr)　·　[Explorer Prism](https://swf-nova.gregvido.com/?demo=Prism&lang=fr)　·　[Tester ton propre SWF](examples/web/README.md)
 
 **ActionScript 2** · Les deux exports reproduisent les résultats de Flash Player sur les [258 scénarios de l’AVM1 Lab](#avm1).
 
@@ -122,9 +122,9 @@ Sous Windows, lance `python tests/fla.py <FlashTool.exe> --animate "<chemin vers
 
 ## Joue avec les exports WebAssembly
 
-| [Jouer à Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=fr) | [Explorer Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=fr) |
+| [Jouer à Orbit Hop](https://swf-nova.gregvido.com/?demo=OrbitHop&lang=fr) | [Explorer Prism](https://swf-nova.gregvido.com/?demo=Prism&lang=fr) |
 | --- | --- |
-| [![Le robot et trois cristaux au-dessus de plateformes flottantes.](docs/media/OrbitHop-fr.png)](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=fr) | [![Courbes lumineuses de Prism sur fond bleu nuit.](docs/media/Prism.png)](https://flash-studio.gregvido.com/?demo=Prism&lang=fr) |
+| [![Le robot et trois cristaux au-dessus de plateformes flottantes.](docs/media/OrbitHop-fr.png)](https://swf-nova.gregvido.com/?demo=OrbitHop&lang=fr) | [![Courbes lumineuses de Prism sur fond bleu nuit.](docs/media/Prism.png)](https://swf-nova.gregvido.com/?demo=Prism&lang=fr) |
 | Récupère neuf cristaux en trois niveaux. Maintiens **Espace** pour planer, utilise **← →** pour avancer et **R** pour recommencer. Chaque cristal déclenche un carillon. | Déplace le pointeur pour sculpter les courbes. Clique ou touche la scène pour changer de palette et jouer un accord. |
 | [SWF](examples/web/OrbitHop.swf) · [ActionScript](examples/web/OrbitHop.as) | [SWF](examples/web/Prism.swf) · [ActionScript](examples/web/Prism.as) |
 
@@ -165,14 +165,14 @@ Les pics de mémoire privée restent proches sur le test de 128 Mio de données.
 
 Appuie sur **1** pour les tests, **2** pour le catalogue des API, **3** pour le bytecode ou **4** pour les écarts. Utilise **← →** pour changer de page.
 
-[▶ Lancer WebAssembly](https://flash-studio.gregvido.com/?demo=LegacyWasm&lang=fr)　·　[▶ Lancer JavaScript](https://flash-studio.gregvido.com/?demo=LegacyJS&lang=fr)　·　[Télécharger AvmLab.swf](https://flash-studio.gregvido.com/AvmLab.swf)
+[▶ Lancer WebAssembly](https://swf-nova.gregvido.com/?demo=LegacyWasm&lang=fr)　·　[▶ Lancer JavaScript](https://swf-nova.gregvido.com/?demo=LegacyJS&lang=fr)　·　[Télécharger AvmLab.swf](https://swf-nova.gregvido.com/AvmLab.swf)
 
 [![258 scénarios, 532 contrôles multiversions, 102 instructions émises. Les 861 entrées concordent en type ou en présence, dont 13 avec des fonctionnalités web facultatives. 14 tests web réussis.](docs/media/avm1-coverage-fr.svg)](benchmarks/avm1/results.json)
 
 <details>
 <summary><strong>Voir le banc d’essai et comprendre les résultats</strong></summary>
 
-[![AVM1 Lab compare chaque résultat observé à la valeur de référence de Flash Player.](website/public/avm1-lab.png)](https://flash-studio.gregvido.com/?demo=LegacyWasm&lang=fr)
+[![AVM1 Lab compare chaque résultat observé à la valeur de référence de Flash Player.](website/public/avm1-lab.png)](https://swf-nova.gregvido.com/?demo=LegacyWasm&lang=fr)
 
 - **Comportement.** Les deux exports reproduisent les résultats de Flash Player pour les **258 scénarios**, dont le dessin, le texte, les menus, les fonctions de rappel et les connexions multimédias locales. Le SWF contient les **102** codes d’instruction du [référentiel](benchmarks/avm1/opcodes.json).
 - **Catalogue.** Les types de 831 membres concordent au démarrage. Les **532 contrôles** en SWF 8, 9, 10 et 16 confirment 28 lectures supplémentaires et la présence de deux propriétés qui renvoient `undefined` à la première lecture.

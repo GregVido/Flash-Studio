@@ -1,6 +1,6 @@
 # From AS3 to a playable browser demo
 
-[Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=en) runs its platform physics, level progression and input handling inside the movie. [Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=en) draws a changing polar curve with the Flash drawing API. Both have a 960 × 540 stage at 60 fps.
+[Orbit Hop](https://swf-nova.gregvido.com/?demo=OrbitHop&lang=en) runs its platform physics, level progression and input handling inside the movie. [Prism](https://swf-nova.gregvido.com/?demo=Prism&lang=en) draws a changing polar curve with the Flash drawing API. Both have a 960 × 540 stage at 60 fps.
 
 Hold **Space** to slow your descent in Orbit Hop. Moving platforms carry the robot, and its landing compresses according to the impact speed. Try collecting a crystal or passing through the portal to hear the sound cues. In Prism, click to change palettes and play a chord. Press **M** to toggle sound in either movie.
 

@@ -6,7 +6,7 @@
 <p align="center">
   <a href="https://github.com/GregVido/Flash-Studio/releases/latest"><strong>↓ Download for Windows</strong></a>　·
   <a href="README.fr.md">Français</a>　·
-  <a href="https://flash-studio.gregvido.com/#demos">Live demos</a>　·
+  <a href="https://swf-nova.gregvido.com/#demos">Live demos</a>　·
   <a href="docs/html5/README.md">HTML5 reference</a>　·
   <a href="#performance">Performance</a>　·
   <a href="#avm1">AVM1 Lab</a>　·
@@ -46,7 +46,7 @@ Open a movie or select a whole folder. **Export → HTML5** creates a page for e
 
 Both targets use JavaScript to interact with browser APIs. They share rendering, sound, input and networking. **Right-click commands written in AS3** work in both. Try [the interactive counter](examples/web/MenuActions.swf) or [read its source](examples/web/MenuActions.as).
 
-**Try an export**　[Play Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=en)　·　[Explore Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=en)　·　[Run your own SWF](examples/web/README.md)
+**Try an export**　[Play Orbit Hop](https://swf-nova.gregvido.com/?demo=OrbitHop&lang=en)　·　[Explore Prism](https://swf-nova.gregvido.com/?demo=Prism&lang=en)　·　[Run your own SWF](examples/web/README.md)
 
 **ActionScript 2** · Both exports match Flash Player on all [258 AVM1 Lab scenarios](#avm1).
 
@@ -122,9 +122,9 @@ Run `python tests/fla.py <FlashTool.exe> --animate "<path to Animate.exe>"` on W
 
 ## Play the WebAssembly exports
 
-| [Play Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=en) | [Explore Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=en) |
+| [Play Orbit Hop](https://swf-nova.gregvido.com/?demo=OrbitHop&lang=en) | [Explore Prism](https://swf-nova.gregvido.com/?demo=Prism&lang=en) |
 | --- | --- |
-| [![The robot and three crystals above floating platforms.](docs/media/OrbitHop-en.png)](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=en) | [![Prism’s glowing curves against a midnight blue background.](docs/media/Prism.png)](https://flash-studio.gregvido.com/?demo=Prism&lang=en) |
+| [![The robot and three crystals above floating platforms.](docs/media/OrbitHop-en.png)](https://swf-nova.gregvido.com/?demo=OrbitHop&lang=en) | [![Prism’s glowing curves against a midnight blue background.](docs/media/Prism.png)](https://swf-nova.gregvido.com/?demo=Prism&lang=en) |
 | Collect nine crystals across three levels. Hold **Space** to glide, use **← →** to move and **R** to restart. Each crystal plays a chime. | Move the pointer to shape the curves. Click or tap the stage to change the palette and play a chord. |
 | [SWF](examples/web/OrbitHop.swf) · [ActionScript](examples/web/OrbitHop.as) | [SWF](examples/web/Prism.swf) · [ActionScript](examples/web/Prism.as) |
 
@@ -165,14 +165,14 @@ Peak private memory stayed close to the previous measurements in the 128 MiB buf
 
 Press **1** for tests, **2** for the API catalogue, **3** for bytecode or **4** for differences. Use **← →** to turn pages.
 
-[▶ Run WebAssembly](https://flash-studio.gregvido.com/?demo=LegacyWasm&lang=en)　·　[▶ Run JavaScript](https://flash-studio.gregvido.com/?demo=LegacyJS&lang=en)　·　[Download AvmLab.swf](https://flash-studio.gregvido.com/AvmLab.swf)
+[▶ Run WebAssembly](https://swf-nova.gregvido.com/?demo=LegacyWasm&lang=en)　·　[▶ Run JavaScript](https://swf-nova.gregvido.com/?demo=LegacyJS&lang=en)　·　[Download AvmLab.swf](https://swf-nova.gregvido.com/AvmLab.swf)
 
 [![258 scenarios, 532 version checks, 102 emitted actions. All 861 entries match by type or property presence, including 13 with optional browser features. 14 browser checks passed.](docs/media/avm1-coverage-en.svg)](benchmarks/avm1/results.json)
 
 <details>
 <summary><strong>See the dashboard and read the results</strong></summary>
 
-[![AVM1 Lab compares each observed result with the Flash Player reference.](website/public/avm1-lab.png)](https://flash-studio.gregvido.com/?demo=LegacyWasm&lang=en)
+[![AVM1 Lab compares each observed result with the Flash Player reference.](website/public/avm1-lab.png)](https://swf-nova.gregvido.com/?demo=LegacyWasm&lang=en)
 
 - **Behavior.** Both exports match Flash Player on **258 of 258 scenarios**, including drawing, text, menus, callbacks and local media connections. The SWF contains all **102** action codes in the [inventory](benchmarks/avm1/opcodes.json).
 - **Catalogue.** The initial run matches 831 member types. Across SWF 8, 9, 10 and 16, **532 checks** confirm 28 additional readings and the presence of two properties that initially return `undefined`.
