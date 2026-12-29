@@ -99,12 +99,18 @@ Open a SWF you own and choose **Export → Export for Adobe Animate (.fla)…**.
 | --- | --- |
 | Display list | Scenes, depth layers, masks, labels, keyframes, instance names and transforms |
 | Artwork | Vector paths, gradients, bitmap fills, clips, four button states, common filters and blends |
-| Text and audio | Input and dynamic text fields, static glyph outlines, sound cues and PCM or MP3 streams |
-| ActionScript | AS3 document class, library linkage and reconstructed source files. AS1/2 frame actions stay on the timeline and other legacy scripts are saved separately |
+| Text and audio | Input and dynamic text fields, static glyph outlines, linked fonts with their character sets, sound cues and PCM or MP3 streams |
+| Embedded video | Library videos, instance transforms and timeline spans. Compressed frames stay in the FLA without re-encoding |
+| Metadata | Document XMP and persistent instance properties for AMF3 strings, integers and doubles |
+| ActionScript | AS3 document class, symbol linkage and reconstructed source files. AS1/2 frame actions stay on the timeline and other legacy scripts are saved separately |
 
-A compiled SWF loses authoring information. Layer names are generated, morphs use the sampled ratios and static text becomes vector artwork. Dynamic fonts may require installation. Check the result for unsupported filters, video, instance metadata and code that needs editing. Publishing AS1/2 requires a compatible legacy authoring tool. Animate 2023 can publish the AS3 examples.
+For obfuscated AS3, Flash Studio works on a private copy. It simplifies recognized control flow and string expressions, then uses consistent names across the sources and library. Review the reconstructed code and Animate’s compiler warnings before relying on the result. The generated profile permits implicit conversions.
 
-Run `python tests/fla.py <FlashTool.exe> --animate "<path to Animate.exe>"` on Windows to publish the supplied fixtures and compare rendered frames, including all 60 frames of the robot clip. Omit `--animate` for the archive tests alone.
+A compiled SWF loses authoring information. Layer names are generated, morphs use the sampled ratios and static text becomes vector artwork. Animate uses installed fonts when publishing dynamic text and font symbols. Check filters that mix color channels. Publishing AS1/2 requires a compatible legacy authoring tool.
+
+**Round-trip limits.** Animate 2023 retained the XMP packet in the FLA but omitted it from the republished SWF in our test. The video tests verify Sorenson H.263 and Screen Video payloads. Animate can reset smoothing. VP6 and VP6 with alpha still need round-trip verification. Check `metadata/` and `video/` next to the FLA for raw data that could not be represented in the project.
+
+Run `python tests/fla.py <FlashTool.exe> --animate "<path to Animate.exe>"` on Windows to republish the fixtures, check video packets and instance properties, and compare rendered frames including all 60 frames of the robot clip. Omit `--animate` for the archive tests alone.
 
 ## Play the WebAssembly exports
 

@@ -99,12 +99,18 @@ Ouvre un SWF dont tu es propriétaire et choisis **Exporter → Exporter pour Ad
 | --- | --- |
 | Affichage | Scènes, calques par profondeur, masques, étiquettes, images clés, noms et transformations des instances |
 | Graphismes | Tracés vectoriels, dégradés, textures bitmap, clips, quatre états des boutons, filtres et modes de fusion courants |
-| Texte et audio | Champs de saisie et textes dynamiques, contours des glyphes statiques, déclenchements de sons et pistes PCM ou MP3 |
+| Texte et audio | Champs de saisie et textes dynamiques, contours des glyphes statiques, polices liées avec leur jeu de caractères, déclenchements de sons et pistes PCM ou MP3 |
+| Vidéos incorporées | Vidéos en bibliothèque, position et durée sur la timeline. Les images compressées restent dans le FLA sans réencodage |
+| Métadonnées | XMP du document et propriétés persistantes des instances pour les chaînes, entiers et nombres décimaux AMF3 |
 | ActionScript | Classe du document AS3, liaisons et fichiers sources reconstruits. Les actions d’image AS1/2 restent sur la timeline et les autres scripts anciens sont enregistrés séparément |
 
-La compilation du SWF fait perdre des informations d’édition. Les noms de calques sont générés, les formes interpolées reprennent les états utilisés et les textes statiques deviennent des tracés. Les polices dynamiques peuvent nécessiter une installation. Vérifie les filtres non pris en charge, les vidéos, les métadonnées des instances et le code à reprendre. La publication AS1/2 nécessite un ancien outil compatible. Animate 2023 permet de republier les exemples AS3.
+Pour un SWF AS3 obfusqué, Flash Studio travaille sur une copie. Il simplifie les branchements et les expressions de chaînes qu’il reconnaît, puis harmonise les noms entre les sources et la bibliothèque. Le profil de publication autorise les conversions implicites. Vérifie le code reconstruit et les avertissements du compilateur d’Animate.
 
-Sous Windows, lance `python tests/fla.py <FlashTool.exe> --animate "<chemin vers Animate.exe>"` pour republier les projets de test et comparer les rendus, dont les 60 images du clip du robot. Sans `--animate`, le test vérifie les archives seules.
+La compilation du SWF fait perdre des informations d’édition. Les noms de calques sont générés, les formes interpolées reprennent les états utilisés et les textes statiques deviennent des tracés. Animate utilise les polices installées pour publier les textes dynamiques et les symboles de police. Vérifie les filtres qui mélangent les canaux de couleur. La publication AS1/2 nécessite un ancien outil compatible.
+
+**Limites de la republication.** Lors du test, Animate 2023 a gardé le XMP dans le FLA et l’a omis dans le SWF republié. Les tests vérifient les paquets Sorenson H.263 et Screen Video. Animate peut réinitialiser le lissage. La republication des vidéos VP6 avec et sans transparence reste à vérifier. Les dossiers `metadata/` et `video/` à côté du FLA conservent les données brutes que le projet ne peut pas représenter.
+
+Sous Windows, lance `python tests/fla.py <FlashTool.exe> --animate "<chemin vers Animate.exe>"` pour republier les projets de test, vérifier les paquets vidéo et les propriétés des instances, puis comparer les rendus, dont les 60 images du clip du robot. Sans `--animate`, le test vérifie les archives seules.
 
 ## Joue avec les exports WebAssembly
 
