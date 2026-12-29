@@ -30,7 +30,7 @@ struct Instance
     bool unsupported = false, visible = true;
     std::string name;
     std::string filters;
-    std::string metadata;
+    Bytes metadata;
     unsigned blend{};
     std::vector<std::array<unsigned, 3>> clip_actions;
     bool operator==(const Instance&) const = default;

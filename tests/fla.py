@@ -55,6 +55,21 @@ def hairlines():
                           for i in range(1, 41)) + tag(1))
 
 
+def metadata():
+    xmp = (b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF '
+           b'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+           b'<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+           b'<dc:title><rdf:Alt><rdf:li xml:lang="x-default">Example metadata</rdf:li>'
+           b'</rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>\0')
+    clip = tag(39, struct.pack("<HH", 12, 1) + place(1, 10, 0, 0) + tag(1) + tag(0))
+    # One sealed property plus dynamic fields and a string-table reference.
+    amf = b"\x0a\x1b\x01\x0fcaption\x06\x09A<&B\x0bother\x06\x02"
+    amf += b"\x07neg\x04\xff\xff\xff\xff\x0bratio\x05" + struct.pack(">d", 1.25) + b"\x01"
+    placement = struct.pack("<BBHH", 38, 0, 1, 12) + matrix(650, 400) + b"example\0"
+    data = movie(tag(77, xmp) + shape() + clip + tag(94, placement + amf) + tag(1))
+    return data.replace(tag(69, b"\x08\0\0\0"), tag(69, b"\x18\0\0\0"))
+
+
 def media():
     pixels = bytes((255, 247, 0, 3, 128, 5, 15, 20)) * 32
     bitmap = tag(36, struct.pack("<HBHH", 5, 5, 8, 8) + zlib.compress(pixels))
@@ -115,6 +130,28 @@ def check(cli, root):
     assert art.find(".//BitmapFill") is None
     assert art.find(".//Edge").get("fillStyle0") == "1"
     assert art.find(".//FillStyle").get("index") == "1"
+
+    files = project(cli, root, "Metadata", metadata())
+    assert files["META-INF/metadata.xml"].find(".//{*}li").text == "Example metadata"
+    assert files["PublishSettings.xml"].findtext(".//IncludeXMP") == "1"
+    doc = files["DOMDocument.xml"]
+    properties = {e.get("n"): e.get("v") for e in doc.findall(".//DOMSymbolInstance/persistentData/PD")}
+    assert properties["caption"] == properties["other"] == "A<&B"
+    assert properties["neg"] == "-1" and properties["ratio"] == "1.25"
+    assert doc.find("./persistentData/PD").get("n") == "PUB_PRST_DATA_EMBED_SWF_"
+    assert properties["PUB_PRST_DATA_EMBED_SWF_ratio"] == "1"
+
+    # Invalid AMF references and XML declarations must stay out of native project XML.
+    rejected = root / "BadMetadata.swf"
+    rejected.write_bytes(metadata().replace(b"other\x06\x02", b"other\x06\x7e")
+                         .replace(b"<x:xmpmeta ", b"<!DOCTYPE  ", 1))
+    out = root / "BadMetadata"
+    assert subprocess.run([cli, "--owner", "export-fla", rejected, out], capture_output=True).returncode == 3
+    assert next((out / "metadata").glob("*.xmp")).read_bytes().startswith(b"<!DOCTYPE")
+    assert b"other\x06\x7e" in next((out / "metadata").glob("*.amf")).read_bytes()
+    with zipfile.ZipFile(out / "BadMetadata.fla") as archive:
+        assert "META-INF/metadata.xml" not in archive.namelist()
+        assert b"<persistentData" not in archive.read("DOMDocument.xml")
 
     files = project(cli, root, "Media", media())
     doc = files["DOMDocument.xml"]
@@ -193,7 +230,7 @@ def animate_roundtrip(cli, root, animate):
     record = (folder / "studio/lab/ExternalRecord.as").read_text(encoding="utf-8")
     assert "import flash.utils.IExternalizable;" in record
     assert len(list((folder / "avm2/intrinsics/memory").glob("*.as"))) == 10
-    fixtures = ["Recovered", "Hairlines", "Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
+    fixtures = ["Metadata", "Recovered", "Hairlines", "Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
     for path in [repo / "benchmarks/avm2/Studio-Robot.swf", *sorted((repo / "examples/web").glob("*.swf"))]:
         project(cli, root, path.stem, path.read_bytes())
         fixtures.append(path.stem)
@@ -247,6 +284,11 @@ try {
         if name in ("Motion", "Scenes"):
             for frame in range(1, 5):
                 assert render(original, frame) == render(published, frame), (name, frame)
+        elif name == "Metadata":
+            assert "PlaceObject4" in tags
+            compiled = published.read_bytes()
+            body = zlib.decompress(compiled[8:]) if compiled.startswith(b"CWS") else compiled[8:]
+            assert b"caption" in body and b"A<&B" in body and struct.pack(">d", 1.25) in body
         elif name == "Hairlines":
             assert "DefineShape" in tags
         elif name == "Media":

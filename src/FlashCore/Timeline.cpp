@@ -326,7 +326,10 @@ void place_object(Display& display, unsigned code, ByteView payload, unsigned fr
                 *actions = payload.subspan(start, input.position() - start);
         }
         if (input.remaining())
-            item.metadata = encode_base64(input.take(input.remaining()));
+        {
+            const auto rawMetadata = input.take(input.remaining());
+            item.metadata.assign(rawMetadata.begin(), rawMetadata.end());
+        }
     }
     else if (actions && (flags & 128))
     {
@@ -1827,7 +1830,7 @@ void item_json(std::string& text, unsigned depth, const Instance& item)
     {
         if (item.clip_actions.empty())
             text += ",null";
-        text += ',' + json_string(item.metadata);
+        text += ',' + json_string(encode_base64(item.metadata));
     }
     text += ']';
 }

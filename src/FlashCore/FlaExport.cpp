@@ -506,6 +506,41 @@ class Project
         }
     }
 
+    bool xmp = false, persistent = false;
+    unsigned rawMetadata = 0;
+
+    void preserve_metadata(ByteView bytes, std::string_view suffix, std::string reason)
+    {
+        const auto relative = std::format("metadata/raw-{}.{}", ++rawMetadata, suffix);
+        std::filesystem::create_directories(destination / "metadata");
+        write_file(destination / relative, bytes);
+        ++report.files;
+        warn(std::move(reason) + " " + relative);
+    }
+
+    std::string placement_metadata(const Instance& item)
+    {
+        if (item.metadata.empty()) return {};
+        try
+        {
+            std::string data = "<persistentData>";
+            for (const auto& entry : fla::placement_fields(item.metadata))
+            {
+                const auto key = xml(entry.key);
+                const auto type = entry.type.empty() ? "" : " t=\"" + entry.type + "\"";
+                data += std::format("<PD n=\"{}\"{} v=\"{}\"/>", key, type, xml(entry.value));
+                data += std::format("<PD n=\"PUB_PRST_DATA_EMBED_SWF_{}\" t=\"i\" v=\"1\"/>", key);
+            }
+            persistent = true;
+            return data + "</persistentData>";
+        }
+        catch (const std::runtime_error& ex)
+        {
+            preserve_metadata(item.metadata, "amf", std::format("Symbole #{} : {}", item.id, ex.what()));
+            return {};
+        }
+    }
+
     void scripts()
     {
         as3 = supports_as3_class_creation(movie);
@@ -529,7 +564,18 @@ class Project
             const auto code = movie.tags()[i].code;
             try
             {
-                if (code == 56)
+                if (code == 77)
+                {
+                    auto data = movie.data(i);
+                    if (!data.empty() && data.back() == 0) data = data.first(data.size() - 1);
+                    if (!xmp && fla::valid_xmp(data))
+                    {
+                        archive.add("META-INF/metadata.xml", data, true);
+                        xmp = true;
+                    }
+                    else preserve_metadata(data, "xmp", "Paquet XMP invalide ou supplémentaire.");
+                }
+                else if (code == 56)
                 {
                     Reader names(movie.data(i));
                     const auto count = names.u16();
@@ -595,8 +641,8 @@ class Project
             "<html>0</html><flashDefaultName>1</flashDefaultName></PublishFormatProperties>"
             "<PublishFlashProperties enabled=\"true\"><Version>{}</Version><ActionScriptVersion>{}</ActionScriptVersion>"
             "<AS3PackagePaths>.</AS3PackagePaths><DocumentClass>{}</DocumentClass><CompressMovie>1</CompressMovie>"
-            "<AS3AutoDeclare>0</AS3AutoDeclare><AS3Strict>0</AS3Strict><AS3Flags>4</AS3Flags><AS3ExportFrame>1</AS3ExportFrame>"
-            "</PublishFlashProperties></flash_profile></flash_profiles>", as3 ? 43 : 10, as3 ? 3 : 2, xml(document)));
+            "<AS3AutoDeclare>0</AS3AutoDeclare><AS3Strict>0</AS3Strict><AS3Flags>4</AS3Flags><AS3ExportFrame>1</AS3ExportFrame><IncludeXMP>{}</IncludeXMP>"
+            "</PublishFlashProperties></flash_profile></flash_profiles>", as3 ? 43 : 10, as3 ? 3 : 2, xml(document), int(xmp)));
     }
 
     static std::string actions(std::string script)
@@ -814,8 +860,6 @@ class Project
             "difference", "add", "subtract", "invert", "alpha", "erase", "overlay", "hardlight"};
         if (item.blend > 1 && item.blend < modes.size())
             attributes += std::format(" blendMode=\"{}\"", modes[item.blend]);
-        if (!item.metadata.empty())
-            warn(std::format("Symbole #{} : métadonnées de placement AMF non transférées.", item.id));
         if (item.unsupported || item.blend >= modes.size())
             warn(std::format("Symbole #{} : vérifier les effets de placement.", item.id));
         std::string body = matrix(p);
@@ -829,8 +873,9 @@ class Project
             body += "/></color>";
         }
         const auto filters = item.filters.empty() ? "" : "<filters>" + item.filters + "</filters>";
-        body += filters;
-        if (code == 37) return field(*index, p, attributes, filters);
+        const auto data = placement_metadata(item);
+        body += filters + data;
+        if (code == 37) return field(*index, p, attributes, filters + data);
         if (is_bitmap_tag(code))
         {
             if (!bitmaps.contains(item.id)) return {};
@@ -850,7 +895,7 @@ class Project
         {
             // Animate flattens graphic symbols on publish. A one-frame clip is needed
             // for filters, blend modes, instance names and runtime visibility to survive.
-            if (!item.filters.empty() || item.blend > 1 || !item.name.empty() || !item.visible)
+            if (!item.filters.empty() || item.blend > 1 || !item.name.empty() || !item.visible || !data.empty())
             {
                 const auto wrapper = "Instance_" + title;
                 if (containers.insert(wrapper).second)
@@ -1081,9 +1126,10 @@ public:
         const auto& bg = stage.background;
         archive.add("DOMDocument.xml", std::format("<DOMDocument {} width=\"{}\" height=\"{}\" frameRate=\"{}\""
             " backgroundColor=\"#{:02X}{:02X}{:02X}\" currentTimeline=\"1\" xflVersion=\"2.3\">"
-            "<media>{}</media><symbols>{}</symbols><timelines>{}</timelines></DOMDocument>", xfl,
+            "<media>{}</media><symbols>{}</symbols><timelines>{}</timelines>{}</DOMDocument>", xfl,
             (double(stage.right) - stage.left) / 20, (double(stage.bottom) - stage.top) / 20,
-            stage.fps, bg[0], bg[1], bg[2], media, symbols, root));
+            stage.fps, bg[0], bg[1], bg[2], media, symbols, root,
+            persistent ? "<persistentData><PD n=\"PUB_PRST_DATA_EMBED_SWF_\" t=\"i\" v=\"1\"/></persistentData>" : ""));
         archive.finish();
         ++report.files;
         return report;

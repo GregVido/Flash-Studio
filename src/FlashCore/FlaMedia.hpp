@@ -4,6 +4,14 @@
 
 namespace flash::fla
 {
+struct PersistentField
+{
+    std::string key, type, value;
+};
+
+bool valid_xmp(ByteView bytes);
+std::vector<PersistentField> placement_fields(ByteView bytes);
+
 struct Field
 {
     std::size_t flags_offset;
