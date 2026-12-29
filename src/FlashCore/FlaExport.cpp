@@ -213,52 +213,74 @@ std::string paint(const ShapePaint& fill)
     return result + "</" + kind + ">";
 }
 
-std::string vector_art(const ShapeDrawing& shape)
+// An XFL shape has a local, dense style table. SWF NewStyles records can
+// retain earlier indices and contain unused placeholder bitmap IDs.
+template<class Paint>
+std::string vector_art(const ShapeDrawing& shape, Paint color)
 {
-    std::string styles = "<fills>";
-    for (std::size_t i = 1; i < shape.fills.size(); ++i)
-        styles += std::format("<FillStyle index=\"{}\">{}</FillStyle>", i, paint(shape.fills[i]));
-    styles += "</fills><strokes>";
-    for (std::size_t i = 1; i < shape.strokes.size(); ++i)
-    {
-        const auto& line = shape.strokes[i];
-        constexpr auto caps = std::array{"round", "none", "square", "round"};
-        constexpr auto joints = std::array{"round", "bevel", "miter", "round"};
-        constexpr auto scales = std::array{"normal", "horizontal", "vertical", "none"};
-        styles += std::format("<StrokeStyle index=\"{}\"><SolidStroke weight=\"{}\" scaleMode=\"{}\" caps=\"{}\""
-            " joints=\"{}\" miterLimit=\"{}\"><fill>{}</fill></SolidStroke></StrokeStyle>", i, line.width / 20.0,
-            scales[(line.flags >> 9) & 3], caps[line.flags >> 14], joints[(line.flags >> 12) & 3],
-            line.miter / 256.0, paint(line.paint));
-    }
-    styles += "</strokes>";
     std::string result;
-    const ShapeEdge* previous = nullptr;
-    for (const auto& edge : shape.edges)
+    std::span<const ShapeEdge> remaining(shape.edges);
+    while (!remaining.empty())
     {
-        const bool layer = !previous || previous->layer != edge.layer;
-        if (layer || previous->fill0 != edge.fill0 || previous->fill1 != edge.fill1 ||
-            previous->stroke != edge.stroke || previous->to != edge.from)
+        const auto layer = remaining.front().layer;
+        std::map<unsigned, unsigned> fills, strokes;
+        std::size_t count = 0;
+        for (const auto& edge : remaining)
         {
-            if (previous) result += "\"/>";
-            if (layer)
-            {
-                if (previous) result += "</edges></DOMShape>";
-                if (styles.size() + result.size() > max_file_size)
-                    throw std::runtime_error("Forme XFL trop complexe.");
-                result += "<DOMShape>" + styles + "<edges>";
-            }
-            result += "<Edge";
-            if (edge.fill0) result += std::format(" fillStyle0=\"{}\"", edge.fill0);
-            if (edge.fill1) result += std::format(" fillStyle1=\"{}\"", edge.fill1);
-            if (edge.stroke) result += std::format(" strokeStyle=\"{}\"", edge.stroke);
-            result += std::format(" edges=\"!{} {}", edge.from.x, edge.from.y);
+            if (edge.layer != layer) break;
+            if (edge.fill0) fills.emplace(edge.fill0, 0);
+            if (edge.fill1) fills.emplace(edge.fill1, 0);
+            if (edge.stroke) strokes.emplace(edge.stroke, 0);
+            ++count;
         }
-        if (edge.control) result += std::format("[{} {} ", edge.control->x, edge.control->y);
-        else result += '|';
-        result += std::format("{} {}", edge.to.x, edge.to.y);
-        previous = &edge;
+        result += "<DOMShape><fills>";
+        unsigned index = 0;
+        for (auto& [id, local] : fills)
+        {
+            local = ++index;
+            result += std::format("<FillStyle index=\"{}\">{}</FillStyle>", local, color(shape.fills.at(id)));
+        }
+        result += "</fills><strokes>";
+        index = 0;
+        for (auto& [id, local] : strokes)
+        {
+            local = ++index;
+            const auto& line = shape.strokes.at(id);
+            constexpr auto caps = std::array{"round", "none", "square", "round"};
+            constexpr auto joints = std::array{"round", "bevel", "miter", "round"};
+            constexpr auto scales = std::array{"normal", "horizontal", "vertical", "none"};
+            // Animate represents one-twip hairlines by a style, not a sub-minimum weight.
+            const auto weight = line.width <= 1 ? "weight=\"1\" solidStyle=\"hairline\"" :
+                std::format("weight=\"{}\"", line.width / 20.0);
+            result += std::format("<StrokeStyle index=\"{}\"><SolidStroke {} scaleMode=\"{}\" caps=\"{}\""
+                " joints=\"{}\" miterLimit=\"{}\"><fill>{}</fill></SolidStroke></StrokeStyle>", local, weight,
+                scales[(line.flags >> 9) & 3], caps[line.flags >> 14], joints[(line.flags >> 12) & 3],
+                line.miter / 256.0, color(line.paint));
+        }
+        result += "</strokes><edges>";
+        const ShapeEdge* previous = nullptr;
+        for (const auto& edge : remaining.first(count))
+        {
+            if (!previous || previous->fill0 != edge.fill0 || previous->fill1 != edge.fill1 ||
+                previous->stroke != edge.stroke || previous->to != edge.from)
+            {
+                if (previous) result += "\"/>";
+                result += "<Edge";
+                if (edge.fill0) result += std::format(" fillStyle0=\"{}\"", fills.at(edge.fill0));
+                if (edge.fill1) result += std::format(" fillStyle1=\"{}\"", fills.at(edge.fill1));
+                if (edge.stroke) result += std::format(" strokeStyle=\"{}\"", strokes.at(edge.stroke));
+                result += std::format(" edges=\"!{} {}", edge.from.x, edge.from.y);
+            }
+            if (edge.control) result += std::format("[{} {} ", edge.control->x, edge.control->y);
+            else result += '|';
+            result += std::format("{} {}", edge.to.x, edge.to.y);
+            previous = &edge;
+        }
+        result += "\"/></edges></DOMShape>";
+        if (result.size() > max_file_size)
+            throw std::runtime_error("Forme XFL trop complexe.");
+        remaining = remaining.subspan(count);
     }
-    if (previous) result += "\"/></edges></DOMShape>";
     return result;
 }
 
@@ -1009,7 +1031,13 @@ public:
             const auto draw = [&](const ShapeDrawing& shape, unsigned ratio)
             {
                 const auto title = name(tag.code, id, ratio);
-                symbol(tag.code, id, title, track(title, layer("Art", key(0, 1, vector_art(shape)))));
+                auto art = vector_art(shape, [&](const ShapePaint& fill)
+                {
+                    if (fill.type < 0x40 || bitmaps.contains(fill.bitmap)) return paint(fill);
+                    warn(std::format("Forme #{} : image de remplissage #{} absente.", id, fill.bitmap));
+                    return paint(ShapePaint{});
+                });
+                symbol(tag.code, id, title, track(title, layer("Art", key(0, 1, std::move(art)))));
             };
             if (is_editable_shape(tag.code))
                 draw(read_shape_drawing(tag.code, movie.data(i)), 0);

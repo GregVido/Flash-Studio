@@ -43,6 +43,18 @@ def motion():
                  tag(28, b"\x07\0") + tag(1), 4)
 
 
+def hairlines():
+    # A placeholder texture precedes the only used fill. One twip is a hairline.
+    styles = b"\x02\x41\xff\xff\0\0\x01\x02\x03\x01\x01\0\xcc\x55\x77"
+    edges = [(2, 4), (1, 4), (10, 6), (2, 2), (1, 1)]
+    for vertical, delta in [(0, 880), (1, 880), (0, -880), (1, -880)]:
+        edges.extend([(1, 1), (1, 1), (9, 4), (0, 1), (vertical, 1), (delta, 11)])
+    edges.append((0, 6))
+    data = rectangle(880, 880) + styles + bits(*edges)
+    return movie(b"".join(tag(2, struct.pack("<H", i) + data) + place(i, i, 20 * i, 20 * i)
+                          for i in range(1, 41)) + tag(1))
+
+
 def media():
     pixels = bytes((255, 247, 0, 3, 128, 5, 15, 20)) * 32
     bitmap = tag(36, struct.pack("<HBHH", 5, 5, 8, 8) + zlib.compress(pixels))
@@ -96,6 +108,13 @@ def check(cli, root):
     layers = files["DOMDocument.xml"].findall(".//DOMLayer")
     assert layers[0].get("layerType") == "mask" and layers[1].get("parentLayerIndex") == "0"
     assert len(files["LIBRARY/Shape_15.xml"].findall(".//GradientEntry")) == 2
+
+    files = project(cli, root, "Hairlines", hairlines())
+    art = files["LIBRARY/Shape_1.xml"]
+    assert art.find(".//SolidStroke").get("solidStyle") == "hairline"
+    assert art.find(".//BitmapFill") is None
+    assert art.find(".//Edge").get("fillStyle0") == "1"
+    assert art.find(".//FillStyle").get("index") == "1"
 
     files = project(cli, root, "Media", media())
     doc = files["DOMDocument.xml"]
@@ -161,7 +180,7 @@ def animate_roundtrip(cli, root, animate):
     record = (folder / "studio/lab/ExternalRecord.as").read_text(encoding="utf-8")
     assert "import flash.utils.IExternalizable;" in record
     assert len(list((folder / "avm2/intrinsics/memory").glob("*.as"))) == 10
-    fixtures = ["Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
+    fixtures = ["Hairlines", "Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
     for path in [repo / "benchmarks/avm2/Studio-Robot.swf", *sorted((repo / "examples/web").glob("*.swf"))]:
         project(cli, root, path.stem, path.read_bytes())
         fixtures.append(path.stem)
@@ -215,6 +234,8 @@ try {
         if name in ("Motion", "Scenes"):
             for frame in range(1, 5):
                 assert render(original, frame) == render(published, frame), (name, frame)
+        elif name == "Hairlines":
+            assert "DefineShape" in tags
         elif name == "Media":
             for kind in ["DefineBitsLossless", "DefineSound", "StartSound", "DefineEditText"]:
                 assert kind in tags, (name, kind)
