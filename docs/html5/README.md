@@ -1,14 +1,14 @@
-# Flash Studio · HTML5 export
+# SWF Nova · HTML5 export
 
 [English home](../../README.md)　·　[Accueil en français](../../README.fr.md)　·　[Type index](#class-and-interface-index)　·　[Member lists](members.md)　·　[AVM2 instructions](opcodes.md)
 
-**Start with a SWF. Ship a web page that runs its timeline and ActionScript.** Flash Studio converts the movie ahead of time. Visitors open the result in a browser without installing Flash Player. You can try [Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=en) or [Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=en), then open the [original movies and scripts](../../examples/web/) to see how they work.
+**Start with a SWF. Ship a web page that runs its timeline and ActionScript.** SWF Nova converts the movie ahead of time. Visitors open the result in a browser without installing Flash Player. You can try [Orbit Hop](https://flash-studio.gregvido.com/?demo=OrbitHop&lang=en) or [Prism](https://flash-studio.gregvido.com/?demo=Prism&lang=en), then open the [original movies and scripts](../../examples/web/) to see how they work.
 
-[![A folder export from Flash Studio through to the running WebAssembly application](../media/studio-html5-loop.gif)](../media/studio-backend.jpg)
+[![A folder export from SWF Nova through to the running WebAssembly application](../media/studio-html5-loop.gif)](../media/studio-backend.jpg)
 
 ## From a directory of movies to a website
 
-1. Open a file or folder in Flash Studio. Choose **Export → HTML5**. Filter the list to select the movies you need, including movies loaded at runtime.
+1. Open a file or folder in SWF Nova. Choose **Export → HTML5**. Filter the list to select the movies you need, including movies loaded at runtime.
 2. Select **WebAssembly** or **JavaScript**, pick an empty destination and follow the compilation queue. Review warnings for each movie. A finished export can still contain unsupported operations.
 3. Run `py -3 serve.py` from the generated directory. Open the URL printed by the server, then interact with the page to enable audio.
 4. Deploy the directory as a unit. Keep `__flashstudio/` and the relative paths intact. Serve WebAssembly with the MIME type `application/wasm`.
@@ -65,7 +65,7 @@ function moveCard(event:ContextMenuEvent):void {
 [![AVM2 Lab results for JavaScript, WebAssembly and Flash Player](../media/avm2-coverage-en.svg)](../avm2-snapshot.json)
 
 - **Catalog** counts discoverable SDK declarations. Flash Player can execute behavior that it omits from reflection. The [separate SDK test](../../benchmarks/avm2/verify_runtime_sdk.py) runs interface initializers and exercises the two shared library domain methods.
-- **Scenarios** check specific behavior in the same [Lab SWF](../../benchmarks/avm2/FlashStudio-Lab.swf). They cover a selection of behaviors across the SDK. A passing scenario cannot certify every parameter combination or every movie.
+- **Scenarios** check specific behavior in the same [Lab SWF](../../benchmarks/avm2/SWFNova-Lab.swf). They cover a selection of behaviors across the SDK. A passing scenario cannot certify every parameter combination or every movie.
 - **Bytecode** has independent [format and behavioral results](opcodes.md). The [report verifier](../../benchmarks/avm2/verify_reports.py) checks matching test IDs, reference checksums and instruction coverage. The [snapshot generator](../../benchmarks/avm2/publish_snapshot.py) produces the index and charts from those reports.
 - **Browser limits** include media codecs, audio autoplay, camera and microphone permission, and protected playback. A live service still needs its backend. Review the export log, `__flashstudio/network.json` and the generated setup instructions for connections, bridges and requests for original movie bytes.
 

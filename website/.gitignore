@@ -3,6 +3,7 @@ dist/
 public/*.mp4
 !public/tour-en.mp4
 !public/tour-fr.mp4
+!public/studio-*-loop*.mp4
 public/*.gif
 public/demo/
 public/legacy/

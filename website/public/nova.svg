@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128" role="img" aria-label="SWF Nova">
+  <defs>
+    <radialGradient id="space" cx=".49" cy=".52" r=".72">
+      <stop stop-color="#4b1f26"/><stop offset=".65" stop-color="#20131d"/><stop offset="1" stop-color="#100e19"/>
+    </radialGradient>
+    <linearGradient id="limb" x1="85%" x2="14%" y1="28%" y2="62%">
+      <stop stop-color="#ffe080"/><stop offset=".32" stop-color="#ffac38"/><stop offset=".77" stop-color="#ff6811"/><stop offset="1" stop-color="#ff3d09"/>
+    </linearGradient>
+    <linearGradient id="corona" x1="0" y1="0" x2="1" y2=".6">
+      <stop stop-color="#ff4918"/><stop offset=".65" stop-color="#ff9221"/><stop offset="1" stop-color="#ffda79"/>
+    </linearGradient>
+    <linearGradient id="rim" x2=".55" y2="1">
+      <stop stop-color="#895753"/><stop offset=".56" stop-color="#392333"/><stop offset="1" stop-color="#6b3325"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" rx="31" fill="url(#space)" stroke="url(#rim)" stroke-width="2"/>
+  <g transform="rotate(-32 64 64)">
+    <path fill="url(#limb)" d="M5 69 C10 43 41 24 74 28 C104 31 118 48 104 63 C96 72 83 75 75 75 C97 65 96 53 81 49 C58 42 21 51 5 69Z"/>
+    <path fill="url(#limb)" transform="rotate(180 64 64)" d="M5 69 C10 43 41 24 74 28 C104 31 118 48 104 63 C96 72 83 75 75 75 C97 65 96 53 81 49 C58 42 21 51 5 69Z"/>
+    <path fill="url(#corona)" d="M16 40 Q49 9 91 24 Q50 16 16 40Z"/>
+    <path fill="url(#corona)" transform="rotate(180 64 64)" d="M16 40 Q49 9 91 24 Q50 16 16 40Z"/>
+  </g>
+  <path fill="#fff9df" transform="translate(21.12 21.12) scale(.67)" d="M64 37 C68 56 71 59 88 64 C71 69 68 72 64 91 C60 72 57 69 40 64 C57 59 60 56 64 37Z"/>
+  <path fill="#ffcc72" transform="translate(-2 -3)" d="M27 21 Q28 29 36 30 Q28 31 27 39 Q26 31 18 30 Q26 29 27 21Z"/>
+  <circle fill="#fff3db" cx="41" cy="15" r="2.5"/><circle fill="#ffb043" cx="105" cy="102" r="3.5"/>
+</svg>

@@ -1,6 +1,7 @@
 {
   "measuredOn": "2026-12-21",
   "benchmarkSwfSha256": "daa04bd4878e7de85e6e0777f023cd90a85d5d6f70c4c73189f718488e8deba5",
+  "demoSwfSha256": "1753836c049db633a24ed12f9b4d1647341b25097275d7f8fd32d566eb801092",
   "sdk": "Flash Player 32",
   "types": 595,
   "members": 4827,

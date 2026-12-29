@@ -14,9 +14,9 @@ export function rig(canvas){
   scene.environmentIntensity=.61
   pm.dispose();room.dispose()
   const mat=(color,metalness=.2,roughness=.28)=>new T.MeshStandardMaterial({color,metalness,roughness})
-  const enamel=mat(0xe4efff,.27,.25), metal=mat(0x263967,.65,.25), blue=mat(0x426bff,.4,.24),
-    glass=mat(0x010b1d,.52,.2),black=mat(0x050e22,.3,.28),aqua=mat(0x04e6c1,.42,.18),gold=mat(0xff820c,.45,.2),
-    glow=new T.MeshBasicMaterial({color:0x5fffe3}),amber=new T.MeshBasicMaterial({color:0xffb450})
+  const enamel=mat(0xfff3e1,.27,.25), metal=mat(0x51403a,.65,.25), shellOrange=mat(0xff570e,.4,.24),
+    glass=mat(0x160e0e,.52,.2),black=mat(0x231811,.3,.28),tangerine=mat(0xff861f,.42,.18),gold=mat(0xffc34f,.45,.2),
+    glow=new T.MeshBasicMaterial({color:0xffbd54}),amber=new T.MeshBasicMaterial({color:0xfff2a7})
   const place=(parent,obj,x=0,y=0,z=0)=>{obj.position.set(x,y,z);parent.add(obj);return obj}
   const group=(parent,...pos)=>place(parent,new T.Group(),...pos)
   const geoCache=new Map()
@@ -26,16 +26,16 @@ export function rig(canvas){
   const ball=(p,m,r,...pos)=>solid(p,geometry('s'+r,()=>new T.SphereGeometry(r,32,20)),m,...pos)
   const drum=(p,m,r,h,...pos)=>solid(p,geometry('c'+[r,h],()=>new T.CylinderGeometry(r,r,h,40)),m,...pos)
   const lamp=(c,intensity,x,y,z)=>place(scene,new T.DirectionalLight(c,intensity),x,y,z)
-  lamp(0xffffff,2.25,4,7,5);lamp(0x425dff,3.8,5,-3,-5);lamp(0x36ffde,2.2,-4,-1,1);lamp(0xffd5a5,1.9,-4,4,-3)
+  lamp(0xffffff,2.25,4,7,5);lamp(0xff510b,3.8,5,-3,-5);lamp(0xff8a36,2.2,-4,-1,1);lamp(0xffd5a5,1.9,-4,4,-3)
   const bot=group(scene),head=group(bot,0,.73,0),body=group(bot,0,-.8,0)
   box(head,enamel,3.44,2.14,1.91,.73)
   box(head,metal,3.3,1.94,1.07,.53,0,-.015,.47)
-  box(head,aqua,3.29,1.925,.94,.46,0,.015,.565)
+  box(head,tangerine,3.29,1.925,.94,.46,0,.015,.565)
   box(head,black,3.16,1.8,.89,.44,0,0,.631)
   box(head,glass,2.94,1.63,.65,.32,0,-.012,.81)
   const aerial=group(head,0,1.03,-.12)
   drum(aerial,metal,.18,.18)
-  drum(aerial,blue,.055,.52,0,.3,0)
+  drum(aerial,shellOrange,.055,.52,0,.3,0)
   ball(aerial,gold,.19,0,.65,0)
   ball(aerial,amber,.08,-.06,.705,.135)
   const eyes=[],fins=[],hands=[]
@@ -43,7 +43,7 @@ export function rig(canvas){
   const tile=document.createElement('canvas')
   tile.width=tile.height=96
   const ctx=tile.getContext('2d'),g=ctx.createRadialGradient(48,48,1,48,48,48)
-  g.addColorStop(0,'rgba(30,255,214,.55)');g.addColorStop(1,'rgba(30,255,214,0)')
+  g.addColorStop(0,'rgba(255,144,42,.55)');g.addColorStop(1,'rgba(255,144,42,0)')
   ctx.fillStyle=g;ctx.fillRect(0,0,96,96)
   const halo=new T.CanvasTexture(tile),haloMat=new T.SpriteMaterial({map:halo,transparent:true,depthWrite:false,blending:T.AdditiveBlending})
   const lightPanel=new T.MeshBasicMaterial({map:halo,transparent:true,opacity:.48,depthWrite:false,blending:T.AdditiveBlending})
@@ -54,21 +54,21 @@ export function rig(canvas){
     solid(eye,geometry('halo',()=>new T.PlaneGeometry(1.14,1.41)),lightPanel,0,0,.082)
     const ear=group(head,s*1.67,-.05,-.08)
     ear.rotation.z=-s*Math.PI/2
-    drum(ear,metal,.62,.27);drum(ear,blue,.545,.27,0,.13);drum(ear,metal,.37,.11,0,.26)
+    drum(ear,metal,.62,.27);drum(ear,shellOrange,.545,.27,0,.13);drum(ear,metal,.37,.11,0,.26)
     drum(ear,glow,.265,.12,0,.27)
-    for(let i=0;i<3;i++)box(head,blue,.048,.12,.02,.009,s*(.94+.107*i),-.34,1.142).rotation.z=-.4
+    for(let i=0;i<3;i++)box(head,shellOrange,.048,.12,.02,.009,s*(.94+.107*i),-.34,1.142).rotation.z=-.4
     const fin=group(body,s*.62,-.51,0)
     fins.push(fin)
-    box(fin,blue,.41,.55,.69,.19)
+    box(fin,shellOrange,.41,.55,.69,.19)
     box(fin,metal,.33,.31,.56,.14,0,-.23,0)
     box(fin,glow,.23,.1,.38,.04,0,-.38,0)
     const arm=group(body,s*.94,.22,0)
     ball(arm,metal,.3)
     const elbow=group(arm,0,-.53,0)
-    box(arm,blue,.38,.64,.47,.18,0,-.27,0)
+    box(arm,shellOrange,.38,.64,.47,.18,0,-.27,0)
     ball(elbow,metal,.25)
     box(elbow,enamel,.52,.62,.62,.25,0,-.29,0)
-    drum(elbow,blue,.29,.12,0,-.52,0)
+    drum(elbow,shellOrange,.29,.12,0,-.52,0)
     const hand=group(elbow,0,-.85,0)
     box(hand,black,.55,.54,.45,.19)
     const fingers=[]

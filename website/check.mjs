@@ -3,8 +3,8 @@ import assert from "node:assert/strict"
 import {readFileSync} from "node:fs"
 import {createHash} from "node:crypto"
 const audit=JSON.parse(readFileSync(new URL("./src/snapshot.json",import.meta.url)))
-const swf=readFileSync(new URL("./dist/FlashStudio-Lab.swf",import.meta.url))
-assert.equal(createHash("sha256").update(swf).digest("hex"),audit.benchmarkSwfSha256)
+const swf=readFileSync(new URL("./dist/SWFNova-Lab.swf",import.meta.url))
+assert.equal(createHash("sha256").update(swf).digest("hex"),audit.demoSwfSha256 ?? audit.benchmarkSwfSha256)
 import {fileURLToPath} from "node:url"
 import {resolve,sep,extname} from "node:path"
 const avm1=JSON.parse(readFileSync(new URL("../benchmarks/avm1/results.json",import.meta.url)))
@@ -36,9 +36,12 @@ try{
     const preview=page.locator('.preview'), click=name=>page.getByRole('button',{name,exact:true}).click()
     const language=async code=>{
       await page.waitForFunction(lang=>document.documentElement.lang===lang,code)
-      assert.equal(await page.locator('#release h2 span').innerText(),'1.4.0')
-      assert.ok((await page.locator('#release .source').getAttribute('href')).endsWith('/releases/tag/1.4.0'))
-      assert.equal(await page.locator('#release h3').first().innerText(),code==='fr'?'ActionScript 2 sur le web':'ActionScript 2 on the web')
+      assert.match(await page.title(), /^SWF Nova /)
+      assert.equal(await page.locator('header .brand').innerText(),'SWF Nova')
+      assert.equal(await page.locator('header .brand img').evaluate(image=>image.naturalWidth>0),true)
+      assert.equal(await page.locator('#release h2 span').innerText(),'1.6.0')
+      assert.ok((await page.locator('#release .source').getAttribute('href')).endsWith('/releases/tag/1.6.0'))
+      assert.equal(await page.locator('#release h3').first().innerText(),code==='fr'?'Export FLA':'FLA export')
       assert.match(await page.locator('#release a').last().getAttribute('href'),/LICENSE$/)
       assert.equal(await page.locator('.languages [aria-pressed=true]').textContent(),code.toUpperCase())
       assert.ok((await page.locator('a.primary').innerText()).includes(code==='fr'?'Télécharger':'Download'))
@@ -74,10 +77,12 @@ try{
       await player.scrollIntoViewIfNeeded()
       await page.waitForFunction(()=>document.querySelector('.demoScreen video')?.currentTime>0.15)
       assert.equal(await player.getAttribute('src'),'./studio-'+file+'-loop'+(french?'-fr':'')+'.mp4')
-      assert.equal(await player.evaluate(v=>v.videoWidth),1024)
+      assert.equal(await player.getAttribute('poster'),'./studio-'+still+(french?'-fr':'')+'.jpg')
+      assert.deepEqual(await player.evaluate(v=>[v.videoWidth,v.videoHeight]),[1280,800])
+      assert.ok(await player.evaluate(v=>Number.isFinite(v.duration) && v.duration>0))
       await click(french?'Voir la capture':'View screenshot')
       const img=page.locator('.demoScreen img')
-      assert.equal(await img.getAttribute('src'),'./studio-'+still+'.jpg')
+      assert.equal(await img.getAttribute('src'),'./studio-'+still+(french?'-fr':'')+'.jpg')
       await img.evaluate(i=>i.decode())
       await click(french?'Voir la démo':'Watch demo')
     }

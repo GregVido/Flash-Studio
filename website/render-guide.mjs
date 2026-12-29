@@ -16,6 +16,11 @@ try {
   await page.setContent('<canvas style="width:312px;height:266px"></canvas>')
   await page.addScriptTag({content:code.outputFiles[0].text})
   await page.evaluate(()=>{window.bot=Studio.rig(document.querySelector('canvas'))})
+  const fallback=await page.evaluate(()=>{
+    bot.pose(0,'wave')
+    return document.querySelector('canvas').toDataURL().split(',')[1]
+  })
+  await writeFile('public/robot.png',Buffer.from(fallback,'base64'))
   // One decode for all 64 poses. The native guide controls the motion
   // clock, so a change of direction never has to wait for a GIF to loop.
   const sheet=await page.evaluate(()=>{

@@ -1,33 +1,33 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="354" viewBox="0 0 1120 354" role="img" aria-labelledby="title description">
 <title id="title">ActionScript 2 · AVM1</title><desc id="description">Matching scenarios 258 · Actions emitted 102 · Version checks 532 · Web checks 14 · Standard 848 · Web mode 13 · Differences 0 · Inconclusive 0</desc>
-<rect width="1120" height="354" rx="22" fill="#0b1423"/>
+<rect width="1120" height="354" rx="22" fill="#141315"/>
 <g font-family="Segoe UI, system-ui, sans-serif">
-<text x="36" y="54" text-anchor="start" font-weight="700" font-size="36" fill="#f2f6ff">ActionScript 2 · AVM1</text>
-<text x="1084" y="51" text-anchor="end" font-weight="500" font-size="21" fill="#afc3df">Flash Player   ·   JavaScript   ·   WebAssembly</text>
-<rect x="36" y="80" width="250" height="108" rx="14" fill="#16263d"/>
-<text x="57" y="114" text-anchor="start" font-weight="500" font-size="21" fill="#afc3df">Matching scenarios</text>
-<text x="56" y="169" text-anchor="start" font-weight="700" font-size="46" fill="#f2f6ff">258</text>
-<rect x="302" y="80" width="250" height="108" rx="14" fill="#16263d"/>
-<text x="323" y="114" text-anchor="start" font-weight="500" font-size="21" fill="#afc3df">Actions emitted</text>
-<text x="322" y="169" text-anchor="start" font-weight="700" font-size="46" fill="#f2f6ff">102</text>
-<rect x="568" y="80" width="250" height="108" rx="14" fill="#16263d"/>
-<text x="589" y="114" text-anchor="start" font-weight="500" font-size="21" fill="#afc3df">Version checks</text>
-<text x="588" y="169" text-anchor="start" font-weight="700" font-size="46" fill="#f2f6ff">532</text>
-<rect x="834" y="80" width="250" height="108" rx="14" fill="#16263d"/>
-<text x="855" y="114" text-anchor="start" font-weight="500" font-size="21" fill="#afc3df">Web checks</text>
-<text x="854" y="169" text-anchor="start" font-weight="700" font-size="46" fill="#f2f6ff">14</text>
-<text x="36" y="239" text-anchor="start" font-weight="700" font-size="25" fill="#f2f6ff">API catalogue · types and presence</text>
-<text x="1084" y="239" text-anchor="end" font-weight="700" font-size="26" fill="#54e6cf">861 / 861</text>
-<rect x="36.00" y="257" width="1032.18" height="15" fill="#54e6cf"/>
-<circle cx="44" cy="309" r="7" fill="#54e6cf"/>
-<text x="64" y="317" text-anchor="start" font-weight="500" font-size="22" fill="#f2f6ff">848  Standard</text>
-<rect x="1068.18" y="257" width="15.82" height="15" fill="#91acff"/>
-<circle cx="307" cy="309" r="7" fill="#91acff"/>
-<text x="327" y="317" text-anchor="start" font-weight="500" font-size="22" fill="#f2f6ff">13  Web mode</text>
-<rect x="1084.00" y="257" width="0.00" height="15" fill="#ffb16e"/>
-<circle cx="570" cy="309" r="7" fill="#ffb16e"/>
-<text x="590" y="317" text-anchor="start" font-weight="500" font-size="22" fill="#f2f6ff">0  Differences</text>
-<rect x="1084.00" y="257" width="0.00" height="15" fill="#b9afff"/>
-<circle cx="833" cy="309" r="7" fill="#b9afff"/>
-<text x="853" y="317" text-anchor="start" font-weight="500" font-size="22" fill="#f2f6ff">0  Inconclusive</text>
+<text x="36" y="54" text-anchor="start" font-weight="700" font-size="36" fill="#fff8f2">ActionScript 2 · AVM1</text>
+<text x="1084" y="51" text-anchor="end" font-weight="500" font-size="21" fill="#c8b7ac">Flash Player   ·   JavaScript   ·   WebAssembly</text>
+<rect x="36" y="80" width="250" height="108" rx="14" fill="#262122"/>
+<text x="57" y="114" text-anchor="start" font-weight="500" font-size="21" fill="#c8b7ac">Matching scenarios</text>
+<text x="56" y="169" text-anchor="start" font-weight="700" font-size="46" fill="#fff8f2">258</text>
+<rect x="302" y="80" width="250" height="108" rx="14" fill="#262122"/>
+<text x="323" y="114" text-anchor="start" font-weight="500" font-size="21" fill="#c8b7ac">Actions emitted</text>
+<text x="322" y="169" text-anchor="start" font-weight="700" font-size="46" fill="#fff8f2">102</text>
+<rect x="568" y="80" width="250" height="108" rx="14" fill="#262122"/>
+<text x="589" y="114" text-anchor="start" font-weight="500" font-size="21" fill="#c8b7ac">Version checks</text>
+<text x="588" y="169" text-anchor="start" font-weight="700" font-size="46" fill="#fff8f2">532</text>
+<rect x="834" y="80" width="250" height="108" rx="14" fill="#262122"/>
+<text x="855" y="114" text-anchor="start" font-weight="500" font-size="21" fill="#c8b7ac">Web checks</text>
+<text x="854" y="169" text-anchor="start" font-weight="700" font-size="46" fill="#fff8f2">14</text>
+<text x="36" y="239" text-anchor="start" font-weight="700" font-size="25" fill="#fff8f2">API catalogue · types and presence</text>
+<text x="1084" y="239" text-anchor="end" font-weight="700" font-size="26" fill="#ff8b3d">861 / 861</text>
+<rect x="36.00" y="257" width="1032.18" height="15" fill="#ff8b3d"/>
+<circle cx="44" cy="309" r="7" fill="#ff8b3d"/>
+<text x="64" y="317" text-anchor="start" font-weight="500" font-size="22" fill="#fff8f2">848  Standard</text>
+<rect x="1068.18" y="257" width="15.82" height="15" fill="#ffc375"/>
+<circle cx="307" cy="309" r="7" fill="#ffc375"/>
+<text x="327" y="317" text-anchor="start" font-weight="500" font-size="22" fill="#fff8f2">13  Web mode</text>
+<rect x="1084.00" y="257" width="0.00" height="15" fill="#ffd5a2"/>
+<circle cx="570" cy="309" r="7" fill="#ffd5a2"/>
+<text x="590" y="317" text-anchor="start" font-weight="500" font-size="22" fill="#fff8f2">0  Differences</text>
+<rect x="1084.00" y="257" width="0.00" height="15" fill="#e7a391"/>
+<circle cx="833" cy="309" r="7" fill="#e7a391"/>
+<text x="853" y="317" text-anchor="start" font-weight="500" font-size="22" fill="#fff8f2">0  Inconclusive</text>
 </g></svg>

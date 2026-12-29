@@ -77,8 +77,8 @@ export default function Performance({lang}){
       <a className="source" href={source}>{fr?'Sources et protocole':'Source and protocol'}<ArrowUpRight size={17}/></a>
     </div>
     <p className="perfIntro">{fr?
-      'Chaque test part du même fichier Flash, exécuté dans Flash Player puis comparé aux deux exports HTML5 de Flash Studio.':
-      'Each test starts with one Flash movie. Compare the original in Flash Player with both HTML5 exports from Flash Studio.'}</p>
+      'Chaque test part du même fichier Flash, exécuté dans Flash Player puis comparé aux deux exports HTML5 de SWF Nova.':
+      'Each test starts with one Flash movie. Compare the original in Flash Player with both HTML5 exports from SWF Nova.'}</p>
     <div className="perfControls">
       <div className="perfTabs" role="group" aria-label={fr?'Mesure':'Metric'}>
         {views.map(([Icon,f,e],i)=><button type="button" key={e} onClick={()=>select(i)} aria-pressed={i===active}>

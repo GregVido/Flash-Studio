@@ -16,7 +16,7 @@ const reduce=window.matchMedia('(prefers-reduced-motion: reduce)')
 const animation = Math.random() < 0.5 ? 'wave' : 'loop'
 
 function Brand(){
-  return <a className="brand" href="#top"><img width="39" height="39" src="./FlashStudio.png" alt=""/>Flash Studio</a>
+  return <a className="brand" href="#top"><img width="39" height="39" src="./nova.svg" alt=""/>SWF Nova</a>
 }
 
 function Nav({lang, t, onLanguage}){
@@ -97,7 +97,7 @@ function Windows(){
 function Hero({t}){
   return <section className="hero"><div className="wrap intro">
     <div className="heroCopy">
-      <h1>Flash<br/><em>Studio</em><span className="dot">.</span></h1>
+      <h1>SWF<br/><em>Nova</em><span className="novaFlare" aria-hidden="true"/></h1>
       <p>{t.intro}</p>
       <div className="actions">
         <a className="primary" href={releases}><Windows/> {t.download} <ArrowDownToLine size={18}/></a>
@@ -116,6 +116,7 @@ const features=[
 ]
 function Reel({feature,motion,title,lang}){
   const filename=lang==='fr'?feature.file.replace('.gif','-fr.gif'):feature.file
+  const still=lang==='fr'?feature.still.replace('.jpg','-fr.jpg'):feature.still
   const [fallback,showGif]=useState(false)
   const video=useRef(null)
   useEffect(()=>{
@@ -130,10 +131,10 @@ function Reel({feature,motion,title,lang}){
     observer.observe(player)
     return ()=>observer.disconnect()
   },[motion,fallback])
-  const alt='Flash Studio · '+title
-  if(!motion||fallback)return <img alt={alt} src={'./'+(motion?filename:feature.still)} loading="lazy"/>
-  return <video ref={video} width="1024" height="640" muted loop playsInline
-    preload="metadata" poster={'./'+feature.still} aria-label={alt} onError={()=>showGif(true)}
+  const alt='SWF Nova · '+title
+  if(!motion||fallback)return <img alt={alt} src={'./'+(motion?filename:still)} loading="lazy"/>
+  return <video ref={video} width="1280" height="800" muted loop playsInline
+    preload="metadata" poster={'./'+still} aria-label={alt} onError={()=>showGif(true)}
     src={'./'+filename.replace('.gif','.mp4')}/>
 }
 
@@ -168,7 +169,7 @@ const movies={
   Prism:{title:'Prism',src:'Prism/Prism',width:960,height:540},
   LegacyWasm:{title:'AVM1 Lab',src:'legacy/wasm/AvmLab',width:960,height:540},
   LegacyJS:{title:'AVM1 Lab',src:'legacy/js/AvmLab',width:960,height:540},
-  Lab:{title:'AVM2 Lab',src:'demo/FlashStudio-Lab',width:1120,height:700}
+  Lab:{title:'AVM2 Lab',src:'demo/SWFNova-Lab',width:1120,height:700}
 }
 
 function MovieDialog({id,lang,t,onClose}){
@@ -301,7 +302,7 @@ function Lab({t,launch}){
   const serviceTotal=services.announced+services.gaps+services.unavailable
   return <section className="lab" id="lab"><div className="wrap">
     <div className="eyebrow"><span>03B</span> / {t.benchmark.toUpperCase()}</div>
-    <div className="sectionTop"><h2>AVM2 Lab<span>.</span></h2><a className="source" href="./FlashStudio-Lab.swf" download><ArrowDownToLine size={17}/>{t.getLab}</a></div>
+    <div className="sectionTop"><h2>AVM2 Lab<span>.</span></h2><a className="source" href="./SWFNova-Lab.swf" download><ArrowDownToLine size={17}/>{t.getLab}</a></div>
     <div className="bench">
       <div>
         <div className="tabs">{Object.keys(audit.results).map(k=><button key={k} onClick={()=>setRuntime(k)} aria-pressed={runtime===k}>{k}</button>)}</div>

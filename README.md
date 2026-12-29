@@ -1,8 +1,8 @@
 <h1 align="center">
-  <img src="docs/media/studio-robot.gif" width="100%" alt="Flash Studio for Windows 11. The studio robot waves inside its transform handles.">
+  <img src="docs/media/nova.svg" width="100%" alt="SWF Nova for Windows 11. The robot waves.">
 </h1>
 
-**Run your SWFs in a browser.** Flash Studio converts timelines and ActionScript 2 and 3 into interactive HTML5 projects. Create, decompile and edit the original movies on Windows.
+**Run your SWFs in a browser.** SWF Nova converts timelines and ActionScript 2 and 3 into interactive HTML5 projects. Create, decompile and edit the original movies on Windows.
 <p align="center">
   <a href="https://github.com/GregVido/Flash-Studio/releases/latest"><strong>↓ Download for Windows</strong></a>　·
   <a href="README.fr.md">Français</a>　·
@@ -24,7 +24,9 @@
 
 Choose **Guided tour** on the home screen or in **Settings**. The studio robot shows you around the asset library, stage, scripts, search and export tools using two built-in movies. Use **←** and **→** to move between steps, or **Esc** to return to your work.
 
-![The robot points to the Stage button in the Flash Studio guided tour](docs/media/studio-guide.png)
+![The robot points to the Stage button in the SWF Nova guided tour](docs/media/studio-guide.png)
+
+[▶ Watch the guided tour · MP4](website/public/tour-en.mp4)
 
 </details>
 
@@ -35,6 +37,8 @@ Choose **Guided tour** on the home screen or in **Settings**. The studio robot s
 Open a movie or select a whole folder. **Export → HTML5** creates a page for each movie and keeps the original layout. For example, `levels/forest.swf` becomes `levels/forest.html`. Visitors play directly in the browser without installing Flash Player.
 
 [![WebAssembly export, selection of the Web folder, build progress and the running Lab.](docs/media/studio-html5-loop.gif)](docs/media/studio-backend.jpg)
+
+[▶ Watch the video · MP4](website/public/studio-html5-loop.mp4)
 
 | WebAssembly | JavaScript |
 | --- | --- |
@@ -54,15 +58,17 @@ Run `py -3 serve.py` in the output directory to test locally. Deploy the assets 
 
 ## 02　From SWF to source
 
-Open [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) and select **Scripts → studio.lab → Lab**. Inside `animateRobot`, follow the sine wave that makes the robot float. Switch to **Instructions** to find the corresponding `callproperty`.
+Open [SWFNova-Lab.swf](benchmarks/avm2/SWFNova-Lab.swf) and select **Scripts → studio.lab → Lab**. Inside `animateRobot`, follow the sine wave that makes the robot float. Switch to **Instructions** to find the corresponding `callproperty`.
 
-[![Flash Studio switches from animateRobot in ActionScript to the callproperty instruction for Math.sin.](docs/media/studio-code-loop.gif)](docs/media/studio-scripts.jpg)
+[![SWF Nova switches from animateRobot in ActionScript to the callproperty instruction for Math.sin.](docs/media/studio-code-loop.gif)](docs/media/studio-scripts.jpg)
+
+[▶ Watch the video · MP4](website/public/studio-code-loop.mp4)
 
 **In the editor**　[ActionScript](docs/media/studio-scripts.jpg)　·　[P-code](docs/media/studio-pcode.jpg)　·　[Original robot code](benchmarks/avm2/Mascot.as)
 
 **Search across tabs** · Use `Ctrl+Shift+F` for text or identifier searches in AS2 and AS3. Choose the active SWF or all open movies. Results load in batches without a fixed limit. Double-click a match to open its line.
 
-**Follow an AS3 symbol** · Right-click a name in the script preview or press `Shift+F12`. Flash Studio uses declarations, types and scope to distinguish local variables, parameters and class members with the same spelling. Choose **Rename** (`F2`) to preview and update the symbol throughout the active SWF. The file stays unsaved until you save it. Review dynamic lookups and string literals separately. AS2 and P-code use identifier search.
+**Follow an AS3 symbol** · Right-click a name in the script preview or press `Shift+F12`. SWF Nova uses declarations, types and scope to distinguish local variables, parameters and class members with the same spelling. Choose **Rename** (`F2`) to preview and update the symbol throughout the active SWF. The file stays unsaved until you save it. Review dynamic lookups and string literals separately. AS2 and P-code use identifier search.
 
 <a id="editing"></a>
 
@@ -71,6 +77,8 @@ Open [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) and select **Scr
 Open [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) and scrub through the 60 frames of `docs.StudioRobot`. Select an eye, open **Shape #44** and drag a Bézier handle. Both eyes use the same shape, so one edit changes both.
 
 [![A playhead follows the robot’s movement. The shape editor opens the left eye and a Bézier handle changes its outline.](docs/media/studio-edit-loop.gif)](docs/media/studio-timeline.jpg)
+
+[▶ Watch the video · MP4](website/public/studio-edit-loop.mp4)
 
 **In the editor**　[MovieClip](docs/media/studio-sprite.jpg)　·　[Timeline](docs/media/studio-timeline.jpg)　·　[Shape](docs/media/studio-shape.jpg)
 
@@ -104,7 +112,7 @@ Open a SWF you own and choose **Export → Export for Adobe Animate (.fla)…**.
 | Metadata | Document XMP and persistent instance properties for AMF3 strings, integers and doubles |
 | ActionScript | AS3 document class, symbol linkage and reconstructed source files. AS1/2 frame actions stay on the timeline and other legacy scripts are saved separately |
 
-For obfuscated AS3, Flash Studio works on a private copy. It simplifies recognized control flow and string expressions, then uses consistent names across the sources and library. Review the reconstructed code and Animate’s compiler warnings before relying on the result. The generated profile permits implicit conversions.
+For obfuscated AS3, SWF Nova works on a private copy. It simplifies recognized control flow and string expressions, then uses consistent names across the sources and library. Review the reconstructed code and Animate’s compiler warnings before relying on the result. The generated profile permits implicit conversions.
 
 A compiled SWF loses authoring information. Layer names are generated, morphs use the sampled ratios and static text becomes vector artwork. Animate uses installed fonts when publishing dynamic text and font symbols. Check filters that mix color channels. Publishing AS1/2 requires a compatible legacy authoring tool.
 
@@ -201,7 +209,7 @@ The **JavaScript and WebAssembly** exports each pass **279 of 279 scenarios**. F
 
 ## 🔐 Opening SWFs
 
-Flash Studio asks whether you own the file you open. For a folder, one answer covers the SWFs found during indexing. Check the tab title to see which files are **read-only**.
+SWF Nova asks whether you own the file you open. For a folder, one answer covers the SWFs found during indexing. Check the tab title to see which files are **read-only**.
 
 | Desktop app | Yes, enable editing | No or close the dialog |
 | --- | :---: | :---: |
@@ -214,19 +222,19 @@ Flash Studio asks whether you own the file you open. For a folder, one answer co
 
 **Working with someone else’s files?** Check the permissions for the movie, scripts and assets before using or sharing them. This prompt records your choice for the open document. It cannot verify ownership or grant permission.
 
-Flash Studio is distributed under [GNU GPL version 3 only](LICENSE). See [third-party notices](third_party/README.md) for bundled components. Opening a SWF in Flash Studio does not change the license on that file.
+SWF Nova is distributed under [GNU GPL version 3 only](LICENSE). See [third-party notices](third_party/README.md) for bundled components. Opening a SWF in SWF Nova does not change the license on that file.
 
 ## 🪟 Updating on Windows
 
-Go to **Settings → Check for updates**. Choose the **Windows installer** or **portable ZIP** for your build. Flash Studio saves the package in your Downloads folder and checks its size and SHA-256 against the [GitHub release](https://github.com/GregVido/Flash-Studio/releases/latest). Save your work, then start the installer or unpack the ZIP in a new folder.
+Go to **Settings → Check for updates**. Choose the **Windows installer** or **portable ZIP** for your build. SWF Nova saves the package in your Downloads folder and checks its size and SHA-256 against the [GitHub release](https://github.com/GregVido/Flash-Studio/releases/latest). Save your work, then start the installer or unpack the ZIP in a new folder.
 
 **Check at startup** is optional and off by default. It checks GitHub for a stable release and shows a notice when a newer version is available. You choose when to download and install.
 
 <a id="build"></a>
 
-## Get Flash Studio
+## Get SWF Nova
 
-Choose **x64** for Intel and AMD PCs or **ARM64** for Windows on Arm. Get the installer from [GitHub Releases](https://github.com/GregVido/Flash-Studio/releases/latest) or extract the portable ZIP and run `FlashStudio/FlashStudio.exe`. The editors use the Edge WebView2 Runtime.
+Choose **x64** for Intel and AMD PCs or **ARM64** for Windows on Arm. Get the installer from [GitHub Releases](https://github.com/GregVido/Flash-Studio/releases/latest) or extract the portable ZIP and run `SWFNova/SWFNova.exe`. The editors use the Edge WebView2 Runtime.
 
 <details>
 <summary><strong>Build on Windows and use the CLI</strong></summary>
@@ -234,8 +242,8 @@ Choose **x64** for Intel and AMD PCs or **ARM64** for Windows on Arm. Get the in
 Use Visual Studio with **Desktop development with C++** and Windows SDK 10.0.26100. Run this from a Developer PowerShell.
 
 ```powershell
-msbuild FlashStudio.slnx -restore -m -p:Configuration=Release -p:Platform=x64
-.\artifacts\bin\x64\Release\FlashStudio\FlashStudio.exe
+msbuild SWFNova.slnx -restore -m -p:Configuration=Release -p:Platform=x64
+.\artifacts\bin\x64\Release\SWFNova\SWFNova.exe
 $flash = ".\artifacts\bin\x64\Release\FlashTool\FlashTool.exe"
 & $flash info movie.swf
 & $flash --owner export-fla movie.swf movie-fla
@@ -245,7 +253,7 @@ $flash = ".\artifacts\bin\x64\Release\FlashTool\FlashTool.exe"
 & $flash --help
 ```
 
-A push to `main` publishes a release when the last commit includes `🚀`. Set the subject to `🚀 Release Flash Studio X.Y.Z` with the desired version numbers, or let the workflow increment the patch version. AS3 source compilation requires Java and the configured compiler tools.
+A push to `main` publishes a release when the last commit includes `🚀`. Set the subject to `🚀 Release SWF Nova X.Y.Z` with the desired version numbers, or let the workflow increment the patch version. AS3 source compilation requires Java and the configured compiler tools.
 
 [Build Windows workflow](.github/workflows/build-windows.yml) · [AS3 tools setup](scripts/install-as3-tools.ps1) · [Third-party notices](third_party/README.md)
 

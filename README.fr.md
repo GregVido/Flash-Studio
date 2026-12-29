@@ -1,8 +1,8 @@
 <h1 align="center">
-  <img src="docs/media/studio-robot.gif" width="100%" alt="Flash Studio pour Windows 11. Le robot du studio salue dans son cadre de transformation.">
+  <img src="docs/media/nova.svg" width="100%" alt="SWF Nova pour Windows 11. Le robot vous salue.">
 </h1>
 
-**Fais tourner tes SWF dans le navigateur.** Flash Studio convertit les animations et les scripts ActionScript 2 et 3 en projets HTML5 interactifs. Tu peux aussi créer, décompiler et modifier tes SWF sous Windows.
+**Fais tourner tes SWF dans le navigateur.** SWF Nova convertit les animations et les scripts ActionScript 2 et 3 en projets HTML5 interactifs. Tu peux aussi créer, décompiler et modifier tes SWF sous Windows.
 <p align="center">
   <a href="https://github.com/GregVido/Flash-Studio/releases/latest"><strong>↓ Télécharger pour Windows</strong></a>　·
   <a href="README.md">English</a>　·
@@ -24,7 +24,9 @@
 
 Choisis **Visite guidée** sur l’accueil ou dans **Paramètres**. Le robot te montre la bibliothèque, la scène, les scripts, la recherche et l’export avec deux SWF intégrés. Utilise **←** et **→** pour changer d’étape, ou **Échap** pour revenir à ton travail.
 
-![Le robot montre le bouton Scène dans la visite guidée de Flash Studio](docs/media/studio-guide-fr.png)
+![Le robot montre le bouton Scène dans la visite guidée de SWF Nova](docs/media/studio-guide-fr.png)
+
+[▶ Voir la visite guidée · MP4](website/public/tour-fr.mp4)
 
 </details>
 
@@ -34,7 +36,9 @@ Choisis **Visite guidée** sur l’accueil ou dans **Paramètres**. Le robot te 
 
 Ouvre un SWF ou sélectionne tout un dossier. **Exporter → HTML5** crée une page par film en conservant les chemins. Par exemple, `levels/forest.swf` devient `levels/forest.html`. Le visiteur ouvre le jeu sans installer Flash Player.
 
-[![Export WebAssembly, sélection du dossier Web, progression de la compilation et ouverture du Lab.](docs/media/studio-html5-loop-fr.gif)](docs/media/studio-backend.jpg)
+[![Export WebAssembly, sélection du dossier Web, progression de la compilation et ouverture du Lab.](docs/media/studio-html5-loop-fr.gif)](docs/media/studio-backend-fr.jpg)
+
+[▶ Voir la vidéo · MP4](website/public/studio-html5-loop-fr.mp4)
 
 | WebAssembly | JavaScript |
 | --- | --- |
@@ -54,15 +58,17 @@ Pour tester en local, lance `py -3 serve.py` dans le dossier généré. Conserve
 
 ## 02　Du SWF au code source
 
-Ouvre [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) et choisis **Scripts → studio.lab → Lab**. Dans `animateRobot`, repère le sinus qui fait flotter le robot. Passe à **Instructions** pour retrouver l’appel `callproperty` correspondant.
+Ouvre [SWFNova-Lab.swf](benchmarks/avm2/SWFNova-Lab.swf) et choisis **Scripts → studio.lab → Lab**. Dans `animateRobot`, repère le sinus qui fait flotter le robot. Passe à **Instructions** pour retrouver l’appel `callproperty` correspondant.
 
-[![Dans la classe Lab, la démo suit Math.sin depuis le code ActionScript jusqu’à son instruction callproperty en P-code.](docs/media/studio-code-loop-fr.gif)](docs/media/studio-scripts.jpg)
+[![Dans la classe Lab, la démo suit Math.sin depuis le code ActionScript jusqu’à son instruction callproperty en P-code.](docs/media/studio-code-loop-fr.gif)](docs/media/studio-scripts-fr.jpg)
 
-**Dans l’éditeur**　[ActionScript](docs/media/studio-scripts.jpg)　·　[P-code](docs/media/studio-pcode.jpg)　·　[Code original du robot](benchmarks/avm2/Mascot.as)
+[▶ Voir la vidéo · MP4](website/public/studio-code-loop-fr.mp4)
+
+**Dans l’éditeur**　[ActionScript](docs/media/studio-scripts-fr.jpg)　·　[P-code](docs/media/studio-pcode-fr.jpg)　·　[Code original du robot](benchmarks/avm2/Mascot.as)
 
 **Recherche entre onglets** · Utilise `Ctrl+Maj+F` pour chercher un texte ou un identifiant AS2 ou AS3 dans le SWF actif ou tous les fichiers ouverts. Les résultats s’affichent par lots, sans plafond. Double-clique sur un résultat pour accéder à sa ligne.
 
-**Suivre un symbole AS3** · Dans l’aperçu du script, fais un clic droit sur un nom ou appuie sur `Maj+F12`. Flash Studio distingue les variables locales, les paramètres et les membres homonymes grâce aux déclarations, aux types et à la portée. Choisis **Renommer** (`F2`) pour prévisualiser et appliquer le changement dans tout le SWF actif. Tu gardes la main sur l’enregistrement. Vérifie séparément les accès dynamiques et les chaînes de texte. En AS2 et en P-code, la recherche se fait par identifiant.
+**Suivre un symbole AS3** · Dans l’aperçu du script, fais un clic droit sur un nom ou appuie sur `Maj+F12`. SWF Nova distingue les variables locales, les paramètres et les membres homonymes grâce aux déclarations, aux types et à la portée. Choisis **Renommer** (`F2`) pour prévisualiser et appliquer le changement dans tout le SWF actif. Tu gardes la main sur l’enregistrement. Vérifie séparément les accès dynamiques et les chaînes de texte. En AS2 et en P-code, la recherche se fait par identifiant.
 
 <a id="editing"></a>
 
@@ -70,16 +76,18 @@ Ouvre [FlashStudio-Lab.swf](benchmarks/avm2/FlashStudio-Lab.swf) et choisis **Sc
 
 Ouvre [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) et parcours les 60 images du clip `docs.StudioRobot`. Sélectionne un œil, ouvre la **forme nº 44** et déplace une poignée de Bézier. Les deux yeux partagent cette forme et changent ensemble.
 
-[![La tête de lecture suit le robot. L’éditeur de formes ouvre un œil du robot et une poignée de Bézier modifie son contour.](docs/media/studio-edit-loop-fr.gif)](docs/media/studio-timeline.jpg)
+[![La tête de lecture suit le robot. L’éditeur de formes ouvre un œil du robot et une poignée de Bézier modifie son contour.](docs/media/studio-edit-loop-fr.gif)](docs/media/studio-timeline-fr.jpg)
 
-**Dans l’éditeur**　[Clip](docs/media/studio-sprite.jpg)　·　[Timeline](docs/media/studio-timeline.jpg)　·　[Forme](docs/media/studio-shape.jpg)
+[▶ Voir la vidéo · MP4](website/public/studio-edit-loop-fr.mp4)
+
+**Dans l’éditeur**　[Clip](docs/media/studio-sprite-fr.jpg)　·　[Timeline](docs/media/studio-timeline-fr.jpg)　·　[Forme](docs/media/studio-shape-fr.jpg)
 
 <details>
 <summary><strong>Ressources, formats et raccourcis</strong></summary>
 
 | Usage | Outils |
 | --- | --- |
-| Inspecter | [Grille de glyphes](docs/media/font-preview.jpg), [aperçu hexadécimal et texte](docs/media/binary-preview.jpg), images, sons et liaisons |
+| Inspecter | [Grille de glyphes](docs/media/font-preview-fr.jpg), [aperçu hexadécimal et texte](docs/media/binary-preview-fr.jpg), images, sons et liaisons |
 | Créer et éditer | Scène et cadence du SWF, formes, remplacement de ressources, timelines et scripts liés |
 | Extraire | SVG, PNG, GIF, APNG, SVG animé, tags bruts et export du projet |
 | Continuer dans Adobe Animate | [FLA modifiable, bibliothèque et sources ActionScript](#animate) |
@@ -104,7 +112,7 @@ Ouvre un SWF dont tu es propriétaire et choisis **Exporter → Exporter pour Ad
 | Métadonnées | XMP du document et propriétés persistantes des instances pour les chaînes, entiers et nombres décimaux AMF3 |
 | ActionScript | Classe du document AS3, liaisons et fichiers sources reconstruits. Les actions d’image AS1/2 restent sur la timeline et les autres scripts anciens sont enregistrés séparément |
 
-Pour un SWF AS3 obfusqué, Flash Studio travaille sur une copie. Il simplifie les branchements et les expressions de chaînes qu’il reconnaît, puis harmonise les noms entre les sources et la bibliothèque. Le profil de publication autorise les conversions implicites. Vérifie le code reconstruit et les avertissements du compilateur d’Animate.
+Pour un SWF AS3 obfusqué, SWF Nova travaille sur une copie. Il simplifie les branchements et les expressions de chaînes qu’il reconnaît, puis harmonise les noms entre les sources et la bibliothèque. Le profil de publication autorise les conversions implicites. Vérifie le code reconstruit et les avertissements du compilateur d’Animate.
 
 La compilation du SWF fait perdre des informations d’édition. Les noms de calques sont générés, les formes interpolées reprennent les états utilisés et les textes statiques deviennent des tracés. Animate utilise les polices installées pour publier les textes dynamiques et les symboles de police. Vérifie les filtres qui mélangent les canaux de couleur. La publication AS1/2 nécessite un ancien outil compatible.
 
@@ -201,7 +209,7 @@ Les exports **JavaScript et WebAssembly** réussissent chacun **279 scénarios s
 
 ## 🔐 Ouverture des SWF
 
-Flash Studio te demande si tu es propriétaire du fichier que tu ouvres. Pour un dossier, une seule réponse couvre les SWF recensés lors de l’indexation. La mention **Lecture seule** apparaît dans le titre des onglets concernés.
+SWF Nova te demande si tu es propriétaire du fichier que tu ouvres. Pour un dossier, une seule réponse couvre les SWF recensés lors de l’indexation. La mention **Lecture seule** apparaît dans le titre des onglets concernés.
 
 | Application Windows | Oui, autoriser l’édition | Non ou fermeture de la boîte de dialogue |
 | --- | :---: | :---: |
@@ -212,21 +220,21 @@ Flash Studio te demande si tu es propriétaire du fichier que tu ouvres. Pour un
 
 **Mémoriser mon choix** est décoché par défaut. Les deux réponses sont mémorisables en local pour le même fichier et son contenu, ou le dossier et son inventaire. Tu peux effacer ces choix dans Paramètres. Le CLI reste indépendant. Les nouveaux SWF que tu crées sont modifiables dès le départ. **FlashTool** pose aussi la question dans un terminal interactif depuis la version 1.3.0. En mode automatisé, la lecture seule est le choix par défaut. Utilise `--read-only` pour l’imposer ou `--owner` avant la commande pour déclarer que tu es propriétaire du fichier ou de tous les SWF du dossier. Une opération refusée renvoie le code 3. En lecture seule, extrais les ressources vers de nouveaux fichiers.
 
-**Tu utilises un fichier créé par quelqu’un d’autre ?** Vérifie les autorisations relatives au SWF, aux scripts et aux ressources avant de les utiliser ou de les diffuser. Flash Studio conserve ton choix pour le document ouvert. Cette déclaration ne prouve pas la propriété et n’accorde aucune autorisation.
+**Tu utilises un fichier créé par quelqu’un d’autre ?** Vérifie les autorisations relatives au SWF, aux scripts et aux ressources avant de les utiliser ou de les diffuser. SWF Nova conserve ton choix pour le document ouvert. Cette déclaration ne prouve pas la propriété et n’accorde aucune autorisation.
 
-Flash Studio est distribué sous [licence GNU GPL version 3 uniquement](LICENSE). Les composants intégrés ont leurs [propres licences](third_party/README.md). Ouvrir un SWF dans Flash Studio ne change pas sa licence.
+SWF Nova est distribué sous [licence GNU GPL version 3 uniquement](LICENSE). Les composants intégrés ont leurs [propres licences](third_party/README.md). Ouvrir un SWF dans SWF Nova ne change pas sa licence.
 
 ## 🪟 Mises à jour sous Windows
 
-Ouvre **Paramètres → Rechercher des mises à jour**. Choisis l’**installateur Windows** ou l’**archive ZIP portable** pour ton architecture. Flash Studio place le paquet dans Téléchargements et vérifie sa taille et son empreinte SHA-256 à partir des informations de la [version GitHub](https://github.com/GregVido/Flash-Studio/releases/latest). Enregistre ton travail, puis lance l’installation ou extrais le ZIP dans un nouveau dossier.
+Ouvre **Paramètres → Rechercher des mises à jour**. Choisis l’**installateur Windows** ou l’**archive ZIP portable** pour ton architecture. SWF Nova place le paquet dans Téléchargements et vérifie sa taille et son empreinte SHA-256 à partir des informations de la [version GitHub](https://github.com/GregVido/Flash-Studio/releases/latest). Enregistre ton travail, puis lance l’installation ou extrais le ZIP dans un nouveau dossier.
 
 L’option **Vérifier au démarrage** est désactivée par défaut. Elle interroge GitHub et affiche une notification si une version stable plus récente existe. Tu choisis quand la télécharger et l’installer.
 
 <a id="build"></a>
 
-## Télécharger Flash Studio
+## Télécharger SWF Nova
 
-Choisis **x64** pour un PC Intel ou AMD, **ARM64** pour Windows sur Arm. Dans [GitHub Releases](https://github.com/GregVido/Flash-Studio/releases/latest), télécharge l’installateur ou décompresse le ZIP portable et lance `FlashStudio/FlashStudio.exe`. Les éditeurs utilisent le runtime Edge WebView2.
+Choisis **x64** pour un PC Intel ou AMD, **ARM64** pour Windows sur Arm. Dans [GitHub Releases](https://github.com/GregVido/Flash-Studio/releases/latest), télécharge l’installateur ou décompresse le ZIP portable et lance `SWFNova/SWFNova.exe`. Les éditeurs utilisent le runtime Edge WebView2.
 
 <details>
 <summary><strong>Compiler sous Windows et utiliser la ligne de commande</strong></summary>
@@ -234,8 +242,8 @@ Choisis **x64** pour un PC Intel ou AMD, **ARM64** pour Windows sur Arm. Dans [G
 Installe Visual Studio avec **Développement Desktop en C++** et le SDK Windows 10.0.26100. Lance ces commandes dans un PowerShell développeur.
 
 ```powershell
-msbuild FlashStudio.slnx -restore -m -p:Configuration=Release -p:Platform=x64
-.\artifacts\bin\x64\Release\FlashStudio\FlashStudio.exe
+msbuild SWFNova.slnx -restore -m -p:Configuration=Release -p:Platform=x64
+.\artifacts\bin\x64\Release\SWFNova\SWFNova.exe
 $flash = ".\artifacts\bin\x64\Release\FlashTool\FlashTool.exe"
 & $flash info film.swf
 & $flash --owner export-fla film.swf film-fla
@@ -245,7 +253,7 @@ $flash = ".\artifacts\bin\x64\Release\FlashTool\FlashTool.exe"
 & $flash --help
 ```
 
-Le dernier commit d’un push sur `main` déclenche une publication s’il contient `🚀`. Pour choisir la version, utilise le titre `🚀 Release Flash Studio X.Y.Z` en remplaçant les trois nombres. Sinon, le workflow incrémente le numéro de correctif. La compilation des sources AS3 utilise Java et les outils configurés.
+Le dernier commit d’un push sur `main` déclenche une publication s’il contient `🚀`. Pour choisir la version, utilise le titre `🚀 Release SWF Nova X.Y.Z` en remplaçant les trois nombres. Sinon, le workflow incrémente le numéro de correctif. La compilation des sources AS3 utilise Java et les outils configurés.
 
 [Workflow Build Windows](.github/workflows/build-windows.yml) · [Installation des outils AS3](scripts/install-as3-tools.ps1) · [Dépendances et notices](third_party/README.md)
 

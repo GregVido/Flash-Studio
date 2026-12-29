@@ -1,6 +1,6 @@
 {
-  "name": "flash-studio-site",
-  "version": "1.0.0",
+  "name": "swf-nova-site",
+  "version": "1.6.0",
   "private": true,
   "type": "module",
   "scripts": {
