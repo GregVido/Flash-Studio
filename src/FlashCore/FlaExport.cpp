@@ -6,6 +6,7 @@
 #include "ShapeEditing.hpp"
 #include "TimelineData.hpp"
 
+#include <cmath>
 #include <format>
 #include <fstream>
 #include <map>
@@ -919,13 +920,31 @@ class Project
         if (item.unsupported || item.blend >= modes.size())
             warn(std::format("Symbole #{} : vérifier les effets de placement.", item.id));
         std::string body = matrix(p);
-        if (item.color != ColorTransform{})
+        auto color = item.color;
+        if (item.filter_color)
+        {
+            const auto& tint = *item.filter_color;
+            for (unsigned i = 0; i < 4; ++i)
+            {
+                const auto scale = tint.multiplier[i] / 256.0;
+                const auto offset = color.addition[i] * scale + tint.addition[i];
+                const auto gain = color.multiplier[i] * scale;
+                if (std::abs(offset) > 255 || std::abs(gain) > 256)
+                {
+                    warn(std::format("Symbole #{} : transformation de couleur hors limites.", item.id));
+                    continue;
+                }
+                color.addition[i] = static_cast<int>(std::lround(offset));
+                color.multiplier[i] = static_cast<int>(std::lround(gain));
+            }
+        }
+        if (color != ColorTransform{})
         {
             constexpr auto channels = std::array{"red", "green", "blue", "alpha"};
             body += "<color><Color";
             for (unsigned i = 0; i < channels.size(); ++i)
-                body += std::format(" {}Multiplier=\"{}\" {}Offset=\"{}\"", channels[i], item.color.multiplier[i] / 256.0,
-                    channels[i], item.color.addition[i]);
+                body += std::format(" {}Multiplier=\"{}\" {}Offset=\"{}\"", channels[i], color.multiplier[i] / 256.0,
+                    channels[i], color.addition[i]);
             body += "/></color>";
         }
         const auto filters = item.filters.empty() ? "" : "<filters>" + item.filters + "</filters>";

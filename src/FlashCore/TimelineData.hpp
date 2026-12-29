@@ -27,6 +27,9 @@ struct Instance
     Position transform;
     double opacity = 1.0;
     ColorTransform color;
+    // Keep an editable diagonal filter independent of the placement tint.
+    // Later move tags may replace either one without changing the other.
+    std::optional<ColorTransform> filter_color;
     bool unsupported = false, visible = true;
     std::string name;
     std::string filters;

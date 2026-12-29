@@ -86,8 +86,11 @@ ColorTransform read_color_transform(Reader& input, bool alpha)
     return color;
 }
 
-std::string read_filters(Reader& input, bool* omitted, timeline::FormatEffect format = nullptr)
+std::string read_filters(Reader& input, bool* omitted, timeline::FormatEffect format = nullptr,
+    std::optional<ColorTransform>* tint = nullptr)
 {
+    if (tint) tint->reset();
+    bool only_blur = true;
     std::string filters;
     const auto emit = [&](std::string filter)
     {
@@ -101,6 +104,38 @@ std::string read_filters(Reader& input, bool* omitted, timeline::FormatEffect fo
     for (unsigned i = 0; i < count; ++i)
     {
         const auto kind = input.u8();
+        // Animate exposes independent channels as a Color transform, not
+        // a generic matrix. Only move a tint across a blur when the alpha
+        // is unchanged and no intermediate RGB value can clip.
+        if (format && tint && kind == 6 && only_blur)
+        {
+            ColorTransform effect;
+            bool valid = true;
+            for (unsigned row = 0; row < 4; ++row)
+            {
+                for (unsigned col = 0; col < 4; ++col)
+                {
+                    const auto k = scalar();
+                    if (col != row) valid &= k == 0;
+                    else if (!std::isfinite(k) || std::abs(k) > 1) valid = false;
+                    else effect.multiplier[row] = static_cast<int>(std::lround(256 * k));
+                }
+                const auto offset = scalar();
+                if (!std::isfinite(offset) || std::abs(offset) > 255) valid = false;
+                else effect.addition[row] = static_cast<int>(std::lround(offset));
+                if (i)
+                {
+                    const auto end = effect.addition[row] + effect.multiplier[row] * 255 / 256.0;
+                    valid &= effect.addition[row] >= 0 && end >= 0 && end <= 255;
+                }
+            }
+            if (i && (effect.multiplier[3] != 256 || effect.addition[3])) valid = false;
+            if (valid) *tint = effect;
+            else if (omitted) *omitted = true;
+            only_blur = false;
+            continue;
+        }
+        only_blur &= kind == 1;
         if (omitted && (!format || kind <= 4 || kind == 7))
             switch (kind)
             {
@@ -298,7 +333,7 @@ void place_object(Display& display, unsigned code, ByteView payload, unsigned fr
     if ((extra & 32) || omitted || code == 94)
     {
         if (extra & 1)
-            item.filters = read_filters(input, omitted, format);
+            item.filters = read_filters(input, omitted, format, &item.filter_color);
         if (extra & 2)
         {
             item.blend = input.u8();
@@ -399,7 +434,7 @@ void read_button(const Movie& movie, std::size_t index, Accept accept, timeline:
         {
             item.color = read_color_transform(input, true);
             item.opacity = item.color.opacity();
-            if (flags & 16) item.filters = read_filters(input, format ? &item.unsupported : nullptr, format);
+            if (flags & 16) item.filters = read_filters(input, format ? &item.unsupported : nullptr, format, &item.filter_color);
             if (flags & 32) item.blend = input.u8();
         }
         accept(flags, depth, std::move(item));

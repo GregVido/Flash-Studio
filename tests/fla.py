@@ -76,13 +76,20 @@ PACKETS = tuple(bytes.fromhex(value) for value in (
     "000084081010313c", "000084141010313c"))
 
 
-def video():
-    content = tag(60, struct.pack("<HHHHBB", 12, 3, 32, 32, 1, 2)) + place(1, 12, 400, 500)
-    for n, packet in enumerate(PACKETS):
+def screen_packets():
+    # A full red block followed by two frames reusing the previous block.
+    header = struct.pack(">HH", 0x3020, 0x3020)
+    block = zlib.compress(bytes((0, 0, 253)) * 32 * 32)
+    return (header + struct.pack(">H", len(block)) + block, header + b"\0\0", header + b"\0\0")
+
+
+def video(codec=2, packets=PACKETS):
+    content = tag(60, struct.pack("<HHHHBB", 12, len(packets), 32, 32, 1, codec)) + place(1, 12, 400, 500)
+    for n, packet in enumerate(packets):
         if n:
             content += tag(26, struct.pack("<BHH", 17, 1, n))
         content += tag(61, struct.pack("<HH", 12, n) + packet) + tag(1)
-    return movie(content, 3)
+    return movie(content, len(packets))
 
 
 def media():
@@ -186,6 +193,9 @@ def check(cli, root):
             offset += len(packet)
         assert cache[127:131 + offset] == struct.pack("<I", offset) + b"".join(PACKETS)
 
+    screen = project(cli, root, "Screen", video(3, screen_packets()))["DOMDocument.xml"]
+    assert screen.find("./media/DOMVideoItem").get("videoType") == "screen share media"
+
     bad_video = root / "BadVideo.swf"
     bad_video.write_bytes(video().replace(struct.pack("<HH", 12, 2) + PACKETS[2],
                                           struct.pack("<HH", 12, 1) + PACKETS[2]))
@@ -205,10 +215,15 @@ def check(cli, root):
     assert files["LIBRARY/Shape_10.xml"].find(".//BitmapFill").get("bitmapPath") == "Bitmap_5.png"
 
     clip = tag(39, struct.pack("<HH", 12, 1) + place(1, 10, 0, 0) + tag(1) + tag(0))
-    effects = b"\x02" + struct.pack("<BIIB", 1, 2 << 16, 5 << 16, 8)
+    effects = b"\x03" + struct.pack("<BIIB", 1, 2 << 16, 5 << 16, 8)
+    effects += struct.pack("<B20f", 6, 0, 0, 0, 0, 35, 0, 0.5, 0, 0, 42,
+                           0, 0, 0.25, 0, 128, 0, 0, 0, 1, 0)
     effects += struct.pack("<B4BIIHB", 2, 0, 255, 128, 128, 4 << 16, 6 << 16, 512, 33)
     placement = tag(70, struct.pack("<BBHH", 6, 3, 1, 12) + matrix(650, 400) + effects + b"\x03")
     doc = project(cli, root, "Effects", movie(shape() + clip + placement + tag(1)))["DOMDocument.xml"]
+    tint = doc.find(".//DOMSymbolInstance/color/Color")
+    assert tint.get("redOffset") == "35" and tint.get("greenMultiplier") == "0.5"
+    assert tint.get("blueMultiplier") == "0.25" and tint.get("blueOffset") == "128"
     assert doc.find(".//BlurFilter").get("blurY") == "5"
     assert doc.find(".//GlowFilter").get("color") == "#00FF80"
     assert doc.find(".//DOMSymbolInstance").get("blendMode") == "multiply"
@@ -272,7 +287,7 @@ def animate_roundtrip(cli, root, animate):
     record = (folder / "studio/lab/ExternalRecord.as").read_text(encoding="utf-8")
     assert "import flash.utils.IExternalizable;" in record
     assert len(list((folder / "avm2/intrinsics/memory").glob("*.as"))) == 10
-    fixtures = ["Video", "Metadata", "Recovered", "Hairlines", "Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
+    fixtures = ["Video", "Screen", "Metadata", "Recovered", "Hairlines", "Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
     for path in [repo / "benchmarks/avm2/Studio-Robot.swf", *sorted((repo / "examples/web").glob("*.swf"))]:
         project(cli, root, path.stem, path.read_bytes())
         fixtures.append(path.stem)
@@ -326,11 +341,12 @@ try {
         if name in ("Motion", "Scenes"):
             for frame in range(1, 5):
                 assert render(original, frame) == render(published, frame), (name, frame)
-        elif name == "Video":
-            assert "DefineVideoStream" in tags and tags.count("VideoFrame") == len(PACKETS)
+        elif name in ("Video", "Screen"):
+            packets = PACKETS if name == "Video" else screen_packets()
+            assert "DefineVideoStream" in tags and tags.count("VideoFrame") == len(packets)
             compiled = published.read_bytes()
             body = zlib.decompress(compiled[8:]) if compiled.startswith(b"CWS") else compiled[8:]
-            for packet in PACKETS:
+            for packet in packets:
                 assert packet in body
                 body = body.split(packet, 1)[1]
         elif name == "Metadata":
