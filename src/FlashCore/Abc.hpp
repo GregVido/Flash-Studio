@@ -87,7 +87,7 @@ public:
     const std::vector<std::string>& strings() const noexcept;
     std::string decompile(unsigned method, bool strict = false, std::set<unsigned>* nested_methods = nullptr) const;
     std::string lower_control_flow(unsigned method, std::set<unsigned>* nested_methods = nullptr) const;
-    AbcClassSource decompile_class(std::size_t index) const;
+    AbcClassSource decompile_class(std::size_t index, bool qualify_project_types = false) const;
     std::string disassemble(unsigned method) const;
     std::string pcode(unsigned method, bool simplify = false) const;
     std::string flow_graph(unsigned method) const;

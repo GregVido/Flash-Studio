@@ -166,8 +166,21 @@ def check(cli, root):
     files = project(cli, root, "Linked", example.read_bytes())
     assert files["PublishSettings.xml"].findtext(".//DocumentClass") == "Prism"
     assert files["DOMDocument.xml"].find(".//DOMSoundItem").get("linkageClassName") == "PrismTone"
+    assert files["PublishSettings.xml"].findtext(".//AS3AutoDeclare") == "0"
     assert "class Prism extends Sprite" in (root / "Linked/Prism.as").read_text(encoding="utf-8")
     assert (root / "Linked/PrismTone.as").exists()
+
+    # Change both ABC strings and SymbolClass links, including the document class.
+    swf = example.read_bytes()
+    body = zlib.decompress(swf[8:]) if swf.startswith(b"CWS") else swf[8:]
+    damaged = b"FWS" + swf[3:8] + body.replace(b"PrismTone", b"_e_-_-_-_").replace(b"Prism", b"_e_--")
+    files = project(cli, root, "Recovered", damaged)
+    assert (root / "Recovered.swf").read_bytes() == damaged
+    main = files["PublishSettings.xml"].findtext(".//DocumentClass")
+    sound = files["DOMDocument.xml"].find(".//DOMSoundItem").get("linkageClassName")
+    assert main and sound and main != sound
+    assert (root / "Recovered" / (sound + ".as")).exists()
+    assert sound in (root / "Recovered" / (main + ".as")).read_text(encoding="utf-8")
 
 
 def animate_roundtrip(cli, root, animate):
@@ -180,7 +193,7 @@ def animate_roundtrip(cli, root, animate):
     record = (folder / "studio/lab/ExternalRecord.as").read_text(encoding="utf-8")
     assert "import flash.utils.IExternalizable;" in record
     assert len(list((folder / "avm2/intrinsics/memory").glob("*.as"))) == 10
-    fixtures = ["Hairlines", "Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
+    fixtures = ["Recovered", "Hairlines", "Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
     for path in [repo / "benchmarks/avm2/Studio-Robot.swf", *sorted((repo / "examples/web").glob("*.swf"))]:
         project(cli, root, path.stem, path.read_bytes())
         fixtures.append(path.stem)

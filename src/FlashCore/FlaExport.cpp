@@ -419,9 +419,16 @@ class Project
 
     std::optional<std::size_t> embed_bytes(const AbcClass& type, std::string& code)
     {
-        if (type.base != "flash.utils.ByteArray") return {};
         const auto tags = movie.script_resources(type.qualified);
+        // DefineBinaryData can link to an indirect ByteArray subclass.
         if (tags.size() != 1 || movie.tags()[tags.front()].code != 87) return {};
+        auto base = type.base;
+        for (std::size_t depth = 0; base != "flash.utils.ByteArray"; ++depth)
+        {
+            const auto parent = bases.find(base);
+            if (parent == bases.end() || depth >= bases.size()) return {};
+            base = parent->second;
+        }
         const auto tag = tags.front();
         const auto payload = movie.data(tag);
         if (payload.size() < 6 || payload.size() > 8 * 1024 * 1024) return {};
@@ -455,9 +462,10 @@ class Project
         return tag;
     }
 
-    void classes(std::size_t tag)
+    std::map<std::string, std::string> bases;
+
+    void classes(std::size_t tag, const AbcModule& abc)
     {
-        const AbcModule abc(abc_bytecode(movie, tag));
         if (abc.classes().empty() && !abc.methods().empty())
             warn(std::format("ABC {} : code sans classe de document.", tag));
         for (std::size_t i = 0; i < abc.classes().size(); ++i)
@@ -465,7 +473,7 @@ class Project
             const auto& type = abc.classes()[i];
             try
             {
-                auto code = abc.decompile_class(i);
+                auto code = abc.decompile_class(i, true);
                 auto path = project_class_path(type);
                 auto qualified = path.generic_string();
                 qualified.resize(qualified.size() - 3);
@@ -503,6 +511,19 @@ class Project
         as3 = supports_as3_class_creation(movie);
         bool legacy = false;
         std::vector<std::size_t> binary;
+        // Only index inheritance across blocks if binary linkages need it.
+        // Never keep a whole movie's parsed ABCs alive at the same time.
+        const auto needs_index = std::ranges::any_of(movie.tags(), [](const auto& t) { return t.code == 87; }) &&
+            std::ranges::count_if(movie.tags(), [](const auto& t) { return t.code == 72 || t.code == 82; }) > 1;
+        if (needs_index)
+            for (std::size_t i = 0; i < movie.tags().size(); ++i)
+                if (movie.tags()[i].code == 72 || movie.tags()[i].code == 82)
+                    try
+                    {
+                        const AbcModule abc(abc_bytecode(movie, i));
+                        for (const auto& type : abc.classes()) bases.try_emplace(type.qualified, type.base);
+                    }
+                    catch (const std::runtime_error&) {} // Report on the export pass.
         for (std::size_t i = 0; i < movie.tags().size(); ++i)
         {
             const auto code = movie.tags()[i].code;
@@ -521,7 +542,10 @@ class Project
                 else if (code == 72 || code == 82)
                 {
                     as3 = true;
-                    classes(i);
+                    const AbcModule abc(abc_bytecode(movie, i));
+                    if (!needs_index)
+                        for (const auto& type : abc.classes()) bases.try_emplace(type.qualified, type.base);
+                    classes(i, abc);
                 }
                 else if (has_avm1_actions(movie, i))
                 {
@@ -561,6 +585,9 @@ class Project
             warn("Nom de classe du document non compilable.");
             document.clear();
         }
+        // Decompiled classes already declare timeline fields (including inherited ones).
+        // Use the dynamic AS3 dialect for implicit AVM2 coercions (e.g. String to Number).
+        // Keep the coach enabled and synchronize both options with the AS3Flags bitfield.
         // Only relative source paths. Never inherit an output path or command from the input.
         archive.add("PublishSettings.xml", std::format(
             "<flash_profiles><flash_profile version=\"1.0\" name=\"Default\" current=\"true\">"
@@ -568,7 +595,7 @@ class Project
             "<html>0</html><flashDefaultName>1</flashDefaultName></PublishFormatProperties>"
             "<PublishFlashProperties enabled=\"true\"><Version>{}</Version><ActionScriptVersion>{}</ActionScriptVersion>"
             "<AS3PackagePaths>.</AS3PackagePaths><DocumentClass>{}</DocumentClass><CompressMovie>1</CompressMovie>"
-            "<AS3AutoDeclare>4096</AS3AutoDeclare><AS3ExportFrame>1</AS3ExportFrame>"
+            "<AS3AutoDeclare>0</AS3AutoDeclare><AS3Strict>0</AS3Strict><AS3Flags>4</AS3Flags><AS3ExportFrame>1</AS3ExportFrame>"
             "</PublishFlashProperties></flash_profile></flash_profiles>", as3 ? 43 : 10, as3 ? 3 : 2, xml(document)));
     }
 
@@ -1077,7 +1104,32 @@ ExportReport export_fla(const Movie& movie, const std::filesystem::path& destina
     try
     {
         Archive archive(temporary);
-        auto report = Project(movie, archive, destination).build();
+        // Apply the same static recovery passes as the editor on a private copy.
+        // Rename before resolving paths and linkages, across all ABC blocks together.
+        std::optional<Movie> recovered;
+        const auto input = [&]() -> const Movie& { return recovered ? *recovered : movie; };
+        const auto apply = [&](SwfDeobfuscation result)
+        {
+            if (result.movie) recovered = std::move(result.movie);
+        };
+        std::string issue;
+        try
+        {
+            const auto detected = detect_as3_obfuscation(movie);
+            if (detected.methods) apply(deobfuscate_as3(input()));
+            if (detected.methods || detected.identifiers) apply(simplify_as3_strings(input()));
+            if (detected.identifiers) apply(rename_as3_identifiers(input()));
+        }
+        catch (const std::runtime_error& ex)
+        {
+            issue = std::format("Désobfuscation AS3 incomplète : {}", ex.what());
+        }
+        auto report = Project(input(), archive, destination).build();
+        if (!issue.empty())
+        {
+            ++report.failed;
+            report.errors.push_back(std::move(issue));
+        }
         if (report.failed)
         {
             std::string messages;

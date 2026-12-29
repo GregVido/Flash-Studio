@@ -96,6 +96,8 @@ struct SourceNames
     const std::set<std::string, std::less<>>& class_names;
     std::string_view package;
     std::set<std::string> imports;
+    std::string_view static_receiver{};
+    bool qualify_project_types = false;
 
     std::string spell(std::string_view text, const std::set<std::string>* local_names = nullptr)
     {
@@ -127,6 +129,17 @@ struct SourceNames
                     const auto alias = word.substr(period + 1);
                     const auto found = symbols.find(alias);
                     const bool own_class = word.substr(0, period) == package && class_names.contains(word);
+                    if (qualify_project_types && word.starts_with("flash.") && word.find('.', 6) == period)
+                        imports.emplace(word);
+                    if (qualify_project_types && class_names.contains(word) &&
+                        found != symbols.end() && found->second == word)
+                    {
+                        // Animate needs imports even for qualified references.
+                        // Internal siblings must remain in the package namespace.
+                        imports.emplace(word);
+                        result += word;
+                        continue;
+                    }
                     if ((own_class || (found != symbols.end() && found->second == word)) &&
                         (!local_names || !local_names->contains(std::string(alias))))
                     {
@@ -400,7 +413,7 @@ public:
     AbcDeobfuscation deobfuscate(std::optional<std::size_t> type, StringDecoders* decoders = nullptr) const;
     void register_string_decoders(StringDecoders& decoders, const std::map<std::string, std::size_t>& class_counts) const;
     std::vector<AbcMethod> catalog() const;
-    AbcClassSource render_class(std::size_t index) const;
+    AbcClassSource render_class(std::size_t index, bool qualify_project_types = false) const;
     unsigned major() const { return major_; }
     unsigned minor() const { return minor_; }
     const auto& strings() const { return strings_; }
@@ -1206,7 +1219,10 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             if (!used_names.insert(name).second)
                 throw std::runtime_error("Paramètre masquant une variable capturée.");
     std::map<unsigned, std::string> local_names, debug_names;
-    const auto original_receiver = static_owner.empty() ? std::string("this") : std::string(static_owner);
+    // In a static method local0 holds the class object. A nested closure
+    // has its own receiver, even when it shares its parent's imports.
+    const auto class_receiver = names && !nesting && !names->static_receiver.empty() ? names->static_receiver : static_owner;
+    const auto original_receiver = class_receiver.empty() ? std::string("this") : std::string(class_receiver);
     std::string register_zero;
     const auto local = [&](unsigned number)
     {
@@ -3001,7 +3017,9 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 auto receiver = stack.pop();
                 if (op == 0x45 || op == 0x4E)
                     receiver = "super";
-                const auto callee = member(receiver, field);
+                auto callee = member(receiver, field);
+                if (op == 0x4A && callee.find('(') != std::string::npos)
+                    callee = '(' + callee + ')';
                 auto call = std::format("{}{}{}", op == 0x4A ? "new " : "", callee, arguments);
                 if (op == 0x4E || op == 0x4F)
                     emit(std::move(call));
@@ -4667,10 +4685,10 @@ std::string Abc::render(unsigned method, bool as_source, bool strict, std::set<u
     return std::move(out).take();
 }
 
-AbcClassSource Abc::render_class(std::size_t index) const
+AbcClassSource Abc::render_class(std::size_t index, bool qualify_project_types) const
 {
     const auto& type = classes_.at(index);
-    SourceNames names{public_symbols_, qualified_class_names_, type.package, {}};
+    SourceNames names{public_symbols_, qualified_class_names_, type.package, {}, {}, qualify_project_types};
     AbcClassSource result;
     Output out(16 * 1024 * 1024);
     std::size_t line = 1;
@@ -4690,7 +4708,7 @@ AbcClassSource Abc::render_class(std::size_t index) const
         try
         {
             Output statements;
-            SourceNames context{public_symbols_, qualified_class_names_, type.package, {}};
+            SourceNames context{public_symbols_, qualified_class_names_, type.package, {}, {}, qualify_project_types};
             source(body(*initializer->method), statements, &context, type.name);
             static_code = std::move(statements).take();
             const auto prefix = type.name + '.';
@@ -4780,6 +4798,53 @@ AbcClassSource Abc::render_class(std::size_t index) const
         if (type.members[i].method && !type.members[i].declaration.empty())
             order.push_back(i);
 
+    // ASC emits instance constant initializers before constructsuper. Reassigning
+    // a const in AS source is illegal. Fold only a leading, argument-independent
+    // initializer and keep the original sequence for more complex constructors.
+    std::optional<unsigned> initialized;
+    std::string constructor_body;
+    if (qualify_project_types)
+    {
+        const auto ctor = std::ranges::find_if(type.members, [&](const auto& member) {
+            return member.method && member.name == type.name;
+        });
+        if (ctor != type.members.end() && std::ranges::any_of(type.members, [](const auto& member) {
+            return !member.method && member.declaration.find(" const ") != std::string::npos;
+        }))
+        {
+            try
+            {
+                auto context = names;
+                auto code = editor_source(body(*ctor->method), &context);
+                const auto end = code.find(";\n");
+                if (code.starts_with("    this.") && end != std::string::npos &&
+                    std::string_view(code).substr(end + 2).starts_with("    super("))
+                {
+                    const auto assignment = std::string_view(code).substr(0, end);
+                    for (std::size_t n = 0; n < type.members.size(); ++n)
+                    {
+                        const auto& field = type.members[n];
+                        if (field.method || field.declaration.find(" const ") == std::string::npos ||
+                            field.declaration.find("static ") != std::string::npos ||
+                            field.declaration.find(" = ") != std::string::npos) continue;
+                        const auto prefix = "    this." + field.name + " = ";
+                        if (!assignment.starts_with(prefix)) continue;
+                        const auto value = assignment.substr(prefix.size());
+                        if (!value.starts_with("new ") || value.find("this.") != std::string_view::npos ||
+                            std::ranges::any_of(methods_[*ctor->method].parameters, [&](const auto& name) {
+                                return value.find(name) != std::string_view::npos;
+                            })) break;
+                        static_values.emplace(n, value);
+                        initialized = *ctor->method;
+                        constructor_body = code.substr(end + 2);
+                        names.imports.merge(context.imports);
+                        break;
+                    }
+                }
+            }
+            catch (const std::runtime_error&) {} // Use the ordinary diagnostics below.
+        }
+    }
     bool previous_field = false;
     bool previous_static_field = false;
     std::optional<std::size_t> first_static_line;
@@ -4812,7 +4877,7 @@ AbcClassSource Abc::render_class(std::size_t index) const
         add("        " + names.spell(member.declaration));
         if (const auto value = static_values.find(position); value != static_values.end())
         {
-            if (!first_static_line)
+            if (static_field && !first_static_line)
                 first_static_line = line;
             if (member.declaration.find(" = ") == std::string::npos)
             {
@@ -4836,8 +4901,11 @@ AbcClassSource Abc::render_class(std::size_t index) const
         add("\n        {\n");
         try
         {
-            SourceNames body_names{public_symbols_, qualified_class_names_, type.package, {}};
-            append_body(editor_source(body(*member.method), &body_names));
+            SourceNames body_names{public_symbols_, qualified_class_names_, type.package, {}, {}, qualify_project_types};
+            if (member.declaration.find("static function ") != std::string::npos)
+                body_names.static_receiver = type.name;
+            if (initialized == member.method) append_body(constructor_body);
+            else append_body(editor_source(body(*member.method), &body_names));
             names.imports.merge(body_names.imports);
         }
         catch (const std::runtime_error&)
@@ -4947,7 +5015,10 @@ std::string AbcModule::lower_control_flow(unsigned method, std::set<unsigned>* n
 {
     return state_->program.lower_control_flow(method, nested_methods);
 }
-AbcClassSource AbcModule::decompile_class(std::size_t index) const { return state_->display().render_class(index); }
+AbcClassSource AbcModule::decompile_class(std::size_t index, bool qualify_project_types) const
+{
+    return state_->display().render_class(index, qualify_project_types);
+}
 std::string AbcModule::disassemble(unsigned method) const { return state_->program.render(method, false); }
 std::string AbcModule::pcode(unsigned method, bool simplify) const { return state_->program.pcode(method, simplify); }
 std::string AbcModule::flow_graph(unsigned method) const { return state_->program.flow_graph(method); }
