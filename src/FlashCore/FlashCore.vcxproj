@@ -49,6 +49,7 @@
     <ClCompile Include="Timeline.cpp" />
     <ClCompile Include="FlaExport.cpp" />
     <ClCompile Include="FlaMetadata.cpp" />
+    <ClCompile Include="FlaVideo.cpp" />
     <ClInclude Include="FlaExport.hpp" />
     <ClInclude Include="FlaMedia.hpp" />
     <ClInclude Include="ProjectExport.hpp" />

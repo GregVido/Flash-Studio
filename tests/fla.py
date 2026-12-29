@@ -70,6 +70,21 @@ def metadata():
     return data.replace(tag(69, b"\x08\0\0\0"), tag(69, b"\x18\0\0\0"))
 
 
+# Three synthetic 32 x 32 red Sorenson frames, one key and two predicted frames.
+PACKETS = tuple(bytes.fromhex(value) for value in (
+    "0000840010101126a2a2a2a2b5e13515151515af09a8a8a8a8ad784d454545456bc0",
+    "000084081010313c", "000084141010313c"))
+
+
+def video():
+    content = tag(60, struct.pack("<HHHHBB", 12, 3, 32, 32, 1, 2)) + place(1, 12, 400, 500)
+    for n, packet in enumerate(PACKETS):
+        if n:
+            content += tag(26, struct.pack("<BHH", 17, 1, n))
+        content += tag(61, struct.pack("<HH", 12, n) + packet) + tag(1)
+    return movie(content, 3)
+
+
 def media():
     pixels = bytes((255, 247, 0, 3, 128, 5, 15, 20)) * 32
     bitmap = tag(36, struct.pack("<HBHH", 5, 5, 8, 8) + zlib.compress(pixels))
@@ -153,6 +168,33 @@ def check(cli, root):
         assert "META-INF/metadata.xml" not in archive.namelist()
         assert b"<persistentData" not in archive.read("DOMDocument.xml")
 
+    doc = project(cli, root, "Video", video())["DOMDocument.xml"]
+    stream = doc.find("./media/DOMVideoItem")
+    assert stream.get("fps") == "24" and float(stream.get("length")) == 3 / 24
+    assert stream.get("videoType") == "h263 media"
+    key, = doc.findall(".//DOMFrame")
+    assert key.get("duration") == "3"
+    instance = key.find("./elements/DOMVideoInstance")
+    assert instance.get("libraryItemName") == stream.get("name")
+    assert instance.get("frameRight") == instance.get("frameBottom") == "640"
+    assert instance.find("./matrix/Matrix").get("tx") == "20"
+    with zipfile.ZipFile(root / "Video/Video.fla") as archive:
+        cache = archive.read("bin/" + stream.get("videoDataHRef"))
+        offset = 0
+        for n, packet in enumerate(PACKETS):
+            assert struct.unpack_from("<IIIIB", cache, 76 + 17 * n) == (offset, len(packet), 1, 4 + (n == 0), n < 2)
+            offset += len(packet)
+        assert cache[127:131 + offset] == struct.pack("<I", offset) + b"".join(PACKETS)
+
+    bad_video = root / "BadVideo.swf"
+    bad_video.write_bytes(video().replace(struct.pack("<HH", 12, 2) + PACKETS[2],
+                                          struct.pack("<HH", 12, 1) + PACKETS[2]))
+    out = root / "BadVideo"
+    assert subprocess.run([cli, "--owner", "export-fla", bad_video, out], capture_output=True).returncode == 3
+    assert PACKETS[2] in (out / "video/stream-12.tags").read_bytes()
+    with zipfile.ZipFile(out / "BadVideo.fla") as archive:
+        assert b"<DOMVideo" not in archive.read("DOMDocument.xml")
+
     files = project(cli, root, "Media", media())
     doc = files["DOMDocument.xml"]
     assert doc.find(".//DOMBitmapItem").get("frameRight") == "160"
@@ -230,7 +272,7 @@ def animate_roundtrip(cli, root, animate):
     record = (folder / "studio/lab/ExternalRecord.as").read_text(encoding="utf-8")
     assert "import flash.utils.IExternalizable;" in record
     assert len(list((folder / "avm2/intrinsics/memory").glob("*.as"))) == 10
-    fixtures = ["Metadata", "Recovered", "Hairlines", "Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
+    fixtures = ["Video", "Metadata", "Recovered", "Hairlines", "Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
     for path in [repo / "benchmarks/avm2/Studio-Robot.swf", *sorted((repo / "examples/web").glob("*.swf"))]:
         project(cli, root, path.stem, path.read_bytes())
         fixtures.append(path.stem)
@@ -284,6 +326,13 @@ try {
         if name in ("Motion", "Scenes"):
             for frame in range(1, 5):
                 assert render(original, frame) == render(published, frame), (name, frame)
+        elif name == "Video":
+            assert "DefineVideoStream" in tags and tags.count("VideoFrame") == len(PACKETS)
+            compiled = published.read_bytes()
+            body = zlib.decompress(compiled[8:]) if compiled.startswith(b"CWS") else compiled[8:]
+            for packet in PACKETS:
+                assert packet in body
+                body = body.split(packet, 1)[1]
         elif name == "Metadata":
             assert "PlaceObject4" in tags
             compiled = published.read_bytes()

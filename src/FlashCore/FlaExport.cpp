@@ -611,7 +611,6 @@ class Project
                         binary.push_back(i);
                     }
                 }
-                else if (code == 60 || code == 61) warn("Vidéo incorporée non reconstruite.");
             }
             catch (const std::exception& ex)
             {
@@ -653,8 +652,65 @@ class Project
     }
 
     std::set<unsigned> bitmaps, sounds;
+    std::map<unsigned, std::pair<unsigned, unsigned>> videos;
     std::set<std::string> containers;
     std::map<unsigned, std::string> faces;
+
+    void video_streams(double fps)
+    {
+        std::map<unsigned, std::vector<ByteView>> frames;
+        std::map<unsigned, ByteView> definitions;
+        for (std::size_t i = 0; i < movie.tags().size(); ++i)
+        {
+            const auto code = movie.tags()[i].code;
+            if (code != 60 && code != 61) continue;
+            const auto data = movie.data(i);
+            if (data.size() < 2)
+            {
+                warn(std::format("Tag vidéo {} tronqué.", i));
+                continue;
+            }
+            const auto id = Reader(data).u16();
+            if (code == 60) definitions.emplace(id, data);
+            else frames[id].push_back(data);
+        }
+        for (const auto& [id, _] : definitions) frames.try_emplace(id);
+        for (const auto& [id, packets] : frames)
+        {
+            try
+            {
+                const auto stream = fla::embedded_video(definitions[id], packets, fps);
+                const auto file = std::format("M {} 1.dat", id);
+                archive.add("bin/" + file, stream.cache);
+                media += std::format("<DOMVideoItem name=\"Video_{0}.flv\" itemID=\"00000001-{0:08x}\""
+                    " channels=\"0\" videoType=\"{1}\" fps=\"{2}\" width=\"{3}\" height=\"{4}\""
+                    " length=\"{5}\" videoDataHRef=\"{6}\"{7}/>", id, stream.type, fps,
+                    stream.width, stream.height, stream.duration, file, linkage(id));
+                videos.emplace(id, std::pair{stream.width, stream.height});
+            }
+            catch (const std::ios_base::failure&) { throw; }
+            catch (const std::runtime_error& ex)
+            {
+                // Keep unrepresentable streams out of the native cache but recoverable.
+                Bytes raw;
+                if (const auto data = definitions[id]; !data.empty())
+                {
+                    put_tag_header(raw, 60, data.size());
+                    append(raw, data);
+                }
+                for (auto packet : packets)
+                {
+                    put_tag_header(raw, 61, packet.size());
+                    append(raw, packet);
+                }
+                const auto file = std::format("video/stream-{}.tags", id);
+                std::filesystem::create_directories(destination / "video");
+                write_file(destination / file, raw);
+                ++report.files;
+                warn(std::format("Vidéo #{} : {} {}", id, ex.what(), file));
+            }
+        }
+    }
 
     void bitmap(unsigned id, std::size_t tag)
     {
@@ -876,6 +932,14 @@ class Project
         const auto data = placement_metadata(item);
         body += filters + data;
         if (code == 37) return field(*index, p, attributes, filters + data);
+        if (code == 60)
+        {
+            const auto stream = videos.find(item.id);
+            if (stream == videos.end()) return {};
+            const auto [width, height] = stream->second;
+            return std::format("<DOMVideoInstance libraryItemName=\"Video_{}.flv\" frameRight=\"{}\""
+                " frameBottom=\"{}\"{}>{}</DOMVideoInstance>", item.id, width * 20, height * 20, attributes, body);
+        }
         if (is_bitmap_tag(code))
         {
             if (!bitmaps.contains(item.id)) return {};
@@ -946,7 +1010,19 @@ class Project
         Sequence sequence;
         visit_placements(movie, index, [&](unsigned frame, unsigned depth, const Instance& item)
         {
-            if (frame < count) sequence.depths[depth][frame] = item;
+            if (frame >= count) return;
+            auto& changes = sequence.depths[depth];
+            if (!videos.contains(item.id))
+            {
+                changes[frame] = item;
+                return;
+            }
+            // SWF advances video using the ratio. An extra XFL keyframe
+            // would restart playback, so retain only actual placement changes.
+            auto placement = item;
+            placement.ratio = 0;
+            if (changes.empty() || changes.rbegin()->second != placement)
+                changes[frame] = std::move(placement);
         }, filter_xml);
         if (!button)
         {
@@ -1073,6 +1149,7 @@ public:
     {
         const auto stage = movie.stage_settings();
         scripts();
+        video_streams(stage.fps);
         for (std::size_t i = 0; i < movie.tags().size(); ++i)
         {
             const auto& tag = movie.tags()[i];

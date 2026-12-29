@@ -12,6 +12,16 @@ struct PersistentField
 bool valid_xmp(ByteView bytes);
 std::vector<PersistentField> placement_fields(ByteView bytes);
 
+struct Video
+{
+    unsigned width{}, height{};
+    std::string type;
+    double duration{};
+    Bytes cache;
+};
+
+Video embedded_video(ByteView definition, std::span<const ByteView> frames, double fps);
+
 struct Field
 {
     std::size_t flags_offset;
