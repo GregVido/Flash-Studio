@@ -4,7 +4,7 @@ import data from './performance.json'
 import './performance.css'
 
 const engines = [['flash','Flash Player'],['wasm','WebAssembly'],['js','JavaScript']]
-const source = 'https://github.com/GregVido/Flash-Studio/tree/main/benchmarks/performance'
+const source = 'https://github.com/GregVido/SWF-Nova/tree/main/benchmarks/performance'
 const views = [
   [Cpu, 'Exécution', 'Execution', ['orbit','perlin']],
   [Activity, 'Animation', 'Animation', ['rate','p95']],

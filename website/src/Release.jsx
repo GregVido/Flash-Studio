@@ -6,7 +6,7 @@ import tourEn from '../../docs/media/studio-guide.png?inline'
 import './release.css'
 
 export {version}
-const project='https://github.com/GregVido/Flash-Studio'
+const project='https://github.com/GregVido/SWF-Nova'
 const copy={
   fr:{
     notes:'Notes de version', title:'Nouveautés', preview:'Voir le robot en action',

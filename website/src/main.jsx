@@ -10,7 +10,7 @@ import Performance from './Performance'
 import LegacyLab from './LegacyLab'
 import Release, {version} from './Release'
 
-const repo='https://github.com/GregVido/Flash-Studio'
+const repo='https://github.com/GregVido/SWF-Nova'
 const releases=repo+'/releases/latest'
 const reduce=window.matchMedia('(prefers-reduced-motion: reduce)')
 const animation = Math.random() < 0.5 ? 'wave' : 'loop'

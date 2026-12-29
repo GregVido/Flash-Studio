@@ -44,7 +44,7 @@ The signatures agreed across all launches. These checks cover sampled outputs. T
 
 ## Measurements
 
-**22 December 2026** · Windows 11 build 26220 · Intel Core Ultra 7 265KF · 32 GiB RAM · [Baseline cc1c10d](https://github.com/GregVido/Flash-Studio/tree/cc1c10d)
+**22 December 2026** · Windows 11 build 26220 · Intel Core Ultra 7 265KF · 32 GiB RAM · [Baseline cc1c10d](https://github.com/GregVido/SWF-Nova/tree/cc1c10d)
 
 Flash Player 32.0.0.465 ran in a hidden Electron 11.5.0 window with the Pepper plugin, direct mode and background throttling disabled. Both web exports ran in headless Microsoft Edge 160.0.4443.27. The hosts, compositors and memory allocators differ. Small differences near the 60 Hz target are within normal scheduling variation.
 

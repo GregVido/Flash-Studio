@@ -45,8 +45,8 @@ namespace studio::updates
 using namespace ui;
 namespace
 {
-constexpr auto repository = L"https://github.com/GregVido/Flash-Studio/releases/";
-constexpr auto latest_api = L"https://api.github.com/repos/GregVido/Flash-Studio/releases/latest";
+constexpr auto repository = L"https://github.com/GregVido/SWF-Nova/releases/";
+constexpr auto latest_api = L"https://api.github.com/repos/GregVido/SWF-Nova/releases/latest";
 
 struct Asset
 {

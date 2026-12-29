@@ -4,7 +4,7 @@
 
 **Fais tourner tes SWF dans le navigateur.** SWF Nova convertit les animations et les scripts ActionScript 2 et 3 en projets HTML5 interactifs. Tu peux aussi créer, décompiler et modifier tes SWF sous Windows.
 <p align="center">
-  <a href="https://github.com/GregVido/Flash-Studio/releases/latest"><strong>↓ Télécharger pour Windows</strong></a>　·
+  <a href="https://github.com/GregVido/SWF-Nova/releases/latest"><strong>↓ Télécharger pour Windows</strong></a>　·
   <a href="README.md">English</a>　·
   <a href="https://swf-nova.gregvido.com/#demos">Démos en ligne</a>　·
   <a href="docs/html5/README.md">Référence HTML5 (EN)</a>　·
@@ -226,7 +226,9 @@ SWF Nova est distribué sous [licence GNU GPL version 3 uniquement](LICENSE). Le
 
 ## 🪟 Mises à jour sous Windows
 
-Ouvre **Paramètres → Rechercher des mises à jour**. Choisis l’**installateur Windows** ou l’**archive ZIP portable** pour ton architecture. SWF Nova place le paquet dans Téléchargements et vérifie sa taille et son empreinte SHA-256 à partir des informations de la [version GitHub](https://github.com/GregVido/Flash-Studio/releases/latest). Enregistre ton travail, puis lance l’installation ou extrais le ZIP dans un nouveau dossier.
+**Tu utilises la 1.6.0 ou une version antérieure ?** Télécharge le prochain installateur ou ZIP depuis les [versions GitHub](https://github.com/GregVido/SWF-Nova/releases/latest). Ces versions vérifient encore les anciens noms du dépôt ou des fichiers.
+
+Ouvre **Paramètres → Rechercher des mises à jour**. Choisis l’**installateur Windows** ou l’**archive ZIP portable** pour ton architecture. SWF Nova place le paquet dans Téléchargements et vérifie sa taille et son empreinte SHA-256 à partir des informations de la [version GitHub](https://github.com/GregVido/SWF-Nova/releases/latest). Enregistre ton travail, puis lance l’installation ou extrais le ZIP dans un nouveau dossier.
 
 L’option **Vérifier au démarrage** est désactivée par défaut. Elle interroge GitHub et affiche une notification si une version stable plus récente existe. Tu choisis quand la télécharger et l’installer.
 
@@ -234,7 +236,7 @@ L’option **Vérifier au démarrage** est désactivée par défaut. Elle interr
 
 ## Télécharger SWF Nova
 
-Choisis **x64** pour un PC Intel ou AMD, **ARM64** pour Windows sur Arm. Dans [GitHub Releases](https://github.com/GregVido/Flash-Studio/releases/latest), télécharge l’installateur ou décompresse le ZIP portable et lance `SWFNova/SWFNova.exe`. Les éditeurs utilisent le runtime Edge WebView2.
+Choisis **x64** pour un PC Intel ou AMD, **ARM64** pour Windows sur Arm. Dans [GitHub Releases](https://github.com/GregVido/SWF-Nova/releases/latest), télécharge l’installateur ou décompresse le ZIP portable et lance `SWFNova/SWFNova.exe`. Les éditeurs utilisent le runtime Edge WebView2.
 
 <details>
 <summary><strong>Compiler sous Windows et utiliser la ligne de commande</strong></summary>

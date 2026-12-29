@@ -4,7 +4,7 @@
 
 **Run your SWFs in a browser.** SWF Nova converts timelines and ActionScript 2 and 3 into interactive HTML5 projects. Create, decompile and edit the original movies on Windows.
 <p align="center">
-  <a href="https://github.com/GregVido/Flash-Studio/releases/latest"><strong>↓ Download for Windows</strong></a>　·
+  <a href="https://github.com/GregVido/SWF-Nova/releases/latest"><strong>↓ Download for Windows</strong></a>　·
   <a href="README.fr.md">Français</a>　·
   <a href="https://swf-nova.gregvido.com/#demos">Live demos</a>　·
   <a href="docs/html5/README.md">HTML5 reference</a>　·
@@ -226,7 +226,9 @@ SWF Nova is distributed under [GNU GPL version 3 only](LICENSE). See [third-part
 
 ## 🪟 Updating on Windows
 
-Go to **Settings → Check for updates**. Choose the **Windows installer** or **portable ZIP** for your build. SWF Nova saves the package in your Downloads folder and checks its size and SHA-256 against the [GitHub release](https://github.com/GregVido/Flash-Studio/releases/latest). Save your work, then start the installer or unpack the ZIP in a new folder.
+**Upgrading from 1.6.0 or earlier?** Download the next installer or ZIP directly from [GitHub Releases](https://github.com/GregVido/SWF-Nova/releases/latest). These builds check the previous repository or package names.
+
+Go to **Settings → Check for updates**. Choose the **Windows installer** or **portable ZIP** for your build. SWF Nova saves the package in your Downloads folder and checks its size and SHA-256 against the [GitHub release](https://github.com/GregVido/SWF-Nova/releases/latest). Save your work, then start the installer or unpack the ZIP in a new folder.
 
 **Check at startup** is optional and off by default. It checks GitHub for a stable release and shows a notice when a newer version is available. You choose when to download and install.
 
@@ -234,7 +236,7 @@ Go to **Settings → Check for updates**. Choose the **Windows installer** or **
 
 ## Get SWF Nova
 
-Choose **x64** for Intel and AMD PCs or **ARM64** for Windows on Arm. Get the installer from [GitHub Releases](https://github.com/GregVido/Flash-Studio/releases/latest) or extract the portable ZIP and run `SWFNova/SWFNova.exe`. The editors use the Edge WebView2 Runtime.
+Choose **x64** for Intel and AMD PCs or **ARM64** for Windows on Arm. Get the installer from [GitHub Releases](https://github.com/GregVido/SWF-Nova/releases/latest) or extract the portable ZIP and run `SWFNova/SWFNova.exe`. The editors use the Edge WebView2 Runtime.
 
 <details>
 <summary><strong>Build on Windows and use the CLI</strong></summary>

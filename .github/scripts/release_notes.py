@@ -123,7 +123,7 @@ if __name__ == "__main__":
                                   git("tag", "--points-at", "HEAD").splitlines(), requested)
     if tag in git("tag", "--list", tag).splitlines() and git("rev-list", "-1", tag) != git("rev-parse", "HEAD"):
         raise ValueError(f"{tag} already belongs to a different commit")
-    repo = os.environ.get("GITHUB_REPOSITORY", "GregVido/Flash-Studio")
+    repo = os.environ.get("GITHUB_REPOSITORY", "GregVido/SWF-Nova")
     args.output.write_text(notes("https://github.com/" + repo, version, tag, previous), encoding="utf-8")
     print(f"SWF Nova V{version} ({tag})")
     if os.environ.get("GITHUB_OUTPUT"):

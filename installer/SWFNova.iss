@@ -9,7 +9,7 @@
 #define AppName "SWF Nova"
 #define AppPublisher "GregVido"
 #define AppExeName "SWFNova.exe"
-#define AppURL "https://github.com/GregVido/Flash-Studio"
+#define AppURL "https://github.com/GregVido/SWF-Nova"
 
 [Setup]
 AppId=GregVido.FlashStudio
