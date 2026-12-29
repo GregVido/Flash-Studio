@@ -205,6 +205,13 @@ def check(cli, root):
     with zipfile.ZipFile(out / "BadVideo.fla") as archive:
         assert b"<DOMVideo" not in archive.read("DOMDocument.xml")
 
+    font = tag(48, struct.pack("<HBBB5sHHH", 2, 4, 0, 5, b"Arial", 1, 4, 6) + b"\0\0&\0")
+    font_link = tag(76, struct.pack("<HH", 1, 2) + b"EmbeddedFace\0")
+    doc = project(cli, root, "LinkedFont", movie(font + font_link + tag(1)))["DOMDocument.xml"]
+    face = doc.find("./fonts/DOMFontItem")
+    assert face.get("font") == "Arial" and face.get("embeddedCharacters") == "&"
+    assert face.get("linkageClassName") == "EmbeddedFace" and face.get("linkageBaseClass") == "flash.text.Font"
+
     files = project(cli, root, "Media", media())
     doc = files["DOMDocument.xml"]
     assert doc.find(".//DOMBitmapItem").get("frameRight") == "160"
@@ -287,7 +294,7 @@ def animate_roundtrip(cli, root, animate):
     record = (folder / "studio/lab/ExternalRecord.as").read_text(encoding="utf-8")
     assert "import flash.utils.IExternalizable;" in record
     assert len(list((folder / "avm2/intrinsics/memory").glob("*.as"))) == 10
-    fixtures = ["Video", "Screen", "Metadata", "Recovered", "Hairlines", "Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
+    fixtures = ["LinkedFont", "Video", "Screen", "Metadata", "Recovered", "Hairlines", "Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
     for path in [repo / "benchmarks/avm2/Studio-Robot.swf", *sorted((repo / "examples/web").glob("*.swf"))]:
         project(cli, root, path.stem, path.read_bytes())
         fixtures.append(path.stem)
@@ -349,6 +356,11 @@ try {
             for packet in packets:
                 assert packet in body
                 body = body.split(packet, 1)[1]
+        elif name == "LinkedFont":
+            assert "DefineFont" in tags and "SymbolClass" in tags
+            compiled = published.read_bytes()
+            body = zlib.decompress(compiled[8:]) if compiled.startswith(b"CWS") else compiled[8:]
+            assert b"EmbeddedFace\0" in body
         elif name == "Metadata":
             assert "PlaceObject4" in tags
             compiled = published.read_bytes()

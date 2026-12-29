@@ -307,7 +307,7 @@ class Project
     Archive& archive;
     ExportReport report;
     std::set<std::string> warnings;
-    std::string symbols, media;
+    std::string symbols, media, fonts;
     std::map<unsigned, std::set<unsigned>> ratios;
 
     void warn(std::string reason)
@@ -656,6 +656,30 @@ class Project
     std::map<unsigned, std::pair<unsigned, unsigned>> videos;
     std::set<std::string> containers;
     std::map<unsigned, std::string> faces;
+
+    void linked_font(unsigned id, std::size_t tag)
+    {
+        const auto attributes = linkage(id);
+        if (attributes.empty()) return;
+        const auto face = font_preview(movie, tag);
+        if (face.name.empty() || face.characters.empty())
+            throw std::runtime_error("Police liée sans nom ou table de caractères exploitable.");
+        faces[id] = face.name;
+        std::string subset;
+        std::set<unsigned> used;
+        for (const unsigned c : face.characters)
+        {
+            // SWF font tables use BMP code points. Ignore placeholders and
+            // values which are not characters in an XML 1.0 attribute.
+            if (c < 32 || (c >= 0xD800 && c <= 0xDFFF) || c >= 0xFFFD || !used.insert(c).second)
+                continue;
+            subset += std::format("&#x{:X};", c);
+        }
+        if (subset.empty()) throw std::runtime_error("Jeu de caractères de la police liée indisponible.");
+        fonts += std::format("<DOMFontItem name=\"Typeface_{0}\" itemID=\"00000002-{0:08x}\""
+            " id=\"{0}\" font=\"{1}\" size=\"0\" embeddedCharacters=\"{2}\"{3}/>",
+            id, xml(face.name), subset, attributes);
+    }
 
     void video_streams(double fps)
     {
@@ -1175,6 +1199,8 @@ public:
             if (!tag.character_id) continue;
             try
             {
+                if (tag.code == 10 || tag.code == 48 || tag.code == 75 || tag.code == 91)
+                    linked_font(*tag.character_id, i);
                 if (is_bitmap_tag(tag.code)) bitmap(*tag.character_id, i);
                 if (tag.code == 14) sound(*tag.character_id, extract(movie, i));
             }
@@ -1222,9 +1248,9 @@ public:
         const auto& bg = stage.background;
         archive.add("DOMDocument.xml", std::format("<DOMDocument {} width=\"{}\" height=\"{}\" frameRate=\"{}\""
             " backgroundColor=\"#{:02X}{:02X}{:02X}\" currentTimeline=\"1\" xflVersion=\"2.3\">"
-            "<media>{}</media><symbols>{}</symbols><timelines>{}</timelines>{}</DOMDocument>", xfl,
+            "<fonts>{}</fonts><media>{}</media><symbols>{}</symbols><timelines>{}</timelines>{}</DOMDocument>", xfl,
             (double(stage.right) - stage.left) / 20, (double(stage.bottom) - stage.top) / 20,
-            stage.fps, bg[0], bg[1], bg[2], media, symbols, root,
+            stage.fps, bg[0], bg[1], bg[2], fonts, media, symbols, root,
             persistent ? "<persistentData><PD n=\"PUB_PRST_DATA_EMBED_SWF_\" t=\"i\" v=\"1\"/></persistentData>" : ""));
         archive.finish();
         ++report.files;
