@@ -320,7 +320,7 @@ struct EnumerationLoop
 };
 
 std::optional<EnumerationLoop> enumeration_loop(const std::vector<Instruction>& code, std::size_t jump, std::size_t test,
-    std::optional<unsigned> activation)
+    std::optional<unsigned> activation, std::size_t prior_store = 0)
 {
     const auto& next = code[test];
     if (next.op != 0x32 || code[test + 1].op != 0x11)
@@ -375,6 +375,11 @@ std::optional<EnumerationLoop> enumeration_loop(const std::vector<Instruction>& 
                 std::ranges::find(instruction.args, cursor) != instruction.args.end())
                 return {};
     }
+    // A structured collection expression can span a complete E4X loop.
+    // Reuse the caller's previous assignment rather than scanning that loop.
+    if (prior_store && prior_store < jump && store_register(code[prior_store]) == cursor &&
+        (code[prior_store - 1].op == 0x24 || code[prior_store - 1].op == 0x25) && !code[prior_store - 1].args[0])
+        return EnumerationLoop{object, *variable, coercion, coercion_type, assignment + 1, opcode == 0x23, slot, duplicate};
     const auto begin = jump > 24 ? jump - 24 : 0;
     for (auto i = jump; i > begin + 1;)
     {
@@ -388,6 +393,83 @@ std::optional<EnumerationLoop> enumeration_loop(const std::vector<Instruction>& 
         }
     }
     return {};
+}
+
+bool branch_opcode(unsigned op) { return op >= 0x0C && op <= 0x1B; }
+
+// ASC lowers an E4X predicate to a private XMLList accumulator and a
+// hasnext2 loop. Fold only the complete pattern, including the scope cleanup.
+// Relative indices below are instructions, not file or byte offsets.
+struct XmlFilter
+{
+    std::size_t check, constructor, predicate, branch, end;
+    bool reload;
+    std::array<unsigned, 5> registers;
+};
+
+template<class Destination>
+std::optional<XmlFilter> xml_filter(const std::vector<Instruction>& code, std::size_t start, std::size_t last,
+    std::size_t args, const Destination& destination, const std::set<std::size_t>& entries,
+    const std::set<std::size_t>& shared)
+{
+    if (start + 2 >= last || (code[start].op != 0x24 && code[start].op != 0x25) || code[start].args[0])
+        return {};
+    const auto cursor = store_register(code[start + 1]);
+    if (!cursor || *cursor <= args) return {};
+    auto check = start + 2;
+    while (check < last && code[check].op != 0x78)
+    {
+        if (branch_opcode(code[check].op) || store_register(code[check]) ||
+            load_register(code[check]) == cursor || code[check].op == 0x08) return {};
+        ++check;
+    }
+    if (check + 18 >= last) return {};
+    const auto* seq = &code[check];
+    // Unoptimized ASC loads XMLList with findpropstrict/getproperty and
+    // spills the enumerated value to a register instead of duplicating it.
+    const auto lookup = seq[3].op == 0x5D && seq[4].op == 0x66 && seq[3].args[0] == seq[4].args[0];
+    const auto init = check + 4 + lookup;
+    const auto* tail = &code[init];
+    if (seq[1].op != 0x82 || (!lookup && seq[3].op != 0x60) || tail[0].op != 0x2C ||
+        tail[1].op != 0x42 || tail[1].args[0] != 1 || tail[3].op != 0x10 ||
+        tail[4].op != 0x09 || tail[7].op != 0x23 || tail[10].op != 0x2A || tail[12].op != 0x1C) return {};
+    const auto object = store_register(seq[2]), list = store_register(tail[2]);
+    const bool reload = tail[8].op != 0x2A;
+    const auto value = store_register(tail[reload ? 8 : 9]), scope = store_register(tail[11]);
+    if (!object || !list || !value || !scope || load_register(tail[5]) != object ||
+        load_register(tail[6]) != cursor || (reload && load_register(tail[9]) != value)) return {};
+    const std::set<unsigned> temps{*cursor, *object, *list, *value, *scope};
+    if (temps.size() != 5 || *temps.begin() <= args) return {};
+
+    const auto test = destination(tail[3].args[0]);
+    if (test <= init + 21 || test + 5 >= last) return {};
+    const auto* end = &code[test];
+    const auto kill = [](const Instruction& ins, unsigned reg) { return ins.op == 0x08 && ins.args[0] == reg; };
+    if (end[-8].op != 0x12 || destination(end[-8].args[0]) != test - 3 ||
+        load_register(end[-7]) != list || load_register(end[-6]) != cursor || load_register(end[-5]) != value ||
+        end[-4].op != 0x61 || end[-3].op != 0x1D || !kill(end[-2], *scope) || !kill(end[-1], *value) ||
+        end[0].op != 0x32 || end[0].args[0] != *object || end[0].args[1] != *cursor ||
+        end[1].op != 0x11 || destination(end[1].args[0]) != init + 4 ||
+        !kill(end[2], *object) || !kill(end[3], *cursor) || load_register(end[4]) != list || !kill(end[5], *list))
+        return {};
+
+    for (auto k = start + 1; k < test + 6; ++k)
+    {
+        const auto& ins = code[k];
+        if (k >= init + 13 && k < test - 8)
+        {
+            if (const auto reg = load_register(ins); reg && temps.contains(*reg)) return {};
+            if (branch_opcode(ins.op))
+                for (auto target : ins.args)
+                    if (destination(target) < init + 13 || destination(target) > test - 8) return {};
+        }
+        else if (k == init + 4 || k == test || k == test - 3)
+        {
+            if (shared.contains(ins.offset)) return {};
+        }
+        else if (k != test - 8 && entries.contains(ins.offset)) return {};
+    }
+    return XmlFilter{check, init, init + 13, test - 8, test + 6, reload, {*cursor, *object, *list, *value, *scope}};
 }
 
 class Abc
@@ -1950,7 +2032,6 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             flow_pending.push_back(target);
         }
     };
-    const auto branch_opcode = [](unsigned op) { return op >= 0x0C && op <= 0x1B; };
     std::set<std::size_t> flow_entries;
     std::set<std::size_t> handler_prologues;
     bool uses_with = false;
@@ -1996,6 +2077,8 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             *item = stack.pop();
         return values;
     };
+    std::map<unsigned, unsigned> filter_accesses;
+    unsigned filter_depth = 0;
     const auto statement_block = [&](auto&& visit, std::size_t first, std::size_t last, unsigned depth,
         bool expression = false, bool loop_test = false, std::optional<Loop> loop = {}, std::optional<std::string> initial = {},
         const FlowBlock* flow = nullptr, std::vector<std::string>* carried = nullptr) -> std::string
@@ -2075,6 +2158,35 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 continue;
             const auto& item = instructions[i];
             const auto op = item.op;
+            if (!nested_methods && !lower_flow && (op == 0x24 || op == 0x25))
+            {
+                if (const auto filter = xml_filter(instructions, i, last, argument_count, destination,
+                    control_entries, shared_entries))
+                {
+                    const auto list = static_cast<unsigned>(instructions[filter->check + 3].args[0]);
+                    const auto initial_text = static_cast<unsigned>(instructions[filter->constructor].args[0]);
+                    const auto key = static_cast<unsigned>(instructions[filter->branch + 4].args[0]);
+                    if (name(list, true) == "XMLList" && at(strings_, initial_text).empty() && at(multinames_, key).kind == 0x1B)
+                    {
+                        const auto base = visit(visit, i + 2, filter->check, depth + 1, true);
+                        ++filter_depth;
+                        const auto predicate = visit(visit, filter->predicate, filter->branch, depth + 1, true);
+                        --filter_depth;
+                        stack.push(base + ".(" + predicate + ")");
+                        if (readable)
+                        {
+                            const unsigned uses[]{5, 4, 4, filter->reload ? 4u : 3u, 2};
+                            for (std::size_t n = 0; n < filter->registers.size(); ++n)
+                            {
+                                const auto reg = filter->registers[n];
+                                if ((filter_accesses[reg] += uses[n]) == accesses[reg]) local_declarations.erase(reg);
+                            }
+                        }
+                        i = filter->end - 1;
+                        continue;
+                    }
+                }
+            }
             if (flow && branch_opcode(op))
             {
                 // Even in an unstructured method, a compiler enumeration can
@@ -2438,7 +2550,7 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                             destination(branch.args[0]) == i + 1)
                         {
                             if (test == target + 1)
-                                if (const auto enumeration = enumeration_loop(instructions, i, target, activation))
+                                if (const auto enumeration = enumeration_loop(instructions, i, target, activation, prior_store.instruction))
                                 {
                                     const auto named = slot_variables.find(enumeration->variable);
                                     if (enumeration->slot && named == slot_variables.end())
@@ -2752,6 +2864,18 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                 out.add(indent + "}\n");
                 i = join - 1;
                 continue;
+            }
+            // A filter evaluates unqualified attributes against the current XML node.
+            if (filter_depth && (op == 0x60 || ((op == 0x5D || op == 0x5E) && i + 1 < last &&
+                instructions[i + 1].op == 0x66 && instructions[i + 1].args[0] == arg(0))))
+            {
+                const auto kind = at(multinames_, arg(0)).kind;
+                if (kind == 0x0D || kind == 0x0E || kind == 0x1C)
+                {
+                    stack.push(property().substr(1));
+                    if (op != 0x60) ++i;
+                    continue;
+                }
             }
             switch (op)
             {

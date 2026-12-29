@@ -1337,6 +1337,30 @@ def check(exe, folder, asc=None):
         assert "seed" not in changed and "sourceData" in changed, changed[:750]
         output.unlink()
 
+        # Reconstruct a filtered enumeration and another filter inside a
+        # short-circuit expression, then compile the resulting AS3 again.
+        catalog = folder / "Catalog.as"
+        catalog.write_text("""package demo {
+    public class Catalog {
+        public function select(rows:XML):String {
+            var result:String = "";
+            for each (var row:XML in rows..*.(name() == "part" || name() == "tool" && @visible == "yes")) {
+                if (row.tag && row.tag.(@hidden == "yes").length() > 0) continue;
+                result += row.@key.toString();
+            }
+            return result;
+        }
+    }
+}""", encoding="utf-8")
+        xml_movie = folder / "catalog.swf"
+        run("class-new", empty_as3, "demo.Catalog", catalog, xml_movie, asc / "asc.jar")
+        xml_source, = pair_sources(xml_movie)
+        for part in ("for each (", "..*.(", "@visible", ".tag.(", "@hidden", "row.@key"):
+            assert part in xml_source, xml_source
+        assert "__flashstudio" not in xml_source and "non reconstruit" not in xml_source
+        catalog.write_text(xml_source, encoding="utf-8")
+        run("class-new", empty_as3, "demo.Catalog", catalog, folder / "rebuilt.swf", asc / "asc.jar")
+
         # Conversion of a nested property chain must not depend on the class name.
         fallback_text = b"Corps AVM2 non reconstruit."
         literal = "x" * len(fallback_text)
