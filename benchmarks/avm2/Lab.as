@@ -55,15 +55,15 @@ package studio.lab
         public var nativeTimeline:MovieClip;
         public var authoredTextFixture:MovieClip;
 
-        private static const INK:uint = 0x0B1423;
-        private static const SIDE:uint = 0x101C2D;
-        private static const PANEL:uint = 0x142238;
-        private static const BORDER:uint = 0x2C405A;
-        private static const PAPER:uint = 0xF1F6FF;
-        private static const MUTED:uint = 0xA8BCD4;
-        private static const AQUA:uint = 0x53E8CE;
-        private static const BLUE:uint = 0x829BFF;
-        private static const AMBER:uint = 0xFABB83;
+        private static const INK:uint = 0x141315;
+        private static const SIDE:uint = 0x1C191A;
+        private static const PANEL:uint = 0x242023;
+        private static const BORDER:uint = 0x443A35;
+        private static const PAPER:uint = 0xFFF8F2;
+        private static const MUTED:uint = 0xC5B6AB;
+        private static const AQUA:uint = 0xFF8B3D;
+        private static const BLUE:uint = 0xFFC166;
+        private static const AMBER:uint = 0xFFE0B0;
         private static const RED:uint = 0xFF8C9C;
         private static const NETWORK:String = "http://127.0.0.1:8765";
 
@@ -193,9 +193,9 @@ package studio.lab
         private function buttonFill(control:Sprite, width:Number, emphasis:Boolean, selected:Boolean, hover:Boolean):void
         {
             control.graphics.clear();
-            var color:uint = hover ? 0x2A415E : selected ? 0x1B3B48 : PANEL;
+            var color:uint = hover ? 0x483529 : selected ? 0x492916 : PANEL;
             if (emphasis)
-                color = hover ? 0x8AFFE9 : AQUA;
+                color = hover ? 0xFFB372 : AQUA;
             box(control, 0, 0, width, 36, color, 9);
         }
 
@@ -229,15 +229,66 @@ package studio.lab
             return function():void { showPage(index); };
         }
 
+        private function drawGalaxy():void
+        {
+            var badge:Sprite = new Sprite();
+            sidebar.addChild(badge);
+            badge.x = 35.5;
+            badge.y = 41.5;
+            badge.scaleX = badge.scaleY = 35 / 128;
+            var mark:Graphics = badge.graphics;
+            mark.lineStyle(2, 0x704237);
+            mark.beginFill(0x23131B);
+            mark.drawRoundRect(-62, -62, 124, 124, 62);
+            mark.endFill();
+            mark.lineStyle();
+            mark.beginFill(0xFFF9DF);
+            mark.moveTo(0, -18);
+            mark.curveTo(2, -2, 16, 0);
+            mark.curveTo(2, 2, 0, 18);
+            mark.curveTo(-2, 2, -16, 0);
+            mark.curveTo(-2, -2, 0, -18);
+            mark.endFill();
+            mark.beginFill(0xFFCC72);
+            mark.drawCircle(-39, -37, 5);
+            mark.drawCircle(41, 38, 3.5);
+            mark.endFill();
+            var ramp:Matrix = new Matrix();
+            ramp.createGradientBox(94, 48, -0.38, -54, -37);
+            for (var side:int = 0; side < 2; side++)
+            {
+                var arm:Sprite = new Sprite();
+                badge.addChild(arm);
+                arm.rotation = side * 180 - 32;
+                var g:Graphics = arm.graphics;
+                g.beginGradientFill(GradientType.LINEAR, [0xFF450F, 0xFF8619, 0xFFE080],
+                    [1, 1, 1], [0, 130, 255], ramp);
+                g.moveTo(-59, 5);
+                g.curveTo(-54, -16, -32, -28);
+                g.curveTo(-12, -39, 10, -36);
+                g.curveTo(35, -34, 43, -21);
+                g.curveTo(49, -10, 40, -1);
+                g.curveTo(29, 11, 11, 11);
+                g.curveTo(26, 4, 27, -4);
+                g.curveTo(28, -12, 17, -15);
+                g.curveTo(-20, -27, -59, 5);
+                g.endFill();
+                g.beginFill(0xFF9B28);
+                g.moveTo(-48, -24);
+                g.curveTo(-15, -55, 27, -40);
+                g.curveTo(-14, -48, -48, -24);
+                g.endFill();
+            }
+        }
+
         private function showPage(index:int):void
         {
             page = index;
             offset = 0;
             clear(sidebar);
             box(sidebar, 0, 0, 211, 700, SIDE, 0);
-            box(sidebar, 18, 24, 35, 35, AQUA, 10);
-            label(sidebar, "F", 28, 29, 20, 18, INK, true);
-            label(sidebar, "Flash Studio", 62, 24, 143, 17, PAPER, true);
+            drawGalaxy();
+            label(sidebar, "SWF Nova", 62, 24, 143, 17, PAPER, true);
             label(sidebar, "AVM2 Lab", 63, 45, 136, 12, MUTED);
             for (var indexNav:int = 0; indexNav < pageNames.length; indexNav++)
                 button(sidebar, String(pageNames[indexNav]), 13, 106 + indexNav * 47, 183, navAction(indexNav), false, page == indexNav);
@@ -519,7 +570,7 @@ package studio.lab
 
         private function reportPage():void
         {
-            var document:Object = {format:2, title:"Flash Studio AVM2 Lab", player:Capabilities.version, targetFps:60,
+            var document:Object = {format:2, title:"SWF Nova AVM2 Lab", player:Capabilities.version, targetFps:60,
                 measuredFps:measuredFps < 0 ? null : measuredFps, fpsSamples:samples, bytes:memoryUsage(),
                 startedMs:sessionStart, opcodeKinds:opEmitted, opcodes:opcodeReport(),
                 api:{types:apiTypes.length, members:apiMembers, visible:presentMembers, missing:missingMembers,

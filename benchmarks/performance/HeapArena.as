@@ -39,7 +39,7 @@ package {
             signature = String(sum);
             signal("held");
             for (i = 0; i < 16; i++) {
-                graphics.beginFill(0x7F9BFF, 0.45 + i / 30);
+                graphics.beginFill(0xFFC775, 0.45 + i / 30);
                 graphics.drawRoundRect(40 + i * 55, 188, 46, 218, 10, 10);
                 graphics.endFill();
             }

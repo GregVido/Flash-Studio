@@ -20,13 +20,13 @@
         }
 
         private function startBench(title:String, description:String):void {
-            graphics.beginFill(0x0B1221);
+            graphics.beginFill(0x141315);
             graphics.drawRect(0, 0, 960, 540);
             graphics.endFill();
-            heading = label(36, 24, 16, 0x45F5D0, "FLASH STUDIO     /     PERFORMANCE");
-            label(34, 56, 38, 0xF5F8FF, title);
-            info = label(36, 114, 18, 0xB4C4DE, description);
-            output = label(36, 470, 23, 0xFFB067, "Preparing…");
+            heading = label(36, 24, 16, 0xFF8B3D, "SWF NOVA     /     PERFORMANCE");
+            label(34, 56, 38, 0xFFF9F4, title);
+            info = label(36, 114, 18, 0xC8BCB2, description);
+            output = label(36, 470, 23, 0xFFCB7C, "Preparing…");
             signal("ready");
             setTimeout(begin, 800);
         }

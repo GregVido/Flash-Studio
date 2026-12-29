@@ -46,7 +46,7 @@ flash::Bytes download(const std::wstring& url, const std::wstring& name, std::si
     if (parts.dwExtraInfoLength)
         path.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
 
-    InternetHandle session(WinHttpOpen(L"FlashStudio", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    InternetHandle session(WinHttpOpen(L"SWFNova", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0), WinHttpCloseHandle);
     if (!session || !WinHttpSetTimeouts(session.get(), 10'000, 10'000, 15'000, 15'000))
         fail(GetLastError());

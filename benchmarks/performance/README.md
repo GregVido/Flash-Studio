@@ -94,7 +94,7 @@ The [collector](measure.py) saves each completed launch. The [publisher](publish
 
 ### Reproduce the comparisons
 
-Export the [Lab SWF](../avm2/FlashStudio-Lab.swf) with each build and backend. Run the SDK inventory in the baseline Lab and save its catalogue JSON. Pass the four project directories to the harness in the order shown. Use matching before and after directories for the Perlin check. For screenshots, put each exported example in `<version>/<js-or-wasm>/<name>/<name>.html` and supply the movie names without extensions. The test records attempted navigations and blocks outbound requests.
+Export the [Lab SWF](../avm2/SWFNova-Lab.swf) with each build and backend. Run the SDK inventory in the baseline Lab and save its catalogue JSON. Pass the four project directories to the harness in the order shown. Use matching before and after directories for the Perlin check. For screenshots, put each exported example in `<version>/<js-or-wasm>/<name>/<name>.html` and supply the movie names without extensions. The test records attempted navigations and blocks outbound requests.
 
 ```powershell
 node benchmarks/performance/inspect.cjs flash-studio-catalogue-avm2.json timings.json before/js/Lab before/wasm/Lab after/js/Lab after/wasm/Lab

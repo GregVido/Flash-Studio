@@ -83,7 +83,7 @@ void Workspace::build_home()
     heading.Spacing(5);
     heading.VerticalAlignment(VerticalAlignment::Center);
     heading.Children().Append(label(tr(L"ACCUEIL"), 12, accent, true));
-    heading.Children().Append(label(L"Flash Studio", 42, primary, true));
+    heading.Children().Append(label(L"SWF Nova", 42, primary, true));
     auto hint = label(tr(L"Glissez un fichier SWF ou un dossier dans cette fenêtre"), 15, secondary);
     hint.TextWrapping(TextWrapping::Wrap);
     heading.Children().Append(hint);
@@ -102,7 +102,7 @@ void Workspace::build_home()
     actions.RowSpacing(10);
     for (int i = 0; i != 3; ++i) { column(actions, 1, GridUnitType::Star); row(actions); }
     auto blank = launch_tile(L'\uE710', tr(L"Créer un SWF"), L"Ctrl + N", accent);
-    auto open = launch_tile(L'\uE838', tr(L"Ouvrir un SWF"), L"Ctrl + O", 0x9FB5FF);
+    auto open = launch_tile(L'\uE838', tr(L"Ouvrir un SWF"), L"Ctrl + O", 0xFF8F47);
     auto folder = launch_tile(L'\uE8B7', tr(L"Ouvrir un dossier"), tr(L"Ctrl + Maj + O"), 0xFFCA8D);
     blank.Click([this](auto&&, auto&&) { new_movie(); });
     open.Click([this](auto&&, auto&&) { open_dialog(); });

@@ -1,0 +1,39 @@
+#include "ResourceIds.h"
+#include <winver.h>
+
+#define NOVA_STRINGIFY_INNER(v) #v
+#define NOVA_STRINGIFY(v) NOVA_STRINGIFY_INNER(v)
+#define NOVA_VERSION_TEXT NOVA_STRINGIFY(NOVA_MAJOR) "." NOVA_STRINGIFY(NOVA_MINOR) "." NOVA_STRINGIFY(NOVA_PATCH)
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION NOVA_MAJOR,NOVA_MINOR,NOVA_PATCH,0
+ PRODUCTVERSION NOVA_MAJOR,NOVA_MINOR,NOVA_PATCH,0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "GregVido"
+            VALUE "FileDescription", "SWF Nova"
+            VALUE "FileVersion", NOVA_VERSION_TEXT
+            VALUE "InternalName", "SWFNova"
+            VALUE "OriginalFilename", "SWFNova.exe"
+            VALUE "ProductName", "SWF Nova"
+            VALUE "ProductVersion", NOVA_VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+
+FLASH_STUDIO_ICON ICON "Assets\\SWFNova.ico"
+FLASH_STUDIO_LOGO RCDATA "Assets\\SWFNova.png"
+FLASH_STUDIO_POINT RCDATA "Assets\\point.gif"
+FLASH_STUDIO_RAISE RCDATA "Assets\\raise.gif"
+FLASH_STUDIO_FLIGHT RCDATA "Assets\\flight.png"
+FLASH_STUDIO_EXAMPLE RCDATA "..\\..\\benchmarks\\avm2\\Studio-Robot.swf"
+FLASH_STUDIO_SCRIPT_EXAMPLE RCDATA "..\\..\\examples\\web\\OrbitHop.swf"

@@ -302,7 +302,7 @@ std::optional<Movie> set_avm1_resource_class(const Movie& movie, unsigned id, st
     const bool add_alias = alias.empty() && name.has_value();
     if (add_alias)
     {
-        alias = std::format("FlashStudioSymbol_{}", id);
+        alias = std::format("SWFNovaSymbol_{}", id);
         while (exported.contains(alias))
             alias += '_';
     }

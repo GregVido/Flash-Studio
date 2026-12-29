@@ -76,7 +76,7 @@ std::filesystem::path Workspace::find_class_compiler(bool install)
     std::array<wchar_t, 32768> path{};
     const auto used = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
     if (!used || used >= path.size())
-        throw std::runtime_error("Le dossier de Flash Studio est introuvable.");
+        throw std::runtime_error("Le dossier de SWF Nova est introuvable.");
     const auto folder = std::filesystem::path(path.data()).parent_path();
     for (const auto& directory : {folder / L"tools" / L"as3", folder})
     {

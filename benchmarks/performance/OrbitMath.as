@@ -28,10 +28,10 @@ package {
             var ms:int = getTimer() - t;
             if (iteration > 0) timings.push(ms);
             signature += String(Math.round(result * 1000)) + "/";
-            graphics.beginFill(0x44F5D2);
+            graphics.beginFill(0xFF8B3D);
             graphics.drawRoundRect(38 + iteration * 111, 206, 100, 194, 14, 14);
             graphics.endFill();
-            label(45 + iteration * 111, 284, 18, 0x081522, ms + " ms");
+            label(45 + iteration * 111, 284, 18, 0x241810, ms + " ms");
             output.text = "Warm-up + " + iteration + " / 7";
             iteration++;
             if (iteration < 8) setTimeout(runWork, 60);

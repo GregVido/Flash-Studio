@@ -44,11 +44,11 @@ def rounded_shape(index, w, h, color, radius, alpha=255):
 
 def main():
     swf.WIDTH, swf.HEIGHT, swf.FPS = 640, 400, 24
-    records = swf.tag(69, struct.pack("<I", 0x08)) + swf.tag(9, bytes((11, 20, 35)))
-    records += rounded_shape(40, 310, 310, 0x112237, 310)
-    records += rounded_shape(41, 276, 276, 0x0B192B, 276)
-    records += rounded_shape(42, 16, 16, 0x82A2FF, 16)
-    records += rounded_shape(43, 62 * 2, 10 * 2, 0x080F1A, 20, 190)
+    records = swf.tag(69, struct.pack("<I", 0x08)) + swf.tag(9, bytes.fromhex("141315"))
+    records += rounded_shape(40, 310, 310, 0x34251e, 310)
+    records += rounded_shape(41, 276, 276, 0x211614, 276)
+    records += rounded_shape(42, 16, 16, 0xFFAC53, 16)
+    records += rounded_shape(43, 62 * 2, 10 * 2, 0x100E0E, 20, 190)
     records += rounded_shape(44, 7 * 2, 9 * 2, palette["AQUA"], 12)
     props = []
     for i, (x, y, w, h, color, radius) in enumerate(plates, 1):

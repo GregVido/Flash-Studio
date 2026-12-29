@@ -43,7 +43,7 @@ struct StudioApplication :
         }
         catch (const winrt::hresult_error& error)
         {
-            MessageBoxW(nullptr, error.message().c_str(), studio::ui::tr(L"Flash Studio — démarrage"), MB_OK | MB_ICONERROR);
+            MessageBoxW(nullptr, error.message().c_str(), studio::ui::tr(L"SWF Nova — démarrage"), MB_OK | MB_ICONERROR);
             Exit();
         }
     }
@@ -106,12 +106,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     }
     catch (const winrt::hresult_error& error)
     {
-        MessageBoxW(nullptr, error.message().c_str(), L"Flash Studio", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, error.message().c_str(), L"SWF Nova", MB_OK | MB_ICONERROR);
         return 1;
     }
     catch (const std::exception&)
     {
-        MessageBoxW(nullptr, studio::ui::tr(L"Impossible de démarrer Flash Studio."), L"Flash Studio", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, studio::ui::tr(L"Impossible de démarrer SWF Nova."), L"SWF Nova", MB_OK | MB_ICONERROR);
         return 1;
     }
 }

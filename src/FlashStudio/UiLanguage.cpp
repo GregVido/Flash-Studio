@@ -22,7 +22,7 @@ std::filesystem::path settings_path(std::wstring_view filename)
 {
     PWSTR folder{};
     if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &folder)))
-        throw std::runtime_error("Could not locate the Flash Studio settings folder.");
+        throw std::runtime_error("Could not locate the SWF Nova settings folder.");
     const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> storage(folder, CoTaskMemFree);
     return std::filesystem::path(folder) / L"Flash Studio" / filename;
 }

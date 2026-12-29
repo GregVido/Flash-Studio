@@ -9,8 +9,8 @@ from statistics import median
 
 from build import HERE, MOVIES, ROOT
 
-ENGINES = {"flash": ("Flash Player", "#ff9f50"), "wasm": ("WebAssembly", "#44f5d2"),
-           "js": ("JavaScript", "#8faaff")}
+ENGINES = {"flash": ("Flash Player", "#ffd391"), "wasm": ("WebAssembly", "#ff8a38"),
+           "js": ("JavaScript", "#e6a594")}
 # Key, EN, FR, workload, unit. Extra metrics are available in the website and table.
 CARDS = [
     ("orbit", "Gravity calculations", "Calculs de gravité", "OrbitMath", "ms"),
@@ -79,23 +79,23 @@ def chart(report, lang):
     svg = ['<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="1016" viewBox="0 0 1120 1016"',
            ' role="img" aria-labelledby="title description">',
            f'<title id="title">{title}</title><desc id="description">{intro}</desc>',
-           '<rect width="1120" height="1016" fill="#080c16" rx="26"/>',
+           '<rect width="1120" height="1016" fill="#100f11" rx="26"/>',
            '<g font-family="Segoe UI,Arial,sans-serif">']
 
-    def label(x, y, value, size=17, fill="#afbed5", bold=400, right=False):
+    def label(x, y, value, size=17, fill="#c8bcb1", bold=400, right=False):
         anchor = "end" if right else "start"
         svg.append(f'<text x="{x}" y="{y}" text-anchor="{anchor}" font-size="{size}" '
                    f'font-weight="{bold}" fill="{fill}">{escape(value)}</text>')
 
-    label(35, 44, "FLASH STUDIO    /    PERFORMANCE", 16, "#44f5d2", 700)
+    label(35, 44, "SWF NOVA    /    PERFORMANCE", 16, "#ff8a38", 700)
     label(1085, 44, host, 16, right=True)
-    label(34, 96, title, 39, "#f5f8ff", 700)
+    label(34, 96, title, 39, "#fff9f4", 700)
     label(36, 132, intro, 20)
     for i, (metric, en, french, movie, unit) in enumerate(CARDS):
         x, y = 28 + i % 2 * 540, 163 + i // 2 * 263
         svg.append(f'<rect x="{x}" y="{y}" width="524" height="247" rx="19" '
-                   'fill="#101a2b" stroke="#283752"/>')
-        label(x+23, y+39, french if fr else en, 24, "#f4f7ff", 650)
+                   'fill="#211d1e" stroke="#463b33"/>')
+        label(x+23, y+39, french if fr else en, 24, "#fff8f1", 650)
         unit = ({"fps": "i/s", "MiB": "Mio"}.get(unit, unit) if fr else unit)
         hint = ("plus élevé" if fr else "higher") if metric == "rate" else ("plus bas" if fr else "lower")
         label(x+23, y+68, movie + ".swf", 16)
@@ -113,13 +113,13 @@ def chart(report, lang):
             amount = f"{value:.1f}" if metric == "rate" or metric.startswith("heap") else f"{value:g}"
             if fr:
                 amount = amount.replace(".", ",")
-            label(x+23, mid+6, name, 19, "#dce6f6", 500)
-            svg.append(f'<rect x="{x+169}" y="{mid-7}" width="216" height="14" rx="5" fill="#22314a"/>')
+            label(x+23, mid+6, name, 19, "#f2e0d3", 500)
+            svg.append(f'<rect x="{x+169}" y="{mid-7}" width="216" height="14" rx="5" fill="#45352e"/>')
             width = abs(value * scale)
             svg.append(f'<rect x="{zero+min(0,value*scale):.2f}" y="{mid-7}" width="{width:.2f}" '
                        f'height="14" rx="{min(5,width/2):.2f}" fill="{color}"/>')
             if low < 0:
-                svg.append(f'<path d="M{zero:.2f} {mid-10}v20" stroke="#edf4ff" stroke-width="1.5"/>')
+                svg.append(f'<path d="M{zero:.2f} {mid-10}v20" stroke="#fff2ea" stroke-width="1.5"/>')
             label(x+501, mid+6, amount + " " + unit, 19, color, 650, True)
     label(35, 984, ("Mémoire privée par rapport au repos · 128 Mio de données · sans nettoyage forcé"
                     if fr else "Process private memory relative to baseline · 128 MiB of ByteArray buffers · no forced GC"), 18)
@@ -172,28 +172,28 @@ def comparison_chart(before, after, lang, reflection=None):
         ("heapPeak", "Peak vs. idle", "Pic au-dessus du repos", "HeapArena", "Mio" if fr else "MiB"),
     ]
     if reflection:
-        rows.insert(2, ("reflection", "API inventory", "Catalogue des API", "FlashStudio-Lab", "ms"))
+        rows.insert(2, ("reflection", "API inventory", "Catalogue des API", "SWFNova-Lab", "ms"))
     height = 186 + 91 * len(rows)
     svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="{height}" viewBox="0 0 1120 {height}"',
            ' role="img" aria-labelledby="title description">',
            f'<title id="title">{title}</title><desc id="description">{subtitle}</desc>',
-           f'<rect width="1120" height="{height}" rx="26" fill="#080c16"/>',
+           f'<rect width="1120" height="{height}" rx="26" fill="#100f11"/>',
            '<g font-family="Segoe UI,Arial,sans-serif">']
 
-    def label(x, y, value, size=17, color="#afbed5", bold=400):
+    def label(x, y, value, size=17, color="#c8bcb1", bold=400):
         svg.append(f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}" '
                    f'font-weight="{bold}">{escape(value)}</text>')
 
-    label(35, 54, title, 33, "#f5f8ff", 700)
+    label(35, 54, title, 33, "#fff9f4", 700)
     label(35, 88, subtitle, 18)
-    label(35, 141, "SWF", 18, "#afbed5", 650)
+    label(35, 141, "SWF", 18, "#c8bcb1", 650)
     for i, engine in enumerate(("js", "wasm")):
         name, color = ENGINES[engine]
         label(316 + i*394, 141, name, 23, color, 650)
     for row, (metric, en, french, movie, unit) in enumerate(rows):
         y = 158 + row * 91
-        svg.append(f'<rect x="22" y="{y}" width="1076" height="82" rx="14" fill="#101a2b"/>')
-        label(36, y+35, french if fr else en, 19, "#e0eafe", 600)
+        svg.append(f'<rect x="22" y="{y}" width="1076" height="82" rx="14" fill="#211d1e"/>')
+        label(36, y+35, french if fr else en, 19, "#f8eade", 600)
         label(36, y+60, movie + ".swf", 15)
         if metric == "reflection":
             series = [[values[key] for values in reflection] for key in ("js", "wasm")]
@@ -204,7 +204,7 @@ def comparison_chart(before, after, lang, reflection=None):
             x = 316 + col*394
             for line, value in enumerate(pair):
                 mid = y+30+line*26
-                color = ENGINES[("js","wasm")[col]][1] if line else "#8a9db8"
+                color = ENGINES[("js","wasm")[col]][1] if line else "#b39f94"
                 legend = (("Avant", "Après") if fr else ("Before", "After"))[line]
                 label(x, mid+5, legend, 15, color)
                 width = max(0, value * scale)

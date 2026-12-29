@@ -146,7 +146,7 @@ std::optional<std::filesystem::path> dialog(const Window& window, bool save, std
     const COMDLG_FILTERSPEC movie_types[]{
         {tr(L"SWF décompressé (FWS)"), L"*.swf"},
         {tr(L"SWF compressé (CWS)"), L"*.swf"},
-        {tr(L"Document XML Flash Studio"), L"*.xml"}
+        {tr(L"Document XML SWF Nova"), L"*.xml"}
     };
     const COMDLG_FILTERSPEC open_types[]{
         {tr(L"Fichiers SWF et XML"), L"*.swf;*.xml"},
@@ -302,7 +302,7 @@ struct Workspace::Html5Progress : std::enable_shared_from_this<Html5Progress>
         phase.Text(phase_text(state.stage));
         using enum flash::WebExportStage;
         phase.Foreground(brush(state.stage == failed ? danger : state.stage == partial ? 0xFFCA8D :
-            state.stage == finished ? 0x83DCCC : state.stage == queued ? secondary : accent));
+            state.stage == finished ? 0xFFB767 : state.stage == queued ? secondary : accent));
         children.GetAt(2).as<TextBlock>().Text(std::format(L"{} %", state.percent));
     }
 
@@ -670,7 +670,7 @@ void Workspace::start(const std::filesystem::path& initial_file, std::optional<s
 {
     ui_thread_ = GetCurrentThreadId();
     window_ = Window();
-    window_.Title(L"Flash Studio");
+    window_.Title(L"SWF Nova");
     window_.AppWindow().Closing([weak = weak_from_this()](auto&&, const Microsoft::UI::Windowing::AppWindowClosingEventArgs& event)
     {
         if (const auto owner = weak.lock(); owner && !owner->close_confirmed_)
@@ -747,7 +747,7 @@ void Workspace::build()
     header_logo.Width(22);
     header_logo.Height(22);
     header_logo.Source(logo);
-    ToolTipService::SetToolTip(header_logo, box_value(L"Flash Studio"));
+    ToolTipService::SetToolTip(header_logo, box_value(L"SWF Nova"));
     place(title_bar, header_logo, 0);
     build_documents();
     documents_bar_.VerticalAlignment(VerticalAlignment::Bottom);
@@ -1305,7 +1305,7 @@ void Workspace::build()
     output_.AcceptsReturn(true);
     output_.TextWrapping(TextWrapping::NoWrap);
     output_.Background(brush(base));
-    output_.SelectionHighlightColor(brush(0x3b65a2u));
+    output_.SelectionHighlightColor(brush(0x99501fu));
     output_.BorderBrush(brush(stroke));
     output_.Padding(pad(14));
     ScrollViewer::SetHorizontalScrollBarVisibility(output_, ScrollBarVisibility::Auto);
@@ -1613,7 +1613,7 @@ Windows::Foundation::IAsyncAction Workspace::deobfuscate_swf(bool whole_document
             ContentDialog prompt;
             prompt.XamlRoot(root_.XamlRoot());
             prompt.Title(box_value(tr(L"Simplifier les expressions et les noms ?")));
-            auto message = label(tr(L"Remplacer les appels aux décodeurs reconnus par leurs chaînes et renommer les identifiants obfusqués dans tout le SWF ? Flash Studio analyse le bytecode sans lancer le SWF."));
+            auto message = label(tr(L"Remplacer les appels aux décodeurs reconnus par leurs chaînes et renommer les identifiants obfusqués dans tout le SWF ? SWF Nova analyse le bytecode sans lancer le SWF."));
             message.TextWrapping(TextWrapping::WrapWholeWords);
             message.TextTrimming(TextTrimming::None);
             prompt.Content(message);
@@ -2778,7 +2778,7 @@ fire_and_forget Workspace::export_folder_html5()
         co_return;
     }
 
-    const auto name = (source.filename().empty() ? std::wstring(L"Flash Studio") : source.filename().wstring()) +
+    const auto name = (source.filename().empty() ? std::wstring(L"SWF Nova") : source.filename().wstring()) +
         (backend == flash::WebBackend::webassembly ? L"-html5-wasm" : L"-html5");
     auto target = *destination / name;
     const auto locale = language() == Language::english ? flash::WebLanguage::english : flash::WebLanguage::french;

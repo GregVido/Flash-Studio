@@ -8,13 +8,9 @@
 #include <optional>
 #include <string_view>
 
-#ifndef FLASH_STUDIO_VERSION
-#define FLASH_STUDIO_VERSION L"1.2.0"
-#endif
-
 namespace studio::updates
 {
-inline constexpr std::wstring_view current = FLASH_STUDIO_VERSION;
+inline constexpr std::wstring_view current = SWF_NOVA_VERSION;
 #ifdef _M_ARM64
 inline constexpr std::wstring_view architecture = L"ARM64";
 #else
@@ -79,7 +75,7 @@ Release latest()
     for (unsigned i = 0; i < result.assets.size(); ++i)
     {
         auto& asset = result.assets[i];
-        asset.name = std::format(L"FlashStudio-Windows-{}{}", architecture, i ? L".zip" : L"-Setup.exe");
+        asset.name = std::format(L"SWFNova-Windows-{}{}", architecture, i ? L".zip" : L"-Setup.exe");
         asset.url = std::wstring(repository) + L"download/" + result.tag + L"/" + asset.name;
         for (unsigned j = 0; j < assets.Size(); ++j)
         {
@@ -208,7 +204,7 @@ struct Panel
         }
         else if (version(release.tag) <= version(current))
         {
-            status.Text(tr(L"Flash Studio est à jour."));
+            status.Text(tr(L"SWF Nova est à jour."));
             release = {};
         }
         else if (check)
@@ -240,7 +236,7 @@ void add_settings(const StackPanel& preferences, const ContentDialog& dialog)
     preferences.Children().Append(divider());
     auto group = StackPanel();
     group.Spacing(8);
-    group.Children().Append(label(std::format(L"Flash Studio {} · {}", current, architecture), 14, primary, true));
+    group.Children().Append(label(std::format(L"SWF Nova {} · {}", current, architecture), 14, primary, true));
     CheckBox automatic;
     automatic.Content(box_value(tr(L"Vérifier au démarrage")));
     std::error_code error;

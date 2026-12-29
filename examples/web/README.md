@@ -4,11 +4,11 @@
 
 Hold **Space** to slow your descent in Orbit Hop. Moving platforms carry the robot, and its landing compresses according to the impact speed. Try collecting a crystal or passing through the portal to hear the sound cues. In Prism, click to change palettes and play a chord. Press **M** to toggle sound in either movie.
 
-The build script synthesizes the cues as mono PCM at 44.1 kHz and links them to ActionScript `Sound` classes in the SWF. Flash Studio exports them as WAV files. Keep the generated assets alongside the WebAssembly module.
+The build script synthesizes the cues as mono PCM at 44.1 kHz and links them to ActionScript `Sound` classes in the SWF. SWF Nova exports them as WAV files. Keep the generated assets alongside the WebAssembly module.
 
 ## Export the included SWFs
 
-In Flash Studio, open a movie, choose **Export → HTML5 → WebAssembly** and select a destination folder. You can also use FlashTool from the repository root with a fresh destination for each movie.
+In SWF Nova, open a movie, choose **Export → HTML5 → WebAssembly** and select a destination folder. You can also use FlashTool from the repository root with a fresh destination for each movie.
 
 ```powershell
 $tool = ".\artifacts\bin\x64\Release\FlashTool\FlashTool.exe"

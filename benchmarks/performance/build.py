@@ -14,7 +14,7 @@ MOVIES = ("OrbitMath", "PerlinField", "VectorFlow", "HeapArena", "AtlasMemory")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tools", type=Path, default=RELEASE / "FlashStudio/tools/as3")
+    parser.add_argument("--tools", type=Path, default=RELEASE / "SWFNova/tools/as3")
     parser.add_argument("--cli", type=Path, default=RELEASE / "FlashTool/FlashTool.exe")
     parser.add_argument("--out", type=Path, default=OUT)
     parser.add_argument("--compile", action="store_true", help="Recompile the checked-in SWFs with ASC")

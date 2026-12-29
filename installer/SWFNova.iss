@@ -3,33 +3,36 @@
 #endif
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.6.0"
 #endif
 
-#define AppName "Flash Studio"
+#define AppName "SWF Nova"
 #define AppPublisher "GregVido"
-#define AppExeName "FlashStudio.exe"
+#define AppExeName "SWFNova.exe"
 #define AppURL "https://github.com/GregVido/Flash-Studio"
 
 [Setup]
 AppId=GregVido.FlashStudio
 AppName={#AppName}
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
+VersionInfoProductName={#AppName}
+VersionInfoDescription={#AppName} Setup
 AppPublisher={#AppPublisher}
 
 AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/issues
 AppUpdatesURL={#AppURL}/releases
 
-DefaultDirName={autopf}\Flash Studio
-DefaultGroupName=Flash Studio
+DefaultDirName={autopf}\SWF Nova
+DefaultGroupName=SWF Nova
 DisableProgramGroupPage=yes
 
 OutputDir=..\dist
-OutputBaseFilename=FlashStudio-Windows-{#BuildArch}-Setup
+OutputBaseFilename=SWFNova-Windows-{#BuildArch}-Setup
 
-SetupIconFile=..\src\FlashStudio\Assets\FlashStudio.ico
-UninstallDisplayIcon={app}\FlashStudio\{#AppExeName}
+SetupIconFile=..\src\FlashStudio\Assets\SWFNova.ico
+UninstallDisplayIcon={app}\SWFNova\{#AppExeName}
 
 Compression=lzma2
 SolidCompression=yes
@@ -58,12 +61,12 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
 Source: "..\staging\LICENSE*.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\staging\FlashStudio\*"; DestDir: "{app}\FlashStudio"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\staging\SWFNova\*"; DestDir: "{app}\SWFNova"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\staging\FlashTool\*"; DestDir: "{app}\FlashTool"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Flash Studio"; Filename: "{app}\FlashStudio\{#AppExeName}"; WorkingDir: "{app}\FlashStudio"
-Name: "{autodesktop}\Flash Studio"; Filename: "{app}\FlashStudio\{#AppExeName}"; WorkingDir: "{app}\FlashStudio"; Tasks: desktopicon
+Name: "{autoprograms}\SWF Nova"; Filename: "{app}\SWFNova\{#AppExeName}"; WorkingDir: "{app}\SWFNova"
+Name: "{autodesktop}\SWF Nova"; Filename: "{app}\SWFNova\{#AppExeName}"; WorkingDir: "{app}\SWFNova"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\FlashStudio\{#AppExeName}"; Description: "{cm:LaunchProgram,Flash Studio}"; WorkingDir: "{app}\FlashStudio"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\SWFNova\{#AppExeName}"; Description: "{cm:LaunchProgram,SWF Nova}"; WorkingDir: "{app}\SWFNova"; Flags: nowait postinstall skipifsilent runasoriginaluser

@@ -94,7 +94,7 @@ def shape_with_shared_fill_edge(character, texture, far_fill=2):
 
 
 def demo_body():
-    avm1_push = b"\x00Bonjour, Flash Studio !\x00"
+    avm1_push = b"\x00Bonjour, SWF Nova !\x00"
     avm1 = bytes([0x96]) + struct.pack("<H", len(avm1_push)) + avm1_push + b"\x26\x00"
 
     abc = struct.pack("<HH", 16, 46)
@@ -110,7 +110,7 @@ def demo_body():
         tag(69, b"\x08\x00\x00\x00") + tag(9, b"\x19\x1c\x22") +
         shape() + tag(12, avm1) + tag(39, sprite) + tag(36, bitmap) +
         tag(82, b"\x00\x00\x00\x00Demo\x00" + abc) + tag(14, pcm) +
-        tag(77, b"<metadata>Flash Studio</metadata>\x00") +
+        tag(77, b"<metadata>SWF Nova</metadata>\x00") +
         shape(character=17, texture=9) +
         tag(26, struct.pack("<BHHB", 6, 1, 10, 0)) + tag(26, struct.pack("<BHHB", 6, 2, 9, 0)) +
         tag(26, struct.pack("<BHHB", 6, 3, 17, 0)) + tag(1) + tag(0)
@@ -239,7 +239,7 @@ def check(exe, folder, asc=None):
     assert refused.returncode == 1 and "Journal d’export : " in refused.stderr
     fallback = Path(refused.stderr.rsplit("Journal d’export : ", 1)[1].strip()).resolve()
     assert fallback.parent == Path(tempfile.gettempdir()).resolve()
-    assert fallback.name.startswith("FlashStudio-export-html5-") and fallback.suffix == ".log"
+    assert fallback.name.startswith("SWFNova-export-html5-") and fallback.suffix == ".log"
     assert "Préparer le dossier de sortie" in fallback.read_text("utf-8")
     fallback.unlink()
     assert not (web / "export-html5.log").exists()
@@ -422,7 +422,7 @@ def check(exe, folder, asc=None):
     assert (web_demo / WEB_BUNDLE / scene["audio"]["11"]).is_file()
     assert scene["audioTiming"]["11"] == [5512, 2, 0]
     actions = (web_demo / WEB_BUNDLE / "actions.js").read_text(encoding="utf-8")
-    assert 's.push("Bonjour, Flash Studio !");' in actions and "console.log(s.pop());" in actions
+    assert 's.push("Bonjour, SWF Nova !");' in actions and "console.log(s.pop());" in actions
     assert (web_demo / "__flashstudio" / "avm1.js").is_file()
     assert not any(web_demo.rglob("*.as")) and not any(web_demo.rglob("source.bin"))
     assert not list(web_demo.rglob("*.swf"))
@@ -1177,7 +1177,7 @@ def check(exe, folder, asc=None):
     scaled_shape = etree.parse(oversized_svg).getroot()
     assert scaled_shape.get("width") == "176" and scaled_shape.get("height") == "176"
     assert "DefineSprite" in run("inspect", path, "4")
-    assert 'trace("Bonjour, Flash Studio !");' in run("decompile", path, "3")
+    assert 'trace("Bonjour, SWF Nova !");' in run("decompile", path, "3")
     assert "0000  Push" in run("disasm", path, "3")
     assert "return 42;" in run("decompile", path, "8")
     assert "pushbyte  42" in run("disasm", path, "8")
@@ -1213,7 +1213,7 @@ def check(exe, folder, asc=None):
         run("rename-symbol", orbit, "OrbitHop", *field, name, output, ok=False)
     assert subprocess.run([exe, "--read-only", "rename-symbol", orbit, "OrbitHop", *field, "mist", output],
                           capture_output=True).returncode != 0 and not output.exists()
-    assert len(run("search", root / "benchmarks/avm2/FlashStudio-Lab.swf", ".", "--source").splitlines()) > 1000
+    assert len(run("search", root / "benchmarks/avm2/SWFNova-Lab.swf", ".", "--source").splitlines()) > 1000
 
     assert "DoAction" in run("search", path, "trace", "--references")
     assert not run("search", path, "Bonjour", "--references")

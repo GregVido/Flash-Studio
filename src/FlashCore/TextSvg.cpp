@@ -480,8 +480,8 @@ FontBox true_type_glyph(Bytes& glyf, std::string_view path, unsigned divisor, in
 
 Bytes font_names()
 {
-    constexpr std::array<std::pair<int, std::string_view>, 5> names{{{1, "Flash Studio Embedded"}, {2, "Regular"},
-        {3, "FlashStudio:Embedded"}, {4, "Flash Studio Embedded"}, {6, "FlashStudioEmbedded"}}};
+    constexpr std::array<std::pair<int, std::string_view>, 5> names{{{1, "SWF Nova Embedded"}, {2, "Regular"},
+        {3, "SWFNova:Embedded"}, {4, "SWF Nova Embedded"}, {6, "SWFNovaEmbedded"}}};
     Bytes table, strings;
     big16(table, 0); big16(table, static_cast<int>(names.size())); big16(table, 6 + 12 * static_cast<int>(names.size()));
     for (const auto& [key, name] : names)

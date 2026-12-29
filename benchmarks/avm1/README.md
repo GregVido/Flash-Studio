@@ -1,6 +1,6 @@
-# Flash Studio · AVM1 Lab
+# SWF Nova · AVM1 Lab
 
-[AvmLab.swf](AvmLab.swf) runs the same SWF 8 action records on a local Flash Player and in the JS and WebAssembly exports. The Python assembler uses the standard library. The test pages run on loopback. The comparison needs the Flash Studio CLI, Node, playwright-core and Edge.
+[AvmLab.swf](AvmLab.swf) runs the same SWF 8 action records on a local Flash Player and in the JS and WebAssembly exports. The Python assembler uses the standard library. The test pages run on loopback. The comparison needs the SWF Nova CLI, Node, playwright-core and Edge.
 
 ```powershell
 python benchmarks/avm1/build.py

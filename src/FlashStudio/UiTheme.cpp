@@ -3,6 +3,7 @@
 
 #include <winrt/Microsoft.Web.WebView2.Core.h>
 #include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.UI.ViewManagement.h>
 #include <map>
 
 namespace studio::ui
@@ -22,21 +23,21 @@ Windows::UI::Color color(unsigned rgb)
     {
         switch (rgb)
         {
-        case base: rgb = 0xF1F5F8; break;
-        case panel: rgb = 0xFAFCFD; break;
-        case surface: rgb = 0xEDF3F7; break;
-        case stroke: rgb = 0xD1DCE5; break;
-        case primary: rgb = 0x17232D; break;
-        case secondary: rgb = 0x4E6072; break;
-        case accent: rgb = 0x006D64; break;
+        case base: rgb = 0xF7F5F3; break;
+        case panel: rgb = 0xFFFEFC; break;
+        case surface: rgb = 0xF2EEEB; break;
+        case stroke: rgb = 0xDED6CF; break;
+        case primary: rgb = 0x251E1A; break;
+        case secondary: rgb = 0x685C55; break;
+        case accent: rgb = 0xB34208; break;
         case danger: rgb = 0xAB273D; break;
-        case selected_surface: rgb = 0xD3F2EF; break;
+        case selected_surface: rgb = 0xFFE4CE; break;
         case on_accent: rgb = 0xFFFFFF; break;
-        case 0x83DCCC: rgb = 0x196F65; break;
+        case 0xFFB767: rgb = 0x93400C; break;
         case 0xFFCA8D: rgb = 0x854A15; break;
-        case 0x9FB5FF: rgb = 0x345AAE; break;
-        case 0x232C3B: rgb = 0xE1EAF1; break;
-        case 0x3b65a2u: rgb = 0xBAD7FA; break;
+        case 0xFF8F47: rgb = 0xB2410B; break;
+        case 0x292629: rgb = 0xF1EAE3; break;
+        case 0x99501fu: rgb = 0xFFD3AA; break;
         }
     }
     return {255, static_cast<std::uint8_t>(rgb >> 16), static_cast<std::uint8_t>(rgb >> 8),
@@ -70,6 +71,36 @@ void initialize_theme()
         }
     }
     catch (const std::exception&) {}
+
+    // Native controls and the editors use the same live accent brushes.
+    // Leave Windows high contrast resources in control when enabled.
+    if (Windows::UI::ViewManagement::AccessibilitySettings().HighContrast()) return;
+    auto resources = Application::Current().Resources();
+    for (auto key : {L"AccentFillColorDefaultBrush", L"AccentTextFillColorPrimaryBrush",
+        L"AccentTextFillColorSecondaryBrush", L"AccentTextFillColorTertiaryBrush",
+        L"SystemControlHighlightAccentBrush", L"TextControlBorderBrushFocused",
+        L"ListViewItemSelectionIndicatorBrush", L"ListViewItemSelectionIndicatorPointerOverBrush",
+        L"ListViewItemSelectionIndicatorPressedBrush", L"ComboBoxItemPillFillBrush",
+        L"TreeViewItemSelectionIndicatorForeground", L"TreeViewItemSelectionIndicatorForegroundPointerOver",
+        L"TreeViewItemSelectionIndicatorForegroundPressed", L"GridViewItemSelectedBorderBrush",
+        L"GridViewItemCheckBoxSelectedBrush", L"CheckBoxCheckBackgroundFillChecked",
+        L"CheckBoxCheckBackgroundStrokeChecked", L"ToggleSwitchFillOn", L"ToggleSwitchStrokeOn",
+        L"RadioButtonOuterEllipseCheckedStroke", L"RadioButtonOuterEllipseCheckedFill",
+        L"ProgressBarForeground", L"ProgressRingForegroundThemeBrush", L"SliderThumbBackground",
+        L"SliderTrackValueFill", L"AccentButtonBackground", L"ToggleButtonBackgroundChecked"})
+        resources.Insert(box_value(hstring(key)), brush(accent));
+    for (auto key : {L"AccentFillColorSecondaryBrush", L"AccentFillColorTertiaryBrush",
+        L"AccentButtonBackgroundPointerOver", L"AccentButtonBackgroundPressed",
+        L"ToggleButtonBackgroundCheckedPointerOver", L"ToggleButtonBackgroundCheckedPressed",
+        L"CheckBoxCheckBackgroundFillCheckedPointerOver", L"CheckBoxCheckBackgroundStrokeCheckedPointerOver",
+        L"ToggleSwitchFillOnPointerOver", L"ToggleSwitchStrokeOnPointerOver"})
+        resources.Insert(box_value(hstring(key)), brush(0xFFB767));
+    for (auto key : {L"TextOnAccentFillColorPrimaryBrush", L"TextOnAccentFillColorSecondaryBrush",
+        L"AccentButtonForeground", L"AccentButtonForegroundPointerOver", L"AccentButtonForegroundPressed",
+        L"ToggleButtonForegroundChecked", L"ToggleButtonForegroundCheckedPointerOver",
+        L"ToggleButtonForegroundCheckedPressed",
+        L"CheckBoxCheckGlyphForegroundChecked", L"CheckBoxCheckGlyphForegroundCheckedPointerOver"})
+        resources.Insert(box_value(hstring(key)), brush(on_accent));
 }
 }
 
@@ -179,7 +210,7 @@ fire_and_forget Workspace::show_settings()
         {
             const auto next = locale.SelectedIndex() == 0 ? Language::french : Language::english;
             save_language(next);
-            note.Text(tr(L"Langue enregistrée. Redémarrez Flash Studio pour l’appliquer."));
+            note.Text(tr(L"Langue enregistrée. Redémarrez SWF Nova pour l’appliquer."));
             note.Visibility(next == language() ? Visibility::Collapsed : Visibility::Visible);
         }
         catch (const std::exception&)

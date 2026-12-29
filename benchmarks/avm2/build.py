@@ -1,4 +1,4 @@
-"""Build the AVM2 Lab showcase with the same compiler and SDK as Flash Studio."""
+"""Build the AVM2 Lab showcase with the same compiler and SDK as SWF Nova."""
 
 import argparse
 from pathlib import Path
@@ -69,8 +69,8 @@ def place_gradient(character, depth, x, y, kind, stops, distance, flags):
 
 def authored_animation():
     # This native timeline also moves in the inspector's script-free preview.
-    shapes = [(224, 120, (14, 30, 48)), (116, 10, (66, 232, 198)), (72, 10, (115, 145, 242)),
-              (32, 10, (254, 185, 122)), (10, 10, (213, 252, 243))]
+    shapes = [(224, 120, (36, 27, 31)), (116, 10, (255, 139, 61)), (72, 10, (255, 190, 96)),
+              (32, 10, (255, 100, 34)), (10, 10, (255, 246, 222))]
     definitions = b"".join(authored_shape(i, w, h, color) for i, (w, h, color) in enumerate(shapes, 1))
     frames = bytearray()
     for index in range(120):
@@ -101,7 +101,7 @@ def authored_static_text():
     glyph_bounds = bits((11, 5), (0, 11), (480, 11), (-720, 11), (0, 11))
     font += glyph_bounds * 2 + struct.pack("<H", 0)
     text = struct.pack("<H", 9) + rect(1200, 1100) + translation(0, 0) + bytes([1, 10])
-    text += struct.pack("<BHBBBBhhH", 0x8F, 8, 100, 150, 200, 255, 0, 400, 400)
+    text += struct.pack("<BHBBBBhhH", 0x8F, 8, 240, 153, 85, 255, 0, 400, 400)
     text += bytes([2]) + bits((0, 1), (230, 10), (1, 1), (230, 10))
     text += struct.pack("<BhhB", 0x83, 0, 850, 2) + bits((1, 1), (230, 10), (0, 1), (230, 10)) + b"\0"
     clip = struct.pack("<HH", 10, 1) + place(9, 1, 50, 30) + place(9, 2, 70, 100) + tag(1) + tag(0)
@@ -119,7 +119,7 @@ def make_swf(abc, catalog):
     links = [(0, "Lab"), (7, "LabData"), (8, "LabGlyphFont"), (11, "LabCffFont")]
     symbols = struct.pack("<H", len(links)) + b"".join(struct.pack("<H", asset_id) +
         b"studio.lab." + name.encode("ascii") + b"\0" for asset_id, name in links)
-    records = tag(69, struct.pack("<I", flags)) + tag(9, bytes((11, 20, 35))) + authored_animation()
+    records = tag(69, struct.pack("<I", flags)) + tag(9, bytes.fromhex("141315")) + authored_animation()
     records += authored_static_text()
     records += tag(91, struct.pack("<HB", 11, 4) + b"Studio Lab CFF\0" + (HERE / "StudioLabCff.otf").read_bytes())
     records += tag(87, struct.pack("<HI", 7, 0) + catalog)
@@ -272,7 +272,7 @@ def add_opcode_fixtures(cli, work, abc):
                 raise ValueError(f"Incorrect method frame for {method}")
             pcode.write_text("\n".join(frame) + "\n" + body.strip() + "\n", encoding="utf-8")
             edited = work / "edited.swf"
-            checked([cli, "abc-edit", editable, "0", methods[method], pcode, edited])
+            checked([cli, "--owner", "abc-edit", editable, "0", methods[method], pcode, edited])
             edited.replace(editable)
             patch = checked([cli, "abc-pcode", editable, "0", methods[method]]).decode()
         for opcode in re.findall(r"^L[0-9a-fA-F]+:\s+(\w+)", patch, re.M):
@@ -345,8 +345,8 @@ def build(cli, tools, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--flash-tool", type=Path, default=ROOT / "artifacts/bin/x64/Release/FlashTool/FlashTool.exe")
-    parser.add_argument("--tools", type=Path, default=ROOT / "artifacts/bin/x64/Release/FlashStudio/tools/as3")
-    parser.add_argument("--output", type=Path, default=HERE / "FlashStudio-Lab.swf")
+    parser.add_argument("--tools", type=Path, default=ROOT / "artifacts/bin/x64/Release/SWFNova/tools/as3")
+    parser.add_argument("--output", type=Path, default=HERE / "SWFNova-Lab.swf")
     options = parser.parse_args()
     options.output.resolve().parent.mkdir(parents=True, exist_ok=True)
     build(options.flash_tool.resolve(), options.tools.resolve(), options.output.resolve())

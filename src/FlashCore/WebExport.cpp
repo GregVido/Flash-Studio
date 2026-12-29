@@ -9271,7 +9271,7 @@ stage.addEventListener("contextmenu", event => {
     const rect=event.target.getBoundingClientRect();
     const keyboard=!event.clientX && !event.clientY && event.button!==2;
     closeContextMenu=openPopupMenu(actions,keyboard?rect.left:event.clientX,keyboard?rect.bottom:event.clientY,
-        "Flash Studio",()=>{closeContextMenu=null;},scriptProblem);
+        "SWF Nova",()=>{closeContextMenu=null;},scriptProblem);
 });
 
 const loaderInfo = scriptLoaderInfo(null, location.href, Object.fromEntries(new URLSearchParams(location.search)));
@@ -11821,7 +11821,7 @@ struct Html5ExportLog
         if (details.empty())
             return {};
         const auto text = std::format("{}\n{} {}\n{} {}\n\n{}\n\n{}",
-            english ? "Flash Studio HTML5 export log" : "Journal d’export HTML5 Flash Studio",
+            english ? "SWF Nova HTML5 export log" : "Journal d’export HTML5 SWF Nova",
             english ? "Source:" : "Source :", utf8_path(source), english ? "Destination:" : "Destination :",
             utf8_path(destination), summary, details);
         if (ready)
@@ -11838,7 +11838,7 @@ struct Html5ExportLog
         {
             static std::atomic_uint sequence{};
             const auto path = std::filesystem::temp_directory_path() /
-                std::format(L"FlashStudio-export-html5-{}-{}-{}.log", GetCurrentProcessId(), GetTickCount64(), ++sequence);
+                std::format(L"SWFNova-export-html5-{}-{}-{}.log", GetCurrentProcessId(), GetTickCount64(), ++sequence);
             write_text(path, text);
             return path;
         }
@@ -12316,7 +12316,7 @@ void write_web_guide(const std::filesystem::path& root, const std::filesystem::p
     const auto journal = log.empty() ? std::string{} : std::format("{} {}\n", english ? "Export log:" : "Journal d’export :",
         utf8_path(log.parent_path() == root ? log.filename() : log));
     const auto guide = english ?
-        std::format("Flash Studio HTML5 export\n\n"
+        std::format("SWF Nova HTML5 export\n\n"
             "Run py -3 serve.py in this folder to start the local server.\n"
             "Main movie: {}\n\n"
             "Each converted movie has an HTML page at the original SWF's relative path.\n"
@@ -12327,7 +12327,7 @@ void write_web_guide(const std::filesystem::path& root, const std::filesystem::p
             "Local connection settings: __flashstudio/network.json\n"
             "To enable optional AVM1 browser services, add \"avm1\": {{\"browserServices\": true}} to this JSON object.\n"
             "Click the stage to enable sound if the browser blocks autoplay.\n{}\n{}", link, journal, details) :
-        std::format("Export HTML5 Flash Studio\n\n"
+        std::format("Export HTML5 SWF Nova\n\n"
             "Exécutez py -3 serve.py dans ce dossier pour démarrer le serveur local.\n"
             "Film principal : {}\n\n"
             "Chaque film converti a une page HTML au chemin relatif du SWF d’origine.\n"

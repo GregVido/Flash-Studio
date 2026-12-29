@@ -69,7 +69,7 @@ public:
         std::array<wchar_t, 40> name{};
         if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, name.data(), static_cast<int>(name.size())))
             throw std::runtime_error("Impossible de préparer le dossier de compilation.");
-        path = std::filesystem::temp_directory_path() / (std::wstring(L"FlashStudio-") + name.data());
+        path = std::filesystem::temp_directory_path() / (std::wstring(L"SWFNova-") + name.data());
         if (!std::filesystem::create_directory(path))
             throw std::runtime_error("Impossible de créer le dossier de compilation.");
     }

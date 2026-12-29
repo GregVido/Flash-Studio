@@ -228,7 +228,7 @@
             var bar:uint = pixels.getPixel32(27, 31);
             var cursor:uint = pixels.getPixel32(27, 102);
             pixels.dispose();
-            check(own.length == 0 && background == 0xFF0E1E30 && bar == 0xFF42E8C6 && cursor == 0xFFD5FCF3,
+            check(own.length == 0 && background == 0xFF241B1F && bar == 0xFFFF8B3D && cursor == 0xFFFFF6DE,
                 own.length + " / " + readbackOrder(data) + " / " + firstReadPath(data).data.join(",") + " / " +
                 [background.toString(16), bar.toString(16), cursor.toString(16)].join(","));
             return "Cinq formes dessinent les pixels attendus aux coordonnées de la timeline";

@@ -31,7 +31,7 @@ std::filesystem::path Workspace::editor_assets()
     std::array<wchar_t, 32768> path{};
     const auto length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
     if (!length || length >= path.size())
-        throw std::runtime_error("Le dossier de Flash Studio est introuvable.");
+        throw std::runtime_error("Le dossier de SWF Nova est introuvable.");
     const auto assets = std::filesystem::path(path.data()).parent_path() / L"Editor";
     for (const auto file : {L"index.html", L"editor.js", L"as3-language.js", L"pcode-language.js",
         L"code-navigation.js", L"platform-symbols.js", L"platform-members.js", L"vendor/codemirror.js"})

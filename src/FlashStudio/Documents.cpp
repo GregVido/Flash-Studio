@@ -362,7 +362,7 @@ void Workspace::update_tab_label(std::size_t index)
     if (active_document_ == index)
     {
         file_name_.Text(caption);
-        window_.Title(L"Flash Studio — " + caption);
+        window_.Title(L"SWF Nova — " + caption);
     }
 }
 
@@ -537,7 +537,7 @@ fire_and_forget Workspace::close_document(std::size_t index)
     populate_home();
     empty_.Visibility(Visibility::Visible);
     reveal(empty_);
-    window_.Title(L"Flash Studio");
+    window_.Title(L"SWF Nova");
     file_name_.Text(tr(L"Explorateur SWF"));
     file_info_.Text(tr(L"Ouvrez une animation Flash"));
     save_.IsEnabled(false);

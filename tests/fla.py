@@ -287,7 +287,7 @@ def check(cli, root):
 def animate_roundtrip(cli, root, animate):
     """Only publish generated fixtures and the project's own examples, never arbitrary inputs."""
     repo = Path(__file__).resolve().parents[1]
-    lab = repo / "benchmarks/avm2/FlashStudio-Lab.swf"
+    lab = repo / "benchmarks/avm2/SWFNova-Lab.swf"
     folder = root / lab.stem
     result = subprocess.run([cli, "--owner", "export-fla", lab, folder], capture_output=True)
     assert result.returncode in (0, 3) and (folder / (lab.stem + ".fla")).exists()

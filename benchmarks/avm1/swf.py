@@ -21,7 +21,7 @@ def movie(frames, library=b''):
     # RECT (0, 960 * 20, 0, 540 * 20), 30 fps.
     bounds = (16 << 67 | 19200 << 35 | 10800 << 3).to_bytes(9, 'big')
     data = bounds + u16(30 << 8) + u16(len(frames))
-    data += tag(69, pack('<I', 1)) + tag(9, bytes.fromhex('0b1220')) + library
+    data += tag(69, pack('<I', 1)) + tag(9, bytes.fromhex('141315')) + library
     for i, frame in enumerate(frames):
         data += tag(43, string('frame' + str(i + 1)))
         data += b''.join(tag(12, body + b'\0') for body in frame) + tag(1)

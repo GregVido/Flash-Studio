@@ -169,9 +169,9 @@ ExportReport export_project(const Movie& movie, const std::filesystem::path& des
     }
     catch (const std::exception& error) { failed(std::format("Scène : {}", error.what())); }
 
-    std::string notes = "Projet Flash Studio\n\n"
+    std::string notes = "Projet SWF Nova\n\n"
         "film.swf : copie FWS complète\n"
-        "film.xml : structure éditable et réimportable dans Flash Studio\n"
+        "film.xml : structure éditable et réimportable dans SWF Nova\n"
         "tags.csv : inventaire des tags\n"
         "methodes-abc.csv : index des méthodes ActionScript 3\n"
         "classes-abc.csv : index des classes et des fichiers .as\n"

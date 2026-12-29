@@ -285,7 +285,7 @@ function present(data, resetView) {
   selection = document.createElementNS(ns, 'rect');
   selection.setAttribute('fill', 'none');
   selection.setAttribute('vector-effect', 'non-scaling-stroke');
-  selection.setAttribute('stroke', '#63cbea');
+  selection.setAttribute('stroke', '#ff883b');
   selection.setAttribute('stroke-width', '1.5');
   selection.setAttribute('stroke-dasharray', '4 2');
   selection.setAttribute('pointer-events', 'none');
@@ -340,7 +340,7 @@ function drawPlaced(i) {
     const [x, y, width, height] = image.box;
     content.append(svg('image', { x, y, width, height, href: image.url }));
   } else {
-    content.append(svg('rect', { x: -40, y: -40, width: 80, height: 80, fill: '#63cbea66' }));
+    content.append(svg('rect', { x: -40, y: -40, width: 80, height: 80, fill: '#ff883b66' }));
     if (!i.video) requestSymbol(i.character);
   }
   wrapper.append(content);

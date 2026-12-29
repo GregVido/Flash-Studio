@@ -18,7 +18,7 @@ package {
         }
 
         private function runWork():void {
-            var palette:Array = [0x44F5D2, 0x7F9BFF, 0xFF983D, 0xE2E9FF];
+            var palette:Array = [0xFF8B3D, 0xFFC775, 0xFA5824, 0xFFF0D6];
             for (var i:int = 0; i < 3072; i++) {
                 var dot:Sprite = new Sprite();
                 dot.graphics.beginFill(palette[i % 4], 0.78);

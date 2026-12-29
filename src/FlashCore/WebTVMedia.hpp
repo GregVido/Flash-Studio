@@ -149,7 +149,7 @@ class Version {
     static get revision() { return 0; }
     static get revisionMinor() { return 1; }
     static get version() { return [this.major,this.minor,this.revision,this.revisionMinor].join(","); }
-    static get description() { return "Flash Studio Web ("+this.version+")"; }
+    static get description() { return "SWF Nova Web ("+this.version+")"; }
 }
 // These data-only types also expose public fields on the instance.
 for (const type of [NetworkConfiguration, AdvertisingMetadata, AuditudeSettings, BillingMetricsConfiguration, MediaPlayerItemConfig])

@@ -1,4 +1,4 @@
-"""Loopback HTTP, TCP and XMLSocket fixtures for Flash Studio AVM2 Lab."""
+"""Loopback HTTP, TCP and XMLSocket fixtures for SWF Nova AVM2 Lab."""
 
 import argparse
 from contextlib import ExitStack
@@ -132,7 +132,7 @@ class FixtureHTTP(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path in ("/", "/FlashStudio-Lab.swf"):
+        if path in ("/", "/SWFNova-Lab.swf"):
             self.reply(200, "application/x-shockwave-flash", self.movie.read_bytes())
         elif path == "/probe.json":
             payload = json.dumps({"lab": "avm2", "checksum": 48127, "text": "Écho"}, ensure_ascii=False).encode()
@@ -256,7 +256,7 @@ def serve(movie, export=None, port=8000, rtmp=False, published=None, recorded=No
         listeners = [tcp, xml, session] + ([preview] if preview else [])
         for server in listeners:
             Thread(target=server.serve_forever, daemon=True).start()
-        print(f"http://{HOST}:{HTTP}/FlashStudio-Lab.swf | TCP {TCP} | XMLSocket {XML}", flush=True)
+        print(f"http://{HOST}:{HTTP}/SWFNova-Lab.swf | TCP {TCP} | XMLSocket {XML}", flush=True)
         try:
             http.serve_forever()
         except KeyboardInterrupt:
@@ -265,8 +265,8 @@ def serve(movie, export=None, port=8000, rtmp=False, published=None, recorded=No
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--swf", type=Path, default=Path(__file__).with_name("FlashStudio-Lab.swf"))
-    parser.add_argument("--export", type=Path, help="Also serve a Flash Studio HTML5 export with its WebSocket bridge")
+    parser.add_argument("--swf", type=Path, default=Path(__file__).with_name("SWFNova-Lab.swf"))
+    parser.add_argument("--export", type=Path, help="Also serve a SWF Nova HTML5 export with its WebSocket bridge")
     parser.add_argument("--port", type=int, default=8000, help="HTTP port for --export")
     parser.add_argument("--rtmp", action="store_true", help="Serve one RTMP playback session using FFmpeg")
     parser.add_argument("--published", type=Path, help="Record one RTMP publication into a new FLV file")

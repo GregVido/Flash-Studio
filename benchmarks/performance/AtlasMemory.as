@@ -33,7 +33,7 @@ package {
             signature = String(sum);
             signal("held");
             for (i = 0; i < 32; i++) {
-                graphics.beginFill(0x44F5D2, 0.4 + i / 56);
+                graphics.beginFill(0xFF8B3D, 0.4 + i / 56);
                 graphics.drawRoundRect(40 + i % 8 * 111, 170 + int(i / 8) * 70, 99, 58, 12, 12);
                 graphics.endFill();
             }

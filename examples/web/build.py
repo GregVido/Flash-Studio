@@ -1,4 +1,4 @@
-"""Compile the standalone SWFs with Flash Studio's AS3 toolchain."""
+"""Compile the standalone SWFs with SWF Nova's AS3 toolchain."""
 import argparse
 import math
 from pathlib import Path
@@ -79,7 +79,7 @@ def compile_movie(name, tools, output, source=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tools", type=Path, default=ROOT / "artifacts/bin/x64/Release/FlashStudio/tools/as3")
+    parser.add_argument("--tools", type=Path, default=ROOT / "artifacts/bin/x64/Release/SWFNova/tools/as3")
     parser.add_argument("--out", type=Path, default=HERE)
     opts = parser.parse_args()
     opts.out.mkdir(exist_ok=True, parents=True)

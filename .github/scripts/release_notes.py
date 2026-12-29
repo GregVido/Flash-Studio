@@ -71,7 +71,7 @@ def notes(repository, version, tag, previous):
         text = text.replace("; ", ". ")
         groups[title].setdefault(text, []).append(f"[{sha[:7]}]({repository}/commit/{sha})")
     count = len(log.splitlines())
-    lines = ["# What's New", "", f"Flash Studio V{version} for Windows 11 · {count} "
+    lines = ["# What's New", "", f"SWF Nova V{version} for Windows 11 · {count} "
              f"{'change' if count == 1 else 'changes'}" + (f" since {previous}." if previous else "."), ""]
     highlights = Path("docs/releases") / f"{version}.md"
     if highlights.is_file():
@@ -102,7 +102,7 @@ def notes(repository, version, tag, previous):
         lines.extend(["</details>", ""])
     lines.extend(["---", "", "## 💾 Downloads", "",
                   "- **x64** for Intel and AMD PCs · **ARM64** for Windows on Arm.",
-                  "- Choose **Setup.exe** to install Flash Studio or the **ZIP** for a portable copy.", ""])
+                  "- Choose **Setup.exe** to install SWF Nova or the **ZIP** for a portable copy.", ""])
     if previous:
         lines.append(f"**[Full changelog · {previous} → {tag}]({repository}/compare/{previous}...{tag})**")
     return "\n".join(lines) + "\n"
@@ -115,7 +115,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     requested = args.version.strip()
     if not requested and os.environ.get("GITHUB_EVENT_NAME") == "push":
-        prefix = "🚀 Release Flash Studio "
+        prefix = "🚀 Release SWF Nova "
         subject = git("log", "-1", "--format=%s")
         if subject.startswith(prefix):
             requested = subject[len(prefix):]
@@ -125,7 +125,7 @@ if __name__ == "__main__":
         raise ValueError(f"{tag} already belongs to a different commit")
     repo = os.environ.get("GITHUB_REPOSITORY", "GregVido/Flash-Studio")
     args.output.write_text(notes("https://github.com/" + repo, version, tag, previous), encoding="utf-8")
-    print(f"Flash Studio V{version} ({tag})")
+    print(f"SWF Nova V{version} ({tag})")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print(f"version={version}\ntag={tag}", file=output)

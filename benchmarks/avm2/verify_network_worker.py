@@ -72,7 +72,7 @@ def main():
     edge = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft/Edge/Application/msedge.exe"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", default=str(edge) if edge.exists() else "chromium")
-    parser.add_argument("--tools", type=Path, default=release / "FlashStudio/tools/as3")
+    parser.add_argument("--tools", type=Path, default=release / "SWFNova/tools/as3")
     parser.add_argument("--flash-tool", type=Path, default=release / "FlashTool/FlashTool.exe")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="worker-", dir=ROOT / "artifacts", ignore_cleanup_errors=True) as temp:

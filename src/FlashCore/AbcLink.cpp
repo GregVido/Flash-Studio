@@ -556,7 +556,7 @@ Bytes hide_class_for_import(ByteView abc, std::size_t type)
     if (kind != 0x07)
         throw std::runtime_error("The class does not have a qualified ABC name.");
     auto& pool = tables[strings];
-    const std::string hidden = "FlashStudio$Import$" + std::to_string(type) + "$" + std::to_string(pool.size());
+    const std::string hidden = "SWFNova$Import$" + std::to_string(type) + "$" + std::to_string(pool.size());
     Bytes text;
     put_u30(text, static_cast<unsigned>(hidden.size()));
     text.insert(text.end(), hidden.begin(), hidden.end());

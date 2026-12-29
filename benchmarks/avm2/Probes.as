@@ -257,7 +257,7 @@
 
         private function sharedProbe():String
         {
-            var shared:SharedObject = SharedObject.getLocal("FlashStudioAvm2Lab");
+            var shared:SharedObject = SharedObject.getLocal("SWFNovaAvm2Lab");
             var old:* = shared.data.probe;
             shared.data.probe = 591;
             try { check(shared.data.probe === 591, "Le stockage local ne conserve pas la valeur"); }

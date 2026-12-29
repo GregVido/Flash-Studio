@@ -87,7 +87,7 @@ def validate(cli, work, table, wrap, extract):
 
     source, patch, target = (work / f"codec.{ext}" for ext in ("swf", "pcode", "edited.swf"))
     read = [cli, "abc-pcode", source, "0", "0"]
-    edit = [cli, "abc-edit", source, "0", "0", patch, target]
+    edit = [cli, "--owner", "abc-edit", source, "0", "0", patch, target]
     abc = method(code)
     source.write_bytes(wrap(abc))
     pcode = subprocess.check_output(read).decode("utf-8")

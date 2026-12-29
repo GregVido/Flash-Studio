@@ -5,8 +5,8 @@ from probes import array, discard, make
 from swf import call, concat, function, get, method, op, push, put, setprop, skip_if, stack, var
 
 ROOT = var('_root')
-MINT, WHITE, MUTED, BLUE = 0x54E6CF, 0xF2F6FF, 0xA1B5D2, 0x91ACFF
-DARK, PANEL, SUB = 0x0B1220, 0x142238, 0x1C304B
+MINT, WHITE, MUTED, BLUE = 0xFF8B3D, 0xFFF8F2, 0xC6B6AA, 0xFFC375
+DARK, PANEL, SUB = 0x141315, 0x242023, 0x362C27
 ROWS = 7
 
 
@@ -85,7 +85,7 @@ def dashboard(api, opcodes, tests):
         put('sections',array(var('checks'),var('inventory'),var('instructions'),var('differences'))),
         put('headings',array('Functional tests','API catalogue','Action records',concat('Differences    /    ',get(var('differences'),'length')))),
         rect(ROOT,0,0,960,540,DARK,0),
-        label('brand',550,94,22,510,25,WHITE,'Flash Studio    /    AVM1 Lab',True),
+        label('brand',550,94,22,510,25,WHITE,'SWF Nova    /    AVM1 Lab',True),
         label('versionTag',551,96,55,480,13,MUTED,'SWF 8     •     ActionScript 2     /     Runtime diagnostics'),
         label('perf',552,702,38,235,14,MINT,concat('4 096 iterations    ',var('tickTime'),' ms'),True),
         clip('bot',553,28,21),

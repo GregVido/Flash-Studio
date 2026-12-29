@@ -25,9 +25,9 @@ using namespace winrt::Windows::Storage::Streams;
 
 namespace
 {
-constexpr unsigned code_accent = 0x83DCCC;
-constexpr unsigned image_accent = 0x9FB5FF;
-constexpr unsigned art_surface = 0x232C3B;
+constexpr unsigned code_accent = 0xFFB767;
+constexpr unsigned image_accent = 0xFF8F47;
+constexpr unsigned art_surface = 0x292629;
 
 bool has_thumbnail(const flash::Tag& tag)
 {

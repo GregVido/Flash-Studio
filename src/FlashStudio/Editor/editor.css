@@ -6,19 +6,19 @@ html, body, #editor {
   color-scheme: inherit;
   background: var(--editor-background);
 }
-:root { color-scheme: dark; --editor-background: #0c1220; }
-:root[data-theme=light] { color-scheme: light; --editor-background: #f1f5f8; }
+:root { color-scheme: dark; --editor-background: #141315; }
+:root[data-theme=light] { color-scheme: light; --editor-background: #f7f5f3; }
 
 .symbol-menu {
     position: fixed; inset: auto; margin: 0; padding: 4px; border-radius: 9px;
-    background: #222b3c; color: #eff5ff; border: 1px solid #8797ad55;
+    background: #2e2827; color: #fff7f2; border: 1px solid #a2968d55;
     box-shadow: 0 6px 24px #0003; font: 13px "Segoe UI", sans-serif;
 }
-.symbol-menu.light { background: white; color: #161d28; }
+.symbol-menu.light { background: white; color: #201d1c; }
 .symbol-menu button {
     display: flex; align-items: center; justify-content: space-between; gap: 20px;
     width: 100%; padding: 8px 12px; border-radius: 5px; background: transparent;
     border: 0; color: inherit; font: inherit;
 }
-.symbol-menu button:hover, .symbol-menu button:focus-visible { background: #729be52b; }
+.symbol-menu button:hover, .symbol-menu button:focus-visible { background: #ff964f2b; }
 .symbol-menu kbd { font: inherit; opacity: .73; }

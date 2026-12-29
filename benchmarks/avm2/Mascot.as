@@ -34,7 +34,7 @@
             robot.mouseChildren = false;
             robot.addEventListener(MouseEvent.CLICK, waveRobot);
             robotShadow = new Shape();
-            robotShadow.graphics.beginFill(0x080F1A, 0.65);
+            robotShadow.graphics.beginFill(0x100E0E, 0.65);
             robotShadow.graphics.drawEllipse(-31, -5, 62, 10);
             robotShadow.graphics.endFill();
             robotShadow.y = 49;
@@ -45,7 +45,7 @@
             robotThruster = robotPlate(robotBody, -6, 25, 12, 16, AQUA, 11);
             robotPlate(robotBody, -10, 22, 20, 7, BLUE, 5);
             robotPlate(robotBody, -22, 0, 44, 25, BORDER, 14);
-            robotPlate(robotBody, -19, 2, 38, 20, 0x233754, 12);
+            robotPlate(robotBody, -19, 2, 38, 20, 0x584336, 12);
             robotPlate(robotBody, -6, 10, 12, 4, AMBER, 4);
             robotPlate(robotBody, -31, 4, 9, 15, BLUE, 7);
             robotArm = robotPlate(robotBody, 23, 5, 8, 24, BLUE, 8);
@@ -55,8 +55,8 @@
             robotPlate(robotBody, -35, -24, 11, 19, BLUE, 8);
             robotPlate(robotBody, 24, -24, 11, 19, BLUE, 8);
             robotPlate(robotBody, -30, -32, 60, 35, AQUA, 18);
-            robotPlate(robotBody, -26, -28, 52, 27, 0x0B192B, 14);
-            robotPlate(robotBody, -20, -25, 40, 2, 0x21425C, 2);
+            robotPlate(robotBody, -26, -28, 52, 27, 0x211614, 14);
+            robotPlate(robotBody, -20, -25, 40, 2, 0x684430, 2);
             robotEyes = new Shape();
             robotEyes.graphics.beginFill(AQUA);
             robotEyes.graphics.drawRoundRect(-13, -4, 7, 9, 6, 6);

@@ -68,11 +68,11 @@ jobs:
 
       - name: Build Release
         run: >
-          msbuild FlashStudio.slnx
+          msbuild SWFNova.slnx
           -restore
           -m
           -p:Configuration=Release
-          -p:FlashStudioVersion=${{ needs.prepare.outputs.version }}
+          -p:SWFNovaVersion=${{ needs.prepare.outputs.version }}
           -p:Platform=${{ matrix.arch }}
           -verbosity:minimal
 
@@ -91,20 +91,20 @@ jobs:
           $base = "artifacts/bin/${{ matrix.arch }}/Release"
 
           New-Item -ItemType Directory -Force `
-            dist, staging/FlashStudio, staging/FlashTool
+            dist, staging/SWFNova, staging/FlashTool
 
           Copy-Item LICENSE staging/LICENSE.txt
           Copy-Item third_party/zlib/LICENSE staging/LICENSE-zlib.txt
           Copy-Item third_party/lzma-js/LICENSE staging/LICENSE-lzma-js.txt
 
-          Copy-Item "$base/FlashStudio/*" `
-            staging/FlashStudio -Recurse -Force
+          Copy-Item "$base/SWFNova/*" `
+            staging/SWFNova -Recurse -Force
 
           Copy-Item "$base/FlashTool/*" `
             staging/FlashTool -Recurse -Force
 
-          if (!(Test-Path "staging/FlashStudio/FlashStudio.exe")) {
-            throw "FlashStudio.exe not found"
+          if (!(Test-Path "staging/SWFNova/SWFNova.exe")) {
+            throw "SWFNova.exe not found"
           }
 
       - name: Create portable ZIP
@@ -112,7 +112,7 @@ jobs:
         run: |
           Compress-Archive `
             -Path staging/* `
-            -DestinationPath "dist/FlashStudio-Windows-${{ matrix.arch }}.zip" `
+            -DestinationPath "dist/SWFNova-Windows-${{ matrix.arch }}.zip" `
             -CompressionLevel Optimal
 
       - name: Build Windows Setup
@@ -134,7 +134,7 @@ jobs:
           & $iscc `
             "/DBuildArch=${{ matrix.arch }}" `
             "/DAppVersion=${{ needs.prepare.outputs.version }}" `
-            "installer/FlashStudio.iss"
+            "installer/SWFNova.iss"
 
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
@@ -143,7 +143,7 @@ jobs:
       - name: Upload packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: FlashStudio-Windows-${{ matrix.arch }}
+          name: SWFNova-Windows-${{ matrix.arch }}
           path: |
             dist/*.zip
             dist/*.exe
@@ -165,7 +165,7 @@ jobs:
       - name: Download packages
         uses: actions/download-artifact@v8
         with:
-          pattern: FlashStudio-Windows-*
+          pattern: SWFNova-Windows-*
           path: release
           merge-multiple: true
 
@@ -187,10 +187,10 @@ jobs:
             # A concurrent run may have claimed this number after the build started.
             test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
             gh release upload "$TAG" release/* --clobber
-            gh release edit "$TAG" --title "Flash Studio V$VERSION" --notes-file release-notes.md
+            gh release edit "$TAG" --title "SWF Nova V$VERSION" --notes-file release-notes.md
           else
             gh release create "$TAG" release/* \
               --target "$GITHUB_SHA" \
-              --title "Flash Studio V$VERSION" \
+              --title "SWF Nova V$VERSION" \
               --notes-file release-notes.md
           fi

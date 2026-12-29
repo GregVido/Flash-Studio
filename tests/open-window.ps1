@@ -27,7 +27,7 @@ try {
         Start-Sleep -Milliseconds 100
         $instance.Refresh()
         if ($instance.HasExited) {
-            throw "Flash Studio s’est arrêté avec le code $($instance.ExitCode)."
+            throw "SWF Nova s’est arrêté avec le code $($instance.ExitCode)."
         }
         if ($instance.MainWindowTitle.EndsWith($filename) -and $instance.Responding) {
             $openingMs = $elapsed.ElapsedMilliseconds
@@ -39,7 +39,7 @@ try {
                 Start-Sleep -Milliseconds 250
                 $instance.Refresh()
                 if ($instance.HasExited) {
-                    throw "Flash Studio s’est arrêté avec le code $($instance.ExitCode) après $($stability.ElapsedMilliseconds) ms."
+                    throw "SWF Nova s’est arrêté avec le code $($instance.ExitCode) après $($stability.ElapsedMilliseconds) ms."
                 }
                 if (!$instance.Responding) {
                     throw "La fenêtre s’est bloquée après $($stability.ElapsedMilliseconds) ms."
@@ -48,10 +48,10 @@ try {
             $result = "{0} — ouverte en {1} ms, réactive pendant {2} ms" -f
                 $instance.MainWindowTitle, $openingMs, $stability.ElapsedMilliseconds
             if (!$instance.CloseMainWindow() -or !$instance.WaitForExit(3000)) {
-                throw "Flash Studio ne s’est pas fermé normalement."
+                throw "SWF Nova ne s’est pas fermé normalement."
             }
             if ($instance.ExitCode -ne 0) {
-                throw "Flash Studio s’est fermé avec le code $($instance.ExitCode)."
+                throw "SWF Nova s’est fermé avec le code $($instance.ExitCode)."
             }
             Write-Output "$result, fermeture normale"
             return

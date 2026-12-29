@@ -109,7 +109,7 @@ fire_and_forget Workspace::show_about()
     {
         ContentDialog popup;
         popup.XamlRoot(root_.XamlRoot());
-        popup.Title(box_value(tr(L"À propos de Flash Studio")));
+        popup.Title(box_value(tr(L"À propos de SWF Nova")));
         popup.CloseButtonText(tr(L"Fermer"));
         popup.DefaultButton(ContentDialogButton::Close);
 

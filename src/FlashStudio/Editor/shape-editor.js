@@ -109,7 +109,7 @@ function drawPaint(paint, id) {
     if (!paint.type) return rgba(paint.color);
     if (paint.type >= 0x40) {
         const texture = textures[paint.bitmap];
-        if (!texture) return "#566981";
+        if (!texture) return "#855f43";
         const pattern = svg("pattern", {
             id, patternUnits: "userSpaceOnUse", width: texture.width, height: texture.height,
             patternTransform: `matrix(${paint.matrix.join(" ")})`
@@ -769,7 +769,7 @@ function addShape(edges, open, brush = false) {
 
 function previewLines(edges, close = false) {
     transient.replaceChildren(svg("path", { class: "preview", d: close ? fillPath(edges) : strokePath(edges, true),
-        fill: close ? "#8cdbed38" : "none", "stroke-width": 1.5, "vector-effect": "non-scaling-stroke" }));
+        fill: close ? "#ff9a4238" : "none", "stroke-width": 1.5, "vector-effect": "non-scaling-stroke" }));
 }
 
 function previewPen(points, closed = false) {
@@ -1170,7 +1170,7 @@ canvas.addEventListener("pointermove", event => {
     case "marquee": {
         const [x, y, right, bottom] = rectangleBounds(drag.from, location(event));
         transient.replaceChildren(svg("rect", { class: "preview", x, y, width: right - x, height: bottom - y,
-            fill: "#8cdbed28", "stroke-dasharray": "4 3", "vector-effect": "non-scaling-stroke" }));
+            fill: "#ff9a4228", "stroke-dasharray": "4 3", "vector-effect": "non-scaling-stroke" }));
         break;
     }
     case "draw":

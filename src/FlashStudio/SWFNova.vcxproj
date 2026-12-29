@@ -8,7 +8,8 @@
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <ProjectGuid>{58B9F1DC-020B-4FED-93AC-C1CF835057EC}</ProjectGuid>
-    <RootNamespace>FlashStudio</RootNamespace>
+    <RootNamespace>SWFNova</RootNamespace>
+    <SWFNovaVersion Condition="'$(SWFNovaVersion)' == ''">1.6.0</SWFNovaVersion>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
     <WindowsTargetPlatformMinVersion>10.0.17763.0</WindowsTargetPlatformMinVersion>
     <WindowsPackageType>None</WindowsPackageType>
@@ -41,6 +42,9 @@
       <PreprocessorDefinitions>NOMINMAX;WIN32_LEAN_AND_MEAN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>NOVA_MAJOR=$([System.Version]::Parse('$(SWFNovaVersion)').Major);NOVA_MINOR=$([System.Version]::Parse('$(SWFNovaVersion)').Minor);NOVA_PATCH=$([System.Version]::Parse('$(SWFNovaVersion)').Build);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <AdditionalDependencies>WindowsApp.lib;Ole32.lib;Shell32.lib;Comdlg32.lib;%(AdditionalDependencies)</AdditionalDependencies>
@@ -64,7 +68,7 @@
     <ClCompile Include="CompilerTools.cpp" />
     <ClCompile Include="Download.cpp" />
     <ClCompile Include="Updates.cpp">
-      <PreprocessorDefinitions Condition="'$(FlashStudioVersion)' != ''">FLASH_STUDIO_VERSION=L&quot;$(FlashStudioVersion)&quot;;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>SWF_NOVA_VERSION=L&quot;$(SWFNovaVersion)&quot;;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <ClInclude Include="Updates.hpp" />
     <ClInclude Include="Download.hpp" />
@@ -79,9 +83,9 @@
     <ClInclude Include="UiLanguage.hpp" />
     <ClInclude Include="UiTranslations.inc" />
     <ClInclude Include="ResourceIds.h" />
-    <ResourceCompile Include="FlashStudio.rc" />
-    <Image Include="Assets\FlashStudio.ico" />
-    <Image Include="Assets\FlashStudio.png" />
+    <ResourceCompile Include="SWFNova.rc" />
+    <Image Include="Assets\SWFNova.ico" />
+    <Image Include="Assets\SWFNova.png" />
     <Manifest Include="app.manifest" />
   </ItemGroup>
   <ItemGroup>

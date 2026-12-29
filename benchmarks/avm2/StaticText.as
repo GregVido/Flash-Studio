@@ -31,7 +31,7 @@
             var capture:TextSnapshot = container.textSnapshot;
             var info:Array = capture.getTextRunInfo(0, 4);
             check(info.length == 5 && info[0].font == "X" && info[0].height == 20 &&
-                uint(info[0].color) == uint(0xFF6496C8) && info[0].indexInRun == 0 &&
+                uint(info[0].color) == uint(0xFFF09955) && info[0].indexInRun == 0 &&
                 info[1].indexInRun == 1 && info[2].indexInRun == 0, "Propriétés et indices dans les runs");
             check(info[0].matrix_tx == 50 && info[1].matrix_tx == 61.5 &&
                 info[0].matrix_ty == 50 && info[2].matrix_ty == 72.5 &&

@@ -109,7 +109,7 @@ struct Workspace::Guide : std::enable_shared_from_this<Guide>
         pane_open(w.folder_pane_.IsPaneOpen())
     {
         steps = {
-            {w.open_, L"Bienvenue dans Flash Studio", L"Je vais te montrer les outils sur deux exemples. Pour tes fichiers, clique sur Ouvrir ou dépose un SWF ici. Si tu choisis la lecture seule, tu pourras toujours explorer son contenu."},
+            {w.open_, L"Bienvenue dans SWF Nova", L"Je vais te montrer les outils sur deux exemples. Pour tes fichiers, clique sur Ouvrir ou dépose un SWF ici. Si tu choisis la lecture seule, tu pourras toujours explorer son contenu."},
             {w.mode_tabs_[0], L"Explore ma bibliothèque", L"Je suis fait de formes et de clips. Choisis une catégorie, puis une vignette pour voir son contenu. Les accolades indiquent un script lié.", 0},
             {w.create_, L"Ajoute une ressource", L"Ce menu permet d’importer des images, du son ou des données et de créer des formes et des clips. Tu pourras ensuite les placer sur la scène.", 0},
             {w.mode_tabs_[1], L"Anime la scène", L"Voici la scène de mon animation. Lance la lecture ou avance image par image. Dans l’éditeur de scène, tu peux déplacer une instance et lui donner un nom.", 0, Mode::stage},

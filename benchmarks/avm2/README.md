@@ -1,6 +1,6 @@
-# Flash Studio AVM2 Lab
+# SWF Nova AVM2 Lab
 
-Un SWF AS3 de **1 120 × 700 px**, réglé à **60 i/s**, pour comparer un lecteur Flash et les sorties HTML5 de Flash Studio sur des scénarios identiques. La scène animée réagit à la cadence réelle et conserve un historique des dernières mesures.
+Un SWF AS3 de **1 120 × 700 px**, réglé à **60 i/s**, pour comparer un lecteur Flash et les sorties HTML5 de SWF Nova sur des scénarios identiques. La scène animée réagit à la cadence réelle et conserve un historique des dernières mesures.
 
 ## Vidéo et streaming
 
@@ -58,7 +58,7 @@ Le navigateur limite la lecture du presse-papiers aux gestes autorisés. Les cap
 
 ## Utiliser le benchmark
 
-Ouvrir [FlashStudio-Lab.swf](FlashStudio-Lab.swf) dans un lecteur autonome compatible avec Flash Player 32 pour obtenir une mesure de référence. L’aperçu de Flash Studio affiche une animation de 120 images inscrite dans la timeline. Le tableau de bord et les scénarios fonctionnels s’affichent quand le moteur exécute la classe de document AS3.
+Ouvrir [SWFNova-Lab.swf](SWFNova-Lab.swf) dans un lecteur autonome compatible avec Flash Player 32 pour obtenir une mesure de référence. L’aperçu de SWF Nova affiche une animation de 120 images inscrite dans la timeline. Le tableau de bord et les scénarios fonctionnels s’affichent quand le moteur exécute la classe de document AS3.
 
 1. **Vue d’ensemble** propose les tests locaux ou la suite complète, qui lance aussi les tests réseau et l’inspection du SDK. Chaque rubrique peut être rejouée séparément.
 2. **Couverture → Tout le SDK** affiche les **4 827 entrées** des 595 types, même avant l’inspection. La recherche accepte les noms qualifiés et les mnémoniques. Saisir un numéro de page et valider avec **Entrée** permet de parcourir directement les résultats. **Annoncés** filtre les membres signalés par `describeType`. **Écarts** réunit les membres absents des métadonnées et ceux dont le type ou les métadonnées sont inaccessibles. **Bytecode** affiche les occurrences dans l’ABC et signale les instructions ciblées par un scénario P-code. **Exporter le catalogue JSON** enregistre l’intégralité de l’inventaire, avec le nom, la portée, la nature et le statut de chaque membre.
@@ -151,7 +151,7 @@ Le test **Vidéo HTTP · Stage3D** relie un `NetStream` à une `VideoTexture`. I
 python benchmarks/avm2/serve.py --rtmp --published artifacts/lab-published.flv
 ```
 
-Le serveur écoute sur `127.0.0.1`. Il sert le SWF et les fixtures HTTP sur `8765`, l’écho binaire sur `8766` et XMLSocket sur `8767`. Ouvrir dans le lecteur `http://127.0.0.1:8765/FlashStudio-Lab.swf`, puis lancer la rubrique **Réseau**.
+Le serveur écoute sur `127.0.0.1`. Il sert le SWF et les fixtures HTTP sur `8765`, l’écho binaire sur `8766` et XMLSocket sur `8767`. Ouvrir dans le lecteur `http://127.0.0.1:8765/SWFNova-Lab.swf`, puis lancer la rubrique **Réseau**.
 
 Le scénario NetStream lit une [vidéo de test MP4](probe.mp4) de deux secondes. Il vérifie la résolution et la durée annoncées, la recherche à 0,75 s, la stabilité de la position pendant la pause et la fin de lecture après reprise. L’export Web utilise les formats décodés par le navigateur. [Référence de NetStream](https://airsdk.dev/reference/actionscript/3.0/flash/net/NetStream.html)
 
@@ -159,7 +159,7 @@ Les scénarios de transport utilisent [un FLV Sorenson Spark et MP3](probe-legac
 
 Les appels AMF testent un en-tête obligatoire, un aller-retour de valeurs et une faute distante sur une passerelle HTTP locale. Le scénario de publication requiert une caméra et un microphone. Pour un test automatisé, les périphériques simulés d’Edge suffisent. Le fichier transmis au serveur RTMP peut être vérifié avec `ffprobe`.
 
-Flash Studio reprend automatiquement les routes de [flashstudio-network.json](flashstudio-network.json) à l’export. Pour lancer la page exportée, le pont WebSocket et les services de test ensemble, utiliser la commande suivante et ouvrir l’adresse HTML affichée. `--port` change le port de la page HTML.
+SWF Nova reprend automatiquement les routes de [flashstudio-network.json](flashstudio-network.json) à l’export. Pour lancer la page exportée, le pont WebSocket et les services de test ensemble, utiliser la commande suivante et ouvrir l’adresse HTML affichée. `--port` change le port de la page HTML.
 
 ```powershell
 python benchmarks/avm2/serve.py --export "chemin/vers/export" --rtmp --published artifacts/lab-published-web.flv --recorded artifacts/lab-recorded-web.flv
@@ -177,11 +177,11 @@ Le service de test RTMP sur le port 19352 vérifie les appels et réponses AMF i
 
 Le même service teste `SharedObject.getRemote()` en AMF0 et AMF3. Une seconde connexion demande au serveur de modifier et de supprimer un attribut, puis de modifier l’objet pendant le désabonnement. Le benchmark vérifie la réception de `SyncEvent`, l’acquittement d’une écriture, le rappel de `send()` et la reprise de l’état du serveur sur la seconde connexion. Les exports utilisent la route `rtmpSessions` de la connexion. La conservation côté serveur dépend de la configuration du serveur RTMP. [Spécification RTMP, §7.1.3](https://veovera.org/docs/legacy/rtmp-v1-0-spec.pdf#page=24) · [API SharedObject](https://airsdk.dev/reference/actionscript/3.0/flash/net/SharedObject.html)
 
-Une copie du SWF hors de ce dossier peut emporter les mêmes routes dans `FlashStudio-Lab.network.json`, placé à côté du film. Pour un export individuel, le fichier `<nom-du-film>.network.json` passe en priorité.
+Une copie du SWF hors de ce dossier peut emporter les mêmes routes dans `SWFNova-Lab.network.json`, placé à côté du film. Pour un export individuel, le fichier `<nom-du-film>.network.json` passe en priorité.
 
 ## Reconstruire le SWF
 
-Compiler le projet FlashTool de la solution puis utiliser `asc.jar` et `playerglobal.swc` du même SDK que Flash Studio.
+Compiler le projet FlashTool de la solution puis utiliser `asc.jar` et `playerglobal.swc` du même SDK que SWF Nova.
 
 ```powershell
 python benchmarks/avm2/build.py

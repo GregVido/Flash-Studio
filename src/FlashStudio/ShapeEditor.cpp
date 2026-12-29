@@ -426,7 +426,7 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bo
     {
         const auto assets = editor_assets();
         session->window = Window();
-        session->window.Title(L"Flash Studio · " + std::wstring(editor_title) + L" · " + title);
+        session->window.Title(L"SWF Nova · " + std::wstring(editor_title) + L" · " + title);
         session->window.ExtendsContentIntoTitleBar(true);
         set_window_icon(session->window);
         session->window.AppWindow().Resize({1280, 820});

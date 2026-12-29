@@ -11,7 +11,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     release = ROOT / "artifacts/bin/x64/Release"
     parser.add_argument("--flash-tool", type=Path, default=release / "FlashTool/FlashTool.exe")
-    parser.add_argument("--sdk", type=Path, default=release / "FlashStudio/tools/as3/playerglobal.swc")
+    parser.add_argument("--sdk", type=Path, default=release / "SWFNova/tools/as3/playerglobal.swc")
     args = parser.parse_args()
     # These synthetic traits have no callable name in describeType, including on Flash Player.
     # Discover their actual owners in the supplied SDK, then exercise the compiled initializers.

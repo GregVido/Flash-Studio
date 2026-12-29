@@ -1,4 +1,4 @@
-// Run with Node 22+ against an HTML5 export built by Flash Studio.
+// Run with Node 22+ against an HTML5 export built by SWF Nova.
 import assert from "node:assert/strict";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";

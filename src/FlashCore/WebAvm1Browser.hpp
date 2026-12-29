@@ -244,7 +244,7 @@ async function presentation(file,signal) {
         .map((key,i)=>'<a:'+key+'><a:srgbClr val="'+["000000","FFFFFF","142238","F2F6FF","54E6CF","91ACFF","FFB16E","B9AFFF","46709B","3C807A","006699","663399"][i]+'"/></a:'+key+'>').join("");
     const fonts = ["majorFont","minorFont"].map(key=>'<a:'+key+'><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:'+key+'>').join("");
     const fills = '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>';
-    const theme = '<a:theme'+attrs+' name="Flash Studio"><a:themeElements><a:clrScheme name="Studio">'+colors+
+    const theme = '<a:theme'+attrs+' name="SWF Nova"><a:themeElements><a:clrScheme name="Studio">'+colors+
         '</a:clrScheme><a:fontScheme name="Studio">'+fonts+'</a:fontScheme><a:fmtScheme name="Studio">'+
         '<a:fillStyleLst>'+fills.repeat(3)+'</a:fillStyleLst><a:lnStyleLst>'+('<a:ln>'+fills+'</a:ln>').repeat(3)+
         '</a:lnStyleLst><a:effectStyleLst>'+'<a:effectStyle><a:effectLst/></a:effectStyle>'.repeat(3)+

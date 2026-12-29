@@ -282,7 +282,7 @@ def main():
         parser.exit(1, "Inconsistent native group inventory.\n")
     snapshot = {
         "measuredOn": args.measured_on.isoformat(),
-        "benchmarkSwfSha256": sha256((Path(__file__).with_name("FlashStudio-Lab.swf")).read_bytes()).hexdigest(),
+        "benchmarkSwfSha256": sha256((Path(__file__).with_name("SWFNova-Lab.swf")).read_bytes()).hexdigest(),
         "sdk": "Flash Player 32",
         "types": web["api"]["types"],
         "members": web["api"]["members"],
