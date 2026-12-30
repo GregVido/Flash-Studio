@@ -113,6 +113,7 @@ def media():
     field = tag(37, struct.pack("<H", 7) + rectangle(3200, 600) +
                 b"\x84\x00\x02\x03\x05\xff\0Hello <&>\0")
     return movie(bitmap + sound + field + shape(10, texture=5, repeat=True) + place(1, 10, 100, 140) +
+                 shape(11, texture=5, repeat=True, smooth=False) + place(3, 11, 1040, 140) +
                  place(2, 7, 1200, 1600, b"message") + tag(15, struct.pack("<HBH", 6, 4, 2)) + tag(1))
 
 
@@ -291,7 +292,11 @@ def check(cli, root):
     assert doc.find(".//DOMInputText").get("name") == "message"
     assert doc.find(".//DOMInputText").get("fontRenderingMode") == "device"
     assert doc.find(".//characters").text == "Hello <&>"
-    assert files["LIBRARY/Shape_10.xml"].find(".//BitmapFill").get("bitmapPath") == "Bitmap_5.png"
+    images = {item.get("name"): item for item in doc.iter("DOMBitmapItem")}
+    smooth, sharp = [files[f"LIBRARY/Shape_{i}.xml"].find(".//BitmapFill").get("bitmapPath") for i in [10, 11]]
+    assert images[smooth].get("allowSmoothing") == "true"
+    assert images[sharp].get("allowSmoothing") == "false"
+    assert images[sharp].get("bitmapDataHRef") == images[smooth].get("bitmapDataHRef")
 
     clip = tag(39, struct.pack("<HH", 12, 1) + place(1, 10, 0, 0) + tag(1) + tag(0))
     effects = b"\x03" + struct.pack("<BIIB", 1, 2 << 16, 5 << 16, 8)
@@ -453,6 +458,8 @@ try {
         elif name == "Media":
             for kind in ["DefineBitsLossless", "DefineSound", "StartSound", "DefineEditText"]:
                 assert kind in tags, (name, kind)
+            roundtrip = project(cli, root, "Resampled", published.read_bytes())["DOMDocument.xml"]
+            assert {item.get("allowSmoothing") for item in roundtrip.iter("DOMBitmapItem")} == {"true", "false"}
         elif name == "Effects":
             assert "PlaceObject3" in tags
         elif name in ("Mask", "Layered"):

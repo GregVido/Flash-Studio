@@ -190,7 +190,7 @@ std::string filter_xml(const Effect& filter)
     return result + "/>";
 }
 
-std::string paint(const ShapePaint& fill)
+std::string paint(const ShapePaint& fill, std::string_view bitmap = {})
 {
     const auto rgba = [](ShapeColor color)
     {
@@ -201,8 +201,8 @@ std::string paint(const ShapePaint& fill)
     const auto& m = fill.matrix;
     const auto transform = matrix({m.scale_x, m.skew_y, m.skew_x, m.scale_y, double(m.x), double(m.y)});
     if (fill.type >= 0x40)
-        return std::format("<BitmapFill bitmapPath=\"Bitmap_{}.png\" bitmapIsClipped=\"{}\">{}</BitmapFill>",
-            fill.bitmap, bool(fill.type & 1), transform);
+        return std::format("<BitmapFill bitmapPath=\"{}\" bitmapIsClipped=\"{}\">{}</BitmapFill>",
+            bitmap, bool(fill.type & 1), transform);
     const auto kind = fill.type == 0x10 ? "LinearGradient" : "RadialGradient";
     const auto spread = fill.gradient_flags >> 6;
     auto result = std::format("<{} spreadMethod=\"{}\"", kind, spread == 1 ? "reflect" : spread == 2 ? "repeat" : "pad");
@@ -656,7 +656,14 @@ class Project
         return "<Actionscript><script><![CDATA[" + script + "]]></script></Actionscript>";
     }
 
-    std::set<unsigned> bitmaps, sounds;
+    struct Bitmap
+    {
+        unsigned width, height;
+        std::optional<bool> smoothing;
+        bool mixed = false;
+    };
+    std::map<unsigned, Bitmap> bitmaps;
+    std::set<unsigned> sounds;
     std::map<unsigned, std::pair<unsigned, unsigned>> videos;
     std::set<std::string> containers;
     std::map<unsigned, std::string> faces;
@@ -754,10 +761,36 @@ class Project
         const auto file = std::format("M {} 1.dat", id);
         archive.add("LIBRARY/" + title, image.bytes);
         archive.add("bin/" + file, cache);
-        media += std::format("<DOMBitmapItem name=\"{0}\" href=\"{0}\" bitmapDataHRef=\"{1}\""
-            " frameRight=\"{2}\" frameBottom=\"{3}\" allowSmoothing=\"true\" useImportedJPEGData=\"false\""
-            " compressionType=\"lossless\" originalCompressionType=\"lossless\"{4}/>", title, file, width * 20, height * 20, linkage(id));
-        bitmaps.insert(id);
+        bitmaps.emplace(id, Bitmap{width, height, std::nullopt});
+    }
+
+    // SWF stores the sampling mode per fill, Animate per library item.
+    // When both modes occur, share the cached pixels but link the class only once.
+    std::string bitmap_name(unsigned id, bool smooth)
+    {
+        auto& image = bitmaps.at(id);
+        if (!image.smoothing) image.smoothing = smooth;
+        const bool alternate = *image.smoothing != smooth;
+        image.mixed |= alternate;
+        return std::format("Bitmap_{}{}.png", id, alternate ? "_alt" : "");
+    }
+
+    void bitmap_items()
+    {
+        for (const auto& [id, image] : bitmaps)
+        {
+            const auto title = std::format("Bitmap_{}.png", id);
+            const auto add = [&](bool alternate)
+            {
+                media += std::format("<DOMBitmapItem name=\"{}\" href=\"{}\" bitmapDataHRef=\"M {} 1.dat\""
+                    " frameRight=\"{}\" frameBottom=\"{}\" allowSmoothing=\"{}\" useImportedJPEGData=\"false\""
+                    " compressionType=\"lossless\" originalCompressionType=\"lossless\"{}/>",
+                    alternate ? std::format("Bitmap_{}_alt.png", id) : title, title, id, image.width * 20, image.height * 20,
+                    image.smoothing.value_or(true) != alternate, alternate ? "" : linkage(id));
+            };
+            add(false);
+            if (image.mixed) add(true);
+        }
     }
 
     void sound(unsigned id, std::optional<Asset> audio)
@@ -1002,8 +1035,8 @@ class Project
         if (is_bitmap_tag(code))
         {
             if (!bitmaps.contains(item.id)) return {};
-            return std::format("<DOMBitmapInstance libraryItemName=\"Bitmap_{}.png\"{}>{}</DOMBitmapInstance>",
-                item.id, attributes, body);
+            return std::format("<DOMBitmapInstance libraryItemName=\"{}\"{}>{}</DOMBitmapInstance>",
+                bitmap_name(item.id, true), attributes, body);
         }
         if (code == 46 || code == 84)
             ratios[item.id].insert(item.ratio);
@@ -1255,7 +1288,8 @@ public:
                 const auto title = name(tag.code, id, ratio);
                 auto art = vector_art(shape, [&](const ShapePaint& fill)
                 {
-                    if (fill.type < 0x40 || bitmaps.contains(fill.bitmap)) return paint(fill);
+                    if (fill.type < 0x40) return paint(fill);
+                    if (bitmaps.contains(fill.bitmap)) return paint(fill, bitmap_name(fill.bitmap, !(fill.type & 2)));
                     warn(std::format("Forme #{} : image de remplissage #{} absente.", id, fill.bitmap));
                     return paint(ShapePaint{});
                 });
@@ -1279,6 +1313,7 @@ public:
                     draw(read_morph_drawing(tag.code, movie.data(i), ratio), ratio);
             }
         }
+        bitmap_items();
         const auto& bg = stage.background;
         archive.add("DOMDocument.xml", std::format("<DOMDocument {} width=\"{}\" height=\"{}\" frameRate=\"{}\""
             " backgroundColor=\"#{:02X}{:02X}{:02X}\" currentTimeline=\"1\" xflVersion=\"2.3\">"
