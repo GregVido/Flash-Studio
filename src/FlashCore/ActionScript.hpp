@@ -64,6 +64,18 @@ public:
         return take().text;
     }
     std::string pop_value();
+    bool has_receiver(unsigned arguments, std::string_view receiver) const noexcept
+    {
+        return arguments < items_.size() && items_[items_.size() - arguments - 1].text == receiver;
+    }
+    // Only the argument itself is coerced. Never rewrite a number inside a larger expression.
+    void boolean_literal(std::size_t depth)
+    {
+        if (depth >= items_.size()) return;
+        auto& value = items_[items_.size() - depth - 1];
+        if (value.text == "0" || value.text == "1")
+            value = Value{value.text == "0" ? "false" : "true"};
+    }
     std::string_view as3_top_value() const
     {
         if (items_.empty())

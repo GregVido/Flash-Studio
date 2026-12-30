@@ -553,6 +553,7 @@ private:
     std::vector<unsigned> class_names_, class_bases_;
     // Field types are scoped by the declaring class as well as the multiname.
     std::map<std::pair<std::size_t, unsigned>, unsigned> instance_fields_;
+    std::map<std::pair<std::size_t, unsigned>, unsigned> instance_methods_;
     std::map<unsigned, std::vector<unsigned>> class_scripts_;
     std::map<unsigned, std::map<unsigned, unsigned>> script_class_slots_;
     std::map<unsigned, std::pair<std::string, std::string>> static_methods_;
@@ -976,7 +977,11 @@ void Abc::read_traits(Reader& input, AbcClass* type, bool static_member, ScriptT
             const auto method = input.u30();
             label(method, type ? type->qualified + "::" + member : member);
             if (type && !static_member && (flags & 15) != 5)
+            {
                 methods_[method].instance_owner = type - classes_.data();
+                if ((flags & 15) == 1)
+                    instance_methods_[{*methods_[method].instance_owner, named}] = method;
+            }
             if (type)
             {
                 auto declaration = type->interface_type ? std::string{} : modifier();
@@ -1812,10 +1817,24 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
         if (entry != control_entries.end() && *entry <= instructions[store].offset) return {};
         return Counter{*reg, store + 1, op == 0x91 || op == 0xC0};
     };
+    const auto typed_receiver = [&](const Expressions& stack, unsigned count)
+    {
+        return readable && method.instance_owner && stack.has_receiver(count, "this");
+    };
+    const auto field_is = [&](unsigned key, std::string_view type)
+    {
+        if (!method.instance_owner) return false;
+        const auto field = instance_fields_.find({*method.instance_owner, key});
+        return field != instance_fields_.end() && public_name(field->second, "", type);
+    };
     const auto branch_condition = [&](unsigned op, Expressions& stack, bool taken)
     {
         if (op == 0x11 || op == 0x12)
         {
+            // Typed Function slots contain a callable or null. A truth test checks
+            // presence, not the result of invoking the callback (ASC 3553).
+            if (readable && stack.top_origin() && field_is(static_cast<unsigned>(*stack.top_origin()), "Function"))
+                return stack.pop() + (taken == (op == 0x11) ? " !== null" : " === null");
             auto value = stack.pop_condition(readable && taken != (op == 0x11));
             validate_expression(value);
             return readable || taken == (op == 0x11) ? std::move(value) : "!(" + value + ')';
@@ -3136,6 +3155,16 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             }
             case 0x45: case 0x46: case 0x4A: case 0x4C: case 0x4E: case 0x4F:
             {
+                if ((op == 0x46 || op == 0x4C || op == 0x4F) && typed_receiver(stack, arg(1)))
+                {
+                    if (const auto found = instance_methods_.find({*method.instance_owner, arg(0)});
+                        found != instance_methods_.end())
+                    {
+                        const auto& types = methods_[found->second].types;
+                        for (std::size_t p = 0; p < types.size() && p < arg(1); ++p)
+                            if (public_name(types[p], "", "Boolean")) stack.boolean_literal(arg(1) - 1 - p);
+                    }
+                }
                 const auto arguments = stack.as3_list(arg(1), "(", ")");
                 const auto field = property();
                 auto receiver = stack.pop();
@@ -3291,6 +3320,8 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
             }
             case 0x61: case 0x68:
             {
+                if (typed_receiver(stack, 1) && field_is(arg(0), "Boolean"))
+                    stack.boolean_literal(0);
                 const auto value = stack.pop_value();
                 emit(reference() + " = " + value);
                 break;
@@ -3314,7 +3345,12 @@ void Abc::source(const Body& body, Output& output, SourceNames* names, std::stri
                     throw std::runtime_error("Objet de portée non reconnu.");
                 break;
             }
-            case 0x66: stack.push(read_property()); break;
+            case 0x66:
+            {
+                const auto origin = typed_receiver(stack, 0) ? std::optional<std::size_t>(arg(0)) : std::nullopt;
+                stack.push(read_property(), origin);
+                break;
+            }
             case 0x6A: stack.push("delete " + reference()); break;
             case 0x67:
                 if (!body.initial_scope || arg(0) != 0)

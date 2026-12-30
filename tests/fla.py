@@ -124,7 +124,37 @@ def project(cli, root, filename, data):
                 for name in archive.namelist() if name.endswith(".xml")}
 
 
+def typed_slots():
+    """A document class with integer literals in Boolean and int contexts, and a nullable callback."""
+    names = (b"TypedSlots", b"Sprite", b"Boolean", b"Function", b"int", b"enabled",
+             b"callback", b"selectMode", b"flash.display")
+    abc = bytearray(struct.pack("<HH", 16, 46) + bytes([1, 1, 1, 1 + len(names)]))
+    for name in names:
+        abc += bytes([len(name)]) + name
+    abc += bytes([3, 0x16, 0, 0x16, 9, 1, 9])
+    for index in range(1, 9):
+        abc += bytes([7, 2 if index == 2 else 1, index])
+    abc += bytes([4]) + bytes(12) + bytes([2, 0, 3, 5, 0, 0])  # three initializers and selectMode
+    abc += bytes([0, 1, 1, 2, 1, 0, 0, 3])
+    abc += bytes([6, 0, 1, 3, 0, 7, 0, 2, 4, 0, 8, 1, 0, 3])
+    abc += bytes([1, 0, 1, 2, 1, 1, 4, 1, 0, 4])
+    for index, code in enumerate((
+        "d0 30 d0 49 00 d0 24 00 68 06 d0 24 01 24 00 4f 08 02 "
+        "d0 66 07 12 04 00 00 d0 4f 07 00 47",
+        "d0 30 47",
+        "d0 30 65 00 60 02 30 60 02 58 00 1d 68 01 47",
+        "d0 30 d0 d1 61 06 47"
+    )):
+        body = bytes.fromhex(code)
+        abc += bytes([index, 3, 3, 0, 2, len(body)]) + body + bytes(2)
+    return movie(tag(82, bytes(5) + abc) + tag(76, b"\x01\0\0\0TypedSlots\0") + tag(1))
+
+
 def check(cli, root):
+    project(cli, root, "TypedSlots", typed_slots())
+    slots = (root / "TypedSlots/TypedSlots.as").read_text(encoding="utf-8")
+    assert "this.enabled = false;" in slots and "this.selectMode(true, 0);" in slots
+    assert "if (this.callback !== null)" in slots and slots.count("this.callback();") == 1
     files = project(cli, root, "Motion", motion())
     doc = files["DOMDocument.xml"]
     assert doc.get("width") == "320" and doc.get("height") == "240"
@@ -294,7 +324,7 @@ def animate_roundtrip(cli, root, animate):
     record = (folder / "studio/lab/ExternalRecord.as").read_text(encoding="utf-8")
     assert "import flash.utils.IExternalizable;" in record
     assert len(list((folder / "avm2/intrinsics/memory").glob("*.as"))) == 10
-    fixtures = ["LinkedFont", "Video", "Screen", "Metadata", "Recovered", "Hairlines", "Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
+    fixtures = ["TypedSlots", "LinkedFont", "Video", "Screen", "Metadata", "Recovered", "Hairlines", "Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
     for path in [repo / "benchmarks/avm2/Studio-Robot.swf", *sorted((repo / "examples/web").glob("*.swf"))]:
         project(cli, root, path.stem, path.read_bytes())
         fixtures.append(path.stem)
@@ -345,6 +375,8 @@ try {
         diagnostics = (root / name / (name + "-compiler.txt")).read_text(encoding="utf-8-sig", errors="replace")
         # A compiler error can still produce a valid but almost empty SWF.
         assert "**Error**" not in diagnostics, diagnostics[:1000]
+        if name == "TypedSlots":
+            assert not re.search(r"\b(?:3553|3590)\b", diagnostics), diagnostics[:1000]
         if name in ("Motion", "Scenes"):
             for frame in range(1, 5):
                 assert render(original, frame) == render(published, frame), (name, frame)
