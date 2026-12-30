@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { keyAt, authoredAt, previewRows, orderedRows, snapshotKey } from '../src/FlashStudio/Editor/timeline-strip.js';
-import { keyDestination, angleBetween, rotate, interpolate, ease } from '../src/FlashStudio/Editor/timeline-motion.js';
+import { keyDestination, angleBetween, rotate, interpolate, ease, pathSampler, splitSegment } from '../src/FlashStudio/Editor/timeline-motion.js';
+import { organizeRows, physicalDepths } from '../src/FlashStudio/Editor/timeline-panels.js';
+import { validGuide } from '../src/FlashStudio/Editor/timeline-curves.js';
 
 const keys = [[2, 42, 0, 'orbit'], [8, 0, 0], [30, 7, 1, 'mask'], [65535, 7, 2]];
 assert.equal(keyAt([], 1), undefined);
@@ -72,5 +74,30 @@ assert.equal(interpolate(start, end, 180, 1, 'smooth'), end);
 const skewed = [1, .2, .5, -2];
 assert.ok(Math.abs(angleBetween(rotate(skewed, 175), rotate(skewed, -175)) - 10) < 1e-8);
 assert.deepEqual(rotate(skewed, 0, 2), [2, .4, 1, -4]);
+const arc = [[0,0], [0,-100], [100,-100], [100,0]];
+const along = pathSampler(arc);
+const subdivided = pathSampler(splitSegment(arc, 0));
+for (let n = 0; n <= 100; ++n) {
+  const [x,y] = along(n/100), [u,v] = subdivided(n/100);
+  assert.ok(Math.hypot(x-u,y-v) < .03);
+}
+assert.deepEqual(along(0), arc[0]);
+assert.deepEqual(along(1), arc[3]);
+assert.deepEqual(pathSampler(Array(4).fill([17, 25]))(.4), [17, 25]);
+const curve = [.5,0,.5,1];
+const pose = interpolate(start, end, 180, .5, curve, along);
+assert.deepEqual([pose.x,pose.y], [50,-75]);
+assert.ok(ease(.25, curve) < .25 && ease(.75, curve) > .75);
+assert.equal(ease(0, curve), 0);
+assert.equal(ease(1, curve), 1);
+assert.ok(validGuide({path:arc, easing:curve}));
+assert.ok(!validGuide({path:arc.slice(1), easing:curve}));
+assert.ok(!validGuide({path:arc, easing:[0,1,1,NaN]}));
+const folders = new Map([[5,'Art'],[1,'Art']]);
+const tracks = folded => organizeRows(source, folders, folded, new Map([[1,{}]])).map(row=>row.kind);
+assert.deepEqual(tracks(new Set()), ['labels','folder','layer','guide','layer']);
+assert.deepEqual(tracks(new Set(['Art'])), ['labels','folder']);
+assert.deepEqual([...physicalDepths([1,5,3])], [[1,5],[5,3],[3,1]]);
+console.log('Folder projection, depth remapping, guide subdivision and custom easing passed.');
 console.log('Retiming, layer changes, tween rotations and easing passed.');
 console.log('Timeline keys, held and removed frames, depth ordering and sound cues passed.');

@@ -84,16 +84,24 @@ Ouvre [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) et parcours les 60 im
 
 Dans **Éditer la scène** ou **Éditer la timeline**, fais glisser la tête de lecture sur la règle. Ouvre un tag `ShowFrame` pour accéder directement à son image.
 
+**Ctrl+B** affiche ou masque la barre latérale. **Ctrl+Entrée** ouvre la scène ou la ressource modifiable sélectionnée. Fais glisser les séparateurs pour redimensionner la bibliothèque, la timeline de l’aperçu, les calques ou les propriétés. Double-clique sur un séparateur pour rétablir sa position par défaut.
+
 | Action | Dans la timeline |
 | --- | --- |
 | Ajouter un calque | Clique sur **＋ Calque**, puis place une ressource. Le SWF conserve les calques occupés, chacun à sa propre profondeur. Supprimer le calque laisse les ressources en bibliothèque. |
 | Organiser les calques | Fais glisser le nom d’un calque ou utilise les flèches. L’œil le masque et le cadenas le protège des modifications pendant la session d’édition. Le déplacement respecte les groupes de masquage. |
+| Grouper des calques | Clique sur **Dossier de calques**, donne-lui un nom et choisis le dernier calque. Depuis l’en-tête du dossier, tu peux replier, masquer ou verrouiller tout le groupe. |
+| Masquer une plage | Sélectionne un calque de forme, clique sur **Calque de masque**, puis choisis le dernier calque à révéler à travers la forme. SWF Nova enregistre un masque natif dans le SWF. |
+| Tracer une trajectoire | Ouvre **Guide de mouvement** pour tracer une courbe de Bézier. Ajoute des points intermédiaires, déplace les poignées ou maintiens **Maj** pour aligner les tangentes. Applique le tracé avec **Interpolation**. |
+| Régler la vitesse | Déplace les poignées du graphique **Progression**. L’axe horizontal représente le temps et l’axe vertical la progression. Rouvre la première clé pour ajuster l’interpolation avant de l’appliquer au SWF. |
 | Déplacer une clé | Sélectionne une image et appuie sur **F6** pour créer une clé. Glisse-la sur une cellule libre de la même ligne, sans traverser une autre clé. |
 | Copier des images | Sélectionne une clé ou étends la plage sur son calque avec **Maj+clic**. Appuie sur **Ctrl+C**, choisis la cellule de destination puis appuie sur **Ctrl+V**. Ça fonctionne aussi entre les états d’un bouton. |
 | Comparer les poses | Active **Pelure d’oignon** et choisis une à trois images de chaque côté. En pause, les poses précédentes apparaissent en bleu et les suivantes en orange. |
 | Interpoler une forme | Sélectionne une forme vectorielle, clique sur **Forme**, puis choisis une deuxième forme aux contours et styles compatibles. Vérifie l’aperçu à mi-parcours, règle l’image finale et le rythme, puis applique l’interpolation native au SWF. |
 | Animer une instance | Choisis **Interpolation**, puis règle l’image finale, la position, la rotation, la taille et le rythme. Le SWF enregistre le mouvement image par image. **Ctrl+Z** annule toute l’interpolation. |
 | Modifier un bouton | Sélectionne **Repos**, **Survol**, **Pressé** ou **Zone active** pour ajuster ses instances. Après **Appliquer au SWF**, réactive **Interactif** dans l’aperçu pour le tester à la souris. |
+
+Les dossiers et les guides enregistrés restent sur ce PC, associés au chemin du fichier et au symbole. Le SWF conserve le masque et l’animation obtenue. Les tracés des guides restent invisibles à la lecture.
 
 <details>
 <summary><strong>Ressources, formats et raccourcis</strong></summary>

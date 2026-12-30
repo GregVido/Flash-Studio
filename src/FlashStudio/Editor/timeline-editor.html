@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data: blob:; media-src data:; base-uri 'none'; form-action 'none'">
   <link rel="stylesheet" href="timeline-editor.css">
+  <link rel="stylesheet" href="timeline-tools.css">
   <title>Éditeur de timeline</title>
 </head>
 <body>
@@ -31,8 +32,12 @@
         <svg id="stage" xmlns="http://www.w3.org/2000/svg"></svg>
         <span id="stage-status" role="status"></span>
       </div>
+      <div id="split-time" class="split" role="separator" aria-orientation="horizontal" tabindex="0" data-title="resize"></div>
       <div class="track-tools">
         <button id="new-layer" data-title="addLayerHint"><b>＋</b> <span data-label="newLayer"></span></button>
+        <button id="folder" data-title="folderTitle"><svg viewBox="0 0 20 20"><path d="M2 5h6l2 2h8v10H2zM2 9h16"/></svg></button>
+        <button id="mask" data-title="maskTitle"><svg viewBox="0 0 20 20"><rect x="2" y="3" width="12" height="12" rx="2"/><circle cx="12" cy="12" r="6"/><path d="m7 13 6-6m-4 8 5-5"/></svg></button>
+        <button id="guide" data-title="guideTitle"><svg viewBox="0 0 20 20"><path d="M3 16C6 3 12 16 17 4"/><circle cx="3" cy="16" r="2"/><circle cx="17" cy="4" r="2"/></svg></button>
         <button id="drop-layer" data-title="removeLayer" disabled><svg viewBox="0 0 20 20"><path d="M3 5h14m-9 0V3h4v2M5 5l1 12h8l1-12m-7 3v6m4-6v6"/></svg></button>
         <button id="raise" data-title="raise" disabled><svg viewBox="0 0 20 20"><path d="M4 10l6-6 6 6M10 4v13"/></svg></button>
         <button id="lower" data-title="lower" disabled><svg viewBox="0 0 20 20"><path d="M4 10l6 6 6-6M10 16V3"/></svg></button>
@@ -64,6 +69,7 @@
         <button id="add-frame" data-label="addFrame" data-title="addFrameHint" disabled></button>
       </div>
     </section>
+    <div id="split-side" class="split" role="separator" aria-orientation="vertical" tabindex="0" data-title="resize"></div>
     <aside>
       <div class="aside-bar">
         <strong data-label="instances"></strong>
@@ -75,6 +81,7 @@
         <strong data-label="frameSounds"></strong>
         <div id="sounds"></div>
       </section>
+      <div id="split-props" class="split" role="separator" aria-orientation="horizontal" tabindex="0" data-title="resize"></div>
       <section id="inspector">
         <strong data-label="properties"></strong>
         <p id="empty" data-label="select"></p>
@@ -105,8 +112,19 @@
     <output id="status" role="status"></output>
     <span data-label="shortcuts"></span>
   </footer>
+  <dialog id="organize">
+    <form id="organize-form">
+      <strong id="organize-title"></strong>
+      <label id="folder-row"><span data-label="folderName"></span><input id="folder-name" maxlength="64" required></label>
+      <label><span id="range-label"></span><select id="layer-end"></select></label>
+      <p class="hint" id="organize-note"></p>
+      <div><button id="detach" type="button"></button><button type="button" id="cancel-organize" data-label="cancel"></button>
+        <button class="primary" data-label="apply"></button></div>
+    </form>
+  </dialog>
   <dialog id="motion">
     <form id="motion-form">
+      <section class="motion-values">
       <strong data-label="motionTitle"></strong>
       <p class="hint" id="motion-info"></p>
       <label id="target-row" hidden><span data-label="target"></span><select id="target"></select></label>
@@ -118,6 +136,7 @@
           <option value="in" data-label="easeIn"></option>
           <option value="out" data-label="easeOut"></option>
           <option value="smooth" data-label="smooth"></option>
+          <option value="custom" data-label="custom"></option>
         </select></label>
         <label>X (px)<input id="end-x" type="number" step="any" min="-53687091" max="53687091" required></label>
         <label>Y (px)<input id="end-y" type="number" step="any" min="-53687091" max="53687091" required></label>
@@ -127,7 +146,23 @@
       <label class="overwrite"><input id="overwrite" type="checkbox"><span data-label="overwrite"></span></label>
       <p class="hint" data-label="motionNote"></p>
       <p class="hint" id="morph-status" role="status" hidden></p>
-      <div><button id="cancel-motion" type="button" data-label="cancel"></button>
+      </section>
+      <section id="curves">
+        <section class="curve-head">
+          <b data-label="pathTitle"></b><button type="button" id="path-add" data-label="knot"></button>
+          <button type="button" id="path-remove" data-title="removeKnot">−</button>
+          <button type="button" id="path-reset" data-label="straight"></button>
+        </section>
+        <svg id="path-graph" class="graph" viewBox="0 0 360 184" data-title="pathHelp"></svg>
+        <p class="hint" data-label="pathHelp"></p>
+        <section class="curve-head"><b data-label="curveTitle"></b><output id="curve-points"></output>
+          <button type="button" id="curve-reset" data-label="linear"></button></section>
+        <svg id="time-graph" class="graph" viewBox="0 0 360 130" data-title="timeHelp"></svg>
+        <p class="hint" data-label="timeHelp"></p>
+        <label class="overwrite"><input type="checkbox" id="keep-guide"><span data-label="keepGuide"></span></label>
+      </section>
+      <div class="motion-actions"><button type="button" id="delete-guide" data-label="removeGuide" hidden></button>
+        <button id="cancel-motion" type="button" data-label="cancel"></button>
         <button type="submit" class="primary" data-label="createMotion"></button></div>
     </form>
   </dialog>

@@ -84,16 +84,24 @@ Open [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) and scrub through the 
 
 In **Edit stage** or **Edit timeline**, drag across the ruler to scrub. Open a `ShowFrame` tag to jump directly to its frame.
 
+**Ctrl+B** toggles the sidebar. **Ctrl+Enter** opens the stage or the selected editable asset. Drag the dividers to resize the library, preview timeline, layer strip or properties panel. Double-click a divider to restore its default size.
+
 | Action | In the timeline |
 | --- | --- |
 | Add a layer | Choose **＋ Layer**, then place an asset. SWF stores occupied layers at separate display depths. Deleting a layer keeps its assets in the library. |
 | Arrange layers | Drag a layer name or use the up and down arrows. The eye hides a layer and the padlock protects it from edits for this editing session. Reordering preserves mask groups. |
+| Group layers | Choose **Layer folder**, name the folder and select the last layer. Collapse, hide or lock the whole group from its header. |
+| Mask a range | Select a shape layer, choose **Mask layer**, then select the last layer to reveal through its outline. SWF Nova writes a native SWF mask. |
+| Draw a path | Choose **Motion guide** to draw a Bézier path. Add intermediate points, drag handles or hold **Shift** to align tangents. Use **Tween** to apply the path. |
+| Adjust speed | Drag the handles in **Progress**. Horizontal distance represents time and vertical distance represents progress. Reopen the first key to refine a draft before applying it to the SWF. |
 | Move a key | Select a frame and press **F6** to insert a key. Drag it to an empty cell in the same row without crossing another key. |
 | Copy frames | Select a key or **Shift+click** to extend the range on its layer. Press **Ctrl+C**, select the destination cell and press **Ctrl+V**. This also works between button states. |
 | Compare poses | Turn on **Onion skin** and choose one to three frames on either side. Earlier poses appear in blue and later poses in orange while paused. |
 | Tween a shape | Select a vector shape, choose **Shape**, then pick a second library shape with compatible contours and styles. Preview the midpoint, set the final frame and easing, then apply to store a native SWF morph. |
 | Animate an instance | Choose **Tween** and set the end frame, position, rotation, size and easing. SWF stores the motion frame by frame. **Ctrl+Z** undoes the entire tween. |
 | Edit a button | Select **Up**, **Over**, **Down** or **Hit** to adjust the instances in that state. After **Apply to SWF**, switch the preview back to **Interactive** to try it with your mouse. |
+
+Folder names and saved guides stay on this PC, keyed by file path and symbol. The SWF carries the mask and the resulting animation. Guide lines never appear during playback.
 
 <details>
 <summary><strong>Resources, output formats and shortcuts</strong></summary>

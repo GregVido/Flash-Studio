@@ -1,5 +1,7 @@
 import { timelineStrip, keyAt, authoredAt, snapshotKey } from './timeline-strip.js';
-import { angleBetween, rotate, interpolate, keyDestination, ease } from './timeline-motion.js';
+import { angleBetween, rotate, interpolate, keyDestination, ease, pathSampler } from './timeline-motion.js';
+import { curveEditor, geometry, validGuide } from './timeline-curves.js';
+import { initPanels, physicalDepths } from './timeline-panels.js';
 
 const $ = id => document.getElementById(id);
 const host = window.chrome?.webview;
@@ -9,6 +11,18 @@ const canvas = $('canvas');
 const ns = 'http://www.w3.org/2000/svg';
 const messages = {
   fr: {
+    resize: 'Glisser pour redimensionner · Double-clic pour réinitialiser', apply: 'Appliquer',
+    folderTitle: 'Dossier de calques', folderName: 'Nom du dossier', ungroup: 'Dégrouper',
+    folderInfo: 'Le dossier regroupe les lignes de cette plage sans changer leur ordre. Les dossiers et guides sont conservés sur ce PC.',
+    through: 'Jusqu’au calque', badFolder: 'Choisis un nom de dossier.',
+    maskTitle: 'Calque de masque', maskInfo: 'La forme sélectionnée révèle les calques de la plage. Le masque sera placé sous les calques masqués dans l’ordre des profondeurs SWF.',
+    maskOff: 'Retirer le masque', needLayers: 'Ajoute une autre couche à masquer.', maskTarget: 'Masquer jusqu’au calque',
+    guideTitle: 'Guide de mouvement', guideLabel: 'Guide', keepGuide: 'Conserver ce guide sur le calque',
+    removeGuide: 'Retirer le guide', custom: 'Personnalisé', curveTitle: 'Progression', pathTitle: 'Trajectoire',
+    knot: '＋ Point', removeKnot: 'Retirer le point intermédiaire sélectionné', straight: 'Ligne droite',
+    pathHelp: 'Déplace les points et les poignées. Maintiens Maj pour aligner les tangentes. Les repères sont espacés à temps égal.',
+    timeHelp: 'Temps en abscisse, progression en ordonnée. Déplace les poignées pour régler la vitesse.',
+    guideNote: 'Le guide reste invisible à la lecture. Utilise Interpolation pour appliquer son tracé au mouvement.',
     hide: 'Masquer dans l’éditeur', hideOff: 'Afficher le calque', lock: 'Verrouiller', lockOff: 'Déverrouiller',
     raise: 'Monter le calque', lower: 'Descendre le calque', copyKeys: 'Copier les images (Ctrl+C) · Maj+clic pour étendre',
     pasteKeys: 'Coller les images (Ctrl+V)', copied: n => n + ' image(s) copiée(s)', tooLong: 'Pas assez d’images disponibles.',
@@ -58,6 +72,18 @@ const messages = {
       t && `${t} texte${t > 1 ? 's modifiés' : ' modifié'}`].filter(Boolean).join(' · '),
   },
   en: {
+    resize: 'Drag to resize · Double-click to reset', apply: 'Apply',
+    folderTitle: 'Layer folder', folderName: 'Folder name', ungroup: 'Ungroup',
+    folderInfo: 'Group the rows in this range without changing their order. Folders and guides are stored on this PC.',
+    through: 'Through layer', badFolder: 'Choose a folder name.',
+    maskTitle: 'Mask layer', maskInfo: 'The selected shape reveals the layers in this range. Its SWF display depth will be below the masked layers.',
+    maskOff: 'Remove mask', needLayers: 'Add another layer to mask.', maskTarget: 'Mask through layer',
+    guideTitle: 'Motion guide', guideLabel: 'Guide', keepGuide: 'Keep this guide on the layer',
+    removeGuide: 'Remove guide', custom: 'Custom', curveTitle: 'Progress', pathTitle: 'Motion path',
+    knot: '＋ Point', removeKnot: 'Remove the selected intermediate point', straight: 'Straight line',
+    pathHelp: 'Drag the points and handles. Hold Shift to align tangents. The dots show positions at equal time intervals.',
+    timeHelp: 'Time runs horizontally and progress vertically. Drag the handles to adjust speed.',
+    guideNote: 'Guides stay hidden during playback. Choose Tween to apply this path to the motion.',
     hide: 'Hide in editor', hideOff: 'Show layer', lock: 'Lock layer', lockOff: 'Unlock layer',
     raise: 'Move layer up', lower: 'Move layer down', copyKeys: 'Copy frames (Ctrl+C) · Shift+click to extend',
     pasteKeys: 'Paste frames (Ctrl+V)', copied: n => n + ' frame(s) copied', tooLong: 'Not enough frames available.',
@@ -120,8 +146,15 @@ const layout = new Map(), newLayers = new Map(), original = new Map();
 let buttonMode = false, revision = 0, previewFrames = 1;
 const structural = () => buttonMode ? [] : [...layout.values()];
 const order = new Map(), hidden = new Set(), locked = new Set();
+const folders = new Map(), guides = new Map(), folded = new Set(), hiddenGuides = new Set(), masks = new Map();
+const curves = curveEditor();
+let initialDesign = '', designDirty = false;
+const nativeMasks = new Set();
+const isMask = d => masks.has(d) ? !!masks.get(d).end : nativeMasks.has(d);
 const blocked = depth => hidden.has(depth) || locked.has(depth);
-const controls = { order, hidden, locked, blocked, toggle: toggleLayer, reorder: moveLayer };
+const controls = { order, hidden, locked, blocked, toggle: toggleLayer, reorder: moveLayer,
+  folders, guides, folded, hiddenGuides, isMask, folderAction, guideAction, editGuide,
+  allFlagged: (folder, flags) => members(folder).every(d => flags.has(d)) };
 let clipboard, onion = false;
 const pendingGhosts = new Set(), requestedGhosts = new Set();
 let ghostCenter;
@@ -157,7 +190,8 @@ const matrixOf = i => editOf(i)?.matrix ?? i.matrix;
 const nameOf = i => editOf(i)?.name ?? i.name;
 const textOf = i => texts.get(i.character)?.text ?? i.text;
 const added = () => frameEdits.get('added') ?? 0;
-const dirty = () => instances.size > 0 || texts.size > 0 || sounds.size > 0 || added() > 0 || drawingChanged || layout.size > 0 || order.size > 0;
+const dirty = () => instances.size > 0 || texts.size > 0 || sounds.size > 0 || added() > 0 || drawingChanged ||
+  layout.size > 0 || order.size > 0 || masks.size > 0 || designDirty;
 const px = twips => twips / 20;
 const twips = pixels => Math.max(-(2 ** 30), Math.min(2 ** 30 - 1, Math.round(pixels * 20)));
 
@@ -179,7 +213,7 @@ function state(message = '', error = false) {
   $('status').classList.toggle('error', error);
   $('status').textContent = message || (placement ? labels.placementHint : [
     labels.dirty(instances.size, texts.size), added() && labels.frameAdded(added()), sounds.size && labels.soundAdded(sounds.size),
-    drawingChanged && labels.shapeChanged, (layout.size || order.size) && labels.layout
+    drawingChanged && labels.shapeChanged, (layout.size || order.size || masks.size || designDirty) && labels.layout
   ].filter(Boolean).join(' · '));
   $('save').disabled = saving || !dirty();
   $('undo').disabled = saving || !undo.length;
@@ -205,14 +239,24 @@ function toolState() {
   $('copy-keys').disabled = !active || index < 0 || (!item() && !controls.range);
   $('paste-keys').disabled = !editable || index < 0 || !clipboard;
   $('new-layer').disabled = !active;
+  $('folder').disabled = !active || index < 0;
+  const activeItem = item(), edit = activeItem && editOf(activeItem);
+  $('mask').disabled = buttonMode || !editable || index < 0 || (!isMask(selected) &&
+    !activeItem?.editable && !activeItem?.type?.startsWith('DefineMorphShape'));
+  $('mask').setAttribute('aria-pressed', !!isMask(selected));
+  $('guide').disabled = buttonMode || !editable || index < 0 || (!activeItem && !guides.has(selected));
+  $('guide').setAttribute('aria-pressed', guides.has(selected));
   $('drop-layer').disabled = !editable || index < 0;
   $('add-key').disabled = buttonMode || !editable || (!item() && !previousPose()) || !!instances.get(key(selected)) ||
     keyAt(timeline.track(selected)?.keys ?? [], frame)?.[0] === frame;
-  $('tween').disabled = buttonMode || !editable || frame === 65535 || !item();
-  $('morph').disabled = $('tween').disabled || !item()?.editable || item()?.mask || !!editOf(item())?.target;
+  const canTween = !buttonMode && editable && frame < 65535 && !!activeItem;
+  $('tween').disabled = !canTween || !!edit?.target;
+  $('morph').disabled = !canTween || !activeItem.editable || isMask(selected) || (!!edit?.target && !edit.tween?.morph);
 }
 
-function changed() {
+function changed(changes = []) {
+  if (changes.some(c => c.target === guides || c.target === folders))
+    designDirty = JSON.stringify(designData()) !== initialDesign;
   post('dirty', { value: dirty() });
   timeline.update(total, frame, selected);
   state();
@@ -253,7 +297,7 @@ function batch(changes) {
     }
   }
   redo.length = 0;
-  changed();
+  changed(changes);
 }
 
 function history(from, to, restore) {
@@ -268,7 +312,7 @@ function history(from, to, restore) {
   if (!buttonMode && entry.changes.some(c => c.target === layout)) reload(entry.frame);
   else if (frame !== entry.frame) request(entry.frame);
   else if (current) present(current, false);
-  changed();
+  changed(entry.changes);
 }
 
 function normalized(i, fields) {
@@ -402,6 +446,7 @@ function present(data, resetView) {
   const extras = placed();
   for (const i of extras) if (!hidden.has(i.depth)) drawPlaced(i);
   sortArtwork(artwork);
+  compositeMasks(artwork, frame);
   showOnion();
   if (extras.length) {
     const box = artwork.getBBox();
@@ -424,6 +469,7 @@ function present(data, resetView) {
   if (resetView || !view) view = { ...fitView };
   $('stage-status').textContent = data.omitted ? labels.omitted(data.omitted) : '';
   drawView();
+  drawGuides();
   showList();
   showFields();
   renderSounds();
@@ -516,7 +562,7 @@ function showList() {
     const name = document.createElement('strong');
     name.textContent = nameOf(i) || i.symbol || labels.unnamed;
     const type = document.createElement('small');
-    type.textContent = [`${i.type ?? ''} #${i.character}`, i.mask && labels.mask, !i.visible && labels.hidden]
+    type.textContent = [`${i.type ?? ''} #${i.character}`, (masks.has(i.depth) ? isMask(i.depth) : i.mask) && labels.mask, !i.visible && labels.hidden]
       .filter(Boolean).join(' · ');
     button.title = `${name.textContent} · ${type.textContent}`;
     identity.append(name, type);
@@ -551,6 +597,7 @@ function showFields() {
 function select(depth, reveal = false, revealTrack = true) {
   if (depth !== selected) controls.range = null;
   selected = depth;
+  drawGuides();
   toolState();
   timeline.show(frame, depth, revealTrack);
   const list = $('instances');
@@ -592,6 +639,7 @@ function schedule() {
 
 function setPlaying(value) {
   playing = value;
+  drawGuides();
   const caption = playing ? labels.pause : labels.play;
   $('play').title = caption;
   $('play').setAttribute('aria-label', caption);
@@ -712,6 +760,182 @@ function cancelPlacement() {
   state();
 }
 
+function designData(depths) {
+  const values = map => [...map].filter(([d]) => !depths || depths.has(d))
+    .map(([d,value]) => [depths?.get(d) ?? d, value]).sort(([a],[b]) => a-b);
+  return {folders: values(folders), guides: values(guides)};
+}
+function restoreDesign(data) {
+  folders.clear();
+  guides.clear();
+  for (const [map, list] of [[folders,data?.folders],[guides,data?.guides]]) {
+    if (!Array.isArray(list)) continue;
+    for (const row of list) {
+      if (!Array.isArray(row) || !original.has(row[0])) continue;
+      const value = row[1];
+      if (map === guides ? !buttonMode && validGuide(value) : typeof value === 'string' && value.length <= 64 && value.trim())
+        map.set(row[0],value);
+    }
+  }
+  initialDesign = JSON.stringify(designData());
+  designDirty = false;
+}
+function refreshWorkspace() {
+  timeline.update(total, frame, selected);
+  if (current?.frame === frame) present(current, false);
+}
+const members = folder => timeline.depths().filter(d => folders.get(d) === folder);
+function folderAction(folder, action) {
+  if (!ready || saving) return;
+  setPlaying(false);
+  if (action === 'edit') return organize('folder', members(folder)[0], folder);
+  if (action === 'fold') {
+    if (!folded.delete(folder)) folded.add(folder);
+  } else {
+    const flags = action === 'hide' ? hidden : locked;
+    const set = !controls.allFlagged(folder, flags);
+    for (const d of members(folder)) set ? flags.add(d) : flags.delete(d);
+  }
+  refreshWorkspace();
+}
+function guideAction(depth, action) {
+  if (action === 'edit') return editGuide(depth);
+  if (!hiddenGuides.delete(depth)) hiddenGuides.add(depth);
+  refreshWorkspace();
+}
+function drawGuides() {
+  stage.querySelector('[data-guides]')?.remove();
+  if (!guides.size || playing || buttonMode || !artwork) return;
+  const overlay = svg('g', {'data-guides':'', 'pointer-events':'none', fill:'none'});
+  for (const [d, guide] of guides) {
+    if (hiddenGuides.has(d) || hidden.has(d)) continue;
+    overlay.append(svg('path', {d:geometry(guide.path), stroke:'#4bd3bc',
+      'vector-effect':'non-scaling-stroke', 'stroke-width':1.7, 'stroke-dasharray':'5 4', opacity:selected===d?1:.7}));
+  }
+  stage.append(overlay);
+}
+
+let organizing;
+$('folder').onclick = () => organize('folder', selected);
+$('mask').onclick = () => organize('mask', selected);
+$('cancel-organize').onclick = () => $('organize').close();
+function organize(kind, depth, editing) {
+  if (!depth || saving) return;
+  setPlaying(false);
+  const rows = timeline.depths(), mask = kind === 'mask';
+  const name = editing ?? folders.get(depth);
+  const range = $('layer-end');
+  if (mask && rows.length < 2 && !isMask(depth)) return state(labels.needLayers,true);
+  organizing = {mask, depth, editing};
+  $('organize-title').textContent = (mask ? labels.maskTitle : labels.folderTitle) + ' · ' + depth;
+  $('organize-note').textContent = mask ? labels.maskInfo : labels.folderInfo;
+  $('folder-row').hidden = $('folder-name').disabled = mask;
+  $('folder-name').value = name ?? '';
+  $('range-label').textContent = mask ? labels.maskTarget : labels.through;
+  const choices = rows.filter(d=>!mask || d!==depth);
+  range.replaceChildren(...choices.map(d=>{
+    const key = timeline.track(d).keys.find(k=>k[1]);
+    return new Option(d+' · '+(key?.[3] || symbols.get(key?.[1])?.name || symbols.get(key?.[1])?.type || labels.layer),d);
+  }));
+  const index = rows.indexOf(depth);
+  const clipEnd = masks.get(depth)?.end ?? baseKey(depth,frame)?.[5];
+  const boundary = rows.find(d => d > depth && d <= clipEnd);
+  range.value = mask ? (masks.get(depth)?.end || boundary || rows[index-1] || rows[index+1]) : editing ? members(name).at(-1) : depth;
+  $('detach').hidden = mask ? !isMask(depth) : !name;
+  $('detach').textContent = mask ? labels.maskOff : labels.ungroup;
+  $('organize-form').querySelector('.primary').disabled = !choices.length;
+  $('organize').showModal();
+}
+$('detach').onclick = () => {
+  const {mask, depth, editing} = organizing;
+  $('organize').close();
+  if (mask) record(masks, depth, masks.get(depth), {end:0});
+  else batch((editing ? members(editing) : [depth]).map(d=>change(folders,d)));
+  refreshWorkspace();
+};
+$('organize-form').onsubmit = event => {
+  event.preventDefault();
+  const {mask, depth, editing} = organizing;
+  const end = Number($('layer-end').value), rows = timeline.depths();
+  const a = rows.indexOf(depth), b = rows.indexOf(end);
+  if (a < 0 || b < 0) return;
+  const range = rows.slice(Math.min(a,b), Math.max(a,b)+1);
+  const changes = [];
+  if (mask) {
+    // ClipDepth always covers larger physical depths. If the chosen art is
+    // below the mask in the editor, move just the mask behind that range.
+    if (range.some(blocked) || range.some(d=>d!==depth && isMask(d)) ||
+        (a < b && !canReorder(rows, depth, end))) {
+      $('organize-note').textContent = range.some(blocked) ? labels.blocked : labels.maskBoundary;
+      return;
+    }
+    const last = a < b ? rows[a+1] : end;
+    if (a < b) {
+      rows.splice(b,0,...rows.splice(a,1));
+      changes.push(change(order,'rows',rows));
+    }
+    changes.push(change(masks,depth,{end:last}));
+  } else {
+    const name = $('folder-name').value.trim();
+    if (!name) { $('organize-note').textContent = labels.badFolder; return; }
+    folded.delete(name);
+    const previous = editing ? members(editing) : [];
+    const next = new Set(range);
+    for (const d of new Set([...previous, ...range]))
+      changes.push(change(folders,d,next.has(d) ? name : undefined));
+  }
+  $('organize').close();
+  batch(changes);
+  refreshWorkspace();
+};
+
+function canReorder(rows, depth, target) {
+  const a = rows.indexOf(depth), b = rows.indexOf(target);
+  for (const [d,mask] of masks) {
+    if (!mask.end) continue;
+    const bottom = rows.indexOf(d), top = rows.indexOf(mask.end);
+    const zone = n => n<top ? 0 : n===top ? 1 : n<bottom ? 2 : n===bottom ? 3 : 4;
+    if (zone(a)!==zone(b)) return false;
+  }
+  for (const [d,keys] of original) {
+    if (layout.has(key(d,0))) continue;
+    for (const k of keys) {
+      if (!(k[5]>d)) continue;
+      const group = value => value<d ? 0 : value===d ? 1 : value<=k[5] ? 2 : 3;
+      if (group(depth)!==group(target)) return false;
+    }
+  }
+  return true;
+}
+
+function compositeMasks(root, n) {
+  if (buttonMode || (!masks.size && root===artwork && !current?.instances.some(i=>i.mask))) return;
+  const rows = timeline.depths(), physical = physicalDepths(rows);
+  const nodes = new Map(Array.from(root.children).filter(el=>el.hasAttribute('data-depth')).map(el=>[+el.dataset.depth,el]));
+  const clips = [];
+  for (const [d,node] of nodes) {
+    const end = masks.has(d) ? physical.get(masks.get(d).end) : baseKey(d,n)?.[5];
+    if (!(end>physical.get(d))) continue;
+    const id = 'clip-'+n+'-'+d;
+    const defs = svg('defs'), mask = svg('mask',{id,'mask-type':'alpha'});
+    mask.append(node);
+    defs.append(mask);
+    root.prepend(defs);
+    clips.push({start:physical.get(d),end,id});
+  }
+  for (const [d,node] of nodes) {
+    if (node.parentNode!==root) continue;
+    let child = node;
+    for (const {start,end,id} of clips) {
+      if (physical.get(d)<=start || physical.get(d)>end) continue;
+      const group = svg('g',{mask:'url(#'+id+')'});
+      child.replaceWith(group);
+      group.append(child);
+      child = group;
+    }
+  }
+}
+
 function toggleLayer(depth, kind) {
   if (!ready || saving) return;
   setPlaying(false);
@@ -730,14 +954,7 @@ function moveLayer(depth, target) {
   if (from < 0 || to < 0) return;
   const crossed = rows.slice(Math.min(from, to), Math.max(from, to) + 1);
   if (crossed.some(blocked)) return state(labels.blocked, true);
-  for (const [d, keys] of original) {
-    if (layout.has(key(d, 0))) continue;
-    for (const k of keys) {
-      if (!(k[5] > d)) continue;
-      const group = value => value < d ? 0 : value === d ? 1 : value <= k[5] ? 2 : 3;
-      if (group(depth) !== group(target)) return state(labels.maskBoundary, true);
-    }
-  }
+  if (!canReorder(rows, depth, target)) return state(labels.maskBoundary, true);
   setPlaying(false);
   rows.splice(to, 0, ...rows.splice(from, 1));
   const natural = rows.every((d, i) => !i || d < rows[i - 1]);
@@ -846,9 +1063,10 @@ function showOnion() {
         const image = symbolImages.get(imageKey(edit));
         if (!image) { requestSymbol(edit); continue; }
         const [x, y, width, height] = image.box;
-        ghost.append(svg('image', { x, y, width, height, href: image.url,
+        ghost.append(svg('image', { x, y, width, height, href: image.url, 'data-depth':edit.depth,
           transform: 'matrix(' + [...(edit.matrix ?? [1, 0, 0, 1]), edit.x ?? 0, edit.y ?? 0].join(' ') + ')' }));
       }
+      compositeMasks(ghost, n);
       group.append(ghost);
     }
   }
@@ -897,6 +1115,8 @@ $('drop-layer').onclick = () => {
   if (!timeline.track(depth)) return;
   const changes = [];
   if (newLayers.has(depth)) changes.push(change(newLayers, depth));
+  for (const map of [folders, guides, masks]) if (map.has(depth)) changes.push(change(map, depth));
+  for (const [d, mask] of masks) if (mask.end === depth) changes.push(change(masks, d, {end:0}));
   for (const [id, edit] of instances) if (edit.depth === depth) changes.push(change(instances, id));
   for (const [id, move] of layout) if (move.depth === depth) changes.push(change(layout, id));
   if (original.has(depth)) {
@@ -981,8 +1201,22 @@ function moveKey(depth, from, to) {
 let motion;
 $('tween').onclick = () => openMotion(false);
 $('morph').onclick = () => openMotion(true);
-function openMotion(morph) {
-  const instance = item();
+function editGuide(depth) {
+  if (!depth || saving || buttonMode || blocked(depth)) return;
+  select(depth);
+  openMotion(false,true);
+}
+$('guide').onclick = () => editGuide(selected);
+$('delete-guide').onclick = () => {
+  $('motion').close();
+  record(guides, selected, guides.get(selected), undefined);
+  refreshWorkspace();
+};
+function openMotion(morph, guideOnly = false) {
+  const saved = instances.get(key(selected))?.tween;
+  const draft = !guideOnly && saved?.morph === morph ? saved : null;
+  const guide = (draft?.linked ? guides.get(selected) : null) ?? draft?.guide ?? guides.get(selected);
+  const instance = item() ?? (guideOnly && guide ? {depth:selected,x:guide.path[0][0],y:guide.path[0][1],matrix:[1,0,0,1]} : null);
   if (!instance || buttonMode || saving || blocked(selected)) return;
   setPlaying(false);
   const [x, y] = position(instance);
@@ -1000,8 +1234,10 @@ function openMotion(morph) {
   const matrix = same ? pending?.matrix ?? values.slice(0, 4) : null;
   const target = matrix?.length === 4 ? matrix : start.matrix;
   const turn = angleBetween(start.matrix, target);
-  motion = { start, target, turn, instance, end: same ? end : null, morph };
-  $('motion').querySelector('strong').textContent = morph ? labels.morphTitle : labels.motionTitle;
+  motion = { start, target, turn, instance, end: same ? end : null, morph, guideOnly };
+  if (draft) Object.assign(motion, {target:draft.target, turn:draft.turn, end:draft.end});
+  $('motion').querySelector('strong').textContent = guideOnly ? labels.guideTitle : morph ? labels.morphTitle : labels.motionTitle;
+  $('motion').querySelector('.primary').textContent = guideOnly ? labels.apply : labels.createMotion;
   $('motion').querySelector('[data-label="motionNote"]').textContent = morph ? labels.morphNote : labels.motionNote;
   $('target-row').hidden = !morph;
   $('morph-preview').hidden = $('morph-status').hidden = true;
@@ -1010,7 +1246,7 @@ function openMotion(morph) {
     const choices = [...symbols.values()].filter(s => s.editable && s.character !== instance.character);
     if (!choices.length) return state(labels.noTarget, true);
     $('target').replaceChildren(...choices.map(s => new Option('#' + s.character + ' · ' + (s.name || s.type), s.character)));
-    if (same) $('target').value = nextId;
+    if (draft || same) $('target').value = draft?.targetId ?? nextId;
   }
   $('motion-info').textContent = labels.depth + ' ' + selected + ' · ' + labels.frame + ' ' + frame + ' · ' + fps + ' fps';
   $('end-frame').min = frame + 1;
@@ -1018,9 +1254,17 @@ function openMotion(morph) {
   $('end-frame').value = same ? end : Math.min(65535, frame + 12, end - 1 > frame ? end - 1 : 65535);
   $('end-x').value = same ? px(pending?.x ?? values[4] ?? x) : px(x) + (morph ? 0 : 100);
   $('end-y').value = same ? px(pending?.y ?? values[5] ?? y) : px(y);
-  $('turn').value = turn;
-  $('end-scale').value = 100;
+  $('turn').value = draft?.rotation ?? turn;
+  $('end-scale').value = draft ? draft.scale * 100 : 100;
+  // Keep the existing span intact when refining a draft. Never opt in to
+  // overwriting unrelated keys just because they fall inside that span.
+  if (draft) $('end-frame').value = draft.last;
   $('overwrite').checked = false;
+  $('end-frame').disabled = guideOnly || !!draft;
+  motion.draft = draft;
+  if (guideOnly) $('motion-info').textContent = labels.guideNote;
+  curves.load(start,guide,guideOnly);
+  if (draft) $('keep-guide').checked = draft.linked && guides.has(selected);
   $('motion').showModal();
   if (morph) validateMorph();
 }
@@ -1047,6 +1291,17 @@ $('motion-form').onsubmit = event => {
   event.preventDefault();
   const { start, instance, end, target, turn, morph } = motion;
   if ($('motion').querySelector('.primary').disabled) return;
+  const guide = curves.value();
+  if (!validGuide(guide)) return;
+  if (motion.guideOnly) {
+    hiddenGuides.delete(selected);
+    record(guides, selected, guides.get(selected), guide);
+    $('motion').close();
+    refreshWorkspace();
+    fitWorkspace();
+    return;
+  }
+  const sample = pathSampler(guide.path);
   const targetId = morph ? Number($('target').value) : null;
   const last = $('end-frame').valueAsNumber;
   const rotation = $('turn').valueAsNumber;
@@ -1056,22 +1311,28 @@ $('motion-form').onsubmit = event => {
   const depth = instance.depth;
   const keys = timeline.track(depth).keys;
   const changes = [];
+  if ($('keep-guide').checked) changes.push(change(guides,depth,guide));
   if (last > total) changes.push(change(frameEdits, 'added', last - originalTotal));
   for (let n = frame; n <= last; n++) {
     const id = key(depth, n), prior = instances.get(id);
     const authored = authoredAt(keys, n, originalTotal);
     const occupied = prior?.character || authored?.[1];
+    const refining = motion.draft && prior?.spanStart === frame;
     if (prior?.remove || (occupied && occupied !== instance.character && !(morph && n === last && occupied === targetId)) ||
         (morph && (authored?.[2] & 1)) ||
-        (n > frame && n < last && (prior || authored?.[0] === n) && !$('overwrite').checked)) {
+        (n > frame && n < last && !refining && (prior || authored?.[0] === n) && !$('overwrite').checked)) {
       $('motion').close();
       return state(labels.limit, true);
     }
-    const pose = interpolate(start, finish, rotation, (n - frame) / (last - frame), $('easing').value);
+    const pose = interpolate(start, finish, rotation, (n - frame) / (last - frame), guide.easing, sample);
     const edit = { ...prior, frame: n, depth, ...pose, motion: true, endpoint: n === frame || n === last };
+    if (n === frame) edit.tween = {last, rotation, scale, end, target, turn, morph, targetId, guide, linked:$('keep-guide').checked};
+    else if (n !== last) delete edit.tween;
+    if (n !== last) edit.spanStart = frame;
+    else delete edit.spanStart;
     if (morph) {
       edit.target = targetId;
-      edit.ratio = Math.round(ease((n - frame) / (last - frame), $('easing').value) * 65535);
+      edit.ratio = Math.round(ease((n - frame) / (last - frame), guide.easing) * 65535);
       edit.replace = !!authored?.[1];
       if (edit.replace && !prior?.character) {
         edit.sourceFrame = authored.sourceFrame ?? authored[0];
@@ -1275,7 +1536,23 @@ $('frame').onchange = event => {
 };
 $('zoom-in').onclick = () => zoom(1.25);
 $('zoom-out').onclick = () => zoom(0.8);
-$('fit').onclick = () => { if (fitView) { view = { ...fitView }; drawView(); showSelection(); } };
+function fitWorkspace() {
+  if (!fitView) return;
+  view = { ...fitView };
+  const overlay = stage.querySelector('[data-guides]');
+  if (overlay?.childElementCount) {
+    const box = overlay.getBBox(), margin = Math.max(box.width, box.height) * .05;
+    const right = Math.max(view.x + view.width, box.x + box.width + margin);
+    const bottom = Math.max(view.y + view.height, box.y + box.height + margin);
+    view.x = Math.min(view.x, box.x - margin);
+    view.y = Math.min(view.y, box.y - margin);
+    view.width = right - view.x;
+    view.height = bottom - view.y;
+  }
+  drawView();
+  showSelection();
+}
+$('fit').onclick = fitWorkspace;
 $('undo').onclick = () => history(undo, redo, 'before');
 $('redo').onclick = () => history(redo, undo, 'after');
 
@@ -1293,8 +1570,12 @@ function save() {
   setPlaying(false);
   saving = true;
   state();
+  const depths = physicalDepths(timeline.depths());
+  const ranges = [...masks].map(([d,m]) => ({depth:depths.get(d), end:depths.get(m.end) ?? 0}));
   post('save', { frame, layout: structural(), order: order.size ? timeline.depths() : [], added: added(),
-    instances: [...instances.values()], texts: [...texts.values()], sounds: [...sounds.values()] });
+    masks: ranges, design: designData(depths),
+    instances: Array.from(instances.values(), ({tween, spanStart, ...edit}) => edit),
+    texts: [...texts.values()], sounds: [...sounds.values()] });
 }
 
 $('close').onclick = close;
@@ -1303,7 +1584,7 @@ $('discard-edits').onclick = () => post('close');
 $('save').onclick = save;
 
 document.addEventListener('keydown', event => {
-  if ($('motion').open) return;
+  if ($('motion').open || $('organize').open) return;
   if (event.ctrlKey && event.key.toLowerCase() === 's') {
     event.preventDefault();
     save();
@@ -1354,7 +1635,13 @@ host?.addEventListener('message', ({ data }) => {
       localize(data.locale);
       buttonMode = !!data.button;
       original.clear();
-      for (const row of data.tracks ?? []) if (row.kind === 'layer') original.set(row.depth, row.keys);
+      nativeMasks.clear();
+      for (const row of data.tracks ?? []) if (row.kind === 'layer') {
+        original.set(row.depth, row.keys);
+        if (row.keys.some(k => k[5] > row.depth)) nativeMasks.add(row.depth);
+      }
+      restoreDesign(data.design);
+      $('mask').hidden = $('guide').hidden = buttonMode;
       for (const id of ['add-frame', 'add-key', 'tween', 'morph', 'onion-tools', 'track-tip', 'play']) $(id).hidden = buttonMode;
       $('name').parentElement.hidden = document.querySelector('[data-label="renameHint"]').hidden = buttonMode;
       timeline.load(data, labels);
@@ -1437,4 +1724,5 @@ host?.addEventListener('message', ({ data }) => {
   }
 });
 localize('fr');
+initPanels(() => { if (view) { drawView(); showSelection(); } });
 post('ready');

@@ -6,11 +6,13 @@
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Markup.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
+#include <winrt/Microsoft.UI.Input.h>
 #include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <deque>
 #include <format>
+#include <fstream>
 #include <map>
 #include <tuple>
 #include <unordered_map>
@@ -129,6 +131,28 @@ void Workspace::build_modes(const Grid& workspace)
                 switch_mode(static_cast<Mode>(i));
         });
         tabs.Children().Append(tab);
+    }
+    tabs.Children().Append(divider());
+    const bool fr = language() == Language::french;
+    for (bool reset : {false, true})
+    {
+        Button action;
+        action.HorizontalAlignment(HorizontalAlignment::Stretch);
+        action.CornerRadius({8,8,8,8});
+        action.Content(glyph(reset ? L'\uE777' : L'\uE700', 16, secondary));
+        const auto title = reset ? (fr ? L"Réinitialiser les panneaux" : L"Reset panels") :
+            (fr ? L"Afficher ou masquer la barre latérale   Ctrl+B" : L"Toggle sidebar   Ctrl+B");
+        ToolTipService::SetToolTip(action, box_value(hstring(title)));
+        Automation::AutomationProperties::SetName(action, title);
+        action.Click([this, reset](auto&&, auto&&)
+        {
+            if (!reset) return toggle_sidebar();
+            panel_sizes_ = {};
+            sidebar_hidden_ = false;
+            size_panels();
+            remember_panels();
+        });
+        tabs.Children().Append(action);
     }
     ScrollViewer rail;
     rail.VerticalScrollBarVisibility(ScrollBarVisibility::Hidden);
@@ -361,6 +385,120 @@ void Workspace::build_gallery()
     place(gallery_, tiles_, 2);
 }
 
+void Workspace::remember_panels() const
+{
+    try
+    {
+        const auto path = settings_path(L"panels.txt");
+        std::filesystem::create_directories(path.parent_path());
+        std::ofstream(path) << panel_sizes_[0] << ' ' << panel_sizes_[1] << ' ' << panel_sizes_[2];
+    }
+    catch (const std::exception&) {}
+}
+
+void Workspace::toggle_sidebar()
+{
+    sidebar_hidden_ = !sidebar_hidden_;
+    size_panels();
+}
+
+void Workspace::size_panels()
+{
+    if (!outline_handle_) return;
+    const auto columns = mode_content_.ColumnDefinitions();
+    const auto width = std::max(480., mode_content_.ActualWidth());
+    const auto actual = [&](unsigned i, double fallback, double min, double max)
+    {
+        return std::clamp(panel_sizes_[i] > 0 ? panel_sizes_[i] : fallback, min, std::max(min, max));
+    };
+    const auto side = sidebar_hidden_ ? 0. : actual(0, root_.ActualWidth() < 1100 ? 176 : 222, 155, width * .42);
+    library_panel_.Visibility(sidebar_hidden_ ? Visibility::Collapsed : Visibility::Visible);
+    library_handle_.Visibility(library_panel_.Visibility());
+    columns.GetAt(0).Width({side, GridUnitType::Pixel});
+    const auto space = width - side - 14;
+    tags_handle_.Visibility(listing_.Visibility());
+    const auto middle = columns.GetAt(1);
+    if (mode_ == Mode::tags && panel_sizes_[1] > 0)
+        middle.Width({actual(1, 320, 185, space - 310), GridUnitType::Pixel});
+    else middle.Width({.65, GridUnitType::Star});
+    outline_handle_.Visibility(outline_.Visibility());
+    const auto outline = actual(2, root_.ActualWidth() < 990 ? 173 : 233, 148, space - 295);
+    outline_column_.Width({outline_.Visibility() == Visibility::Visible ? outline : 0., GridUnitType::Pixel});
+}
+
+void Workspace::build_panel_handles(const Grid& preview)
+{
+    try
+    {
+        std::ifstream file(settings_path(L"panels.txt"));
+        for (auto& width : panel_sizes_)
+            if (!(file >> width) || !std::isfinite(width)) width = 0;
+    }
+    catch (const std::exception&) {}
+    const auto create = [&](unsigned index)
+    {
+        Border handle;
+        handle.Width(index == 2 ? 9 : 7);
+        handle.HorizontalAlignment(index == 2 ? HorizontalAlignment::Left : HorizontalAlignment::Right);
+        handle.Margin(index == 2 ? pad(0, 0, 0, 0) : pad(0, 0, -7, 0));
+        handle.Background(brush(base));
+        Border line;
+        line.CornerRadius({2,2,2,2});
+        line.Width(3);
+        line.Height(46);
+        line.Background(brush(stroke));
+        handle.Child(line);
+        const bool fr = language() == Language::french;
+        const auto hint = fr ? L"Glisser pour redimensionner · Double-clic pour réinitialiser" :
+            L"Drag to resize · Double-click to reset";
+        ToolTipService::SetToolTip(handle, box_value(hstring(hint)));
+        Automation::AutomationProperties::SetName(handle, hint);
+        struct Drag { std::optional<unsigned> id; double x{}, width{}; };
+        auto drag = std::make_shared<Drag>();
+        handle.PointerEntered([line](auto&&, auto&&) { line.Background(brush(accent)); });
+        handle.PointerExited([line, drag](auto&&, auto&&) { if (!drag->id) line.Background(brush(stroke)); });
+        handle.PointerPressed([this, index, drag](const IInspectable& sender, const Input::PointerRoutedEventArgs& e)
+        {
+            const auto point = e.GetCurrentPoint(root_);
+            if (!point.Properties().IsLeftButtonPressed() || !sender.as<Border>().CapturePointer(e.Pointer())) return;
+            drag->id = e.Pointer().PointerId();
+            drag->x = point.Position().X;
+            drag->width = index == 2 ? outline_column_.ActualWidth() : mode_content_.ColumnDefinitions().GetAt(index).ActualWidth();
+            e.Handled(true);
+        });
+        handle.PointerMoved([this, index, drag](auto&&, const Input::PointerRoutedEventArgs& e)
+        {
+            SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+            if (drag->id != e.Pointer().PointerId()) return;
+            const auto dx = e.GetCurrentPoint(root_).Position().X - drag->x;
+            if (std::abs(dx) < 1) return;
+            panel_sizes_[index] = std::max(1., drag->width + (index == 2 ? -dx : dx));
+            size_panels();
+            e.Handled(true);
+        });
+        handle.PointerCaptureLost([this, line, drag](auto&&, auto&&)
+        {
+            drag->id.reset();
+            line.Background(brush(stroke));
+            remember_panels();
+        });
+        handle.DoubleTapped([this, index](auto&&, auto&&)
+        {
+            panel_sizes_[index] = 0;
+            size_panels();
+            remember_panels();
+        });
+        place(index == 2 ? preview : mode_content_, handle, 0, index == 0 ? 0 : 1);
+        return handle;
+    };
+    library_handle_ = create(0);
+    tags_handle_ = create(1);
+    outline_handle_ = create(2);
+    outline_.Margin(pad(9,12,12,12));
+    mode_content_.SizeChanged([this](auto&&, auto&&) { size_panels(); });
+    size_panels();
+}
+
 void Workspace::update_layout()
 {
     if (!outline_ || !gallery_ || !listing_)
@@ -398,7 +536,7 @@ void Workspace::update_layout()
     source_create_.IsEnabled(can_edit() && movie_ && (flash::supports_as3_class_creation(*movie_) || flash::supports_avm1_classes(*movie_)) && !source_session_);
     outline_.Visibility(visibility(outline_open));
     toggle_outline_.Visibility(visibility(class_open));
-    outline_column_.Width({outline_open ? (root_.ActualWidth() < 990 ? 173.0 : 233.0) : 0.0, GridUnitType::Pixel});
+    size_panels();
     inspector_.Visibility(visibility(!gallery_mode || gallery_selection));
     Grid::SetColumn(inspector_, mode_ == Mode::tags ? 2 : 1);
     Grid::SetColumnSpan(inspector_, mode_ == Mode::tags ? 1 : 2);

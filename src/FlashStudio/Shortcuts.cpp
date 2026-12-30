@@ -32,6 +32,8 @@ constexpr Shortcut shortcuts[]{
     {VirtualKey::Number2, ctrl, L"stage", L"Ctrl+2", L"Scène"},
     {VirtualKey::Number3, ctrl, L"scripts", L"Ctrl+3", L"Scripts"},
     {VirtualKey::Number4, ctrl, L"tags", L"Ctrl+4", L"Tags SWF"},
+    {VirtualKey::B, ctrl, L"sidebar", L"Ctrl+B", L"Bibliothèque"},
+    {VirtualKey::Enter, ctrl, L"editAsset", L"Ctrl+Entrée", L"Éditer la timeline"},
     {VirtualKey::F, ctrl, L"", L"Ctrl+F", L"Rechercher dans la vue active"},
     {VirtualKey::F, ctrl | shift, L"search", L"Ctrl+Maj+F", L"Rechercher dans les SWF ouverts"},
     {VirtualKey::F12, shift, L"", L"Maj+F12", L"Références de l’identifiant dans le code"},
@@ -84,6 +86,17 @@ bool Workspace::run_shortcut(std::wstring_view action)
     }
     else if (action == L"resources")
         switch_mode(Mode::resources);
+    else if (action == L"sidebar")
+        toggle_sidebar();
+    else if (action == L"editAsset")
+    {
+        if (!can_edit() || source_session_ || mode_ == Mode::scripts) return false;
+        if (mode_ == Mode::stage) edit_shape(displayed_frame(), true);
+        else if (!selected_) return false;
+        else if (sprite_edit_.Visibility() == Visibility::Visible) edit_shape(displayed_frame());
+        else if (shape_edit_.Visibility() == Visibility::Visible) edit_shape();
+        else return false;
+    }
     else if (action == L"stage")
         switch_mode(Mode::stage);
     else if (action == L"scripts")

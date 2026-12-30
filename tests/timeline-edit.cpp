@@ -3,7 +3,9 @@
 #include "ResourceEditing.hpp"
 #include "ShapeEditing.hpp"
 #include "TimelineData.hpp"
+#include <algorithm>
 #include <cassert>
+#include <cstring>
 #include <iostream>
 
 using namespace flash;
@@ -161,6 +163,38 @@ static void check_layers_and_morphs(bool nested)
     auto swapped = reopen(timeline::reorder(source, symbol, reversed));
     assert(edit_frame_preview(swapped, symbol, 4).instances.at(0).character == b);
     assert(edit_frame_preview(swapped, symbol, 4).instances.at(1).name == "base");
+    const timeline::Mask clip_range{depth, items[1].depth};
+    const auto clipped = reopen(timeline::set_masks(source, symbol, {&clip_range, 1}));
+    assert(edit_frame_preview(clipped, symbol, 5).instances.at(0).mask);
+    auto preview = render_frame(clipped, 3, symbol);
+    const std::string svg(preview.image.bytes.begin(), preview.image.bytes.end());
+    assert(svg.find("clip-path=") != std::string::npos);
+    if (nested)
+    {
+        // Check the actual Direct2D render. A grouped clipPath can silently
+        // hide the entire oval even when the SVG markup looks correct.
+        const auto bmp = convert_image(preview.image, L".bmp").bytes;
+        const auto field = [&](size_t offset) {
+            std::uint32_t value{};
+            assert(offset + sizeof(value) <= bmp.size());
+            std::memcpy(&value, bmp.data() + offset, sizeof(value));
+            return value;
+        };
+        assert(field(18) == 90 && field(22) == 90 && bmp.at(28) == 32);
+        const auto pixel = [&](unsigned x, unsigned y) {
+            return field(field(10) + ((89 - y) * 90 + x) * 4);
+        };
+        assert(pixel(45, 45) == 0xff0050ff);
+        assert((pixel(45, 85) >> 24) == 0);
+        assert((pixel(1, 45) >> 24) == 0);
+    }
+    const timeline::Mask release{depth, 0};
+    const auto unmasked = reopen(timeline::set_masks(clipped, symbol, {&release, 1}));
+    assert(!edit_frame_preview(unmasked, symbol, 5).instances.at(0).mask);
+    assert(edit_frame_preview(unmasked, symbol, 5).instances.at(0).name == "base");
+    assert(source.tags().size() == unmasked.tags().size());
+    for (std::size_t i = 0; i < source.tags().size(); ++i)
+        assert(std::ranges::equal(source.data(i), unmasked.data(i)));
     if (!nested)
     {
         // Moving the mask above its child would expose content.
@@ -210,6 +244,21 @@ static void check_layers_and_morphs(bool nested)
         }
     }, nullptr);
     assert(keys == 3);
+    const auto animated_mask = reopen(timeline::set_masks(result, target, {&clip_range, 1}));
+    for (unsigned frame = 1; frame <= 6; ++frame)
+    {
+        const auto instance = edit_frame_preview(animated_mask, target, frame).instances.at(0);
+        assert(instance.mask);
+        assert(instance.character == (frame >= 2 && frame <= 4 ? id : a));
+        const auto rendered = render_frame(animated_mask, frame, target);
+        assert(rendered.omitted == 0);
+        const std::string markup(rendered.image.bytes.begin(), rendered.image.bytes.end());
+        assert(markup.find("clip-path=") != std::string::npos);
+    }
+    const auto released = reopen(timeline::set_masks(animated_mask, target, {&release, 1}));
+    assert(result.tags().size() == released.tags().size());
+    for (std::size_t i = 0; i < result.tags().size(); ++i)
+        assert(std::ranges::equal(result.data(i), released.data(i)));
     const auto restored = edit_frame_preview(result, target, 5).instances.at(0);
     assert(restored.character == a && restored.name == "base");
     SpriteInstanceEdit paste{5, depth};

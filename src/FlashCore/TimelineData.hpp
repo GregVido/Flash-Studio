@@ -84,6 +84,8 @@ struct Track
 std::vector<Track> tracks(const Movie& movie, std::optional<std::size_t> symbol);
 // Rows are the original SWF depths in the desired front-to-back order.
 Movie reorder(const Movie& movie, std::optional<std::size_t> symbol, std::span<const unsigned> rows);
+struct Mask { unsigned depth, end; }; // end == 0 removes the mask
+Movie set_masks(const Movie& movie, std::optional<std::size_t> symbol, std::span<const Mask> changes);
 struct CopySource { unsigned frame, depth; std::size_t edit; };
 Asset copy_preview(const Movie& movie, std::optional<std::size_t> symbol, unsigned frame, unsigned depth, unsigned character);
 void copy_styles(const Movie& movie, std::optional<std::size_t> symbol, std::span<const CopySource> sources,

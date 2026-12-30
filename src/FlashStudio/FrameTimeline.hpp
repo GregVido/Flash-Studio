@@ -18,6 +18,7 @@ public:
     static const wchar_t* state_name(unsigned state);
 
 private:
+    void resize_tracks(unsigned capacity);
     void layout();
     void draw();
     void position();
@@ -33,7 +34,7 @@ private:
     winrt::Microsoft::UI::Xaml::Controls::Border head_, line_;
     winrt::Microsoft::UI::Xaml::Controls::Primitives::ScrollBar horizontal_, vertical_;
     unsigned count_ = 1, frame_ = 1, rows_ = 1, visible_ = 1, first_ = 1, top_ = 0;
-    unsigned zoom_ = 2;
+    unsigned zoom_ = 2, capacity_ = 5;
     double width_ = 0, gutter_ = 0, cell_ = 0;
     bool button_ = false, dragging_ = false;
 };

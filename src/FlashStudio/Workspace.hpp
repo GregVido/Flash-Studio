@@ -106,6 +106,7 @@ private:
         bool dirty = false;
         std::wstring unsaved_name;
         bool read_only = false;
+        std::map<unsigned, std::string> timeline_designs;
     };
     struct FramePlayback;
     struct ScriptTarget
@@ -122,6 +123,15 @@ private:
     void sync_shape_theme();
     winrt::fire_and_forget show_settings();
     void build_modes(const winrt::Microsoft::UI::Xaml::Controls::Grid& header);
+    void build_panel_handles(const winrt::Microsoft::UI::Xaml::Controls::Grid& preview);
+    void size_panels();
+    void remember_panels() const;
+    void toggle_sidebar();
+    static void save_timeline_designs(const OpenDocument& document);
+    std::array<double, 3> panel_sizes_{};
+    bool sidebar_hidden_ = false;
+    winrt::Microsoft::UI::Xaml::Controls::Grid library_panel_{nullptr};
+    winrt::Microsoft::UI::Xaml::Controls::Border library_handle_{nullptr}, tags_handle_{nullptr}, outline_handle_{nullptr};
     void build_stage_workspace(const winrt::Microsoft::UI::Xaml::Controls::Grid& sidebar);
     void refresh_stage_workspace();
     winrt::fire_and_forget new_movie();

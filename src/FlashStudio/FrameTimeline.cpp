@@ -5,6 +5,7 @@
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 
 namespace studio
 {
@@ -56,12 +57,57 @@ FrameTimeline::FrameTimeline(std::function<void(unsigned)> seek) : seek_(std::mo
 {
     row(panel_);
     row(panel_);
+    row(panel_);
     column(panel_, 1, GridUnitType::Star);
     column(panel_, 1, GridUnitType::Auto);
     canvas_.Background(brush(ui::panel));
     canvas_.Height(ruler + row_height);
     Automation::AutomationProperties::SetName(canvas_, tr(L"Chronologie"));
-    place(panel_, canvas_, 0);
+    try { std::ifstream(settings_path(L"timeline-rows.txt")) >> capacity_; }
+    catch (const std::exception&) {}
+    capacity_ = std::clamp(capacity_, 1u, 16u);
+    Border handle, grip;
+    handle.Height(8);
+    handle.Background(brush(base));
+    grip.Width(46);
+    grip.Height(3);
+    grip.Background(brush(stroke));
+    grip.CornerRadius({2,2,2,2});
+    handle.Child(grip);
+    Grid::SetColumnSpan(handle, 2);
+    ToolTipService::SetToolTip(handle, box_value(hstring(language() == Language::french ?
+        L"Glisser pour ajuster le nombre de calques · Double-clic pour réinitialiser" :
+        L"Drag to resize the timeline · Double-click to reset")));
+    auto remember = [this]
+    {
+        try { std::ofstream(settings_path(L"timeline-rows.txt")) << capacity_; }
+        catch (const std::exception&) {}
+    };
+    auto start = std::make_shared<std::optional<double>>();
+    handle.PointerPressed([this, start](const winrt::Windows::Foundation::IInspectable& sender, const Input::PointerRoutedEventArgs& e)
+    {
+        const auto p = e.GetCurrentPoint(nullptr);
+        if (p.Properties().IsLeftButtonPressed() && sender.as<Border>().CapturePointer(e.Pointer()))
+        {
+            *start = p.Position().Y + rows_ * row_height;
+            e.Handled(true);
+        }
+    });
+    handle.PointerMoved([this, start](auto&&, const Input::PointerRoutedEventArgs& e)
+    {
+        SetCursor(LoadCursorW(nullptr, IDC_SIZENS));
+        if (!*start) return;
+        const auto top = e.GetCurrentPoint(nullptr).Position().Y;
+        const auto max_rows = std::clamp(std::floor(panel_.XamlRoot().Size().Height * .42 / row_height), 1., 16.);
+        resize_tracks(static_cast<unsigned>(std::clamp(std::round((**start - top) / row_height), 1., max_rows)));
+        e.Handled(true);
+    });
+    handle.PointerEntered([grip](auto&&, auto&&) { grip.Background(brush(accent)); });
+    handle.PointerExited([grip](auto&&, auto&&) { grip.Background(brush(stroke)); });
+    handle.PointerCaptureLost([start, remember](auto&&, auto&&) { start->reset(); remember(); });
+    handle.DoubleTapped([this, remember](auto&&, auto&&) { resize_tracks(5); remember(); });
+    place(panel_, handle, 0);
+    place(panel_, canvas_, 1);
     horizontal_.Orientation(Orientation::Horizontal);
     vertical_.Orientation(Orientation::Vertical);
     for (auto bar : {horizontal_, vertical_})
@@ -70,8 +116,8 @@ FrameTimeline::FrameTimeline(std::function<void(unsigned)> seek) : seek_(std::mo
         bar.Visibility(Visibility::Collapsed);
         bar.SmallChange(1);
     }
-    place(panel_, horizontal_, 1);
-    place(panel_, vertical_, 0, 1);
+    place(panel_, horizontal_, 2);
+    place(panel_, vertical_, 1, 1);
     canvas_.SizeChanged([this](auto&&, auto&&) { layout(); });
     horizontal_.Scroll([this](auto&&, const ScrollEventArgs& e)
     {
@@ -162,7 +208,14 @@ void FrameTimeline::reset(std::shared_ptr<const flash::Movie> movie, unsigned co
 void FrameTimeline::populate(std::vector<Track> tracks)
 {
     tracks_ = std::move(tracks);
-    rows_ = std::clamp(static_cast<unsigned>(tracks_.size()), 1u, 5u);
+    resize_tracks(capacity_);
+}
+
+void FrameTimeline::resize_tracks(unsigned capacity)
+{
+    capacity_ = capacity;
+    rows_ = std::clamp(static_cast<unsigned>(tracks_.size()), 1u, capacity_);
+    top_ = std::min(top_, static_cast<unsigned>(tracks_.size() > rows_ ? tracks_.size() - rows_ : 0));
     canvas_.Height(ruler + rows_ * row_height);
     vertical_.Visibility(tracks_.size() > rows_ ? Visibility::Visible : Visibility::Collapsed);
     layout();

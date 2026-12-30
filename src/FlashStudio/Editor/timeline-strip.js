@@ -1,3 +1,5 @@
+import { organizeRows } from './timeline-panels.js';
+
 // The SWF display list persists until another placement or removal at the same
 // depth. Keys are [frame, character, mask|hidden, name or cue, transform?, mask end?, ratio?].
 export function keyAt(keys, frame) {
@@ -106,7 +108,7 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
     b.onclick = () => controls.toggle(depth, kind);
   }
   let original, total, labels, frame, selected, source, activeTick, states;
-  let rows = [], changed, cues, cell = 23, view = '', drag;
+  let rows = [], all = [], changed, cues, cell = 23, view = '', drag;
   const symbolName = (id, name) => {
     const symbol = symbols.get(id);
     return ((name || symbol?.name || symbol?.type?.replace(/^Define/, '') || '') + ' #' + id).trim();
@@ -140,8 +142,35 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
       row.style.setProperty('--tone', ['#ffb767', '#79cebf', '#9cbbff', '#e2a3dd', '#b9cc82'][depth % 5]);
       const layer = kind === 'layer';
       let name = labels[kind];
+      if (kind === 'folder' || kind === 'guide') {
+        row.classList.add(kind + '-row');
+        const {folder, owner} = rows[i];
+        const isFolder = kind === 'folder';
+        const caption = isFolder ? (controls.folded.has(folder) ? '▸  ' : '▾  ') + folder : '⌁   ' + labels.guideLabel + ' · ' + owner;
+        const title = make(row, 'button', 'track-name', caption);
+        title.title = isFolder ? folder : labels.guideTitle;
+        title.onclick = () => isFolder ? controls.folderAction(folder, 'fold') : controls.editGuide(owner);
+        const buttons = make(row, 'div', 'track-controls');
+        const action = (icon, description, code, active) => {
+          const button = make(buttons, 'button', code, icon);
+          button.title = button.ariaLabel = description;
+          button.setAttribute('aria-pressed', !!active);
+          button.onclick = () => isFolder ? controls.folderAction(folder, code) : controls.guideAction(owner, code);
+        };
+        if (isFolder) {
+          action('✎', labels.folderTitle, 'edit');
+          action('◉', labels.hide, 'hide', controls.allFlagged(folder, controls.hidden));
+          action('▣', labels.lock, 'lock', controls.allFlagged(folder, controls.locked));
+        } else {
+          action('◉', labels.hide, 'hide', controls.hiddenGuides.has(owner));
+          action('✎', labels.guideTitle, 'edit');
+        }
+        continue;
+      }
       if (layer) {
         row.dataset.layer = depth;
+        row.toggleAttribute('data-folder', controls.folders.has(depth));
+        row.toggleAttribute('data-mask', controls.isMask(depth));
         row.classList.toggle('selected', depth === selected);
         const firstKey = keys.find(k => k[1]);
         const pending = edits.get(frame + ':' + depth);
@@ -286,7 +315,7 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
     highlight();
   });
   host.addEventListener('click', event => {
-    const label = event.target.closest('button.track-name');
+    const label = event.target.closest('[data-layer] button.track-name');
     if (label && !event.detail) jump(frame, Number(label.parentElement.dataset.layer));
     const tick = event.target.closest('[data-frame]');
     if (tick && !event.detail) jump(Number(tick.dataset.frame));
@@ -304,14 +333,15 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
     },
     update(count, n, depth) {
       total = count;
-      ({ rows, changed, cues } = previewRows(source, edits, sounds, layout, added));
-      orderedRows(rows, controls.order.get('rows'));
+      ({ rows: all, changed, cues } = previewRows(source, edits, sounds, layout, added));
+      orderedRows(all, controls.order.get('rows'));
+      rows = organizeRows(all, controls.folders, controls.folded, controls.guides);
       view = '';
       resize();
       show(n, depth);
     },
-    track: depth => rows.find(row => row.kind === 'layer' && row.depth === depth),
-    depths: () => rows.filter(row => row.kind === 'layer').map(row => row.depth),
+    track: depth => all.find(row => row.kind === 'layer' && row.depth === depth),
+    depths: () => all.filter(row => row.kind === 'layer').map(row => row.depth),
     show
   };
 }

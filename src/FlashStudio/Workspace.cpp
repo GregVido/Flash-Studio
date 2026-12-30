@@ -942,12 +942,11 @@ void Workspace::build()
     mode_content_ = content;
     content.ColumnSpacing(7);
     content.Margin(pad(0, 7, 8, 7));
-    const auto side_column = column(content, 222);
+    column(content, 222);
     column(content, 0.65, GridUnitType::Star);
     column(content, 1, GridUnitType::Star);
-    root_.SizeChanged([this, side_column](auto&&, const SizeChangedEventArgs& args)
+    root_.SizeChanged([this](auto&&, const SizeChangedEventArgs& args)
     {
-        side_column.Width({args.NewSize().Width < 1100 ? 176.0 : 222.0, GridUnitType::Pixel});
         if (folder_pane_)
             folder_pane_.DisplayMode(args.NewSize().Width >= 1450 ? SplitViewDisplayMode::Inline : SplitViewDisplayMode::Overlay);
         update_layout();
@@ -957,6 +956,7 @@ void Workspace::build()
     main.Children().Append(workarea_);
 
     Grid sidebar;
+    library_panel_ = sidebar;
     sidebar.CornerRadius({12,12,12,12});
     sidebar.Background(brush(panel));
     sidebar.Padding(pad(9, 16, 9, 10));
@@ -1364,6 +1364,7 @@ void Workspace::build()
     place(inspector_, preview, 4);
     build_frame_player();
     place(content, inspector_, 0, 2);
+    build_panel_handles(preview);
 
     empty_ = Border();
     empty_.Background(brush(base));
@@ -2528,6 +2529,7 @@ Windows::Foundation::IAsyncOperation<bool> Workspace::save_document(std::size_t 
         if (failure.empty())
         {
             document.path = destination;
+            save_timeline_designs(document);
             document.disk_compression = format == DocumentFormat::compressed ? 'C' : 'F';
             document.dirty = false;
             update_tab_label(index);

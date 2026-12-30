@@ -918,19 +918,17 @@ void Scene::layers(const Display& display, unsigned frame, const Position& paren
             movie_.tags()[*index].category == Category::images;
         const auto outline = vector ? shape(key) : nullptr;
         const auto world = parent * item.transform;
-        if (item.clip_end > at)
+        // The editor composites its top-level masks after applying pending
+        // moves and placements. Nested timelines still use their SWF masks.
+        if (item.clip_end > at && !(editing_ && depth == 0))
         {
             if (outline)
             {
                 const auto id = ++mask_;
-                add(definitions_, std::format("<clipPath id=\"mask-{}\">", id));
-                if (editing_ && depth == 0)
-                    add(definitions_, std::format("<g data-mask-depth=\"{}\">", at));
-                add(definitions_, std::format("<g transform=\"{}\">", transform(item.transform)));
+                // Direct2D ignores groups nested inside clipPath.
+                add(definitions_, std::format("<clipPath id=\"mask-{}\" transform=\"{}\">", id, transform(item.transform)));
                 add(definitions_, outline->paths);
-                add(definitions_, editing_ && depth == 0 ? "</g></g></clipPath>\n" : "</g></clipPath>\n");
-                if (editing_ && depth == 0)
-                    bounds_.add(outline->bounds, item.transform);
+                add(definitions_, "</clipPath>\n");
                 clips.push_back({item.clip_end, id, hits_ ? hit_part(key, world) : std::nullopt});
             }
             else
@@ -1913,6 +1911,78 @@ void timeline::copy_styles(const Movie& movie, std::optional<std::size_t> symbol
     }
 }
 
+
+Movie timeline::set_masks(const Movie& movie, std::optional<std::size_t> symbol, std::span<const Mask> changes)
+{
+    const auto& tags = movie.tags();
+    if (movie.header().version < 3 || (symbol && tags.at(*symbol).code != 39))
+        throw std::runtime_error("Cette timeline ne prend pas en charge les masques.");
+    std::map<unsigned, unsigned> limits;
+    for (auto [depth, end] : changes)
+        if (!depth || depth > UINT16_MAX || (end && end <= depth) || end > UINT16_MAX || !limits.emplace(depth, end).second)
+            throw std::runtime_error("Plage de masque invalide.");
+    const auto base = symbol ? tags[*symbol].offset : tags.front().header_offset;
+    const auto original = symbol ? movie.data(*symbol) : movie.uncompressed().subspan(base);
+    const auto stop = symbol ? tags[*symbol].next_sibling : tags.size();
+    Bytes output;
+    std::size_t cursor = 0;
+    for (auto i = symbol ? *symbol + 1 : 0; i < stop; i = tags[i].next_sibling)
+    {
+        const auto code = tags[i].code;
+        if (code != 4 && code != 26 && code != 70 && code != 94) continue;
+        const auto data = movie.data(i);
+        Reader input(data);
+        const auto legacy = code == 4;
+        const auto flags = legacy ? 6 : input.u8();
+        const auto extra = code == 70 || code == 94 ? input.u8() : 0;
+        const auto id = legacy ? input.u16() : std::uint16_t{};
+        const auto depth = input.u16();
+        const auto found = limits.find(depth);
+        if (found == limits.end()) continue;
+        const auto end = found->second;
+        // Pure matrix updates inherit the previous ClipDepth.
+        if (!(flags & 64) && (!end || !(flags & 2))) continue;
+        Bytes record;
+        if (legacy)
+        {
+            const auto start = input.position();
+            read_matrix(input);
+            record.push_back(input.remaining() ? 78 : 70);
+            put16(record, depth);
+            put16(record, id);
+            append(record, data.subspan(start, input.position() - start));
+            if (input.remaining())
+            {
+                const auto tint = read_color_transform(input, false);
+                BitWriter bits(record);
+                bits.bits(3, 2);
+                bits.bits(15, 4);
+                for (auto c : tint.multiplier) bits.signed_bits(c, 15);
+                for (auto c : tint.addition) bits.signed_bits(c, 15);
+            }
+        }
+        else
+        {
+            if (extra & 8) input.cstring();
+            if (flags & 2) input.skip(2);
+            if (flags & 4) read_matrix(input);
+            if (flags & 8) read_color_transform(input, true);
+            if (flags & 16) input.skip(2);
+            if (flags & 32) input.cstring();
+            append(record, data.first(input.position()));
+            record[0] = static_cast<std::uint8_t>(end ? flags | 64 : flags & ~64);
+            if (flags & 64) input.skip(2);
+        }
+        if (end) put16(record, static_cast<std::uint16_t>(end));
+        append(record, data.subspan(input.position())); // filters, clip actions and metadata
+        append(output, original.subspan(cursor, tags[i].header_offset - base - cursor));
+        put_tag_header(output, legacy ? 26 : code, record.size());
+        append(output, record);
+        cursor = tags[i].offset + tags[i].size - base;
+    }
+    append(output, original.subspan(cursor));
+    return symbol ? movie.replace_tag(*symbol, output) : movie.replace_root_records(output);
+}
 
 Movie timeline::reorder(const Movie& movie, std::optional<std::size_t> symbol, std::span<const unsigned> rows)
 {
