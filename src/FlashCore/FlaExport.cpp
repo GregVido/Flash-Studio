@@ -660,6 +660,7 @@ class Project
     std::map<unsigned, std::pair<unsigned, unsigned>> videos;
     std::set<std::string> containers;
     std::map<unsigned, std::string> faces;
+    std::set<unsigned> advanced_text;
 
     void linked_font(unsigned id, std::size_t tag)
     {
@@ -812,18 +813,22 @@ class Project
         }
         constexpr auto align = std::array{"left", "right", "center", "justify"};
         const auto kind = data.flags & 8 ? "DOMDynamicText" : "DOMInputText";
+        // Animate defaults to advanced smoothing even when the SWF had no
+        // CSMTextSettings. The bitmap grid changes at small font sizes.
+        const auto rendering = !(data.layout & 1) ? "device" :
+            advanced_text.contains(*movie.tags()[tag].character_id) ? "advanced" : "standard";
         const auto& c = data.color;
         const auto type = data.flags & 16 ? "password" : data.flags & 32 ?
             (data.flags & 64 ? "multiline" : "multiline no wrap") : "single line";
         return std::format("<{}{} width=\"{}\" height=\"{}\" lineType=\"{}\" isSelectable=\"{}\" border=\"{}\""
-            " renderAsHTML=\"{}\" maxCharacters=\"{}\" variableName=\"{}\" useDeviceFonts=\"{}\">{}"
+            " renderAsHTML=\"{}\" maxCharacters=\"{}\" variableName=\"{}\" fontRenderingMode=\"{}\">{}"
             "<textRuns><DOMTextRun><characters>{}</characters><textAttrs>"
             "<DOMTextAttrs face=\"{}\" size=\"{}\" bitmapSize=\"{}\" fillColor=\"#{:02X}{:02X}{:02X}\" alpha=\"{}\""
             " alignment=\"{}\" leftMargin=\"{}\" rightMargin=\"{}\" indent=\"{}\" lineSpacing=\"{}\"/>"
             "</textAttrs></DOMTextRun></textRuns>{}</{}>", kind, attributes,
             std::max(1.0, (double(right) - left) / 20 - 4), std::max(1.0, (double(bottom) - top) / 20 - 4),
             type, !(data.layout & 16), bool(data.layout & 8), bool(data.layout & 2), data.maximum,
-            xml(data.variable), !(data.layout & 1), matrix(p), xml(data.initial), xml(face.empty() ? "_sans" : face),
+            xml(data.variable), rendering, matrix(p), xml(data.initial), xml(face.empty() ? "_sans" : face),
             data.font_height / 20.0, data.font_height, c[0], c[1], c[2], c[3] / 255.0, align[data.alignment & 3],
             data.left_margin / 20.0, data.right_margin / 20.0, data.indent / 20.0, data.leading / 20.0, filters, kind);
     }
@@ -1200,6 +1205,18 @@ public:
         for (std::size_t i = 0; i < movie.tags().size(); ++i)
         {
             const auto& tag = movie.tags()[i];
+            if (tag.code == 74)
+            {
+                Reader settings(movie.data(i));
+                if (settings.remaining() < 12)
+                    warn("Paramètres de lissage du texte tronqués.");
+                else
+                {
+                    const auto id = settings.u16();
+                    if ((settings.u8() >> 6) == 1) advanced_text.insert(id);
+                    else advanced_text.erase(id);
+                }
+            }
             if (!tag.character_id) continue;
             try
             {

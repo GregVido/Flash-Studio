@@ -261,12 +261,23 @@ def check(cli, root):
     assert face.get("font") == "Arial" and face.get("embeddedCharacters") == "&"
     assert face.get("linkageClassName") == "EmbeddedFace" and face.get("linkageBaseClass") == "flash.text.Font"
 
+    def field(index, text=b"&", layout=1):
+        return tag(37, struct.pack("<H", index) + rectangle(3200, 600) +
+                   struct.pack("<BBHH", 0x89, layout, 2, 220) + b"\0" + text + b"\0")
+
+    csm = tag(74, struct.pack("<HBffB", 8, 0x48, 0.0, 0.0, 0))
+    data = font + field(7) + field(8) + csm + place(1, 7, 0, 0, b"plain") + place(2, 8, 0, 800, b"smooth")
+    doc = project(cli, root, "Typography", movie(data + tag(1)))["DOMDocument.xml"]
+    assert doc.find(".//DOMDynamicText[@name='plain']").get("fontRenderingMode") == "standard"
+    assert doc.find(".//DOMDynamicText[@name='smooth']").get("fontRenderingMode") == "advanced"
+
     files = project(cli, root, "Media", media())
     doc = files["DOMDocument.xml"]
     assert doc.find(".//DOMBitmapItem").get("frameRight") == "160"
     assert doc.find(".//DOMSoundItem").get("sampleCount") == "2205"
     assert doc.find(".//DOMFrame").get("soundLoop") == "2"
     assert doc.find(".//DOMInputText").get("name") == "message"
+    assert doc.find(".//DOMInputText").get("fontRenderingMode") == "device"
     assert doc.find(".//characters").text == "Hello <&>"
     assert files["LIBRARY/Shape_10.xml"].find(".//BitmapFill").get("bitmapPath") == "Bitmap_5.png"
 
@@ -343,7 +354,7 @@ def animate_roundtrip(cli, root, animate):
     record = (folder / "studio/lab/ExternalRecord.as").read_text(encoding="utf-8")
     assert "import flash.utils.IExternalizable;" in record
     assert len(list((folder / "avm2/intrinsics/memory").glob("*.as"))) == 10
-    fixtures = ["TypedSlots", "LinkedFont", "Video", "Screen", "Metadata", "Recovered", "Hairlines",
+    fixtures = ["TypedSlots", "LinkedFont", "Typography", "Video", "Screen", "Metadata", "Recovered", "Hairlines",
                 "Layered", "Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
     for path in [repo / "benchmarks/avm2/Studio-Robot.swf", *sorted((repo / "examples/web").glob("*.swf"))]:
         project(cli, root, path.stem, path.read_bytes())
@@ -413,6 +424,8 @@ try {
             compiled = published.read_bytes()
             body = zlib.decompress(compiled[8:]) if compiled.startswith(b"CWS") else compiled[8:]
             assert b"EmbeddedFace\0" in body
+        elif name == "Typography":
+            assert tags.count("DefineEditText") == 2 and tags.count("CSMTextSettings") == 1
         elif name == "Metadata":
             assert "PlaceObject4" in tags
             compiled = published.read_bytes()
