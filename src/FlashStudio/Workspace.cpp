@@ -1874,7 +1874,7 @@ void Workspace::select_tag(std::optional<std::size_t> index, std::optional<View>
     if (index)
     {
         const auto& tag = movie_->tags()[*index];
-        scene = tag.code == 39 || flash::is_button_tag(tag.code);
+        scene = tag.code == 1 || tag.code == 39 || flash::is_button_tag(tag.code);
         script = is_abc(tag.code) || flash::has_avm1_actions(*movie_, *index);
         can_replace = (tag.code == 87 && tag.size >= 6) || is_text(tag.code) || tag.code == 14 || flash::is_bitmap_tag(tag.code);
         replace_.Content(box_value(is_text(tag.code) ? tr(L"Modifier…") : tr(L"Remplacer…")));
@@ -2380,8 +2380,8 @@ fire_and_forget Workspace::export_image()
         co_return;
     auto lifetime = shared_from_this();
     const auto movie = movie_;
-    const auto index = selected_;
     const auto scene = view_ == View::frame;
+    const auto index = scene ? frame_target() : selected_;
     const auto frame = scene ? displayed_frame() : 1u;
     const auto vector = scene || movie->tags()[*index].category != flash::Category::images;
     double scale = 1;

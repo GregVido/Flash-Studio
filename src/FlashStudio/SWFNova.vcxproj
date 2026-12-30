@@ -64,6 +64,8 @@
     <ClCompile Include="HomeGalaxy.cpp" />
     <ClCompile Include="Guide.cpp" />
     <ClCompile Include="FramePlayer.cpp" />
+    <ClCompile Include="FrameTimeline.cpp" />
+    <ClInclude Include="FrameTimeline.hpp" />
     <ClCompile Include="SearchWindow.cpp" />
     <ClCompile Include="SourceEditor.cpp" />
     <ClCompile Include="CompilerTools.cpp" />

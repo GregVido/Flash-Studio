@@ -1,4 +1,5 @@
 #include "Workspace.hpp"
+#include "FrameTimeline.hpp"
 #include "UiStyle.hpp"
 
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
@@ -23,6 +24,12 @@ using Clock = std::chrono::steady_clock;
 constexpr std::size_t max_cached_frames = 48;
 constexpr std::size_t max_cached_bytes = 16 * 1024 * 1024;
 using Pose = flash::TimelinePreview::Pose;
+
+unsigned column_number(bool button, const Pose& pose)
+{
+    if (!button) return pose.frame;
+    return pose.button_state ? pose.button_state : pose.pressed ? 3u : pose.button ? 2u : 1u;
+}
 }
 
 struct Workspace::FramePlayback
@@ -53,6 +60,8 @@ struct Workspace::FramePlayback
     }
 
     bool animated() const { return count > 1 || nested_animation; }
+    unsigned columns() const { return button ? 4u : count; }
+    unsigned cursor() const { return column_number(button, requested); }
 
     std::shared_ptr<const flash::Movie> movie;
     std::optional<std::size_t> target;
@@ -66,9 +75,10 @@ struct Workspace::FramePlayback
     std::uint64_t revision = 0, origin = 0, displayed_tick = 0, cache_clock = 0, pressed_button = 0;
     Pose requested;
     std::optional<Pose> displayed, failed;
+    std::optional<std::size_t> source;
     std::optional<Windows::Foundation::Point> pointer;
     flash::TimelinePreview::Interaction interaction;
-    bool playing = true, nested_animation = false;
+    bool playing = true, nested_animation = false, indexed = false;
 };
 
 void Workspace::build_frame_player()
@@ -90,19 +100,24 @@ void Workspace::build_frame_player()
         if (!refreshing_ && playback_ && std::isfinite(args.NewValue()))
             seek_frame(static_cast<unsigned>(std::lround(args.NewValue())));
     });
-    place(frame_bar_, frame_seek_, 0);
+    frame_timeline_ = std::make_shared<FrameTimeline>([this](unsigned frame) { seek_frame(frame); });
+    place(frame_bar_, frame_timeline_->panel(), 0);
 
     Grid transport;
+    row(transport);
+    row(transport);
     transport.ColumnSpacing(9);
     column(transport, 1, GridUnitType::Auto);
+    column(transport, 1, GridUnitType::Auto);
     column(transport, 1, GridUnitType::Star);
+    column(transport, 1, GridUnitType::Auto);
     column(transport, 1, GridUnitType::Auto);
     auto buttons = horizontal(4);
     frame_previous_ = Button();
     frame_previous_.Content(glyph(L'\uE892', 13));
     Automation::AutomationProperties::SetName(frame_previous_, tr(L"Image précédente"));
     ToolTipService::SetToolTip(frame_previous_, box_value(tr(L"Image précédente")));
-    frame_previous_.Click([this](auto&&, auto&&) { if (playback_ && playback_->requested.frame > 1) seek_frame(playback_->requested.frame - 1); });
+    frame_previous_.Click([this](auto&&, auto&&) { if (playback_ && playback_->cursor() > 1) seek_frame(playback_->cursor() - 1); });
     frame_play_ = Button();
     update_play_icon(false);
     frame_play_.MinWidth(36);
@@ -111,7 +126,7 @@ void Workspace::build_frame_player()
     frame_next_.Content(glyph(L'\uE893', 13));
     Automation::AutomationProperties::SetName(frame_next_, tr(L"Image suivante"));
     ToolTipService::SetToolTip(frame_next_, box_value(tr(L"Image suivante")));
-    frame_next_.Click([this](auto&&, auto&&) { if (playback_) seek_frame(playback_->requested.frame + 1); });
+    frame_next_.Click([this](auto&&, auto&&) { if (playback_) seek_frame(playback_->cursor() + 1); });
     buttons.Children().Append(frame_previous_);
     buttons.Children().Append(frame_play_);
     buttons.Children().Append(frame_next_);
@@ -119,15 +134,50 @@ void Workspace::build_frame_player()
     frame_add_.Content(icon_label(L'\uE710', tr(L"Ajouter"), primary, 12));
     frame_add_.Flyout(timeline_creation_menu());
     buttons.Children().Append(frame_add_);
+    frame_auto_ = ToggleButton();
+    frame_auto_.Content(box_value(tr(L"Interactif")));
+    ToolTipService::SetToolTip(frame_auto_, box_value(tr(L"Réagir au survol et au clic dans l’aperçu")));
+    frame_auto_.Click([this](auto&&, auto&&)
+    {
+        if (playback_ && playback_->button)
+            seek_frame(frame_auto_.IsChecked().Value() ? 0u : displayed_frame());
+    });
+    buttons.Children().Append(frame_auto_);
     place(transport, buttons, 0);
     frame_counter_ = label(L"", 12, secondary);
     frame_counter_.VerticalAlignment(VerticalAlignment::Center);
     place(transport, frame_counter_, 0, 1);
+    place(transport, frame_seek_, 0, 2);
     frame_loop_ = CheckBox();
     frame_loop_.Content(box_value(tr(L"Boucle")));
     frame_loop_.MinWidth(60);
     frame_loop_.IsChecked(true);
-    place(transport, frame_loop_, 0, 2);
+    Automation::AutomationProperties::SetName(frame_loop_, tr(L"Boucle"));
+    ToolTipService::SetToolTip(frame_loop_, box_value(tr(L"Boucle")));
+    place(transport, frame_loop_, 0, 3);
+    Button fold;
+    fold.Content(glyph(L'\uE70D', 12));
+    Automation::AutomationProperties::SetName(fold, tr(L"Afficher ou masquer les calques"));
+    ToolTipService::SetToolTip(fold, box_value(tr(L"Afficher ou masquer les calques")));
+    fold.Click([this](const auto& sender, auto&&)
+    {
+        auto timeline = frame_timeline_->panel();
+        const auto hide = timeline.Visibility() == Visibility::Visible;
+        timeline.Visibility(hide ? Visibility::Collapsed : Visibility::Visible);
+        sender.template as<Button>().Content(glyph(hide ? L'\uE70E' : L'\uE70D', 12));
+    });
+    place(transport, fold, 0, 4);
+    transport.SizeChanged([this](auto&& sender, const SizeChangedEventArgs& e)
+    {
+        const auto narrow = e.NewSize().Width < 525;
+        const auto grid = sender.template as<Grid>();
+        grid.ColumnSpacing(narrow ? 4 : 9);
+        Grid::SetRow(frame_seek_, narrow ? 1 : 0);
+        Grid::SetColumn(frame_seek_, narrow ? 0 : 2);
+        Grid::SetColumnSpan(frame_seek_, narrow ? 5 : 1);
+        frame_loop_.MinWidth(narrow ? 28 : 60);
+        frame_loop_.Content(narrow ? nullptr : box_value(tr(L"Boucle")));
+    });
     place(frame_bar_, transport, 1);
     frame_bar_.Visibility(Visibility::Collapsed);
     row(inspector_);
@@ -206,15 +256,35 @@ void Workspace::build_frame_player()
     });
 }
 
+std::optional<std::size_t> Workspace::frame_target() const
+{
+    if (selected_ && movie_->tags()[*selected_].code == 1) return movie_->tags()[*selected_].parent;
+    return selected_;
+}
+
 void Workspace::open_frame_player()
 {
-    if (playback_ && playback_->movie == movie_ && playback_->target == selected_)
+    if (playback_ && playback_->movie == movie_ && playback_->source == selected_)
         return;
     close_frame_player();
     const auto version = ++preview_version_;
     try
     {
-        playback_ = std::make_shared<FramePlayback>(movie_, selected_);
+        const auto target = frame_target();
+        playback_ = std::make_shared<FramePlayback>(movie_, target);
+        playback_->source = selected_;
+        if (selected_ != target)
+        {
+            // ShowFrame belongs to its enclosing timeline. Skip nested sprite tags.
+            unsigned number = 1;
+            const auto& tags = movie_->tags();
+            for (auto i = target ? *target + 1 : 0; i < *selected_; i = tags[i].next_sibling)
+                if (tags[i].code == 1) ++number;
+            playback_->requested.frame = std::min(number, playback_->count);
+            playback_->requested.tick = playback_->requested.frame - 1;
+            playback_->playing = false;
+        }
+        frame_timeline_->reset(movie_, playback_->count, playback_->button);
         if (audio_.Visibility() == Visibility::Visible)
         {
             audio_.Source(nullptr);
@@ -229,17 +299,20 @@ void Workspace::open_frame_player()
         progress_.IsActive(true);
         {
             const UpdatingSelection editing(refreshing_);
-            frame_seek_.Maximum(playback_->count);
-            frame_seek_.Value(1);
+            frame_seek_.Maximum(playback_->columns());
+            frame_seek_.Value(playback_->cursor());
         }
-        frame_seek_.IsEnabled(playback_->count > 1);
+        frame_seek_.IsEnabled(playback_->columns() > 1);
         frame_add_.Visibility(playback_->button ? Visibility::Collapsed : Visibility::Visible);
+        frame_auto_.Visibility(playback_->button ? Visibility::Visible : Visibility::Collapsed);
+        frame_auto_.IsChecked(true);
         frame_play_.IsEnabled(playback_->count > 1);
-        update_play_icon(playback_->count > 1);
+        update_play_icon(playback_->count > 1 && playback_->playing);
         frame_loop_.IsEnabled(playback_->count > 1);
-        frame_previous_.IsEnabled(false);
-        frame_next_.IsEnabled(playback_->count > 1);
-        frame_counter_.Text(std::format(L"1 / {}", playback_->count));
+        frame_loop_.Visibility(playback_->button ? Visibility::Collapsed : Visibility::Visible);
+        frame_previous_.IsEnabled(playback_->cursor() > 1);
+        frame_next_.IsEnabled(playback_->cursor() < playback_->columns());
+        frame_counter_.Text(std::format(L"{} / {}", playback_->cursor(), playback_->columns()));
         const auto milliseconds = std::clamp(1000.0 / playback_->fps * 0.8, 8.0, 30.0);
         frame_timer_.Interval(std::chrono::duration_cast<Windows::Foundation::TimeSpan>(std::chrono::duration<double, std::milli>(milliseconds)));
         request_frame();
@@ -254,6 +327,7 @@ void Workspace::close_frame_player()
     {
         frame_timer_.Stop();
         playback_.reset();
+        frame_timeline_->reset();
         picture_view_.ReleasePointerCaptures();
     }
 }
@@ -325,31 +399,46 @@ void Workspace::seek_frame(unsigned frame)
     if (!playback_)
         return;
     auto& playback = *playback_;
-    playback.playing = false;
-    frame_timer_.Stop();
-    update_play_icon(false);
     ++playback.revision;
     playback.failed.reset();
-    playback.requested.frame = std::clamp(frame, 1u, playback.count);
-    playback.requested.tick = playback.requested.frame - 1;
+    if (playback.button)
+    {
+        playback.requested.button_state = std::min(frame, 4u);
+        playback.requested.button = playback.pressed_button = 0;
+        playback.requested.pressed = false;
+        playback.requested.tick = playback.origin = 0;
+        playback.started = Clock::now();
+        frame_auto_.IsChecked(!frame);
+        if (!frame) update_preview_button();
+    }
+    else
+    {
+        playback.playing = false;
+        frame_timer_.Stop();
+        update_play_icon(false);
+        playback.requested.frame = std::clamp(frame, 1u, playback.count);
+        playback.requested.tick = playback.requested.frame - 1;
+    }
     playback.requested.button_since = 0;
     {
         const UpdatingSelection editing(refreshing_);
-        frame_seek_.Value(playback.requested.frame);
+        frame_seek_.Value(playback.cursor());
     }
-    frame_previous_.IsEnabled(playback.requested.frame > 1);
-    frame_next_.IsEnabled(playback.requested.frame < playback.count);
+    frame_timeline_->move(playback.cursor(), true);
+    frame_previous_.IsEnabled(playback.cursor() > 1);
+    frame_next_.IsEnabled(playback.cursor() < playback.columns());
     request_frame();
 }
 
 unsigned Workspace::displayed_frame() const
 {
-    return playback_ && playback_->displayed ? playback_->displayed->frame : 1u;
+    return playback_ && playback_->displayed ? column_number(playback_->button, *playback_->displayed) : 1u;
 }
 
 void Workspace::update_preview_button(bool press)
 {
     auto& playback = *playback_;
+    if (playback.requested.button_state) return;
     std::uint64_t button = 0;
     if (playback.pointer && playback.interaction.hits)
     {
@@ -394,8 +483,8 @@ void Workspace::show_frame(FramePlayback& playback, const Pose& pose)
 {
     auto& data = playback.cache.at(pose);
     const auto first = !playback.displayed;
-    const auto frame_changed = first || playback.displayed->frame != pose.frame;
-    const auto frame = pose.frame;
+    const auto frame = column_number(playback.button, pose);
+    const auto frame_changed = first || displayed_frame() != frame;
     data.used = ++playback.cache_clock;
     image_.Source(data.image);
     playback.interaction = data.interaction;
@@ -423,15 +512,17 @@ void Workspace::show_frame(FramePlayback& playback, const Pose& pose)
     progress_.IsActive(false);
     progress_.Visibility(Visibility::Collapsed);
     if (frame_changed)
-        frame_counter_.Text(std::format(L"{} / {}", frame, playback.count));
+        frame_counter_.Text(playback.button ? std::wstring(FrameTimeline::state_name(frame)) :
+            std::format(L"{} / {}", frame, playback.count));
     detail_meta_.Text(format_message(L"{:g} i/s{}", playback.fps,
         data.omitted ? format_message(L"  ·  {} éléments ou effets omis", data.omitted) : L""));
-    if (frame_changed && (playback.playing || playback.requested.frame == frame))
+    if (frame_changed && (playback.playing || playback.cursor() == frame))
     {
         const UpdatingSelection editing(refreshing_);
+        frame_timeline_->move(frame);
         frame_seek_.Value(frame);
         frame_previous_.IsEnabled(frame > 1);
-        frame_next_.IsEnabled(frame < playback.count);
+        frame_next_.IsEnabled(frame < playback.columns());
     }
     const auto before = playback.requested;
     update_preview_button();
@@ -457,7 +548,15 @@ fire_and_forget Workspace::load_frame(std::shared_ptr<FramePlayback> playback, P
     };
     try
     {
+        const bool index = !playback->indexed;
         co_await resume_background();
+        std::vector<flash::timeline::Track> tracks;
+        std::wstring track_error;
+        if (index)
+        {
+            try { tracks = flash::timeline::tracks(*playback->movie, playback->target); }
+            catch (const std::exception& error) { track_error = widen(error.what()); }
+        }
         std::optional<flash::TimelinePreview::Frame> result;
         try
         {
@@ -466,6 +565,12 @@ fire_and_forget Workspace::load_frame(std::shared_ptr<FramePlayback> playback, P
         }
         catch (const std::exception& error) { failure = widen(error.what()); }
         co_await ui;
+        if (index && !closed_ && playback_ == playback)
+        {
+            playback->indexed = true;
+            frame_timeline_->populate(std::move(tracks));
+            if (!track_error.empty()) status(localized_error(track_error), true);
+        }
         if (result && still_wanted())
         {
             InMemoryRandomAccessStream stream;

@@ -38,7 +38,7 @@ def tag(code, payload=b""):
     return header + payload
 
 
-def shape(character=10, gradient=False, texture=None, repeat=False, smooth=True):
+def shape(character=10, gradient=False, texture=None, repeat=False, smooth=True, transparent=False):
     records = [(1, 4), (0, 4), (2, 6), (1, 1)]
     for vertical, move in [(0, 880), (1, 880), (0, -880), (1, -880)]:
         records.extend([(1, 1), (1, 1), (9, 4), (0, 1), (vertical, 1), (move, 11)])
@@ -50,10 +50,12 @@ def shape(character=10, gradient=False, texture=None, repeat=False, smooth=True)
         payload += bytes([1, fill_type]) + struct.pack("<H", texture) + matrix + b"\0"
     elif gradient:
         payload += bytes([1, 0x10, 0, 2, 0, 255, 186, 114, 255, 64, 128, 255, 0])
+    elif transparent:
+        payload += bytes([1, 0, 255, 186, 114, 0, 0])
     else:
         payload += bytes([1, 0, 255, 186, 114, 0])
     payload += bits(*records)
-    return tag(2, payload)
+    return tag(32 if transparent else 2, payload)
 
 
 def bitmap_pair(character, gap=0, smooth=False):
@@ -219,6 +221,29 @@ def check(exe, folder, asc=None):
     assert 'matrix(1 0 0 1 0 0)' in first_frame.read_text(encoding="utf-8")
     assert 'matrix(1 0 0 1 3520 0)' in last_frame.read_text(encoding="utf-8")
     run("sprite-frame", animation, "1", "13", last_frame, ok=False)
+
+    # Each standalone button state is a separate column, including the hit area.
+    # A shape shared by all four states must keep its per-state placement.
+    for version in (7, 34):
+        records = b""
+        for state in range(4):
+            matrix = bits((0, 1), (0, 1), (13, 5), (state * 320, 13), (0, 13))
+            records += struct.pack("<BHH", 1 << state, 12 if state == 3 else 10, 1) + matrix
+            if version == 34:
+                records += b"\0"
+        button = struct.pack("<H", 11) + (b"\0\0\0" if version == 34 else b"") + records + b"\0"
+        button_body = rectangle(12800, 7200) + struct.pack("<HH", 24 * 256, 1)
+        button_body += shape() + shape(12, transparent=True) + tag(version, button) + tag(1) + tag(0)
+        source = folder / f"button-{version}.swf"
+        source.write_bytes(swf(b"FWS", button_body, button_body))
+        svg = folder / "button-state.svg"
+        for state in range(4):
+            run("sprite-frame", source, "2", str(state + 1), svg)
+            text = svg.read_text(encoding="utf-8")
+            assert f"matrix(1 0 0 1 {state * 320} 0)" in text
+            assert ("#ff8b3d" in text.lower()) == (state == 3)
+            assert 'fill-opacity="0"' not in text
+        run("sprite-frame", source, "2", "5", svg, ok=False)
 
     web = folder / "html5-sprite"
     run("export-html5", animation, web)

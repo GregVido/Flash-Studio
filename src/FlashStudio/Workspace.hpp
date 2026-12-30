@@ -32,6 +32,7 @@
 
 namespace studio
 {
+class FrameTimeline;
 enum class View { details, source, instructions, hex, frame };
 enum class Mode { resources, stage, scripts, tags };
 enum class Export { asset, raw, source, instructions, pcode, graph };
@@ -226,6 +227,7 @@ private:
     void update_play_icon(bool playing);
     void tick_frames();
     void seek_frame(unsigned frame);
+    std::optional<std::size_t> frame_target() const;
     void request_frame();
     void show_frame(FramePlayback& playback, const flash::TimelinePreview::Pose& pose);
     void update_preview_button(bool press = false);
@@ -335,6 +337,7 @@ private:
     winrt::Microsoft::UI::Xaml::Controls::ComboBox abc_owner_{nullptr}, abc_method_list_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::MenuFlyoutSubItem animation_export_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::Grid frame_bar_{nullptr};
+    std::shared_ptr<FrameTimeline> frame_timeline_;
     winrt::Microsoft::UI::Xaml::Controls::StackPanel stage_workspace_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::TextBlock stage_dimensions_{nullptr}, stage_timing_{nullptr}, stage_vm_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::Button raw_edit_{nullptr};
@@ -342,6 +345,7 @@ private:
     winrt::Microsoft::UI::Xaml::Controls::TextBlock frame_counter_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::Button frame_play_{nullptr}, frame_previous_{nullptr}, frame_next_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::DropDownButton frame_add_{nullptr};
+    winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton frame_auto_{nullptr};
     winrt::Microsoft::UI::Xaml::Controls::CheckBox frame_loop_{nullptr};
     winrt::Microsoft::UI::Xaml::DispatcherTimer frame_timer_{nullptr};
     std::shared_ptr<FramePlayback> playback_;

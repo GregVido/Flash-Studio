@@ -82,6 +82,8 @@ Open [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) and scrub through the 
 
 **In the editor**　[MovieClip](docs/media/studio-sprite.jpg)　·　[Timeline](docs/media/studio-timeline.jpg)　·　[Shape](docs/media/studio-shape.jpg)
 
+Each timeline row represents a display depth in the SWF. Drag across the ruler to scrub, or select a cell in the editor to inspect its instance. Open a `ShowFrame` tag to jump to that frame. For buttons, choose **Up**, **Over**, **Down** or **Hit area**, then switch back to **Interactive** to try the button with your mouse.
+
 <details>
 <summary><strong>Resources, output formats and shortcuts</strong></summary>
 

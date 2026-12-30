@@ -116,7 +116,8 @@ fire_and_forget Workspace::create_resource(Creation kind)
         co_return;
     const auto lifetime = shared_from_this();
     const auto movie = movie_;
-    const auto sprite = selected_ && movie->tags()[*selected_].code == 39 ? selected_ : std::nullopt;
+    const auto target = view_ == View::frame ? frame_target() : selected_;
+    const auto sprite = target && movie->tags()[*target].code == 39 ? target : std::nullopt;
     const auto frame = view_ == View::frame ? displayed_frame() : 1u;
     const auto version = movie->header().version;
     try

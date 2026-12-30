@@ -82,6 +82,8 @@ Ouvre [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) et parcours les 60 im
 
 **Dans l’éditeur**　[Clip](docs/media/studio-sprite-fr.jpg)　·　[Timeline](docs/media/studio-timeline-fr.jpg)　·　[Forme](docs/media/studio-shape-fr.jpg)
 
+Chaque ligne de la timeline correspond à une profondeur d’affichage du SWF. Fais glisser la tête de lecture sur la règle ou sélectionne une cellule dans l’éditeur pour inspecter son instance. Ouvre un tag `ShowFrame` pour accéder à son image. Pour un bouton, choisis **Repos**, **Survol**, **Pressé** ou **Zone active**, puis réactive **Interactif** pour le tester à la souris.
+
 <details>
 <summary><strong>Ressources, formats et raccourcis</strong></summary>
 

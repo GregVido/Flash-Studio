@@ -53,4 +53,21 @@ using FormatEffect = std::string(*)(const Effect&);
 using PlacementVisitor = std::function<void(unsigned frame, unsigned depth, const Instance& item)>;
 void visit_placements(const Movie& movie, std::optional<std::size_t> symbol, const PlacementVisitor& visit,
     FormatEffect format);
+
+// One-based sparse keys. A placement holds until the next key at that depth.
+// The four states of a button occupy independent columns, including empty states.
+struct Key
+{
+    unsigned frame, id;
+    std::string name;
+    bool mask = false, hidden = false;
+};
+struct Track
+{
+    enum class Kind { labels, sound, actions, layer };
+    Kind kind;
+    unsigned depth;
+    std::vector<Key> keys;
+};
+std::vector<Track> tracks(const Movie& movie, std::optional<std::size_t> symbol);
 }

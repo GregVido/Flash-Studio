@@ -549,14 +549,20 @@ public:
     }
 private:
     Display draw(unsigned frame, std::optional<std::size_t> sprite, std::optional<unsigned> character = {});
-    using ShapeKey = std::pair<std::size_t, unsigned>;
+    struct ShapeKey
+    {
+        std::size_t index;
+        unsigned ratio;
+        bool hit_area = false;
+        auto operator<=>(const ShapeKey&) const = default;
+    };
     const Shape* shape(ShapeKey key, bool definitions = true);
     const Display& sprite_frame(std::optional<std::size_t> index, unsigned frame);
     const std::array<Display, 4>& button_frames(std::size_t index);
     std::optional<HitPart> hit_part(ShapeKey key, const Position& world);
     void hit_layers(const Display& display, const Position& world, unsigned depth, std::vector<HitPart>& parts);
     void layers(const Display& display, unsigned frame, const Position& parent, unsigned depth,
-        std::optional<std::size_t> timeline, std::uint64_t age, std::uint64_t path, bool held = false);
+        std::optional<std::size_t> timeline, std::uint64_t age, std::uint64_t path, bool held = false, bool hit_area = false);
     void add(std::string& output, std::string_view piece);
 
     const Movie& movie_;
@@ -586,7 +592,7 @@ void Scene::add(std::string& output, std::string_view piece)
 
 const Shape* Scene::shape(ShapeKey key, bool definitions)
 {
-    const auto [index, ratio] = key;
+    const auto [index, ratio, hit_area] = key;
     auto [found, created] = shapes_.try_emplace(key);
     if (created)
     {
@@ -607,9 +613,18 @@ const Shape* Scene::shape(ShapeKey key, bool definitions)
             {
                 std::optional<Asset> asset;
                 Bounds bounds;
-                if (code == 46 || code == 84)
+                if (code == 46 || code == 84 || (hit_area && is_editable_shape(code)))
                 {
-                    auto drawing = read_morph_drawing(code, movie_.data(index), ratio);
+                    auto drawing = is_editable_shape(code) ? read_shape_drawing(code, movie_.data(index)) :
+                        read_morph_drawing(code, movie_.data(index), ratio);
+                    if (hit_area)
+                    {
+                        // Hit testing uses geometry, even for fully transparent artwork.
+                        ShapePaint paint;
+                        paint.color = {255, 139, 61, 255};
+                        for (auto& fill : drawing.fills) fill = paint;
+                        for (auto& stroke : drawing.strokes) stroke.paint = paint;
+                    }
                     drawing.character = (drawing.character << 16) | ratio;
                     const auto& b = drawing.bounds;
                     bounds = {double(b[0]), double(b[2]), double(b[1]), double(b[3]), true};
@@ -641,6 +656,14 @@ const Shape* Scene::shape(ShapeKey key, bool definitions)
                     svg.remove_prefix(end + 7);
                 }
                 found->second = Shape{bounds, std::move(definition), std::string(svg)};
+            }
+            if (hit_area && found->second && !is_editable_shape(code) && code != 46 && code != 84)
+            {
+                // Bitmap and text hit tests use their local bounds.
+                const auto& b = found->second->bounds;
+                found->second->definition.clear();
+                found->second->paths = std::format("<rect x=\"{:g}\" y=\"{:g}\" width=\"{:g}\" height=\"{:g}\" fill=\"#FF8B3D\"/>",
+                    b.x1, b.y1, b.x2 - b.x1, b.y2 - b.y1);
             }
             if (const auto& item = found->second)
                 shape_bytes_ += item->definition.size() + item->paths.size();
@@ -699,7 +722,8 @@ std::optional<HitPart> Scene::hit_part(ShapeKey key, const Position& world)
     auto [entry, created] = hit_shapes_.try_emplace(key);
     if (created)
     {
-        const auto [index, ratio] = key;
+        const auto index = key.index;
+        const auto ratio = key.ratio;
         const auto code = movie_.tags()[index].code;
         if (const auto outline = shape(key, false))
         {
@@ -779,7 +803,7 @@ void Scene::hit_layers(const Display& display, const Position& parent, unsigned 
 }
 
 void Scene::layers(const Display& display, unsigned frame, const Position& parent, unsigned depth,
-    std::optional<std::size_t> timeline, std::uint64_t age, std::uint64_t path, bool held)
+    std::optional<std::size_t> timeline, std::uint64_t age, std::uint64_t path, bool held, bool hit_area)
 {
     if (depth > 24)
     {
@@ -796,11 +820,11 @@ void Scene::layers(const Display& display, unsigned frame, const Position& paren
             throw std::runtime_error("Trop d’instances dans cette image.");
         std::erase_if(clips, [at](const Clip& clip) { return clip.end < at; });
         const auto index = movie_.character(item.id);
-        if (!index || item.opacity == 0)
+        if (!index || (!hit_area && item.opacity == 0))
             continue;
         const auto code = movie_.tags()[*index].code;
         const auto morph = code == 46 || code == 84;
-        const auto key = ShapeKey{*index, morph ? item.ratio : 0u};
+        const auto key = ShapeKey{*index, morph ? item.ratio : 0u, hit_area};
         const auto vector = is_editable_shape(code) || code == 11 || code == 33 || code == 37 ||
             (morph && (pose_ || item.ratio == 0)) ||
             movie_.tags()[*index].category == Category::images;
@@ -837,7 +861,7 @@ void Scene::layers(const Display& display, unsigned frame, const Position& paren
             add(objects_, std::format("<g clip-path=\"url(#mask-{})\">", clip.id));
         if (editing_ && depth == 0)
             add(objects_, std::format("<g data-depth=\"{}\">", at));
-        add(objects_, std::format("<g transform=\"{}\" opacity=\"{:g}\">\n", transform(item.transform), item.opacity));
+        add(objects_, std::format("<g transform=\"{}\" opacity=\"{:g}\">\n", transform(item.transform), hit_area ? 1.0 : item.opacity));
         if (outline)
         {
             bounds_.add(outline->bounds, world);
@@ -865,7 +889,9 @@ void Scene::layers(const Display& display, unsigned frame, const Position& paren
             {
                 const auto& states = button_frames(*index);
                 unsigned state = 0;
-                if (pose_ && pose_->button == instance)
+                if (pose_ && !depth && held && pose_->button_state && pose_->button_state <= states.size())
+                    state = pose_->button_state - 1;
+                else if (pose_ && pose_->button == instance)
                 {
                     state = pose_->pressed ? 2 : 1;
                     if (states[state].layers.empty())
@@ -881,14 +907,21 @@ void Scene::layers(const Display& display, unsigned frame, const Position& paren
                     if (!hit.parts.empty())
                         hits_->buttons.push_back(std::move(hit));
                 }
-                layers(states[state], 1, world, depth + 1, {}, local_age, instance, true);
+                const bool overlay = state == 3 && hits_;
+                if (overlay)
+                {
+                    layers(states[0], 1, world, depth + 1, {}, local_age, instance, true);
+                    add(objects_, "<g opacity=\"0.52\">");
+                }
+                layers(states[state], 1, world, depth + 1, {}, local_age, instance, true, hit_area || state == 3);
+                if (overlay) add(objects_, "</g>");
             }
             else
             {
                 const auto count = std::max(1u, flash::frame_count(movie_, *index));
-                nested_animation_ |= count > 1;
-                const auto local = static_cast<unsigned>(local_age % count) + 1;
-                layers(sprite_frame(*index, local), local, world, depth + 1, *index, local_age, instance);
+                nested_animation_ |= !hit_area && count > 1;
+                const auto local = hit_area ? 1u : static_cast<unsigned>(local_age % count) + 1;
+                layers(sprite_frame(*index, local), local, world, depth + 1, *index, local_age, instance, false, hit_area);
             }
             hit_masks_.resize(prior_masks);
         }
@@ -1044,10 +1077,10 @@ TimelinePreview::Frame TimelinePreview::render(Pose pose)
     {
         if (state.button)
         {
-            auto sample = Pose{1, 0, child_instance(root_instance, 1, *state.button)};
-            for (const auto pressed : {false, true})
+            Pose sample;
+            for (unsigned i = 1; i <= 3; ++i)
             {
-                sample.pressed = pressed;
+                sample.button_state = i;
                 state.scene.render(1, {}, &state.viewport, nullptr, state.button, &sample);
             }
         }
@@ -1065,7 +1098,11 @@ TimelinePreview::Frame TimelinePreview::render(Pose pose)
         }
     }
     auto hits = std::make_shared<HitMap>();
-    auto picture = state.scene.render(pose.frame, state.sprite, &state.viewport, nullptr, state.button, &pose, hits.get());
+    // A hit region may be considerably larger than the visible artwork.
+    // Inspecting it must not permanently shrink the live preview.
+    auto hit_viewport = state.viewport;
+    auto picture = state.scene.render(pose.frame, state.sprite, pose.button_state == 4 ? &hit_viewport : &state.viewport,
+        nullptr, state.button, &pose, hits.get());
     const auto& bounds = hits->viewport;
     const auto aspect = std::max(20.0, bounds.x2 - bounds.x1) / std::max(20.0, bounds.y2 - bounds.y1);
     return {std::move(picture), {std::move(hits), state.scene.nested_animation(), aspect}};
@@ -1093,7 +1130,8 @@ void timeline::visit_placements(const Movie& movie, std::optional<std::size_t> s
 
     Display display;
     unsigned frame = 0;
-    for (std::size_t i = symbol ? *symbol + 1 : 0; i < movie.tags().size(); i = movie.tags()[i].next_sibling)
+    const auto end = symbol ? movie.tags()[*symbol].next_sibling : movie.tags().size();
+    for (std::size_t i = symbol ? *symbol + 1 : 0; i < end; i = movie.tags()[i].next_sibling)
     {
         const auto code = movie.tags()[i].code;
         if (!code) break;
@@ -1118,6 +1156,53 @@ void timeline::visit_placements(const Movie& movie, std::optional<std::size_t> s
 }
 
 bool is_button_tag(unsigned code) noexcept { return code == 7 || code == 34; }
+
+std::vector<timeline::Track> timeline::tracks(const Movie& movie, std::optional<std::size_t> symbol)
+{
+    std::map<unsigned, std::vector<Key>, std::greater<>> layers;
+    const bool button = symbol && is_button_tag(movie.tags().at(*symbol).code);
+    const auto count = button ? 4u : std::max(1u, frame_count(movie, symbol));
+    visit_placements(movie, symbol, [&](unsigned frame, unsigned depth, const Instance& item)
+    {
+        if (frame >= count) return;
+        auto& keys = layers[depth];
+        // Place, update and remove can all occur before the same ShowFrame.
+        if (!keys.empty() && keys.back().frame == frame + 1) keys.pop_back();
+        if (button || item.id || (!keys.empty() && keys.back().id))
+            keys.push_back({frame + 1, item.id, item.name.substr(0, 256), item.clip_end > depth, !item.visible});
+    }, nullptr);
+
+    std::vector<Track> result;
+    if (!button)
+    {
+        Track labels{Track::Kind::labels, 0, {}}, sounds{Track::Kind::sound, 0, {}}, actions{Track::Kind::actions, 0, {}};
+        const auto& tags = movie.tags();
+        const auto end = symbol ? tags[*symbol].next_sibling : tags.size();
+        unsigned frame = 1;
+        for (auto i = symbol ? *symbol + 1 : 0; i < end && frame <= count; i = tags[i].next_sibling)
+        {
+            const auto& tag = tags[i];
+            if (!tag.code) break;
+            if (tag.code == 1) { ++frame; continue; }
+            auto* track = tag.code == 43 ? &labels : tag.code == 12 ? &actions :
+                tag.code == 15 || tag.code == 19 || tag.code == 89 ? &sounds : nullptr;
+            if (!track) continue;
+            if (track->keys.empty() || track->keys.back().frame != frame)
+                track->keys.push_back({frame, 0, {}});
+            auto& text = track->keys.back().name;
+            if (text.size() >= 256) continue;
+            if (!text.empty()) text += ", ";
+            text += tag.name.empty() ? std::string(tag_name(tag.code)) : tag.name.substr(0, 256);
+            if (tag.code == 15 && tag.size >= 2)
+                text += std::format(" #{}", Reader(movie.data(i)).u16());
+        }
+        for (auto track : {&labels, &sounds, &actions})
+            if (!track->keys.empty()) result.push_back(std::move(*track));
+    }
+    for (auto& [depth, keys] : layers)
+        if (!keys.empty()) result.push_back({Track::Kind::layer, depth, std::move(keys)});
+    return result;
+}
 
 unsigned frame_count(const Movie& movie, std::optional<std::size_t> sprite)
 {
@@ -1524,7 +1609,13 @@ double playback_fps(const Movie& movie) noexcept
 FramePreview render_frame(const Movie& movie, unsigned frame, std::optional<std::size_t> sprite)
 {
     if (sprite && is_button_tag(movie.tags().at(*sprite).code))
-        return Scene(movie).render(frame, {}, nullptr, nullptr, movie.tags()[*sprite].character_id);
+    {
+        if (frame < 1 || frame > 4)
+            throw std::runtime_error("Numéro d’image hors limites.");
+        TimelinePreview::Pose pose;
+        pose.button_state = frame;
+        return Scene(movie).render(1, {}, nullptr, nullptr, movie.tags()[*sprite].character_id, &pose);
+    }
     return Scene(movie).render(frame, sprite);
 }
 

@@ -167,6 +167,8 @@ public:
         unsigned frame = 1;
         std::uint64_t tick = 0, button = 0, button_since = 0;
         bool pressed = false;
+        // Only for a standalone button. Zero keeps pointer interaction live.
+        unsigned button_state = 0; // 1 up, 2 over, 3 down, 4 hit area
         auto operator<=>(const Pose&) const = default;
     };
 

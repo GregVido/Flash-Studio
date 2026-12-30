@@ -1,6 +1,7 @@
 #include "UiStyle.hpp"
 #include "../FlashCore/ResourceEditing.hpp"
 #include "../FlashCore/ShapeEditing.hpp"
+#include "../FlashCore/TimelineData.hpp"
 
 #include <cmath>
 #include <set>
@@ -46,6 +47,29 @@ JsonArray numbers(std::initializer_list<double> values)
     for (const auto value : values)
         result.Append(JsonValue::CreateNumberValue(value));
     return result;
+}
+
+JsonArray timeline_tracks(const flash::Movie& movie, std::optional<std::size_t> tag)
+{
+    using Kind = flash::timeline::Track::Kind;
+    JsonArray tracks;
+    for (const auto& track : flash::timeline::tracks(movie, tag))
+    {
+        JsonObject row;
+        text(row, L"kind", track.kind == Kind::layer ? L"layer" : track.kind == Kind::labels ? L"labels" :
+            track.kind == Kind::sound ? L"sound" : L"actions");
+        number(row, L"depth", track.depth);
+        JsonArray keys;
+        for (const auto& key : track.keys)
+        {
+            auto cell = numbers({double(key.frame), double(key.id), double(unsigned(key.mask) | (unsigned(key.hidden) << 1))});
+            if (!key.name.empty()) cell.Append(JsonValue::CreateStringValue(widen(key.name)));
+            keys.Append(cell);
+        }
+        row.SetNamedValue(L"keys", keys);
+        tracks.Append(row);
+    }
+    return tracks;
 }
 
 JsonArray point(flash::ShapePoint value) { return numbers({double(value.x), double(value.y)}); }
@@ -381,6 +405,7 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bo
             number(message, L"frame", *timeline_frame);
             number(message, L"count", std::max(1u, flash::frame_count(*session->movie, session->tag)));
             number(message, L"fps", flash::playback_fps(*session->movie));
+            message.SetNamedValue(L"tracks", timeline_tracks(*session->movie, session->tag));
             JsonArray symbols;
             const auto& tags = movie->tags();
             for (std::size_t index = 0; index < tags.size(); index = tags[index].next_sibling)

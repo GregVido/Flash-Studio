@@ -34,6 +34,10 @@ Windows::UI::Color color(unsigned rgb)
         case selected_surface: rgb = 0xFFE4CE; break;
         case on_accent: rgb = 0xFFFFFF; break;
         case 0xFFB767: rgb = 0x93400C; break;
+        case 0x79CEBF: rgb = 0x08776A; break;
+        case 0x9CBBFF: rgb = 0x325DAC; break;
+        case 0xE2A3DD: rgb = 0x934287; break;
+        case 0xB9CC82: rgb = 0x606F23; break;
         case 0xFFCA8D: rgb = 0x854A15; break;
         case 0xFF8F47: rgb = 0xB2410B; break;
         case 0x292629: rgb = 0xF1EAE3; break;

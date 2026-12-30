@@ -1,3 +1,5 @@
+import { timelineStrip } from './timeline-strip.js';
+
 const $ = id => document.getElementById(id);
 const host = window.chrome?.webview;
 const post = (action, data = {}) => host?.postMessage({ action, ...data });
@@ -6,6 +8,8 @@ const canvas = $('canvas');
 const ns = 'http://www.w3.org/2000/svg';
 const messages = {
   fr: {
+    layer: 'Calques', sound: 'Sons', labels: 'Étiquettes', actions: 'Actions', empty: 'Image vide',
+    narrow: 'Rétrécir les images', widen: 'Élargir les images',
     undo: 'Annuler', redo: 'Rétablir', close: 'Fermer', save: 'Appliquer au SWF', stage: 'Scène',
     fit: 'Ajuster', previous: 'Image précédente', next: 'Image suivante', frame: 'Image',
     play: 'Lire', pause: 'Pause', instances: 'Instances', depth: 'Profondeur', find: 'Nom, type, profondeur…',
@@ -32,6 +36,8 @@ const messages = {
       t && `${t} texte${t > 1 ? 's modifiés' : ' modifié'}`].filter(Boolean).join(' · '),
   },
   en: {
+    layer: 'Layers', sound: 'Sounds', labels: 'Labels', actions: 'Actions', empty: 'Blank frame',
+    narrow: 'Narrow frame cells', widen: 'Widen frame cells',
     undo: 'Undo', redo: 'Redo', close: 'Close', save: 'Apply to SWF', stage: 'Stage',
     fit: 'Fit', previous: 'Previous frame', next: 'Next frame', frame: 'Frame',
     play: 'Play', pause: 'Pause', instances: 'Instances', depth: 'Depth', find: 'Name, type, depth…',
@@ -67,6 +73,13 @@ let artwork, selection, fitView, view;
 const layers = new Map(), instances = new Map(), texts = new Map();
 const frameEdits = new Map(), symbols = new Map(), symbolImages = new Map();
 const sounds = new Map();
+const timeline = timelineStrip($('frame-strip'), symbols, instances, sounds, (number, depth) => {
+  if (!ready || saving) return;
+  cancelPlacement();
+  setPlaying(false);
+  if (depth !== undefined && depth !== selected) select(depth, true, false);
+  request(number);
+});
 let nextCue = 0, pendingSound, activeSound;
 const waitingSymbols = new Set();
 const undo = [], redo = [];
@@ -128,7 +141,7 @@ function state(message = '', error = false) {
 function changed() {
   post('dirty', { value: dirty() });
   state();
-  drawFrameStrip();
+  timeline.update(total, frame, selected);
 }
 
 function apply(change, value) {
@@ -204,7 +217,7 @@ function request(number) {
   $('seek').value = frame;
   $('total').value = `/ ${total}`;
   state();
-  drawFrameStrip();
+  timeline.show(frame, selected);
   if (current?.frame === frame) {
     if (playing) schedule();
     return;
@@ -229,31 +242,7 @@ function updateFrameCount() {
   $('frame').max = $('seek').max = total;
   $('metadata').textContent = labels.frames(total, fps);
   $('total').value = `/ ${total}`;
-  drawFrameStrip();
-}
-
-function drawFrameStrip() {
-  const strip = $('frame-strip');
-  const first = Math.floor((Math.min(frame, total) - 1) / 18) * 18 + 1;
-  const last = Math.min(total, first + 17);
-  const changes = new Set([...instances.values()].map(edit => edit.frame));
-  for (const sound of sounds.values()) changes.add(sound.frame);
-  if (Number(strip.firstElementChild?.dataset.frame) !== first || strip.children.length !== last - first + 1) {
-    const buttons = [];
-    for (let n = first; n <= last; n++) {
-      const button = document.createElement('button');
-      button.textContent = n;
-      button.dataset.frame = n;
-      button.title = `${labels.frame} ${n}`;
-      buttons.push(button);
-    }
-    strip.replaceChildren(...buttons);
-  }
-  for (const button of strip.children) {
-    const n = Number(button.dataset.frame);
-    if (button.getAttribute('aria-current') !== String(n === frame)) button.setAttribute('aria-current', n === frame);
-    button.toggleAttribute('data-changed', changes.has(n) || n > originalTotal);
-  }
+  timeline.update(total, frame, selected);
 }
 
 function appendFrame() {
@@ -268,6 +257,7 @@ function appendFrame() {
 
 function present(data, resetView) {
   current = data;
+  timeline.show(frame, selected);
   const parsed = new DOMParser().parseFromString(data.svg, 'image/svg+xml').documentElement;
   if (parsed.localName !== 'svg') {
     stage.replaceChildren();
@@ -446,8 +436,9 @@ function showFields() {
   $('text').value = textOf(i) ?? '';
 }
 
-function select(depth, reveal = false) {
+function select(depth, reveal = false, revealTrack = true) {
   selected = depth;
+  timeline.show(frame, depth, revealTrack);
   const list = $('instances');
   for (const button of list.children) {
     const active = Number(button.dataset.depth) === depth;
@@ -720,10 +711,6 @@ $('symbol-category').onchange = renderLibrary;
 $('remove-instance').onclick = removeInstance;
 $('edit-symbol').onclick = editSymbol;
 $('add-frame').onclick = appendFrame;
-$('frame-strip').onclick = event => {
-  const cell = event.target.closest('[data-frame]');
-  if (cell) { cancelPlacement(); setPlaying(false); request(Number(cell.dataset.frame)); }
-};
 $('fields').addEventListener('focusin', () => setPlaying(false));
 $('search').addEventListener('input', showList);
 $('name').addEventListener('change', event => updateSelected({ name: event.target.value }));
@@ -848,6 +835,7 @@ host?.addEventListener('message', ({ data }) => {
   switch (data.action) {
     case 'open':
       localize(data.locale);
+      timeline.load(data, labels);
       $('title').textContent = data.title;
       originalTotal = data.count;
       for (const entry of data.symbols ?? []) symbols.set(entry.character, entry);
