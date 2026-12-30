@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { keyAt, previewRows } from '../src/FlashStudio/Editor/timeline-strip.js';
+import { keyAt, authoredAt, previewRows } from '../src/FlashStudio/Editor/timeline-strip.js';
+import { keyDestination, angleBetween, rotate, interpolate } from '../src/FlashStudio/Editor/timeline-motion.js';
 
 const keys = [[2, 42, 0, 'orbit'], [8, 0, 0], [30, 7, 1, 'mask'], [65535, 7, 2]];
 assert.equal(keyAt([], 1), undefined);
@@ -28,4 +29,32 @@ assert.equal(keyAt(view.rows[3].keys, 4), keys[0]);
 assert.equal(previewRows(view.rows, edits, sounds).rows.filter(row => row.kind === 'sound').length, 1);
 assert.deepEqual(previewRows(source, new Map(), new Map()).rows, source);
 assert.equal(source.length, 3);
+const layout = new Map([
+  ['0:1', { depth: 1, from: 0, to: 0 }],
+  ['2:5', { depth: 5, from: 2, to: 5 }]
+]);
+const edited = previewRows(source, new Map(), new Map(), layout, new Map([[6, true]]));
+assert.deepEqual(edited.rows.map(row => row.depth), [0, 6, 5]);
+assert.equal(edited.rows[2].keys[0][0], 5);
+assert.equal(keys[0][0], 2);
+assert.equal(keyDestination(keys, 2, 7), true);
+assert.equal(keyDestination(keys, 2, 8), false);
+assert.equal(keyDestination(keys, 30, 6), false);
+assert.equal(authoredAt([[2, 10]], 6, 5), undefined);
+assert.equal(authoredAt([[2, 10], [8, 24]], 6, 5)[1], 10);
+assert.equal(authoredAt([[2, 10], [8, 24]], 8, 5)[1], 24);
+const start = { x: 0, y: -100, matrix: [1, 0, 0, 1] };
+const end = { x: 200, y: 100, matrix: [-1, 0, 0, -1] };
+const halfway = interpolate(start, end, 180, 0.5, 'linear');
+assert.equal(halfway.x, 100);
+assert.equal(halfway.y, 0);
+assert.ok(Math.abs(halfway.matrix[1] - 1) < 1e-8);
+assert.ok(Math.abs(halfway.matrix[2] + 1) < 1e-8);
+assert.equal(interpolate(start, end, 180, 0.5, 'in').x, 50);
+assert.equal(interpolate(start, end, 180, 0.5, 'out').x, 150);
+assert.equal(interpolate(start, end, 180, 1, 'smooth'), end);
+const skewed = [1, .2, .5, -2];
+assert.ok(Math.abs(angleBetween(rotate(skewed, 175), rotate(skewed, -175)) - 10) < 1e-8);
+assert.deepEqual(rotate(skewed, 0, 2), [2, .4, 1, -4]);
+console.log('Retiming, layer changes, tween rotations and easing passed.');
 console.log('Timeline keys, held and removed frames, depth ordering and sound cues passed.');

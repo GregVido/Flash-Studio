@@ -82,7 +82,14 @@ Ouvre [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) et parcours les 60 im
 
 **Dans l’éditeur**　[Clip](docs/media/studio-sprite-fr.jpg)　·　[Timeline](docs/media/studio-timeline-fr.jpg)　·　[Forme](docs/media/studio-shape-fr.jpg)
 
-Chaque ligne de la timeline correspond à une profondeur d’affichage du SWF. Fais glisser la tête de lecture sur la règle ou sélectionne une cellule dans l’éditeur pour inspecter son instance. Ouvre un tag `ShowFrame` pour accéder à son image. Pour un bouton, choisis **Repos**, **Survol**, **Pressé** ou **Zone active**, puis réactive **Interactif** pour le tester à la souris.
+Dans **Éditer la scène** ou **Éditer la timeline**, fais glisser la tête de lecture sur la règle. Ouvre un tag `ShowFrame` pour accéder directement à son image.
+
+| Action | Dans la timeline |
+| --- | --- |
+| Ajouter un calque | Clique sur **＋ Calque**, puis place une ressource. Le SWF conserve les calques occupés, chacun à sa propre profondeur. Supprimer le calque laisse les ressources en bibliothèque. |
+| Déplacer une clé | Sélectionne une image et appuie sur **F6** pour créer une clé. Glisse-la sur une cellule libre de la même ligne, sans traverser une autre clé. |
+| Animer une instance | Choisis **Interpolation**, puis règle l’image finale, la position, la rotation, la taille et le rythme. Le SWF enregistre le mouvement image par image. **Ctrl+Z** annule toute l’interpolation. |
+| Modifier un bouton | Sélectionne **Repos**, **Survol**, **Pressé** ou **Zone active** pour ajuster ses instances. Après **Appliquer au SWF**, réactive **Interactif** dans l’aperçu pour le tester à la souris. |
 
 <details>
 <summary><strong>Ressources, formats et raccourcis</strong></summary>

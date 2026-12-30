@@ -31,6 +31,13 @@
         <svg id="stage" xmlns="http://www.w3.org/2000/svg"></svg>
         <span id="stage-status" role="status"></span>
       </div>
+      <div class="track-tools">
+        <button id="new-layer" data-title="addLayerHint"><b>＋</b> <span data-label="newLayer"></span></button>
+        <button id="drop-layer" data-title="removeLayer" disabled><b>−</b> <span data-label="removeLayer"></span></button>
+        <button id="add-key" data-title="keyHint" disabled><b>◆</b> <span data-label="addKey"></span></button>
+        <button id="tween" data-title="tweenHint" disabled><b>◆⟶</b> <span data-label="tween"></span></button>
+        <small id="track-tip" data-label="dragHint"></small>
+      </div>
       <div id="frame-strip" class="frame-strip" role="group" data-title="frame"></div>
       <div class="transport">
         <button id="previous" data-title="previous" aria-label="Image précédente">◀</button>
@@ -88,6 +95,29 @@
     <output id="status" role="status"></output>
     <span data-label="shortcuts"></span>
   </footer>
+  <dialog id="motion">
+    <form id="motion-form">
+      <strong data-label="motionTitle"></strong>
+      <p class="hint" id="motion-info"></p>
+      <div class="coordinates">
+        <label><span data-label="endFrame"></span><input id="end-frame" type="number" step="1" required></label>
+        <label><span data-label="ease"></span><select id="easing">
+          <option value="linear" data-label="linear"></option>
+          <option value="in" data-label="easeIn"></option>
+          <option value="out" data-label="easeOut"></option>
+          <option value="smooth" data-label="smooth"></option>
+        </select></label>
+        <label>X (px)<input id="end-x" type="number" step="any" min="-53687091" max="53687091" required></label>
+        <label>Y (px)<input id="end-y" type="number" step="any" min="-53687091" max="53687091" required></label>
+        <label><span data-label="turn"></span><input id="turn" type="number" step="any" min="-36000" max="36000" required></label>
+        <label><span data-label="scale"></span><input id="end-scale" type="number" min="0" max="10000" step="any" required></label>
+      </div>
+      <label class="overwrite"><input id="overwrite" type="checkbox"><span data-label="overwrite"></span></label>
+      <p class="hint" data-label="motionNote"></p>
+      <div><button id="cancel-motion" type="button" data-label="cancel"></button>
+        <button type="submit" class="primary" data-label="createMotion"></button></div>
+    </form>
+  </dialog>
   <dialog id="discard">
     <strong data-label="discardTitle"></strong>
     <p data-label="discardBody"></p>

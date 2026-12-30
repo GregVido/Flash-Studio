@@ -1861,7 +1861,9 @@ void Workspace::select_tag(std::optional<std::size_t> index, std::optional<View>
         Visibility::Visible : Visibility::Collapsed);
     const bool editable_shape = index && flash::is_editable_shape(movie_->tags()[*index].code);
     shape_edit_.Visibility(editable_shape ? Visibility::Visible : Visibility::Collapsed);
-    sprite_edit_.Visibility(index && movie_->tags()[*index].code == 39 ? Visibility::Visible : Visibility::Collapsed);
+    sprite_edit_.Visibility(index && (movie_->tags()[*index].code == 39 || flash::is_button_tag(movie_->tags()[*index].code)
+        || (movie_->tags()[*index].code == 1 && movie_->header().version >= 3))
+        ? Visibility::Visible : Visibility::Collapsed);
     update_script_resource();
     if (changed)
     {

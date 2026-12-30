@@ -149,6 +149,7 @@ struct SpriteInstanceEdit
     std::optional<std::array<double, 4>> matrix;
     std::optional<unsigned> character;
     bool remove{};
+    bool motion{};
 };
 
 enum class AnimationFormat { gif, apng, svg };

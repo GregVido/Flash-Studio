@@ -1,4 +1,5 @@
 #include "Binary.hpp"
+#include "TimelineData.hpp"
 #include "FlaMedia.hpp"
 #include "ResourceEditing.hpp"
 #include "Compression.hpp"
@@ -808,6 +809,56 @@ std::optional<Asset> extract(const Movie& movie, std::size_t index)
     default:
         return {};
     }
+}
+
+// The WinUI SVG renderer does not implement SVG filter primitives. Render
+// just the coverage channel, then keep the original vector artwork on top.
+Asset timeline::shadow_png(const Asset& source, const Shadow& shadow, double scale)
+{
+    auto [width, height, rgba] = rasterize(source, scale);
+    std::vector<float> alpha(width * height), scratch(alpha.size());
+    for (std::size_t i = 0; i < alpha.size(); ++i) alpha[i] = rgba[i * 4 + 3] / 255.f;
+    const auto blur = [&](unsigned radius, unsigned lines, unsigned length, unsigned step, unsigned pitch)
+    {
+        if (!radius) return;
+        const auto factor = 1.f / (2 * radius + 1);
+        for (unsigned line = 0; line < lines; ++line)
+        {
+            const auto base = line * pitch;
+            double sum = 0;
+            for (unsigned i = 0; i < std::min(radius, length); ++i) sum += alpha[base + i * step];
+            for (unsigned i = 0; i < length; ++i)
+            {
+                if (i + radius < length) sum += alpha[base + (i + radius) * step];
+                if (i > radius) sum -= alpha[base + (i - radius - 1) * step];
+                scratch[base + i * step] = static_cast<float>(sum * factor);
+            }
+        }
+        alpha.swap(scratch);
+    };
+    const auto passes = std::clamp(shadow.flags & 31u, 1u, 15u);
+    for (unsigned pass = 0; pass < passes; ++pass)
+    {
+        blur(static_cast<unsigned>(std::round(shadow.blur_x * scale / 2)), height, width, 1, width);
+        blur(static_cast<unsigned>(std::round(shadow.blur_y * scale / 2)), width, height, width, 1);
+    }
+    const auto dx = static_cast<int>(std::round(shadow.dx * scale));
+    const auto dy = static_cast<int>(std::round(shadow.dy * scale));
+    for (unsigned y = 0; y < height; ++y)
+        for (unsigned x = 0; x < width; ++x)
+        {
+            const auto at = (y * width + x) * 4;
+            const auto sx = x - dx, sy = y - dy;
+            const auto a = sx < width && sy < height ? alpha[sy * width + sx] : 0.f;
+            const auto inside = rgba[at + 3] / 255.;
+            const bool inner = (shadow.flags & 128) != 0;
+            auto opacity = std::clamp((inner ? 1 - a : a) * shadow.strength, 0., 1.);
+            if (inner) opacity *= inside;
+            else if (shadow.flags & 64) opacity *= 1 - inside;
+            for (unsigned i = 0; i < 3; ++i) rgba[at + i] = static_cast<std::uint8_t>(shadow.color[i]);
+            rgba[at + 3] = static_cast<std::uint8_t>(std::lround(shadow.color[3] * opacity));
+        }
+    return png_from_rgba(width, height, rgba);
 }
 
 bool is_visual_tag(unsigned code) noexcept

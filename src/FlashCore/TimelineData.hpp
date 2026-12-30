@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Swf.hpp"
+#include "ResourceEditing.hpp"
 
 #include <algorithm>
 
@@ -21,6 +21,15 @@ struct ColorTransform
     double opacity() const { return std::clamp(multiplier[3] / 256.0 + addition[3] / 255.0, 0.0, 1.0); }
 };
 
+struct Shadow
+{
+    double blur_x{}, blur_y{}, dx{}, dy{}, strength{};
+    std::array<unsigned, 4> color{};
+    unsigned flags{};
+    bool operator==(const Shadow&) const = default;
+};
+Asset shadow_png(const Asset& source, const Shadow& shadow, double scale);
+
 struct Instance
 {
     unsigned id{}, placed{}, clip_end{}, ratio{};
@@ -33,6 +42,7 @@ struct Instance
     bool unsupported = false, visible = true;
     std::string name;
     std::string filters;
+    std::vector<Shadow> shadows;
     Bytes metadata;
     unsigned blend{};
     std::vector<std::array<unsigned, 3>> clip_actions;
@@ -61,6 +71,8 @@ struct Key
     unsigned frame, id;
     std::string name;
     bool mask = false, hidden = false;
+    Position transform{};
+    unsigned clip_end{};
 };
 struct Track
 {
@@ -70,4 +82,13 @@ struct Track
     std::vector<Key> keys;
 };
 std::vector<Track> tracks(const Movie& movie, std::optional<std::size_t> symbol);
+unsigned edit_count(const Movie& movie, std::optional<std::size_t> symbol);
+struct Retime
+{
+    unsigned depth, from, to; // from == to == 0 removes the entire display depth
+};
+Movie retime(const Movie& movie, std::optional<std::size_t> symbol, std::span<const Retime> changes,
+    std::vector<std::size_t>& positions);
+ResourceEdit extend_motion(const Movie& movie, std::optional<std::size_t> symbol, unsigned count,
+    std::span<SpriteInstanceEdit> edits);
 }

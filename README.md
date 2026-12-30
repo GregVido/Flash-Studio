@@ -82,7 +82,14 @@ Open [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) and scrub through the 
 
 **In the editor**　[MovieClip](docs/media/studio-sprite.jpg)　·　[Timeline](docs/media/studio-timeline.jpg)　·　[Shape](docs/media/studio-shape.jpg)
 
-Each timeline row represents a display depth in the SWF. Drag across the ruler to scrub, or select a cell in the editor to inspect its instance. Open a `ShowFrame` tag to jump to that frame. For buttons, choose **Up**, **Over**, **Down** or **Hit area**, then switch back to **Interactive** to try the button with your mouse.
+In **Edit stage** or **Edit timeline**, drag across the ruler to scrub. Open a `ShowFrame` tag to jump directly to its frame.
+
+| Action | In the timeline |
+| --- | --- |
+| Add a layer | Choose **＋ Layer**, then place an asset. SWF stores occupied layers at separate display depths. Deleting a layer keeps its assets in the library. |
+| Move a key | Select a frame and press **F6** to insert a key. Drag it to an empty cell in the same row without crossing another key. |
+| Animate an instance | Choose **Tween** and set the end frame, position, rotation, size and easing. SWF stores the motion frame by frame. **Ctrl+Z** undoes the entire tween. |
+| Edit a button | Select **Up**, **Over**, **Down** or **Hit** to adjust the instances in that state. After **Apply to SWF**, switch the preview back to **Interactive** to try it with your mouse. |
 
 <details>
 <summary><strong>Resources, output formats and shortcuts</strong></summary>

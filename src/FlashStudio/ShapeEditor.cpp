@@ -63,7 +63,13 @@ JsonArray timeline_tracks(const flash::Movie& movie, std::optional<std::size_t> 
         for (const auto& key : track.keys)
         {
             auto cell = numbers({double(key.frame), double(key.id), double(unsigned(key.mask) | (unsigned(key.hidden) << 1))});
-            if (!key.name.empty()) cell.Append(JsonValue::CreateStringValue(widen(key.name)));
+            cell.Append(JsonValue::CreateStringValue(widen(key.name)));
+            if (track.kind == Kind::layer && key.id)
+            {
+                const auto& p = key.transform;
+                cell.Append(numbers({p.a, p.b, p.c, p.d, double(p.x), double(p.y)}));
+                cell.Append(JsonValue::CreateNumberValue(key.clip_end));
+            }
             keys.Append(cell);
         }
         row.SetNamedValue(L"keys", keys);
@@ -271,6 +277,20 @@ flash::ShapeDrawing decode_draft(const flash::Movie& movie, std::size_t index, c
 }
 }
 
+static std::vector<flash::timeline::Retime> read_layout(const JsonArray& array)
+{
+    if (array.Size() > 100'000) invalid_drawing();
+    std::vector<flash::timeline::Retime> changes;
+    for (unsigned i = 0; i < array.Size(); ++i)
+    {
+        const auto value = array.GetObjectAt(i);
+        changes.push_back({static_cast<unsigned>(integer(value.GetNamedNumber(L"depth"), 1, UINT16_MAX)),
+            static_cast<unsigned>(integer(value.GetNamedNumber(L"from"), 0, UINT16_MAX)),
+            static_cast<unsigned>(integer(value.GetNamedNumber(L"to"), 0, UINT16_MAX))});
+    }
+    return changes;
+}
+
 struct Workspace::ShapeEdit
 {
     std::shared_ptr<const flash::Movie> movie;
@@ -282,6 +302,9 @@ struct Workspace::ShapeEdit
     WebView2 web{nullptr};
     hstring initial;
     std::optional<unsigned> timeline_frame;
+    unsigned revision{};
+    std::vector<flash::timeline::Retime> layout;
+    std::shared_ptr<const flash::Movie> preview;
     bool rendering = false;
     bool saving = false;
     bool closed = false;
@@ -364,9 +387,10 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bo
         (parent && (parent != shape_session_ || parent->saving || parent->closed)))
         co_return;
     const auto movie = parent ? parent->movie : movie_;
-    const auto tag = parent ? movie->character(character) : main_stage ? std::nullopt : selected_;
+    const auto tag = parent ? movie->character(character) : main_stage ? std::nullopt : timeline_frame ? frame_target() : selected_;
     const auto* resource = tag ? &movie->tags()[*tag] : nullptr;
-    if (timeline_frame ? (movie->header().version < 3 || (resource && resource->code != 39)) :
+    const bool button = resource && flash::is_button_tag(resource->code);
+    if (timeline_frame ? (!button && (movie->header().version < 3 || (resource && resource->code != 39))) :
         (!resource || !flash::is_editable_shape(resource->code)))
         co_return;
     auto& active = parent ? shape_child_ : shape_session_;
@@ -385,12 +409,13 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bo
     session->tag = tag;
     session->timeline_frame = timeline_frame;
     active = session;
+    const auto french = language() == Language::french;
     const auto title = !resource ? std::wstring(tr(L"Scène principale")) : resource->name.empty() ?
-        std::wstring(timeline_frame ? L"MovieClip" : tr(L"Forme")) + L" #" + std::to_wstring(resource->character_id.value_or(0)) :
+        std::wstring(button ? (french ? L"Bouton" : L"Button") : timeline_frame ? L"MovieClip" : tr(L"Forme")) +
+            L" #" + std::to_wstring(resource->character_id.value_or(0)) :
         widen(resource->name);
     const auto editor_title = timeline_frame ? tr(L"Éditeur de timeline") : tr(L"Éditeur de formes");
     const auto editor_url = timeline_frame ? timeline_url : url;
-    const auto french = language() == Language::french;
     const apartment_context ui;
     std::wstring error;
     co_await resume_background();
@@ -403,7 +428,8 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bo
             text(message, L"locale", french ? L"fr" : L"en");
             text(message, L"title", title);
             number(message, L"frame", *timeline_frame);
-            number(message, L"count", std::max(1u, flash::frame_count(*session->movie, session->tag)));
+            message.SetNamedValue(L"button", JsonValue::CreateBooleanValue(button));
+            number(message, L"count", flash::timeline::edit_count(*session->movie, session->tag));
             number(message, L"fps", flash::playback_fps(*session->movie));
             message.SetNamedValue(L"tracks", timeline_tracks(*session->movie, session->tag));
             JsonArray symbols;
@@ -411,7 +437,7 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bo
             for (std::size_t index = 0; index < tags.size(); index = tags[index].next_sibling)
             {
                 const auto& symbol = tags[index];
-                if (!symbol.character_id || session->tag == index || (symbol.code != 14 && !flash::can_place_character(symbol.code)))
+                if (!symbol.character_id || session->tag == index || ((button || symbol.code != 14) && !flash::can_place_character(symbol.code)))
                     continue;
                 JsonObject entry;
                 number(entry, L"character", *symbol.character_id);
@@ -598,8 +624,16 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bo
                     edit->dirty = payload.GetNamedBoolean(L"value", false);
                 else if (action == L"frame" && edit->timeline_frame && !edit->saving)
                 {
-                    edit->timeline_frame = integer(payload.GetNamedNumber(L"frame"), 1,
-                        std::max(1u, flash::frame_count(*edit->movie, edit->tag)));
+                    const auto revision = static_cast<unsigned>(integer(payload.GetNamedNumber(L"revision", 0), 0, INT_MAX));
+                    if (revision != edit->revision)
+                    {
+                        edit->layout = read_layout(payload.GetNamedArray(L"layout"));
+                        edit->revision = revision;
+                        edit->preview.reset();
+                    }
+                    auto limit = flash::timeline::edit_count(*edit->movie, edit->tag);
+                    for (const auto& move : edit->layout) limit = std::max(limit, move.to);
+                    edit->timeline_frame = integer(payload.GetNamedNumber(L"frame"), 1, limit);
                     owner->load_timeline_frame(edit);
                 }
                 else if (action == L"symbol" && edit->timeline_frame)
@@ -631,19 +665,29 @@ fire_and_forget Workspace::load_timeline_frame(std::shared_ptr<ShapeEdit> sessio
     const apartment_context ui;
     session->rendering = true;
     auto frame = *session->timeline_frame;
+    unsigned revision{};
     std::shared_ptr<const flash::Movie> movie;
     do
     {
         frame = *session->timeline_frame;
         movie = session->movie;
+        revision = session->revision;
+        auto preview = session->preview;
+        auto changes = preview ? std::vector<flash::timeline::Retime>{} : session->layout;
         co_await resume_background();
         hstring result;
         std::wstring problem;
         try
         {
-            const auto view = flash::edit_frame_preview(*movie, session->tag, frame);
+            if (!changes.empty())
+            {
+                std::vector<std::size_t> positions;
+                preview = std::make_shared<flash::Movie>(flash::timeline::retime(*movie, session->tag, changes, positions));
+            }
+            const auto view = flash::edit_frame_preview(preview ? *preview : *movie, session->tag, frame);
             JsonObject message;
             text(message, L"action", L"frame");
+            number(message, L"revision", revision);
             number(message, L"frame", frame);
             number(message, L"omitted", view.preview.omitted);
             const auto& bytes = view.preview.image.bytes;
@@ -695,7 +739,9 @@ fire_and_forget Workspace::load_timeline_frame(std::shared_ptr<ShapeEdit> sessio
         co_await ui;
         if (closed_ || session->closed)
             co_return;
-        if (session->timeline_frame == frame && session->movie == movie)
+        if (session->revision == revision && session->movie == movie)
+            session->preview = preview;
+        if (session->timeline_frame == frame && session->movie == movie && revision == session->revision)
         {
             try
             {
@@ -703,6 +749,7 @@ fire_and_forget Workspace::load_timeline_frame(std::shared_ptr<ShapeEdit> sessio
                 {
                     JsonObject message;
                     text(message, L"action", L"frame-error");
+                    number(message, L"revision", revision);
                     number(message, L"frame", frame);
                     text(message, L"message", localized_error(problem));
                     result = message.Stringify();
@@ -711,7 +758,7 @@ fire_and_forget Workspace::load_timeline_frame(std::shared_ptr<ShapeEdit> sessio
             }
             catch (const hresult_error& error) { session->feedback(error.message(), true); }
         }
-    } while ((session->timeline_frame != frame || session->movie != movie) && !session->saving);
+    } while ((session->timeline_frame != frame || session->movie != movie || revision != session->revision) && !session->saving);
     session->rendering = false;
 }
 
@@ -786,14 +833,18 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
     std::vector<std::size_t> tag_positions;
     const auto parent = session->parent.lock();
     unsigned target_frame = 1;
+    bool removed_actions = false;
     std::wstring problem;
     try
     {
         if (session->timeline_frame)
         {
             const auto payload = JsonObject::Parse(message);
-            const auto existing = std::max(1u, flash::frame_count(*session->movie, session->tag));
+            const auto existing = flash::timeline::edit_count(*session->movie, session->tag);
+            const auto changes = read_layout(payload.GetNamedArray(L"layout", JsonArray()));
             const auto added = static_cast<unsigned>(integer(payload.GetNamedNumber(L"added", 0), 0, UINT16_MAX - existing));
+            if (session->tag && flash::is_button_tag(session->movie->tags()[*session->tag].code) && (added || !changes.empty()))
+                invalid_drawing();
             const auto limit = existing + added;
             target_frame = static_cast<unsigned>(integer(payload.GetNamedNumber(L"frame"), 1, limit));
             const auto fields = payload.GetNamedArray(L"instances");
@@ -830,6 +881,7 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
                 if (item.HasKey(L"character"))
                     edit.character = static_cast<unsigned>(integer(item.GetNamedNumber(L"character"), 1, UINT16_MAX));
                 edit.remove = item.GetNamedBoolean(L"remove", false);
+                edit.motion = item.GetNamedBoolean(L"motion", false);
                 if (item.HasKey(L"matrix"))
                 {
                     const auto matrix = item.GetNamedArray(L"matrix");
@@ -851,9 +903,32 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
                     invalid_drawing();
                 edited = std::make_shared<flash::Movie>(edited->replace_text(*tag, winrt::to_string(item.GetNamedString(L"text"))));
             }
-            if (added)
+            std::vector<std::size_t> reordered;
+            if (!changes.empty())
             {
-                auto result = flash::append_timeline_frames(*edited, session->tag, added, true);
+                edited = std::make_shared<flash::Movie>(flash::timeline::retime(*edited, session->tag, changes, reordered));
+                // A deleted placement may own an AVM1 clip action. Its script tab
+                // must not be remapped to whichever tag now occupies the slot.
+                if (std::ranges::any_of(changes, [](const auto& c) { return !c.from; }))
+                {
+                    const auto& tags = session->movie->tags();
+                    const auto end = session->tag ? tags[*session->tag].next_sibling : tags.size();
+                    for (auto i = session->tag ? *session->tag + 1 : 0; i < end; i = tags[i].next_sibling)
+                        if ((tags[i].code == 26 || tags[i].code == 70 || tags[i].code == 94) &&
+                            flash::has_avm1_actions(*session->movie, i) &&
+                            (reordered[i] >= edited->tags().size() || !std::ranges::equal(session->movie->data(i), edited->data(reordered[i]))))
+                        {
+                            removed_actions = true;
+                            break;
+                        }
+                }
+            }
+            const auto before_append = edited->tags().size();
+            const auto prepared = flash::timeline::edit_count(*edited, session->tag);
+            if (prepared > limit) invalid_drawing();
+            if (prepared < limit)
+            {
+                auto result = flash::timeline::extend_motion(*edited, session->tag, limit - prepared, instances);
                 insertions = std::move(result.insertions);
                 edited = std::make_shared<flash::Movie>(std::move(result.movie));
             }
@@ -862,7 +937,7 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
                 edited = std::make_shared<flash::Movie>(flash::replace_timeline_frames(*edited, session->tag, instances, tag_positions, cues));
                 if (!insertions.empty())
                 {
-                    std::vector<std::size_t> combined(session->movie->tags().size());
+                    std::vector<std::size_t> combined(before_append);
                     for (std::size_t index = 0; index < combined.size(); ++index)
                     {
                         const auto after_append = index + static_cast<std::size_t>(
@@ -872,6 +947,14 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
                     tag_positions = std::move(combined);
                     insertions.clear();
                 }
+            }
+            if (!reordered.empty())
+            {
+                for (auto& index : reordered)
+                    if (!tag_positions.empty()) index = tag_positions.at(index);
+                    else index += static_cast<std::size_t>(std::ranges::upper_bound(insertions, index) - insertions.begin());
+                tag_positions = std::move(reordered);
+                insertions.clear();
             }
         }
         else
@@ -901,6 +984,7 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
             co_return;
         }
         parent->movie = std::move(edited);
+        parent->preview.reset();
         parent->drawing_changed = true;
         try
         {
@@ -918,7 +1002,7 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
         selection = tag_positions[*selection];
     else if (selection)
         *selection += static_cast<std::size_t>(std::ranges::upper_bound(insertions, *selection) - insertions.begin());
-    if (!apply_document_edit(session->document_movie, std::move(edited), std::move(rows), selection, false, insertions, tag_positions))
+    if (!apply_document_edit(session->document_movie, std::move(edited), std::move(rows), selection, removed_actions, insertions, tag_positions))
     {
         session->feedback(session->timeline_frame ? tr(L"Le SWF a changé depuis l’ouverture de la timeline.") :
             tr(L"Le SWF a changé depuis l’ouverture de l’éditeur de formes."), true);

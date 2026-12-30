@@ -1,4 +1,5 @@
-import { timelineStrip } from './timeline-strip.js';
+import { timelineStrip, keyAt, authoredAt } from './timeline-strip.js';
+import { angleBetween, rotate, interpolate, keyDestination } from './timeline-motion.js';
 
 const $ = id => document.getElementById(id);
 const host = window.chrome?.webview;
@@ -8,6 +9,17 @@ const canvas = $('canvas');
 const ns = 'http://www.w3.org/2000/svg';
 const messages = {
   fr: {
+    states: ['Repos', 'Survol', 'Pressé', 'Zone active'], buttonInfo: 'Bouton · 4 états indépendants',
+    newLayer: 'Calque', addLayerHint: 'Ajouter un calque vide. Placez une ressource pour le conserver dans le SWF.',
+    removeLayer: 'Supprimer le calque', addKey: 'Image clé', keyHint: 'Insérer une image clé (F6)',
+    tween: 'Interpolation', tweenHint: 'Créer une interpolation de mouvement', dragHint: 'Glissez une clé sur sa ligne',
+    layout: 'Calques ou clés modifiés', layerReady: 'Calque vide. Ajoutez une ressource pour le conserver dans le SWF.',
+    conflict: 'Choisissez une image libre entre les clés voisines du même calque.',
+    motionTitle: 'Interpolation de mouvement', endFrame: 'Image de fin', ease: 'Rythme', linear: 'Linéaire',
+    easeIn: 'Accélération', easeOut: 'Décélération', smooth: 'Départ et arrêt doux', turn: 'Rotation relative (°)',
+    scale: 'Taille relative (%)', motionNote: 'Définissez la position finale. Le SWF conserve le mouvement image par image.',
+    createMotion: 'Créer le mouvement', limit: 'Une autre clé ou une autre ressource interrompt cette plage.',
+    overwrite: 'Remplacer les transformations des clés intermédiaires',
     layer: 'Calques', sound: 'Sons', labels: 'Étiquettes', actions: 'Actions', empty: 'Image vide',
     narrow: 'Rétrécir les images', widen: 'Élargir les images',
     undo: 'Annuler', redo: 'Rétablir', close: 'Fermer', save: 'Appliquer au SWF', stage: 'Scène',
@@ -36,6 +48,17 @@ const messages = {
       t && `${t} texte${t > 1 ? 's modifiés' : ' modifié'}`].filter(Boolean).join(' · '),
   },
   en: {
+    states: ['Up', 'Over', 'Down', 'Hit'], buttonInfo: 'Button · 4 independent states',
+    newLayer: 'Layer', addLayerHint: 'Add an empty layer. Place an asset to keep it in the SWF.',
+    removeLayer: 'Delete layer', addKey: 'Keyframe', keyHint: 'Insert a keyframe (F6)',
+    tween: 'Tween', tweenHint: 'Create a motion tween', dragHint: 'Drag a key along its row',
+    layout: 'Edited layers or keys', layerReady: 'Empty layer. Place an asset to keep it in the SWF.',
+    conflict: 'Choose a free frame between neighboring keys on the same layer.',
+    motionTitle: 'Motion tween', endFrame: 'End frame', ease: 'Easing', linear: 'Linear',
+    easeIn: 'Ease in', easeOut: 'Ease out', smooth: 'Ease in and out', turn: 'Relative rotation (°)',
+    scale: 'Relative size (%)', motionNote: 'Set the final position. The SWF stores the motion frame by frame.',
+    createMotion: 'Create motion', limit: 'Another key or asset interrupts this range.',
+    overwrite: 'Replace transforms on intermediate keys',
     layer: 'Layers', sound: 'Sounds', labels: 'Labels', actions: 'Actions', empty: 'Blank frame',
     narrow: 'Narrow frame cells', widen: 'Widen frame cells',
     undo: 'Undo', redo: 'Redo', close: 'Close', save: 'Apply to SWF', stage: 'Stage',
@@ -73,13 +96,16 @@ let artwork, selection, fitView, view;
 const layers = new Map(), instances = new Map(), texts = new Map();
 const frameEdits = new Map(), symbols = new Map(), symbolImages = new Map();
 const sounds = new Map();
+const layout = new Map(), newLayers = new Map(), original = new Map();
+let buttonMode = false, revision = 0, previewFrames = 1;
+const structural = () => buttonMode ? [] : [...layout.values()];
 const timeline = timelineStrip($('frame-strip'), symbols, instances, sounds, (number, depth) => {
   if (!ready || saving) return;
   cancelPlacement();
   setPlaying(false);
   if (depth !== undefined && depth !== selected) select(depth, true, false);
   request(number);
-});
+}, layout, newLayers, moveKey);
 let nextCue = 0, pendingSound, activeSound;
 const waitingSymbols = new Set();
 const undo = [], redo = [];
@@ -88,8 +114,9 @@ let cacheSize = 0;
 
 const key = (depth, index = frame) => `${index}:${depth}`;
 const editOf = i => instances.get(key(i.depth));
-const placed = () => [...instances.values()].filter(edit => edit.frame === frame && edit.character)
-  .map(edit => {
+// Rebuild the placement index only on edit, never on a playback tick.
+const perFrame = new Map();
+const placed = () => Array.from(perFrame.get(frame)?.values() ?? [], edit => {
     const meta = symbols.get(edit.character);
     return { ...meta, depth: edit.depth, matrix: [1, 0, 0, 1], x: 0, y: 0, name: '',
       symbol: meta?.name, visible: true, character: edit.character };
@@ -101,7 +128,7 @@ const matrixOf = i => editOf(i)?.matrix ?? i.matrix;
 const nameOf = i => editOf(i)?.name ?? i.name;
 const textOf = i => texts.get(i.character)?.text ?? i.text;
 const added = () => frameEdits.get('added') ?? 0;
-const dirty = () => instances.size > 0 || texts.size > 0 || sounds.size > 0 || added() > 0 || drawingChanged;
+const dirty = () => instances.size > 0 || texts.size > 0 || sounds.size > 0 || added() > 0 || drawingChanged || layout.size > 0;
 const px = twips => twips / 20;
 const twips = pixels => Math.max(-(2 ** 30), Math.min(2 ** 30 - 1, Math.round(pixels * 20)));
 
@@ -123,7 +150,7 @@ function state(message = '', error = false) {
   $('status').classList.toggle('error', error);
   $('status').textContent = message || (placement ? labels.placementHint : [
     labels.dirty(instances.size, texts.size), added() && labels.frameAdded(added()), sounds.size && labels.soundAdded(sounds.size),
-    drawingChanged && labels.shapeChanged
+    drawingChanged && labels.shapeChanged, layout.size && labels.layout
   ].filter(Boolean).join(' · '));
   $('save').disabled = saving || !dirty();
   $('undo').disabled = saving || !undo.length;
@@ -136,26 +163,58 @@ function state(message = '', error = false) {
   $('fields').inert = saving;
   $('add-symbol').disabled = saving || current?.frame !== frame;
   $('add-frame').disabled = saving || !ready || total >= 65535;
+  toolState();
+}
+
+function toolState() {
+  const active = !saving && ready && current?.frame === frame;
+  $('new-layer').disabled = !active;
+  $('drop-layer').disabled = !active || !timeline.track(selected);
+  $('add-key').disabled = buttonMode || !active || (!item() && !previousPose()) || !!instances.get(key(selected)) ||
+    keyAt(timeline.track(selected)?.keys ?? [], frame)?.[0] === frame;
+  $('tween').disabled = buttonMode || !active || frame === 65535 || !item();
 }
 
 function changed() {
   post('dirty', { value: dirty() });
-  state();
   timeline.update(total, frame, selected);
+  state();
 }
 
 function apply(change, value) {
   const { target, id } = change;
   if (value) target.set(id, value);
   else target.delete(id);
+  if (target === instances) {
+    const { frame, depth } = value ?? change.before ?? change.after;
+    if (value?.character) {
+      if (!perFrame.has(frame)) perFrame.set(frame, new Map());
+      perFrame.get(frame).set(depth, value);
+    } else {
+      const row = perFrame.get(frame);
+      if (row?.delete(depth) && !row.size) perFrame.delete(frame);
+    }
+  }
 }
 
 function record(target, id, before, after) {
-  if (JSON.stringify(before) === JSON.stringify(after)) return;
-  const change = { target, id, before, after, frame, selected };
-  apply(change, after);
-  undo.push(change);
-  if (undo.length > 200) undo.shift();
+  batch([{ target, id, before, after }]);
+}
+
+function change(target, id, after) { return { target, id, before: target.get(id), after }; }
+function batch(changes) {
+  changes = changes.filter(c => JSON.stringify(c.before) !== JSON.stringify(c.after));
+  if (!changes.length) return;
+  for (const c of changes) apply(c, c.after);
+  undo.push({ changes, frame, selected });
+  let retained = 0;
+  for (let i = undo.length - 1; i >= 0; --i) {
+    retained += undo[i].changes.length;
+    if (undo.length - i > 200 || (retained > 100000 && i < undo.length - 1)) {
+      undo.splice(0, i + 1);
+      break;
+    }
+  }
   redo.length = 0;
   changed();
 }
@@ -163,19 +222,20 @@ function record(target, id, before, after) {
 function history(from, to, restore) {
   if (saving || !from.length) return;
   setPlaying(false);
-  const change = from.pop();
-  apply(change, change[restore]);
-  to.push(change);
+  const entry = from.pop();
+  for (const c of entry.changes) apply(c, c[restore]);
+  to.push(entry);
   updateFrameCount();
-  selected = change.selected;
-  if (frame !== change.frame) request(change.frame);
+  selected = entry.selected;
+  if (!buttonMode && entry.changes.some(c => c.target === layout)) reload(entry.frame);
+  else if (frame !== entry.frame) request(entry.frame);
   else if (current) present(current, false);
   changed();
 }
 
 function normalized(i, fields) {
   const edit = { ...fields, frame, depth: i.depth };
-  if (edit.x === i.x && edit.y === i.y) {
+  if (!edit.keyframe && !edit.motion && edit.x === i.x && edit.y === i.y) {
     delete edit.x;
     delete edit.y;
   }
@@ -222,14 +282,14 @@ function request(number) {
     if (playing) schedule();
     return;
   }
-  const source = Math.min(originalTotal, frame);
+  const source = Math.min(previewFrames, frame);
   if (cache.has(source)) {
     const data = cache.get(source);
-    present(frame === source ? data : blankFrame(data), !view);
+    present(frame === source ? data : blankFrame(data), buttonMode || !view);
   } else {
     $('stage-status').textContent = labels.loading;
     showFields();
-    post('frame', { frame: source });
+    post('frame', { frame: source, revision, layout: structural() });
   }
 }
 
@@ -240,13 +300,13 @@ function blankFrame(data) {
 function updateFrameCount() {
   total = originalTotal + added();
   $('frame').max = $('seek').max = total;
-  $('metadata').textContent = labels.frames(total, fps);
+  $('metadata').textContent = buttonMode ? labels.buttonInfo : labels.frames(total, fps);
   $('total').value = `/ ${total}`;
   timeline.update(total, frame, selected);
 }
 
 function appendFrame() {
-  if (!ready || saving || total >= 65535) return;
+  if (buttonMode || !ready || saving || total >= 65535) return;
   setPlaying(false);
   const before = added();
   record(frameEdits, 'added', before, before + 1);
@@ -311,6 +371,15 @@ function present(data, resetView) {
       fitView = { x: left - padding, y: top - padding, width: right - left + 2 * padding, height: bottom - top + 2 * padding };
     }
   }
+  if (buttonMode && view && resetView) {
+    // Keep a common registration point when comparing button states.
+    const right = Math.max(view.x + view.width, fitView.x + fitView.width);
+    const bottom = Math.max(view.y + view.height, fitView.y + fitView.height);
+    fitView.x = Math.min(view.x, fitView.x);
+    fitView.y = Math.min(view.y, fitView.y);
+    fitView.width = right - fitView.x;
+    fitView.height = bottom - fitView.y;
+  }
   if (resetView || !view) view = { ...fitView };
   $('stage-status').textContent = data.omitted ? labels.omitted(data.omitted) : '';
   drawView();
@@ -334,7 +403,8 @@ function drawPlaced(i) {
     if (!i.video) requestSymbol(i.character);
   }
   wrapper.append(content);
-  artwork.append(wrapper);
+  const next = [...artwork.children].find(node => Number(node.dataset.depth) > i.depth);
+  artwork.insertBefore(wrapper, next ?? null);
   layers.set(i.depth, wrapper);
   refreshLayer(i);
 }
@@ -438,6 +508,7 @@ function showFields() {
 
 function select(depth, reveal = false, revealTrack = true) {
   selected = depth;
+  toolState();
   timeline.show(frame, depth, revealTrack);
   const list = $('instances');
   for (const button of list.children) {
@@ -593,9 +664,203 @@ function cancelPlacement() {
   state();
 }
 
+function reload(n) {
+  revision++;
+  previewFrames = originalTotal;
+  for (const move of layout.values()) previewFrames = Math.max(previewFrames, move.to);
+  current = null;
+  cache.clear();
+  cacheSize = 0;
+  request(n);
+}
+
+function nextDepth() {
+  let highest = 0;
+  // Include hidden mask ranges and other frames so an added track is independent.
+  for (const [depth, keys] of original) {
+    highest = Math.max(highest, depth);
+    for (const k of keys) highest = Math.max(highest, k[5] ?? 0);
+  }
+  for (const depth of newLayers.keys()) highest = Math.max(highest, depth);
+  for (const edit of instances.values()) highest = Math.max(highest, edit.depth);
+  return highest + 1;
+}
+
+$('new-layer').onclick = () => {
+  setPlaying(false);
+  const depth = nextDepth();
+  if (depth > 65535) return state(labels.noDepth, true);
+  record(newLayers, depth, undefined, true);
+  select(depth);
+  state(labels.layerReady);
+};
+
+$('drop-layer').onclick = () => {
+  setPlaying(false);
+  const depth = selected;
+  if (!timeline.track(depth)) return;
+  const changes = [];
+  if (newLayers.has(depth)) changes.push(change(newLayers, depth));
+  for (const [id, edit] of instances) if (edit.depth === depth) changes.push(change(instances, id));
+  for (const [id, move] of layout) if (move.depth === depth) changes.push(change(layout, id));
+  if (original.has(depth)) {
+    changes.push(change(layout, key(depth, 0), { depth, from: 0, to: 0 }));
+    if (buttonMode) {
+      // A button has independent bit flags, not a stream of placement commands.
+      for (const [n, character] of original.get(depth)) if (character) {
+        const id = key(depth, n);
+        const duplicate = changes.findIndex(c => c.target === instances && c.id === id);
+        if (duplicate >= 0) changes.splice(duplicate, 1);
+        changes.push(change(instances, id, { frame: n, depth, remove: true }));
+      }
+    }
+  }
+  batch(changes);
+  select(null);
+  if (!buttonMode && original.has(depth)) reload(frame);
+  else present(current, false);
+};
+
+function previousPose() {
+  if (frame < 2 || !selected) return;
+  const prior = instances.get(key(selected, frame - 1));
+  const base = authoredAt(timeline.track(selected)?.keys ?? [], frame - 1, originalTotal);
+  const character = prior?.character ?? base?.[1];
+  if (!character || prior?.remove) return;
+  const pose = { frame, depth: selected, character, keyframe: true,
+    x: prior?.x ?? base?.[4]?.[4] ?? 0, y: prior?.y ?? base?.[4]?.[5] ?? 0,
+    matrix: prior?.matrix ?? base?.[4]?.slice(0, 4) ?? [1, 0, 0, 1] };
+  const name = prior?.name ?? base?.[3];
+  if (name) pose.name = name;
+  return pose;
+}
+
+function addKey() {
+  if ($('add-key').disabled) return;
+  setPlaying(false);
+  const i = item();
+  if (!i) {
+    record(instances, key(selected), undefined, previousPose());
+    present(current, false);
+    return;
+  }
+  const [x, y] = position(i);
+  record(instances, key(selected), undefined, { frame, depth: selected, x, y, keyframe: true });
+}
+$('add-key').onclick = addKey;
+
+function moveKey(depth, from, to) {
+  if (!ready || saving || buttonMode) return;
+  setPlaying(false);
+  cancelPlacement();
+  const keys = timeline.track(depth).keys;
+  const source = keys.findIndex(k => k[0] === from);
+  const prior = instances.get(key(depth, from));
+  if (source < 0 && !prior) return;
+  if (!keyDestination(keys, from, to) || instances.has(key(depth, to))) return state(labels.conflict, true);
+  if (source >= 0) {
+    for (const edit of instances.values())
+      if (edit.depth === depth && edit.frame !== from && edit.frame >= Math.min(to, from) &&
+          edit.frame <= Math.max(to, from)) return state(labels.conflict, true);
+  }
+  const changes = [];
+  if (source >= 0) {
+    const origin = original.get(depth)[source][0];
+    const id = key(depth, origin);
+    changes.push(change(layout, id, origin === to ? undefined : { depth, from: origin, to }));
+  }
+  if (prior) {
+    const updated = { ...prior, frame: to };
+    if (source < 0 && !prior.character && !authoredAt(keys, to, originalTotal)?.[1]) {
+      const base = keyAt(keys, from);
+      if (!base?.[1] || prior.remove) return state(labels.conflict, true);
+      updated.character = base[1];
+      updated.matrix ??= base[4]?.slice(0, 4);
+      updated.x ??= base[4]?.[4] ?? 0;
+      updated.y ??= base[4]?.[5] ?? 0;
+      if (base[3]) updated.name ??= base[3];
+    }
+    changes.push(change(instances, key(depth, from)), change(instances, key(depth, to), updated));
+  }
+  batch(changes);
+  select(depth);
+  if (source >= 0) reload(to);
+  else if (frame === to) present(current, false);
+  else request(to);
+}
+
+let motion;
+$('tween').onclick = () => {
+  const instance = item();
+  if (!instance || buttonMode || saving) return;
+  setPlaying(false);
+  const [x, y] = position(instance);
+  const start = { x, y, matrix: matrixOf(instance) };
+  const keys = timeline.track(selected).keys;
+  const next = keys.find(k => k[0] > frame && k[1]);
+  let end = next?.[0] ?? 65535;
+  for (const e of instances.values()) if (e.depth === selected && e.frame > frame && !e.remove) end = Math.min(end, e.frame);
+  const pending = instances.get(key(selected, end));
+  const destination = keyAt(keys, end);
+  const same = (pending?.character ?? destination?.[1]) === instance.character &&
+    (pending || destination?.[0] === end);
+  const values = destination?.[4] ?? [];
+  const matrix = same ? pending?.matrix ?? values.slice(0, 4) : null;
+  const target = matrix?.length === 4 ? matrix : start.matrix;
+  const turn = angleBetween(start.matrix, target);
+  motion = { start, target, turn, instance, end: same ? end : null };
+  $('motion-info').textContent = labels.depth + ' ' + selected + ' · ' + labels.frame + ' ' + frame + ' · ' + fps + ' fps';
+  $('end-frame').min = frame + 1;
+  $('end-frame').max = 65535;
+  $('end-frame').value = same ? end : Math.min(65535, frame + 12, end - 1 > frame ? end - 1 : 65535);
+  $('end-x').value = same ? px(pending?.x ?? values[4] ?? x) : px(x) + 100;
+  $('end-y').value = same ? px(pending?.y ?? values[5] ?? y) : px(y);
+  $('turn').value = turn;
+  $('end-scale').value = 100;
+  $('overwrite').checked = false;
+  $('motion').showModal();
+};
+$('cancel-motion').onclick = () => $('motion').close();
+$('motion-form').onsubmit = event => {
+  event.preventDefault();
+  const { start, instance, end, target, turn } = motion;
+  const last = $('end-frame').valueAsNumber;
+  const rotation = $('turn').valueAsNumber;
+  const scale = $('end-scale').valueAsNumber / 100;
+  const matrix = last === end ? rotate(target, rotation - turn, scale) : rotate(start.matrix, rotation, scale);
+  const finish = { x: twips($('end-x').valueAsNumber), y: twips($('end-y').valueAsNumber), matrix };
+  const depth = instance.depth;
+  const keys = timeline.track(depth).keys;
+  const changes = [];
+  if (last > total) changes.push(change(frameEdits, 'added', last - originalTotal));
+  for (let n = frame; n <= last; n++) {
+    const id = key(depth, n), prior = instances.get(id);
+    const authored = authoredAt(keys, n, originalTotal);
+    const occupied = prior?.character || authored?.[1];
+    if (prior?.remove || (occupied && occupied !== instance.character) ||
+        (n > frame && n < last && (prior || authored?.[0] === n) && !$('overwrite').checked)) {
+      $('motion').close();
+      return state(labels.limit, true);
+    }
+    const pose = interpolate(start, finish, rotation, (n - frame) / (last - frame), $('easing').value);
+    const edit = { ...prior, frame: n, depth, ...pose, motion: true, endpoint: n === frame || n === last };
+    if (!authored?.[1]) {
+      edit.character = instance.character;
+      if (nameOf(instance)) edit.name = nameOf(instance);
+    }
+    changes.push(change(instances, id, edit));
+  }
+  $('motion').close();
+  batch(changes);
+  updateFrameCount();
+  present(current, false);
+};
+
+
 function placeAt(point) {
   if (current?.frame !== frame || !placement) return;
-  const depth = 1 + [...current.instances, ...placed()].reduce((highest, i) => Math.max(highest, i.depth, i.clipEnd ?? 0), 0);
+  const depth = timeline.track(selected) && !current.instances.some(i => i.depth === selected) &&
+    !instances.has(key(selected)) ? selected : nextDepth();
   const character = placement;
   cancelPlacement();
   if (depth > 65535) { state(labels.noDepth, true); return; }
@@ -783,7 +1048,7 @@ function save() {
   setPlaying(false);
   saving = true;
   state();
-  post('save', { frame, added: added(), instances: [...instances.values()], texts: [...texts.values()], sounds: [...sounds.values()] });
+  post('save', { frame, layout: structural(), added: added(), instances: [...instances.values()], texts: [...texts.values()], sounds: [...sounds.values()] });
 }
 
 $('close').onclick = close;
@@ -792,6 +1057,7 @@ $('discard-edits').onclick = () => post('close');
 $('save').onclick = save;
 
 document.addEventListener('keydown', event => {
+  if ($('motion').open) return;
   if (event.ctrlKey && event.key.toLowerCase() === 's') {
     event.preventDefault();
     save();
@@ -799,11 +1065,11 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && placement) { event.preventDefault(); cancelPlacement(); }
   if (event.target.matches('input, textarea, select') || saving || $('discard').open || $('library').open) return;
   if (!event.ctrlKey && !event.altKey) {
-    const shortcuts = { i: openLibrary, e: editSymbol, f7: appendFrame, delete: removeInstance };
+    const shortcuts = { i: openLibrary, e: editSymbol, f6: addKey, f7: appendFrame, delete: removeInstance };
     const shortcut = shortcuts[event.key.toLowerCase()];
     if (shortcut) { event.preventDefault(); shortcut(); return; }
   }
-  if (event.target.matches('button')) return;
+  if (event.target.matches('button') && !event.ctrlKey) return;
   if (event.key === ' ') {
     holdSpace = true;
     event.preventDefault();
@@ -835,9 +1101,14 @@ host?.addEventListener('message', ({ data }) => {
   switch (data.action) {
     case 'open':
       localize(data.locale);
+      buttonMode = !!data.button;
+      original.clear();
+      for (const row of data.tracks ?? []) if (row.kind === 'layer') original.set(row.depth, row.keys);
+      for (const id of ['add-frame', 'add-key', 'tween', 'track-tip', 'play']) $(id).hidden = buttonMode;
+      $('name').parentElement.hidden = document.querySelector('[data-label="renameHint"]').hidden = buttonMode;
       timeline.load(data, labels);
       $('title').textContent = data.title;
-      originalTotal = data.count;
+      previewFrames = originalTotal = data.count;
       for (const entry of data.symbols ?? []) symbols.set(entry.character, entry);
       $('symbol-category').replaceChildren(new Option(labels.all, ''), ...[...new Set(
         [...symbols.values()].map(entry => entry.category).filter(Boolean)
@@ -848,9 +1119,10 @@ host?.addEventListener('message', ({ data }) => {
       request(data.frame);
       break;
     case 'frame':
+      if ((data.revision ?? 0) !== revision) return;
       remember(data);
-      if (Math.min(originalTotal, frame) === data.frame)
-        present(frame === data.frame ? data : blankFrame(data), !view);
+      if (Math.min(previewFrames, frame) === data.frame)
+        present(frame === data.frame ? data : blankFrame(data), buttonMode || !view);
       break;
     case 'symbol':
       cacheSymbol(data);
@@ -878,7 +1150,8 @@ host?.addEventListener('message', ({ data }) => {
       request(frame);
       break;
     case 'frame-error':
-      if (Math.min(originalTotal, frame) === data.frame) {
+      if ((data.revision ?? 0) !== revision) return;
+      if (Math.min(previewFrames, frame) === data.frame) {
         setPlaying(false);
         $('stage-status').textContent = data.message;
       }
