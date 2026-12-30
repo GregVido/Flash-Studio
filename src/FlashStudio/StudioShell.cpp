@@ -129,6 +129,8 @@ void Workspace::build_home()
     title.VerticalAlignment(VerticalAlignment::Center);
     recents.Children().Append(title);
     Button tour;
+    tour.Background(brush(panel));
+    tour.BorderBrush(brush(stroke));
     tour.Content(icon_label(L'\uE8B2', tr(L"Visite guidée"), accent));
     Automation::AutomationProperties::SetName(tour, tr(L"Visite guidée"));
     tour.HorizontalAlignment(HorizontalAlignment::Right);
@@ -141,7 +143,10 @@ void Workspace::build_home()
     home.Children().Append(recent_rows_);
     populate_home();
     scroll.Content(home);
-    empty_.Child(scroll);
+    Grid landing;
+    add_home_galaxy(empty_, landing);
+    landing.Children().Append(scroll);
+    empty_.Child(landing);
     home.Loaded([](const auto& sender, auto&&) { reveal(sender.template as<FrameworkElement>()); });
 }
 }

@@ -25,6 +25,7 @@ inline constexpr auto selected_surface = 0x4B2D1Eu;
 inline constexpr auto on_accent = 0x291206u;
 
 void reveal(const FrameworkElement& target);
+void add_home_galaxy(const Border& host, const Grid& landing);
 void initialize_theme();
 bool light_theme();
 ElementTheme element_theme();
