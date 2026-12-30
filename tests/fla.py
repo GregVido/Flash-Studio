@@ -271,6 +271,18 @@ def check(cli, root):
     assert doc.find(".//DOMDynamicText[@name='plain']").get("fontRenderingMode") == "standard"
     assert doc.find(".//DOMDynamicText[@name='smooth']").get("fontRenderingMode") == "advanced"
 
+    content = (b'<p align="center"><font size="13" color="#138fc2" kerning="0">A &amp; B '
+               b'<b>&lt;test&gt;</b></font></p><p></p><p>C<br>D&nbsp;&#233;</p>')
+    html = font + field(9, content, 3) + place(1, 9, 0, 0, b"caption")
+    doc = project(cli, root, "RichText", movie(html + tag(1)))["DOMDocument.xml"]
+    runs = doc.findall(".//DOMTextRun")
+    assert "".join(r.findtext("characters") for r in runs) == "A & B <test>\r\rC\rD\u00a0é"
+    style = runs[0].find(".//DOMTextAttrs")
+    assert style.get("size") == "13" and style.get("fillColor") == "#138FC2"
+    assert style.get("alignment") == "center" and style.get("autoKern") == "false"
+    assert runs[1].find(".//DOMTextAttrs").get("bold") == "true"
+    assert runs[-1].find(".//DOMTextAttrs").get("size") == "11"
+
     files = project(cli, root, "Media", media())
     doc = files["DOMDocument.xml"]
     assert doc.find(".//DOMBitmapItem").get("frameRight") == "160"
@@ -354,7 +366,7 @@ def animate_roundtrip(cli, root, animate):
     record = (folder / "studio/lab/ExternalRecord.as").read_text(encoding="utf-8")
     assert "import flash.utils.IExternalizable;" in record
     assert len(list((folder / "avm2/intrinsics/memory").glob("*.as"))) == 10
-    fixtures = ["TypedSlots", "LinkedFont", "Typography", "Video", "Screen", "Metadata", "Recovered", "Hairlines",
+    fixtures = ["TypedSlots", "LinkedFont", "Typography", "RichText", "Video", "Screen", "Metadata", "Recovered", "Hairlines",
                 "Layered", "Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
     for path in [repo / "benchmarks/avm2/Studio-Robot.swf", *sorted((repo / "examples/web").glob("*.swf"))]:
         project(cli, root, path.stem, path.read_bytes())
@@ -426,6 +438,11 @@ try {
             assert b"EmbeddedFace\0" in body
         elif name == "Typography":
             assert tags.count("DefineEditText") == 2 and tags.count("CSMTextSettings") == 1
+        elif name == "RichText":
+            compiled = published.read_bytes()
+            body = zlib.decompress(compiled[8:]) if compiled.startswith(b"CWS") else compiled[8:]
+            assert b"A &amp; B" in body and b"&lt;test&gt;" in body
+            assert b"&lt;p align=" not in body and b"&lt;font " not in body
         elif name == "Metadata":
             assert "PlaceObject4" in tags
             compiled = published.read_bytes()

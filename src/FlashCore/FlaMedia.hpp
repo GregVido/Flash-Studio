@@ -38,6 +38,22 @@ struct Field
 };
 
 Field text_field(const Movie& movie, std::size_t tag);
+struct TextStyle
+{
+    std::string face;
+    unsigned height{}, rgb{}, alignment{};
+    double spacing{};
+    bool kerning = true, bold{}, italic{}, underline{};
+    bool operator==(const TextStyle&) const = default;
+};
+
+struct TextRun
+{
+    TextStyle style;
+    std::string characters;
+};
+
+std::vector<TextRun> text_runs(const Field& field, const std::string& face);
 ShapeDrawing outlined_text(const Movie& movie, std::size_t tag);
 Bytes bitmap_cache(ByteView png);
 Asset wave_audio(const std::filesystem::path& audio);

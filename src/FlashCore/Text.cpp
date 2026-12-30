@@ -4,8 +4,14 @@
 #include "WebExport.hpp"
 
 #include <Windows.h>
+#include <shlwapi.h>
+#include <wrl/client.h>
+#include <xmllite.h>
+#include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
+#include <cmath>
 #include <format>
 
 namespace flash
@@ -500,6 +506,134 @@ fla::Field fla::text_field(const Movie& movie, std::size_t tag)
         field.variable = encode_string(decode_string(field.variable, windows_latin), CP_UTF8);
     }
     return field;
+}
+
+// DefineEditText stores Flash HTML, whereas Animate's characters nodes are
+// always literal. Parse the fragment once, preserving style changes and empty
+// paragraphs, and let Animate generate the HTML again on publication.
+std::vector<fla::TextRun> fla::text_runs(const Field& field, const std::string& face)
+{
+    const auto& c = field.color;
+    const TextStyle base{face.empty() ? "_sans" : face, field.font_height,
+                         (c[0] << 16) | (c[1] << 8) | c[2], field.alignment};
+    const auto literal = [&] { return std::vector<TextRun>{{base, field.initial}}; };
+    if (!(field.layout & 2) || field.initial.empty() || field.initial.size() > max_text_size || face.size() > 512)
+        return literal();
+
+    std::string fragment = "<body>";
+    auto rest = std::string_view(field.initial);
+    while (!rest.empty())
+    {
+        if (rest.starts_with("&nbsp;")) { fragment += "&#160;"; rest.remove_prefix(6); }
+        else if (rest.starts_with("<br>") || rest.starts_with("<BR>"))
+        {
+            fragment += "<br/>";
+            rest.remove_prefix(4);
+        }
+        else { fragment += rest.front(); rest.remove_prefix(1); }
+    }
+    fragment += "</body>";
+    Microsoft::WRL::ComPtr<IStream> stream;
+    stream.Attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(fragment.data()), static_cast<UINT>(fragment.size())));
+    Microsoft::WRL::ComPtr<IXmlReader> reader;
+    if (!stream || FAILED(CreateXmlReader(IID_PPV_ARGS(&reader), nullptr)) ||
+        FAILED(reader->SetProperty(XmlReaderProperty_DtdProcessing, DtdProcessing_Prohibit)) ||
+        FAILED(reader->SetProperty(XmlReaderProperty_MaxElementDepth, 64)) ||
+        FAILED(reader->SetInput(stream.Get()))) return literal();
+
+    std::vector<TextStyle> stack{base};
+    std::vector<TextRun> runs;
+    const auto append = [&](const TextStyle& style, std::string_view text)
+    {
+        if (runs.empty() || runs.back().style != style) runs.push_back({style, {}});
+        runs.back().characters += text;
+    };
+    const auto lower = [](std::wstring name)
+    {
+        for (auto& ch : name) if (ch >= L'A' && ch <= L'Z') ch += L'a' - L'A';
+        return name;
+    };
+    bool paragraph = false;
+    HRESULT status;
+    XmlNodeType node{};
+    while ((status = reader->Read(&node)) == S_OK)
+    {
+        if (runs.size() > 8192) return literal();
+        if (node == XmlNodeType_EndElement)
+        {
+            if (stack.size() <= 1) return literal();
+            stack.pop_back();
+        }
+        else if (node == XmlNodeType_Text || node == XmlNodeType_CDATA || node == XmlNodeType_Whitespace)
+        {
+            const wchar_t* text{};
+            if (FAILED(reader->GetValue(&text, nullptr))) return literal();
+            auto utf8 = encode_string(text, CP_UTF8);
+            std::replace(utf8.begin(), utf8.end(), '\n', '\r');
+            append(stack.back(), utf8);
+        }
+        else if (node == XmlNodeType_Element)
+        {
+            const wchar_t* name{};
+            if (FAILED(reader->GetLocalName(&name, nullptr))) return literal();
+            const auto tag = lower(name);
+            auto style = stack.back();
+            if (tag == L"br") append(style, "\r");
+            if (tag == L"p")
+            {
+                if (paragraph || !runs.empty())
+                {
+                    if (runs.empty()) append(style, "\r");
+                    else runs.back().characters += '\r';
+                }
+                paragraph = true;
+            }
+            if (tag == L"b") style.bold = true;
+            if (tag == L"i") style.italic = true;
+            if (tag == L"u") style.underline = true;
+            if (reader->MoveToFirstAttribute() == S_OK)
+            {
+                do
+                {
+                    const wchar_t* value{};
+                    if (FAILED(reader->GetLocalName(&name, nullptr)) || FAILED(reader->GetValue(&value, nullptr)))
+                        return literal();
+                    const auto key = lower(name);
+                    const auto str = encode_string(value, CP_UTF8);
+                    const auto end = str.data() + str.size();
+                    if (key == L"face" && !str.empty() && str.size() <= 512) style.face = str;
+                    if (key == L"align")
+                    {
+                        const auto align = lower(value);
+                        style.alignment = align == L"right" ? 1 : align == L"center" ? 2 : align == L"justify" ? 3 : 0;
+                    }
+                    if (key == L"kerning") style.kerning = str != "0";
+                    if (key == L"color" && str.size() == 7 && str[0] == '#')
+                    {
+                        unsigned rgb{};
+                        if (std::from_chars(str.data() + 1, end, rgb, 16).ptr == end) style.rgb = rgb;
+                    }
+                    if (key == L"size" || key == L"letterspacing")
+                    {
+                        double n{};
+                        const auto result = std::from_chars(str.data() + str.starts_with('+'), end, n);
+                        if (result.ec != std::errc{} || result.ptr != end || !std::isfinite(n)) continue;
+                        if (key == L"letterspacing") style.spacing = std::clamp(n, -60., 60.);
+                        else
+                        {
+                            if (str[0] == '+' || str[0] == '-') n += style.height / 20.;
+                            if (n >= 1 && n <= 2500) style.height = static_cast<unsigned>(std::lround(20 * n));
+                        }
+                    }
+                } while (reader->MoveToNextAttribute() == S_OK);
+                reader->MoveToElement();
+            }
+            if (!reader->IsEmptyElement()) stack.push_back(std::move(style));
+        }
+    }
+    if (status != S_FALSE || stack.size() != 1) return literal();
+    if (runs.empty()) runs.push_back({base, {}});
+    return runs;
 }
 
 std::string web::text_field_json(const Movie& movie, std::size_t index)

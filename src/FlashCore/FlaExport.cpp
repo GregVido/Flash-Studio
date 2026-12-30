@@ -817,20 +817,27 @@ class Project
         // CSMTextSettings. The bitmap grid changes at small font sizes.
         const auto rendering = !(data.layout & 1) ? "device" :
             advanced_text.contains(*movie.tags()[tag].character_id) ? "advanced" : "standard";
-        const auto& c = data.color;
         const auto type = data.flags & 16 ? "password" : data.flags & 32 ?
             (data.flags & 64 ? "multiline" : "multiline no wrap") : "single line";
+        std::string runs;
+        for (const auto& run : fla::text_runs(data, face))
+        {
+            const auto& s = run.style;
+            runs += std::format("<DOMTextRun><characters>{}</characters><textAttrs>"
+                "<DOMTextAttrs face=\"{}\" size=\"{}\" bitmapSize=\"{}\" fillColor=\"#{:06X}\" alpha=\"{}\""
+                " alignment=\"{}\" leftMargin=\"{}\" rightMargin=\"{}\" indent=\"{}\" lineSpacing=\"{}\""
+                " letterSpacing=\"{}\" autoKern=\"{}\" bold=\"{}\" italic=\"{}\" underline=\"{}\"/>"
+                "</textAttrs></DOMTextRun>", xml(run.characters), xml(s.face), s.height / 20.0, s.height,
+                s.rgb, data.color[3] / 255.0, align[s.alignment & 3], data.left_margin / 20.0,
+                data.right_margin / 20.0, data.indent / 20.0, data.leading / 20.0,
+                s.spacing, s.kerning, s.bold, s.italic, s.underline);
+        }
         return std::format("<{}{} width=\"{}\" height=\"{}\" lineType=\"{}\" isSelectable=\"{}\" border=\"{}\""
             " renderAsHTML=\"{}\" maxCharacters=\"{}\" variableName=\"{}\" fontRenderingMode=\"{}\">{}"
-            "<textRuns><DOMTextRun><characters>{}</characters><textAttrs>"
-            "<DOMTextAttrs face=\"{}\" size=\"{}\" bitmapSize=\"{}\" fillColor=\"#{:02X}{:02X}{:02X}\" alpha=\"{}\""
-            " alignment=\"{}\" leftMargin=\"{}\" rightMargin=\"{}\" indent=\"{}\" lineSpacing=\"{}\"/>"
-            "</textAttrs></DOMTextRun></textRuns>{}</{}>", kind, attributes,
+            "<textRuns>{}</textRuns>{}</{}>", kind, attributes,
             std::max(1.0, (double(right) - left) / 20 - 4), std::max(1.0, (double(bottom) - top) / 20 - 4),
             type, !(data.layout & 16), bool(data.layout & 8), bool(data.layout & 2), data.maximum,
-            xml(data.variable), rendering, matrix(p), xml(data.initial), xml(face.empty() ? "_sans" : face),
-            data.font_height / 20.0, data.font_height, c[0], c[1], c[2], c[3] / 255.0, align[data.alignment & 3],
-            data.left_margin / 20.0, data.right_margin / 20.0, data.indent / 20.0, data.leading / 20.0, filters, kind);
+            xml(data.variable), rendering, matrix(p), runs, filters, kind);
     }
 
     struct Cue
