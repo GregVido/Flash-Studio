@@ -217,12 +217,14 @@ std::string paint(const ShapePaint& fill)
 // An XFL shape has a local, dense style table. SWF NewStyles records can
 // retain earlier indices and contain unused placeholder bitmap IDs.
 template<class Paint>
-std::string vector_art(const ShapeDrawing& shape, Paint color)
+std::vector<std::string> vector_art(const ShapeDrawing& shape, Paint color)
 {
-    std::string result;
+    std::vector<std::string> drawings;
+    std::size_t total = 0;
     std::span<const ShapeEdge> remaining(shape.edges);
     while (!remaining.empty())
     {
+        auto& result = drawings.emplace_back();
         const auto layer = remaining.front().layer;
         std::map<unsigned, unsigned> fills, strokes;
         std::size_t count = 0;
@@ -278,11 +280,13 @@ std::string vector_art(const ShapeDrawing& shape, Paint color)
             previous = &edge;
         }
         result += "\"/></edges></DOMShape>";
-        if (result.size() > max_file_size)
+        total += result.size();
+        if (total > max_file_size)
             throw std::runtime_error("Forme XFL trop complexe.");
         remaining = remaining.subspan(count);
     }
-    return result;
+    if (drawings.empty()) drawings.emplace_back();
+    return drawings;
 }
 
 std::string key(unsigned index, unsigned duration, std::string elements, std::string attributes = {}, std::string body = {})
@@ -1231,7 +1235,13 @@ public:
                     warn(std::format("Forme #{} : image de remplissage #{} absente.", id, fill.bitmap));
                     return paint(ShapePaint{});
                 });
-                symbol(tag.code, id, title, track(title, layer("Art", key(0, 1, std::move(art)))));
+                // Animate merges sibling DOMShapes in one frame, aliasing their local
+                // palettes. Keep NewStyles runs separate, topmost layer first in XFL.
+                std::string layers;
+                for (auto n = art.size(); n; --n)
+                    layers += layer(art.size() == 1 ? "Art" : std::format("Art_{}", n),
+                                    key(0, 1, std::move(art[n - 1])));
+                symbol(tag.code, id, title, track(title, layers));
             };
             if (is_editable_shape(tag.code))
                 draw(read_shape_drawing(tag.code, movie.data(i)), 0);

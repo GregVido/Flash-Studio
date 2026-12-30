@@ -43,6 +43,20 @@ def motion():
                  tag(28, b"\x07\0") + tag(1), 4)
 
 
+def layered_shape():
+    # Two overlapping paths each use index 1 in their own NewStyles palette.
+    def square(rgb, offset, side, more):
+        records = [(1, 4), (0, 4), (5, 6), (11, 5), (offset, 11), (offset, 11), (1, 1)]
+        for vertical, delta in [(0, side), (1, side), (0, -side), (1, -side)]:
+            records.extend([(3, 2), (9, 4), (0, 1), (vertical, 1), (delta, 11)])
+        return b"\x01\x00" + rgb + b"\x00" + bits(*records, (16 if more else 0, 6))
+
+    data = b"\x0a\0" + rectangle(880, 880)
+    data += square(b"\x33\x44\x55", 0, 880, True)
+    data += square(b"\x99\x88\x77", 220, 440, False)
+    return movie(tag(2, data) + place(1, 10, 400, 400) + tag(1))
+
+
 def hairlines():
     # A placeholder texture precedes the only used fill. One twip is a hairline.
     styles = b"\x02\x41\xff\xff\0\0\x01\x02\x03\x01\x01\0\xcc\x55\x77"
@@ -182,6 +196,11 @@ def check(cli, root):
     assert art.find(".//BitmapFill") is None
     assert art.find(".//Edge").get("fillStyle0") == "1"
     assert art.find(".//FillStyle").get("index") == "1"
+
+    files = project(cli, root, "Layered", layered_shape())
+    layers = files["LIBRARY/Shape_10.xml"].findall(".//DOMLayer")
+    assert [l.find(".//SolidColor").get("color") for l in layers] == ["#998877", "#334455"]
+    assert all(len(l.findall(".//DOMShape")) == 1 for l in layers)
 
     files = project(cli, root, "Metadata", metadata())
     assert files["META-INF/metadata.xml"].find(".//{*}li").text == "Example metadata"
@@ -324,7 +343,8 @@ def animate_roundtrip(cli, root, animate):
     record = (folder / "studio/lab/ExternalRecord.as").read_text(encoding="utf-8")
     assert "import flash.utils.IExternalizable;" in record
     assert len(list((folder / "avm2/intrinsics/memory").glob("*.as"))) == 10
-    fixtures = ["TypedSlots", "LinkedFont", "Video", "Screen", "Metadata", "Recovered", "Hairlines", "Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
+    fixtures = ["TypedSlots", "LinkedFont", "Video", "Screen", "Metadata", "Recovered", "Hairlines",
+                "Layered", "Motion", "Media", "Mask", "Scenes", "Effects", lab.stem]
     for path in [repo / "benchmarks/avm2/Studio-Robot.swf", *sorted((repo / "examples/web").glob("*.swf"))]:
         project(cli, root, path.stem, path.read_bytes())
         fixtures.append(path.stem)
@@ -405,7 +425,7 @@ try {
                 assert kind in tags, (name, kind)
         elif name == "Effects":
             assert "PlaceObject3" in tags
-        elif name == "Mask":
+        elif name in ("Mask", "Layered"):
             assert render(original, 1) == render(published, 1)
         elif name == lab.stem:
             assert "DoABC" in tags and published.stat().st_size > 100_000
