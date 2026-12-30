@@ -12,11 +12,15 @@ export function rotate(matrix, degrees, scale = 1) {
   return [a * cos - b * sin, a * sin + b * cos, c * cos - d * sin, c * sin + d * cos];
 }
 
+export function ease(fraction, easing) {
+  return easing === 'in' ? fraction ** 2 : easing === 'out' ? 1 - (1 - fraction) ** 2 :
+    easing === 'smooth' ? fraction * fraction * (3 - 2 * fraction) : fraction;
+}
+
 export function interpolate(start, end, turn, fraction, easing) {
   if (fraction <= 0) return start;
   if (fraction >= 1) return end;
-  const t = easing === 'in' ? fraction ** 2 : easing === 'out' ? 1 - (1 - fraction) ** 2 :
-    easing === 'smooth' ? fraction * fraction * (3 - 2 * fraction) : fraction;
+  const t = ease(fraction, easing);
   const mix = (a, b) => a + (b - a) * t;
   const basis = rotate(end.matrix, -turn);
   const matrix = rotate(start.matrix.map((value, i) => mix(value, basis[i])), t * turn);

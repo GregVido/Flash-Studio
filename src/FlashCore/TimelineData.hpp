@@ -72,7 +72,7 @@ struct Key
     std::string name;
     bool mask = false, hidden = false;
     Position transform{};
-    unsigned clip_end{};
+    unsigned clip_end{}, ratio{};
 };
 struct Track
 {
@@ -82,6 +82,12 @@ struct Track
     std::vector<Key> keys;
 };
 std::vector<Track> tracks(const Movie& movie, std::optional<std::size_t> symbol);
+// Rows are the original SWF depths in the desired front-to-back order.
+Movie reorder(const Movie& movie, std::optional<std::size_t> symbol, std::span<const unsigned> rows);
+struct CopySource { unsigned frame, depth; std::size_t edit; };
+Asset copy_preview(const Movie& movie, std::optional<std::size_t> symbol, unsigned frame, unsigned depth, unsigned character);
+void copy_styles(const Movie& movie, std::optional<std::size_t> symbol, std::span<const CopySource> sources,
+    std::span<SpriteInstanceEdit> edits);
 unsigned edit_count(const Movie& movie, std::optional<std::size_t> symbol);
 struct Retime
 {

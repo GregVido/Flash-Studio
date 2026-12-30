@@ -1,5 +1,5 @@
-import { timelineStrip, keyAt, authoredAt } from './timeline-strip.js';
-import { angleBetween, rotate, interpolate, keyDestination } from './timeline-motion.js';
+import { timelineStrip, keyAt, authoredAt, snapshotKey } from './timeline-strip.js';
+import { angleBetween, rotate, interpolate, keyDestination, ease } from './timeline-motion.js';
 
 const $ = id => document.getElementById(id);
 const host = window.chrome?.webview;
@@ -9,6 +9,15 @@ const canvas = $('canvas');
 const ns = 'http://www.w3.org/2000/svg';
 const messages = {
   fr: {
+    hide: 'Masquer dans l’éditeur', hideOff: 'Afficher le calque', lock: 'Verrouiller', lockOff: 'Déverrouiller',
+    raise: 'Monter le calque', lower: 'Descendre le calque', copyKeys: 'Copier les images (Ctrl+C) · Maj+clic pour étendre',
+    pasteKeys: 'Coller les images (Ctrl+V)', copied: n => n + ' image(s) copiée(s)', tooLong: 'Pas assez d’images disponibles.',
+    blocked: 'Calque masqué ou verrouillé.', maskBoundary: 'Déplacement impossible à travers un masque.',
+    onion: 'Pelure d’oignon · avant en bleu, après en orange', ghosts: 'Pelure d’oignon', radius: 'Images de chaque côté',
+    morph: 'Forme', morphHint: 'Interpoler vers une autre forme de la bibliothèque', target: 'Forme d’arrivée',
+    morphTitle: 'Interpolation de forme', morphNote: 'Les contours et les styles doivent être compatibles. Le SWF conserve une forme interpolée native.',
+    invalidMorph: 'Vérifiez que les deux formes ont des tracés et des styles compatibles.', checking: 'Vérification des formes…',
+    interpolated: 'Interpolation de forme', pasteMask: 'Les masques ne peuvent pas être remplacés par collage.',
     states: ['Repos', 'Survol', 'Pressé', 'Zone active'], buttonInfo: 'Bouton · 4 états indépendants',
     newLayer: 'Calque', addLayerHint: 'Ajouter un calque vide. Placez une ressource pour le conserver dans le SWF.',
     removeLayer: 'Supprimer le calque', addKey: 'Image clé', keyHint: 'Insérer une image clé (F6)',
@@ -18,7 +27,8 @@ const messages = {
     motionTitle: 'Interpolation de mouvement', endFrame: 'Image de fin', ease: 'Rythme', linear: 'Linéaire',
     easeIn: 'Accélération', easeOut: 'Décélération', smooth: 'Départ et arrêt doux', turn: 'Rotation relative (°)',
     scale: 'Taille relative (%)', motionNote: 'Définissez la position finale. Le SWF conserve le mouvement image par image.',
-    createMotion: 'Créer le mouvement', limit: 'Une autre clé ou une autre ressource interrompt cette plage.',
+    createMotion: 'Créer l’interpolation', limit: 'Une autre clé ou une autre ressource interrompt cette plage.',
+    noTarget: 'Ajoutez une deuxième forme à la bibliothèque pour créer une interpolation de forme.',
     overwrite: 'Remplacer les transformations des clés intermédiaires',
     layer: 'Calques', sound: 'Sons', labels: 'Étiquettes', actions: 'Actions', empty: 'Image vide',
     narrow: 'Rétrécir les images', widen: 'Élargir les images',
@@ -48,6 +58,15 @@ const messages = {
       t && `${t} texte${t > 1 ? 's modifiés' : ' modifié'}`].filter(Boolean).join(' · '),
   },
   en: {
+    hide: 'Hide in editor', hideOff: 'Show layer', lock: 'Lock layer', lockOff: 'Unlock layer',
+    raise: 'Move layer up', lower: 'Move layer down', copyKeys: 'Copy frames (Ctrl+C) · Shift+click to extend',
+    pasteKeys: 'Paste frames (Ctrl+V)', copied: n => n + ' frame(s) copied', tooLong: 'Not enough frames available.',
+    blocked: 'Layer is hidden or locked.', maskBoundary: 'Cannot move a layer across a mask.',
+    onion: 'Onion skin · earlier frames in blue, later frames in orange', ghosts: 'Onion skin', radius: 'Frames on each side',
+    morph: 'Shape', morphHint: 'Tween into another shape from the library', target: 'Target shape',
+    morphTitle: 'Shape tween', morphNote: 'The paths and styles must be compatible. SWF stores a native morph shape.',
+    invalidMorph: 'Check that the two shapes have compatible paths and styles.', checking: 'Checking shapes…',
+    interpolated: 'Shape tween', pasteMask: 'Pasting over a mask is not supported.',
     states: ['Up', 'Over', 'Down', 'Hit'], buttonInfo: 'Button · 4 independent states',
     newLayer: 'Layer', addLayerHint: 'Add an empty layer. Place an asset to keep it in the SWF.',
     removeLayer: 'Delete layer', addKey: 'Keyframe', keyHint: 'Insert a keyframe (F6)',
@@ -57,7 +76,8 @@ const messages = {
     motionTitle: 'Motion tween', endFrame: 'End frame', ease: 'Easing', linear: 'Linear',
     easeIn: 'Ease in', easeOut: 'Ease out', smooth: 'Ease in and out', turn: 'Relative rotation (°)',
     scale: 'Relative size (%)', motionNote: 'Set the final position. The SWF stores the motion frame by frame.',
-    createMotion: 'Create motion', limit: 'Another key or asset interrupts this range.',
+    createMotion: 'Create tween', limit: 'Another key or asset interrupts this range.',
+    noTarget: 'Add a second shape to the library to create a shape tween.',
     overwrite: 'Replace transforms on intermediate keys',
     layer: 'Layers', sound: 'Sounds', labels: 'Labels', actions: 'Actions', empty: 'Blank frame',
     narrow: 'Narrow frame cells', widen: 'Widen frame cells',
@@ -99,13 +119,22 @@ const sounds = new Map();
 const layout = new Map(), newLayers = new Map(), original = new Map();
 let buttonMode = false, revision = 0, previewFrames = 1;
 const structural = () => buttonMode ? [] : [...layout.values()];
-const timeline = timelineStrip($('frame-strip'), symbols, instances, sounds, (number, depth) => {
+const order = new Map(), hidden = new Set(), locked = new Set();
+const blocked = depth => hidden.has(depth) || locked.has(depth);
+const controls = { order, hidden, locked, blocked, toggle: toggleLayer, reorder: moveLayer };
+let clipboard, onion = false;
+const pendingGhosts = new Set(), requestedGhosts = new Set();
+let ghostCenter;
+const timeline = timelineStrip($('frame-strip'), symbols, instances, sounds, (number, depth, extend) => {
   if (!ready || saving) return;
   cancelPlacement();
   setPlaying(false);
+  const anchor = controls.range?.anchor ?? frame;
+  controls.range = extend && depth && selected === depth ?
+    { depth, anchor, start: Math.min(anchor, number), end: Math.max(anchor, number) } : null;
   if (depth !== undefined && depth !== selected) select(depth, true, false);
   request(number);
-}, layout, newLayers, moveKey);
+}, layout, newLayers, moveKey, controls);
 let nextCue = 0, pendingSound, activeSound;
 const waitingSymbols = new Set();
 const undo = [], redo = [];
@@ -121,14 +150,14 @@ const placed = () => Array.from(perFrame.get(frame)?.values() ?? [], edit => {
     return { ...meta, depth: edit.depth, matrix: [1, 0, 0, 1], x: 0, y: 0, name: '',
       symbol: meta?.name, visible: true, character: edit.character };
   });
-const displayed = () => current?.frame === frame ? [...current.instances.filter(i => !editOf(i)?.remove), ...placed()] : [];
+const displayed = () => current?.frame === frame ? [...current.instances.filter(i => !editOf(i)?.remove && !editOf(i)?.character), ...placed()] : [];
 const item = () => displayed().find(i => i.depth === selected);
 const position = i => [editOf(i)?.x ?? i.x, editOf(i)?.y ?? i.y];
 const matrixOf = i => editOf(i)?.matrix ?? i.matrix;
 const nameOf = i => editOf(i)?.name ?? i.name;
 const textOf = i => texts.get(i.character)?.text ?? i.text;
 const added = () => frameEdits.get('added') ?? 0;
-const dirty = () => instances.size > 0 || texts.size > 0 || sounds.size > 0 || added() > 0 || drawingChanged || layout.size > 0;
+const dirty = () => instances.size > 0 || texts.size > 0 || sounds.size > 0 || added() > 0 || drawingChanged || layout.size > 0 || order.size > 0;
 const px = twips => twips / 20;
 const twips = pixels => Math.max(-(2 ** 30), Math.min(2 ** 30 - 1, Math.round(pixels * 20)));
 
@@ -150,7 +179,7 @@ function state(message = '', error = false) {
   $('status').classList.toggle('error', error);
   $('status').textContent = message || (placement ? labels.placementHint : [
     labels.dirty(instances.size, texts.size), added() && labels.frameAdded(added()), sounds.size && labels.soundAdded(sounds.size),
-    drawingChanged && labels.shapeChanged, layout.size && labels.layout
+    drawingChanged && labels.shapeChanged, (layout.size || order.size) && labels.layout
   ].filter(Boolean).join(' · '));
   $('save').disabled = saving || !dirty();
   $('undo').disabled = saving || !undo.length;
@@ -168,11 +197,19 @@ function state(message = '', error = false) {
 
 function toolState() {
   const active = !saving && ready && current?.frame === frame;
+  const editable = active && !blocked(selected);
+  const depths = timeline.depths(), index = depths.indexOf(selected);
+  $('fields').inert = !editable;
+  $('raise').disabled = !editable || index < 1;
+  $('lower').disabled = !editable || index < 0 || index === depths.length - 1;
+  $('copy-keys').disabled = !active || index < 0 || (!item() && !controls.range);
+  $('paste-keys').disabled = !editable || index < 0 || !clipboard;
   $('new-layer').disabled = !active;
-  $('drop-layer').disabled = !active || !timeline.track(selected);
-  $('add-key').disabled = buttonMode || !active || (!item() && !previousPose()) || !!instances.get(key(selected)) ||
+  $('drop-layer').disabled = !editable || index < 0;
+  $('add-key').disabled = buttonMode || !editable || (!item() && !previousPose()) || !!instances.get(key(selected)) ||
     keyAt(timeline.track(selected)?.keys ?? [], frame)?.[0] === frame;
-  $('tween').disabled = buttonMode || !active || frame === 65535 || !item();
+  $('tween').disabled = buttonMode || !editable || frame === 65535 || !item();
+  $('morph').disabled = $('tween').disabled || !item()?.editable || item()?.mask || !!editOf(item())?.target;
 }
 
 function changed() {
@@ -223,6 +260,7 @@ function history(from, to, restore) {
   if (saving || !from.length) return;
   setPlaying(false);
   const entry = from.pop();
+  controls.range = null;
   for (const c of entry.changes) apply(c, c[restore]);
   to.push(entry);
   updateFrameCount();
@@ -246,7 +284,7 @@ function normalized(i, fields) {
 
 function updateSelected(fields) {
   const i = item();
-  if (!i || saving) return;
+  if (!i || saving || blocked(i.depth)) return;
   const prior = editOf(i);
   record(instances, key(i.depth), prior, normalized(i, { ...prior, ...fields }));
   refreshLayer(i);
@@ -273,6 +311,7 @@ function request(number) {
   if (!ready || saving || !Number.isFinite(number)) return;
   if (gesture) endGesture(false);
   frame = Math.max(1, Math.min(total, Math.round(number)));
+  if (controls.range && (frame < controls.range.start || frame > controls.range.end)) controls.range = null;
   $('frame').value = frame;
   $('seek').value = frame;
   $('total').value = `/ ${total}`;
@@ -346,7 +385,7 @@ function present(data, resetView) {
     layers.set(Number(node.dataset.depth ?? node.dataset.maskDepth), node);
   }
   for (const i of data.instances) {
-    if (editOf(i)?.remove) {
+    if (editOf(i)?.remove || editOf(i)?.character || hidden.has(i.depth)) {
       const node = layers.get(i.depth);
       if (i.mask && node?.parentNode.id) {
         const clip = `url(#${node.parentNode.id})`;
@@ -361,7 +400,9 @@ function present(data, resetView) {
     if (texts.has(i.character)) refreshText(i);
   }
   const extras = placed();
-  for (const i of extras) drawPlaced(i);
+  for (const i of extras) if (!hidden.has(i.depth)) drawPlaced(i);
+  sortArtwork(artwork);
+  showOnion();
   if (extras.length) {
     const box = artwork.getBBox();
     if (box.width > 0 && box.height > 0) {
@@ -394,13 +435,14 @@ function present(data, resetView) {
 function drawPlaced(i) {
   const wrapper = svg('g', { 'data-depth': i.depth });
   const content = svg('g');
-  const image = symbolImages.get(i.character);
+  const edit = editOf(i);
+  const image = symbolImages.get(imageKey(edit));
   if (image) {
     const [x, y, width, height] = image.box;
     content.append(svg('image', { x, y, width, height, href: image.url }));
   } else {
     content.append(svg('rect', { x: -40, y: -40, width: 80, height: 80, fill: '#ff883b66' }));
-    if (!i.video) requestSymbol(i.character);
+    if (!i.video) requestSymbol(edit);
   }
   wrapper.append(content);
   const next = [...artwork.children].find(node => Number(node.dataset.depth) > i.depth);
@@ -439,7 +481,7 @@ function refreshText(i) {
 
 function showSelection(point) {
   if (!selection || !view) return;
-  const i = item();
+  const i = blocked(selected) ? null : item();
   selection.style.display = i ? '' : 'none';
   if (!i) return;
   const [x, y] = point ?? position(i);
@@ -507,6 +549,7 @@ function showFields() {
 }
 
 function select(depth, reveal = false, revealTrack = true) {
+  if (depth !== selected) controls.range = null;
   selected = depth;
   toolState();
   timeline.show(frame, depth, revealTrack);
@@ -555,6 +598,7 @@ function setPlaying(value) {
   $('play-icon').toggleAttribute('hidden', playing);
   $('pause-icon').toggleAttribute('hidden', !playing);
   clearTimeout(timer);
+  if (onion) showOnion();
   if (playing && current?.frame === frame) schedule();
 }
 
@@ -572,10 +616,14 @@ function endGesture(commit) {
   }
 }
 
-function requestSymbol(character) {
-  if (waitingSymbols.has(character)) return;
-  waitingSymbols.add(character);
-  post('symbol', { character });
+const imageKey = ({ character, target, ratio, sourceFrame, sourceDepth }) => target
+  ? character + '/' + target + '/' + ratio
+  : sourceFrame ? character + '@' + sourceFrame + ':' + sourceDepth : character;
+function requestSymbol({ character, target, ratio, sourceFrame, sourceDepth }) {
+  const id = imageKey({ character, target, ratio, sourceFrame, sourceDepth });
+  if (waitingSymbols.has(id)) return;
+  waitingSymbols.add(id);
+  post('symbol', target ? { character, target, ratio } : sourceFrame ? { character, sourceFrame, sourceDepth } : { character });
 }
 
 function renderLibrary() {
@@ -613,7 +661,7 @@ function choosePlacement(character) {
   }
   placement = character;
   canvas.setAttribute('data-placement', '');
-  if (!symbols.get(character)?.video && !symbolImages.has(character)) requestSymbol(character);
+  if (!symbols.get(character)?.video && !symbolImages.has(character)) requestSymbol({ character });
   canvas.focus();
   state();
 }
@@ -664,7 +712,153 @@ function cancelPlacement() {
   state();
 }
 
+function toggleLayer(depth, kind) {
+  if (!ready || saving) return;
+  setPlaying(false);
+  cancelPlacement();
+  const flags = kind === 'lock' ? locked : hidden;
+  if (!flags.delete(depth)) flags.add(depth);
+  timeline.update(total, frame, selected);
+  if (current?.frame === frame) present(current, false);
+  else toolState();
+}
+
+function moveLayer(depth, target) {
+  if (!ready || saving || !target || target === depth) return;
+  const rows = timeline.depths();
+  const from = rows.indexOf(depth), to = rows.indexOf(target);
+  if (from < 0 || to < 0) return;
+  const crossed = rows.slice(Math.min(from, to), Math.max(from, to) + 1);
+  if (crossed.some(blocked)) return state(labels.blocked, true);
+  for (const [d, keys] of original) {
+    if (layout.has(key(d, 0))) continue;
+    for (const k of keys) {
+      if (!(k[5] > d)) continue;
+      const group = value => value < d ? 0 : value === d ? 1 : value <= k[5] ? 2 : 3;
+      if (group(depth) !== group(target)) return state(labels.maskBoundary, true);
+    }
+  }
+  setPlaying(false);
+  rows.splice(to, 0, ...rows.splice(from, 1));
+  const natural = rows.every((d, i) => !i || d < rows[i - 1]);
+  record(order, 'rows', order.get('rows'), natural ? undefined : rows);
+  select(depth);
+  if (current?.frame === frame) present(current, false);
+}
+$('raise').onclick = () => moveLayer(selected, timeline.depths()[timeline.depths().indexOf(selected) - 1]);
+$('lower').onclick = () => moveLayer(selected, timeline.depths()[timeline.depths().indexOf(selected) + 1]);
+
+// The depth wrapper may sit inside one or more clip paths. Keep those
+// wrappers with their contents when changing the stacking order.
+function sortArtwork(root) {
+  const rank = new Map(timeline.depths().map((d, i) => [d, i]));
+  const groups = [];
+  for (const group of root.children) {
+    if (group.localName !== 'g') continue;
+    const node = group.hasAttribute('data-depth') ? group : group.querySelector('[data-depth]');
+    if (!node) continue;
+    const depth = Number(node.dataset.depth);
+    if (locked.has(depth)) group.style.pointerEvents = 'none';
+    if (order.size) groups.push([rank.get(depth), group]);
+  }
+  groups.sort((a, b) => b[0] - a[0]);
+  for (const [, group] of groups) root.append(group);
+}
+
+function baseKey(depth, n) {
+  const source = authoredAt(timeline.track(depth)?.keys ?? [], n, originalTotal);
+  return buttonMode && source?.[0] !== n ? undefined : source;
+}
+
+function copyPose(depth, n) {
+  return snapshotKey(depth, baseKey(depth, n), instances.get(key(depth, n)), buttonMode);
+}
+
+$('copy-keys').onclick = () => {
+  setPlaying(false);
+  const { start, end } = controls.range ?? { start: frame, end: frame };
+  clipboard = Array.from({ length: end - start + 1 }, (_, offset) => copyPose(selected, start + offset));
+  state(labels.copied(clipboard.length));
+};
+$('paste-keys').onclick = () => {
+  if (!clipboard || blocked(selected) || saving) return;
+  setPlaying(false);
+  const last = frame + clipboard.length - 1;
+  if (last > (buttonMode ? 4 : 65535)) return state(labels.tooLong, true);
+  const changes = [];
+  if (last > total) changes.push(change(frameEdits, 'added', last - originalTotal));
+  for (let offset = 0; offset < clipboard.length; offset++) {
+    const n = frame + offset, pose = clipboard[offset], source = baseKey(selected, n);
+    if (source?.[2] & 1) return state(labels.pasteMask, true);
+    const cell = { frame: n, depth: selected };
+    const value = pose ? { ...cell, ...pose, replace: !!source?.[1] } :
+      source?.[1] ? { ...cell, remove: true } : undefined;
+    changes.push(change(instances, key(selected, n), value));
+  }
+  controls.range = null;
+  batch(changes);
+  updateFrameCount();
+  present(current, false);
+};
+
+$('onion').onclick = () => {
+  onion = !onion;
+  $('onion').setAttribute('aria-pressed', onion);
+  showOnion();
+};
+$('radius').onchange = showOnion;
+function showOnion() {
+  stage.querySelector('[data-ghosts]')?.remove();
+  if (!onion || playing || buttonMode || !artwork || current?.frame !== frame) return;
+  if (ghostCenter !== frame) { requestedGhosts.clear(); ghostCenter = frame; }
+  const group = svg('g', { 'data-ghosts': '', 'pointer-events': 'none' });
+  const radius = Number($('radius').value);
+  for (let delta = radius; delta >= 1; delta--) {
+    for (const n of [frame - delta, frame + delta]) {
+      if (n < 1 || n > total) continue;
+      const data = n <= previewFrames ? cache.get(n) : null;
+      if (!data && n <= previewFrames && !pendingGhosts.has(n) && !requestedGhosts.has(n) && pendingGhosts.size < 6) {
+        requestedGhosts.add(n);
+        pendingGhosts.add(n);
+        post('ghost', { frame: n, revision });
+      }
+      const ghost = svg('g', { opacity: .36 / delta, 'data-onion-frame': n });
+      ghost.style.filter = n < frame ? 'brightness(0) saturate(100%) invert(65%) sepia(89%) saturate(1874%) hue-rotate(181deg)' :
+        'brightness(0) saturate(100%) invert(64%) sepia(93%) saturate(1553%) hue-rotate(330deg)';
+      if (data) {
+        // IDs in adjacent SVGs may coincide with live gradients, masks and glyphs.
+        const prefix = 'onion-' + n + '-';
+        const xml = data.svg.replace(/(\bid="|url\(#|href="#)/g, '$1' + prefix);
+        const parsed = new DOMParser().parseFromString(xml, 'image/svg+xml').documentElement;
+        for (const node of parsed.children) if (node.localName !== 'rect') ghost.append(document.importNode(node, true));
+        for (const node of ghost.querySelectorAll('[data-depth],[data-mask-depth]')) {
+          const depth = Number(node.dataset.depth ?? node.dataset.maskDepth);
+          const edit = instances.get(key(depth, n));
+          if (hidden.has(depth) || edit?.remove || edit?.character) node.remove();
+          else if (edit) {
+            const m = copyPose(depth, n);
+            if (m) node.firstElementChild?.setAttribute('transform', 'matrix(' + [...m.matrix, m.x, m.y].join(' ') + ')');
+          }
+        }
+      }
+      for (const edit of perFrame.get(n)?.values() ?? []) {
+        if (hidden.has(edit.depth)) continue;
+        const image = symbolImages.get(imageKey(edit));
+        if (!image) { requestSymbol(edit); continue; }
+        const [x, y, width, height] = image.box;
+        ghost.append(svg('image', { x, y, width, height, href: image.url,
+          transform: 'matrix(' + [...(edit.matrix ?? [1, 0, 0, 1]), edit.x ?? 0, edit.y ?? 0].join(' ') + ')' }));
+      }
+      group.append(ghost);
+    }
+  }
+  artwork.insertBefore(group, artwork.querySelector(':scope > g'));
+}
+
+
 function reload(n) {
+  pendingGhosts.clear();
+  requestedGhosts.clear();
   revision++;
   previewFrames = originalTotal;
   for (const move of layout.values()) previewFrames = Math.max(previewFrames, move.to);
@@ -690,6 +884,8 @@ $('new-layer').onclick = () => {
   setPlaying(false);
   const depth = nextDepth();
   if (depth > 65535) return state(labels.noDepth, true);
+  hidden.delete(depth);
+  locked.delete(depth);
   record(newLayers, depth, undefined, true);
   select(depth);
   state(labels.layerReady);
@@ -723,16 +919,8 @@ $('drop-layer').onclick = () => {
 
 function previousPose() {
   if (frame < 2 || !selected) return;
-  const prior = instances.get(key(selected, frame - 1));
-  const base = authoredAt(timeline.track(selected)?.keys ?? [], frame - 1, originalTotal);
-  const character = prior?.character ?? base?.[1];
-  if (!character || prior?.remove) return;
-  const pose = { frame, depth: selected, character, keyframe: true,
-    x: prior?.x ?? base?.[4]?.[4] ?? 0, y: prior?.y ?? base?.[4]?.[5] ?? 0,
-    matrix: prior?.matrix ?? base?.[4]?.slice(0, 4) ?? [1, 0, 0, 1] };
-  const name = prior?.name ?? base?.[3];
-  if (name) pose.name = name;
-  return pose;
+  const pose = copyPose(selected, frame - 1);
+  if (pose) return { ...pose, frame, depth: selected, motion: false };
 }
 
 function addKey() {
@@ -750,7 +938,8 @@ function addKey() {
 $('add-key').onclick = addKey;
 
 function moveKey(depth, from, to) {
-  if (!ready || saving || buttonMode) return;
+  if (!ready || saving || buttonMode || blocked(depth)) return;
+  controls.range = null;
   setPlaying(false);
   cancelPlacement();
   const keys = timeline.track(depth).keys;
@@ -790,9 +979,11 @@ function moveKey(depth, from, to) {
 }
 
 let motion;
-$('tween').onclick = () => {
+$('tween').onclick = () => openMotion(false);
+$('morph').onclick = () => openMotion(true);
+function openMotion(morph) {
   const instance = item();
-  if (!instance || buttonMode || saving) return;
+  if (!instance || buttonMode || saving || blocked(selected)) return;
   setPlaying(false);
   const [x, y] = position(instance);
   const start = { x, y, matrix: matrixOf(instance) };
@@ -802,28 +993,61 @@ $('tween').onclick = () => {
   for (const e of instances.values()) if (e.depth === selected && e.frame > frame && !e.remove) end = Math.min(end, e.frame);
   const pending = instances.get(key(selected, end));
   const destination = keyAt(keys, end);
-  const same = (pending?.character ?? destination?.[1]) === instance.character &&
+  const nextId = pending?.character ?? destination?.[1];
+  const same = (morph ? symbols.get(nextId)?.editable && nextId !== instance.character : nextId === instance.character) &&
     (pending || destination?.[0] === end);
   const values = destination?.[4] ?? [];
   const matrix = same ? pending?.matrix ?? values.slice(0, 4) : null;
   const target = matrix?.length === 4 ? matrix : start.matrix;
   const turn = angleBetween(start.matrix, target);
-  motion = { start, target, turn, instance, end: same ? end : null };
+  motion = { start, target, turn, instance, end: same ? end : null, morph };
+  $('motion').querySelector('strong').textContent = morph ? labels.morphTitle : labels.motionTitle;
+  $('motion').querySelector('[data-label="motionNote"]').textContent = morph ? labels.morphNote : labels.motionNote;
+  $('target-row').hidden = !morph;
+  $('morph-preview').hidden = $('morph-status').hidden = true;
+  $('motion').querySelector('.primary').disabled = false;
+  if (morph) {
+    const choices = [...symbols.values()].filter(s => s.editable && s.character !== instance.character);
+    if (!choices.length) return state(labels.noTarget, true);
+    $('target').replaceChildren(...choices.map(s => new Option('#' + s.character + ' · ' + (s.name || s.type), s.character)));
+    if (same) $('target').value = nextId;
+  }
   $('motion-info').textContent = labels.depth + ' ' + selected + ' · ' + labels.frame + ' ' + frame + ' · ' + fps + ' fps';
   $('end-frame').min = frame + 1;
   $('end-frame').max = 65535;
   $('end-frame').value = same ? end : Math.min(65535, frame + 12, end - 1 > frame ? end - 1 : 65535);
-  $('end-x').value = same ? px(pending?.x ?? values[4] ?? x) : px(x) + 100;
+  $('end-x').value = same ? px(pending?.x ?? values[4] ?? x) : px(x) + (morph ? 0 : 100);
   $('end-y').value = same ? px(pending?.y ?? values[5] ?? y) : px(y);
   $('turn').value = turn;
   $('end-scale').value = 100;
   $('overwrite').checked = false;
   $('motion').showModal();
+  if (morph) validateMorph();
+}
+function validateMorph(failed = false) {
+  if (!motion?.morph || !$('motion').open) return;
+  const character = motion.instance.character, target = Number($('target').value);
+  const image = symbolImages.get(imageKey({ character, target, ratio: 32768 }));
+  $('motion').querySelector('.primary').disabled = !image;
+  $('morph-status').hidden = !!image;
+  $('morph-preview').hidden = !image;
+  if (image) $('morph-preview').querySelector('img').src = image.url;
+  else {
+    $('morph-status').textContent = failed ? labels.invalidMorph : labels.checking;
+    if (!failed) requestSymbol({ character, target, ratio: 32768 });
+  }
+}
+$('target').onchange = () => validateMorph();
+$('motion').onclose = () => {
+  $('morph-preview').querySelector('img').removeAttribute('src');
+  motion = null;
 };
 $('cancel-motion').onclick = () => $('motion').close();
 $('motion-form').onsubmit = event => {
   event.preventDefault();
-  const { start, instance, end, target, turn } = motion;
+  const { start, instance, end, target, turn, morph } = motion;
+  if ($('motion').querySelector('.primary').disabled) return;
+  const targetId = morph ? Number($('target').value) : null;
   const last = $('end-frame').valueAsNumber;
   const rotation = $('turn').valueAsNumber;
   const scale = $('end-scale').valueAsNumber / 100;
@@ -837,14 +1061,24 @@ $('motion-form').onsubmit = event => {
     const id = key(depth, n), prior = instances.get(id);
     const authored = authoredAt(keys, n, originalTotal);
     const occupied = prior?.character || authored?.[1];
-    if (prior?.remove || (occupied && occupied !== instance.character) ||
+    if (prior?.remove || (occupied && occupied !== instance.character && !(morph && n === last && occupied === targetId)) ||
+        (morph && (authored?.[2] & 1)) ||
         (n > frame && n < last && (prior || authored?.[0] === n) && !$('overwrite').checked)) {
       $('motion').close();
       return state(labels.limit, true);
     }
     const pose = interpolate(start, finish, rotation, (n - frame) / (last - frame), $('easing').value);
     const edit = { ...prior, frame: n, depth, ...pose, motion: true, endpoint: n === frame || n === last };
-    if (!authored?.[1]) {
+    if (morph) {
+      edit.target = targetId;
+      edit.ratio = Math.round(ease((n - frame) / (last - frame), $('easing').value) * 65535);
+      edit.replace = !!authored?.[1];
+      if (edit.replace && !prior?.character) {
+        edit.sourceFrame = authored.sourceFrame ?? authored[0];
+        edit.sourceDepth = depth;
+      }
+    }
+    if (morph || !authored?.[1]) {
       edit.character = instance.character;
       if (nameOf(instance)) edit.name = nameOf(instance);
     }
@@ -859,6 +1093,7 @@ $('motion-form').onsubmit = event => {
 
 function placeAt(point) {
   if (current?.frame !== frame || !placement) return;
+  if (blocked(selected)) return state(labels.blocked, true);
   const depth = timeline.track(selected) && !current.instances.some(i => i.depth === selected) &&
     !instances.has(key(selected)) ? selected : nextDepth();
   const character = placement;
@@ -871,37 +1106,47 @@ function placeAt(point) {
 
 function removeInstance() {
   const i = item();
-  if (!i || saving) return;
+  if (!i || saving || blocked(i.depth)) return;
   setPlaying(false);
   const prior = editOf(i);
-  record(instances, key(i.depth), prior, prior?.character ? undefined : { frame, depth: i.depth, remove: true });
+  record(instances, key(i.depth), prior, prior?.character && !prior.replace ? undefined : { frame, depth: i.depth, remove: true });
   selected = null;
   present(current, false);
 }
 
 function editSymbol() {
   const i = item();
-  if (!i?.editable || saving) return;
+  if (!i?.editable || saving || blocked(i.depth)) return;
   setPlaying(false);
   post('edit-symbol', { character: i.character });
 }
 
 function cacheSymbol(data) {
-  waitingSymbols.delete(data.character);
+  const id = imageKey(data);
+  waitingSymbols.delete(id);
   const parsed = new DOMParser().parseFromString(data.svg, 'image/svg+xml').documentElement;
   const box = parsed.getAttribute('viewBox')?.trim().split(/\s+/).map(Number);
   if (parsed.localName !== 'svg' || box?.length !== 4 || box.some(n => !Number.isFinite(n))) return;
-  if (symbolImages.has(data.character)) URL.revokeObjectURL(symbolImages.get(data.character).url);
-  symbolImages.set(data.character, { box, url: URL.createObjectURL(new Blob([data.svg], { type: 'image/svg+xml' })) });
-  while (symbolImages.size > 48) {
-    const inUse = new Set(placed().map(i => i.character));
-    const oldest = [...symbolImages.keys()].find(character => !inUse.has(character));
-    if (oldest === undefined) break;
-    URL.revokeObjectURL(symbolImages.get(oldest).url);
-    symbolImages.delete(oldest);
+  if (symbolImages.has(id)) URL.revokeObjectURL(symbolImages.get(id).url);
+  symbolImages.set(id, { box, url: URL.createObjectURL(new Blob([data.svg], { type: 'image/svg+xml' })) });
+  if (symbolImages.size > 48) {
+    const inUse = new Set([id]);
+    // Ghosts can be painted again on each async response. Evicting their
+    // resources in the middle of a paint would continually request them.
+    const radius = onion && !playing ? Number($('radius').value) : 0;
+    for (let n = frame - radius; n <= frame + radius; ++n)
+      for (const edit of perFrame.get(n)?.values() ?? []) if (!hidden.has(edit.depth)) inUse.add(imageKey(edit));
+    for (const [key, image] of symbolImages) {
+      if (symbolImages.size <= 48) break;
+      if (inUse.has(key)) continue;
+      URL.revokeObjectURL(image.url);
+      symbolImages.delete(key);
+    }
   }
-  if (current?.frame === frame && placed().some(i => i.character === data.character))
+  if (data.target && data.ratio === 32768) validateMorph();
+  if (current?.frame === frame && placed().some(i => imageKey(editOf(i)) === id))
     present(current, !current.instances.length && placed().length === 1);
+  else if (onion) showOnion();
 }
 
 canvas.addEventListener('pointerdown', event => {
@@ -923,7 +1168,7 @@ canvas.addEventListener('pointerdown', event => {
     const node = event.target.closest('[data-depth]');
     if (node) select(Number(node.dataset.depth), true);
     const i = item();
-    if (!i || (!node && layers.get(i.depth)?.dataset.depth !== undefined)) return;
+    if (!i || blocked(i.depth) || (!node && layers.get(i.depth)?.dataset.depth !== undefined)) return;
     gesture = { pointer: event.pointerId, item: i, point: p, origin: position(i) };
   }
   if (gesture) {
@@ -1048,7 +1293,8 @@ function save() {
   setPlaying(false);
   saving = true;
   state();
-  post('save', { frame, layout: structural(), added: added(), instances: [...instances.values()], texts: [...texts.values()], sounds: [...sounds.values()] });
+  post('save', { frame, layout: structural(), order: order.size ? timeline.depths() : [], added: added(),
+    instances: [...instances.values()], texts: [...texts.values()], sounds: [...sounds.values()] });
 }
 
 $('close').onclick = close;
@@ -1064,6 +1310,11 @@ document.addEventListener('keydown', event => {
   }
   if (event.key === 'Escape' && placement) { event.preventDefault(); cancelPlacement(); }
   if (event.target.matches('input, textarea, select') || saving || $('discard').open || $('library').open) return;
+  if (event.ctrlKey && ['c', 'v'].includes(event.key.toLowerCase())) {
+    event.preventDefault();
+    $(event.key.toLowerCase() === 'c' ? 'copy-keys' : 'paste-keys').click();
+    return;
+  }
   if (!event.ctrlKey && !event.altKey) {
     const shortcuts = { i: openLibrary, e: editSymbol, f6: addKey, f7: appendFrame, delete: removeInstance };
     const shortcut = shortcuts[event.key.toLowerCase()];
@@ -1104,7 +1355,7 @@ host?.addEventListener('message', ({ data }) => {
       buttonMode = !!data.button;
       original.clear();
       for (const row of data.tracks ?? []) if (row.kind === 'layer') original.set(row.depth, row.keys);
-      for (const id of ['add-frame', 'add-key', 'tween', 'track-tip', 'play']) $(id).hidden = buttonMode;
+      for (const id of ['add-frame', 'add-key', 'tween', 'morph', 'onion-tools', 'track-tip', 'play']) $(id).hidden = buttonMode;
       $('name').parentElement.hidden = document.querySelector('[data-label="renameHint"]').hidden = buttonMode;
       timeline.load(data, labels);
       $('title').textContent = data.title;
@@ -1124,10 +1375,19 @@ host?.addEventListener('message', ({ data }) => {
       if (Math.min(previewFrames, frame) === data.frame)
         present(frame === data.frame ? data : blankFrame(data), buttonMode || !view);
       break;
+    case 'ghost':
+    case 'ghost-error':
+      if (data.revision !== revision) return;
+      pendingGhosts.delete(data.frame);
+      if (data.svg) remember(data);
+      showOnion();
+      break;
     case 'symbol':
       cacheSymbol(data);
       break;
     case 'symbol-error':
+      waitingSymbols.delete(imageKey(data));
+      if (data.target && motion?.morph && Number($('target').value) === data.target) return validateMorph(true);
       state(data.message, true);
       break;
     case 'sound':
@@ -1140,6 +1400,14 @@ host?.addEventListener('message', ({ data }) => {
       break;
     case 'drawing-updated':
       drawingChanged = true;
+      for (const [id, image] of symbolImages) {
+        if (typeof id !== 'string') continue;
+        URL.revokeObjectURL(image.url);
+        symbolImages.delete(id);
+      }
+      pendingGhosts.clear();
+      requestedGhosts.clear();
+      waitingSymbols.clear();
       cache.clear();
       cacheSize = 0;
       current = null;

@@ -87,7 +87,11 @@ In **Edit stage** or **Edit timeline**, drag across the ruler to scrub. Open a `
 | Action | In the timeline |
 | --- | --- |
 | Add a layer | Choose **＋ Layer**, then place an asset. SWF stores occupied layers at separate display depths. Deleting a layer keeps its assets in the library. |
+| Arrange layers | Drag a layer name or use the up and down arrows. The eye hides a layer and the padlock protects it from edits for this editing session. Reordering preserves mask groups. |
 | Move a key | Select a frame and press **F6** to insert a key. Drag it to an empty cell in the same row without crossing another key. |
+| Copy frames | Select a key or **Shift+click** to extend the range on its layer. Press **Ctrl+C**, select the destination cell and press **Ctrl+V**. This also works between button states. |
+| Compare poses | Turn on **Onion skin** and choose one to three frames on either side. Earlier poses appear in blue and later poses in orange while paused. |
+| Tween a shape | Select a vector shape, choose **Shape**, then pick a second library shape with compatible contours and styles. Preview the midpoint, set the final frame and easing, then apply to store a native SWF morph. |
 | Animate an instance | Choose **Tween** and set the end frame, position, rotation, size and easing. SWF stores the motion frame by frame. **Ctrl+Z** undoes the entire tween. |
 | Edit a button | Select **Up**, **Over**, **Down** or **Hit** to adjust the instances in that state. After **Apply to SWF**, switch the preview back to **Interactive** to try it with your mouse. |
 

@@ -71,7 +71,20 @@ main {
 }
 #workspace { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto auto; min-width: 0; min-height: 0; }
 .track-tools { display: flex; align-items: center; padding: 6px 10px; gap: 6px; border-top: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
-.track-tools button { font-size: 12px; padding: 4px 8px; }
+.track-tools button, #onion-tools select { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; height: 28px; padding: 4px 6px; }
+.track-tools i { height: 18px; border-left: 1px solid var(--line); }
+.track-tools svg, .track-controls svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.track-tools button[aria-pressed=true] { border-color: var(--accent); background: var(--selected); color: var(--accent); }
+#onion-tools { display: flex; margin-left: auto; }
+#onion { border-radius: 6px 0 0 6px; }
+#onion-tools select, #motion select { background: var(--control); border: 1px solid var(--line); color: var(--text); border-radius: 0 6px 6px 0; }
+#motion select { border-radius: 6px; }
+#morph svg, .cells span.morph { color: #43b9a2; }
+#motion #target-row { display: grid; margin: 10px 0; gap: 4px; }
+#morph-status { margin-top: 8px; color: var(--accent); }
+#morph-preview { background: var(--stage); border-radius: 6px; justify-content: center; padding: 8px; position: relative; }
+#morph-preview img { width: 100%; height: 66px; object-fit: contain; }
+#morph-preview span { position: absolute; right: 7px; bottom: 5px; font-size: 11px; color: var(--text); }
 .track-tools b { color: var(--accent); margin-right: 3px; }
 #track-tip { margin-left: auto; }
 #motion { width: min(390px, 90vw); }
@@ -80,7 +93,8 @@ main {
 #motion .coordinates { gap: 10px 14px; }
 #motion .overwrite { display: flex; align-items: center; gap: 6px; margin: 14px 0 8px; }
 #motion #overwrite { width: auto; height: auto; accent-color: var(--accent); }
-@media(max-width: 1080px) { #track-tip { display: none; } }
+@media(max-width: 1290px) { #track-tip { display: none; } }
+@media(max-width: 980px) { #onion span, #add-key span, #tween span { display: none; } }
 .stage-bar, .transport, .aside-bar { background: var(--panel); padding: 9px 13px; }
 .stage-bar, .aside-bar { justify-content: space-between; }
 .stage-bar { border-bottom: 1px solid var(--line); }
@@ -120,7 +134,7 @@ main {
   z-index: 2;
   background: var(--panel);
   height: 100%;
-  width: 146px;
+  width: 204px;
   text-align: left;
   padding: 0 8px;
   text-overflow: ellipsis;
@@ -130,6 +144,15 @@ main {
   opacity: 1;
 }
 .ruler .track-name { display: flex; gap: 5px; align-items: center; background: var(--control); }
+.track .track-name { padding-right: 51px; cursor: grab; }
+.track-controls { position: sticky; left: 155px; z-index: 2; display: inline-flex; width: 47px; height: 100%; margin-left: -49px; vertical-align: top; }
+.track-controls button { display: grid; place-items: center; width: 23px; color: var(--muted); }
+.track-controls button[aria-pressed=true] { color: var(--accent); }
+.track[data-locked] .cells span { cursor: not-allowed; }
+.track[data-muted] .cells { opacity: .35; }
+.track.drop-before { box-shadow: inset 0 2px var(--accent); }
+.track.drop-after { box-shadow: inset 0 -2px var(--accent); }
+.track .cells .range { outline: 1px solid var(--accent); outline-offset: -1px; }
 .ruler .track-name button { width: 22px; background: var(--panel); border-radius: 4px; font-size: 14px; }
 .ticks, .cells { position: absolute; display: flex; top: 0; height: 100%; }
 .ticks button, .cells span {
@@ -160,6 +183,8 @@ main {
 .cells .motion.filled { background: color-mix(in srgb, var(--accent) 25%, transparent); }
 .cells .motion.between::before { width: 100%; height: 2px; border: 0; border-radius: 0; background: var(--accent); }
 .cells .motion.endpoint::before { border-radius: 1px; transform: rotate(45deg); background: var(--accent); }
+.cells .motion.morph { background: color-mix(in srgb, currentColor 25%, transparent); }
+.cells .motion.morph::before { background: currentColor; }
 .sheet .playhead.moving { outline: 1px dashed var(--accent); background: color-mix(in srgb, var(--accent) 35%, transparent); }
 .playhead {
   position: absolute; top: 0; bottom: 0; width: var(--cell); pointer-events: none;

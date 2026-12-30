@@ -141,6 +141,7 @@ struct EditableSpriteFrame
     std::vector<TimelineSound> sounds;
 };
 
+struct PlacementStyle;
 struct SpriteInstanceEdit
 {
     unsigned frame, depth;
@@ -150,6 +151,9 @@ struct SpriteInstanceEdit
     std::optional<unsigned> character;
     bool remove{};
     bool motion{};
+    bool replace{};
+    std::optional<unsigned> morph_target, ratio;
+    std::shared_ptr<const PlacementStyle> style;
 };
 
 enum class AnimationFormat { gif, apng, svg };

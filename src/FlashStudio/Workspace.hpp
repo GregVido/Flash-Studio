@@ -273,8 +273,9 @@ private:
     static std::filesystem::path editor_assets();
     winrt::fire_and_forget edit_shape(std::optional<unsigned> timeline_frame = {}, bool main_stage = false,
         std::shared_ptr<ShapeEdit> parent = {}, unsigned character = 0);
-    winrt::fire_and_forget load_timeline_frame(std::shared_ptr<ShapeEdit> session);
-    winrt::fire_and_forget load_timeline_symbol(std::shared_ptr<ShapeEdit> session, unsigned character);
+    winrt::fire_and_forget load_timeline_frame(std::shared_ptr<ShapeEdit> session, unsigned ghost = 0);
+    winrt::fire_and_forget load_timeline_symbol(std::shared_ptr<ShapeEdit> session, unsigned character,
+        unsigned target = 0, unsigned ratio = 0, unsigned sourceFrame = 0, unsigned sourceDepth = 0);
     winrt::fire_and_forget save_shape(std::shared_ptr<ShapeEdit> session, winrt::hstring message);
     void close_shape_editor();
     bool has_shape_draft() const;

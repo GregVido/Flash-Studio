@@ -87,7 +87,11 @@ Dans **Éditer la scène** ou **Éditer la timeline**, fais glisser la tête de 
 | Action | Dans la timeline |
 | --- | --- |
 | Ajouter un calque | Clique sur **＋ Calque**, puis place une ressource. Le SWF conserve les calques occupés, chacun à sa propre profondeur. Supprimer le calque laisse les ressources en bibliothèque. |
+| Organiser les calques | Fais glisser le nom d’un calque ou utilise les flèches. L’œil le masque et le cadenas le protège des modifications pendant la session d’édition. Le déplacement respecte les groupes de masquage. |
 | Déplacer une clé | Sélectionne une image et appuie sur **F6** pour créer une clé. Glisse-la sur une cellule libre de la même ligne, sans traverser une autre clé. |
+| Copier des images | Sélectionne une clé ou étends la plage sur son calque avec **Maj+clic**. Appuie sur **Ctrl+C**, choisis la cellule de destination puis appuie sur **Ctrl+V**. Ça fonctionne aussi entre les états d’un bouton. |
+| Comparer les poses | Active **Pelure d’oignon** et choisis une à trois images de chaque côté. En pause, les poses précédentes apparaissent en bleu et les suivantes en orange. |
+| Interpoler une forme | Sélectionne une forme vectorielle, clique sur **Forme**, puis choisis une deuxième forme aux contours et styles compatibles. Vérifie l’aperçu à mi-parcours, règle l’image finale et le rythme, puis applique l’interpolation native au SWF. |
 | Animer une instance | Choisis **Interpolation**, puis règle l’image finale, la position, la rotation, la taille et le rythme. Le SWF enregistre le mouvement image par image. **Ctrl+Z** annule toute l’interpolation. |
 | Modifier un bouton | Sélectionne **Repos**, **Survol**, **Pressé** ou **Zone active** pour ajuster ses instances. Après **Appliquer au SWF**, réactive **Interactif** dans l’aperçu pour le tester à la souris. |
 

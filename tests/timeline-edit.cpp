@@ -1,6 +1,7 @@
 // Builds all fixtures in memory. In an x64 VS developer shell after a Release build:
 // cl /std:c++20 /utf-8 /EHsc /MT /I src\FlashCore /Foartifacts\ /Feartifacts\timeline-edit.exe tests\timeline-edit.cpp artifacts\bin\x64\Release\FlashCore\FlashCore.lib user32.lib
 #include "ResourceEditing.hpp"
+#include "ShapeEditing.hpp"
 #include "TimelineData.hpp"
 #include <cassert>
 #include <iostream>
@@ -122,8 +123,106 @@ static void check_button(bool modern)
         const auto hit = edit_frame_preview(result, index, 4);
         const auto& area = hit.preview.image.bytes;
         assert(std::string(area.begin(), area.end()).find("data:image/png;base64,") == std::string::npos);
+        SpriteInstanceEdit copy{2, 2};
+        copy.character = id;
+        copy.position = {120, 90};
+        const timeline::CopySource source{1, 1, 0};
+        timeline::copy_styles(base, index, {&source, 1}, {&copy, 1});
+        const auto thumb = timeline::copy_preview(base, index, source.frame, source.depth, id);
+        assert(std::string(thumb.bytes.begin(), thumb.bytes.end()).find("data:image/png;base64,") != std::string::npos);
+        const auto dup = reopen(replace_timeline_frames(base, index, {&copy, 1}, positions));
+        const std::array reversed{1u, 2u};
+        const auto reordered = reopen(timeline::reorder(dup, index, reversed));
+        const auto preview = edit_frame_preview(reordered, index, 2);
+        assert(preview.instances.at(0).x == 120);
+        const auto& image = preview.preview.image.bytes;
+        const std::string markup(image.begin(), image.end());
+        const auto first = markup.find("data:image/png;base64,");
+        assert(first != std::string::npos && markup.find("data:image/png;base64,", first + 1) != std::string::npos);
+        assert(edit_frame_preview(reordered, index, 1).instances.size() == 1);
     }
 }
+
+static void check_layers_and_morphs(bool nested)
+{
+    auto rect = create_shape(Movie::create({}, true), ShapePreset::rectangle, 120, 80, {255, 0, 0, 255});
+    const auto a = *rect.movie.tags()[rect.tag].character_id;
+    auto oval = create_shape(rect.movie, ShapePreset::ellipse, 90, 90, {0, 80, 255, 255});
+    const auto b = *oval.movie.tags()[oval.tag].character_id;
+    auto clip = create_sprite(oval.movie);
+    const auto symbol = nested ? std::optional(clip.tag) : std::nullopt;
+    auto first = place_timeline_character(clip.movie, symbol, 1, a, 100, 50, "base");
+    auto second = place_timeline_character(first.movie, symbol, 1, b, 40, 35, "top");
+    auto source = append_timeline_frames(second.movie, symbol, 5, false).movie;
+    const auto items = edit_frame_preview(source, symbol, 1).instances;
+    assert(items.size() == 2);
+    const auto depth = items[0].depth;
+    const std::array reversed{depth, items[1].depth};
+    auto swapped = reopen(timeline::reorder(source, symbol, reversed));
+    assert(edit_frame_preview(swapped, symbol, 4).instances.at(0).character == b);
+    assert(edit_frame_preview(swapped, symbol, 4).instances.at(1).name == "base");
+    if (!nested)
+    {
+        // Moving the mask above its child would expose content.
+        const auto top = items[1].depth;
+        const Bytes mask{0x41, static_cast<std::uint8_t>(depth), 0, static_cast<std::uint8_t>(top), 0};
+        std::size_t marker = 0;
+        while (source.tags().at(marker).code != 1) marker = source.tags()[marker].next_sibling;
+        const auto masked = source.insert_root_tag(marker, 26, mask);
+        try { (void)timeline::reorder(masked, symbol, reversed); assert(false); }
+        catch (const std::runtime_error&) {}
+    }
+    std::vector<SpriteInstanceEdit> edits;
+    for (unsigned i = 0; i <= 2; ++i)
+    {
+        SpriteInstanceEdit edit{i + 2, depth};
+        edit.position = {int(i * 500), 0};
+        edit.matrix = {1, 0, 0, 1};
+        edit.character = a;
+        edit.motion = edit.replace = true;
+        edit.morph_target = b;
+        edit.ratio = (i * 65535 + 1) / 2;
+        edits.push_back(edit);
+    }
+    std::vector<std::size_t> positions;
+    const auto result = reopen(replace_timeline_frames(source, symbol, edits, positions));
+    auto target = symbol;
+    if (target) target = positions.at(*target);
+    assert(positions.size() == source.tags().size());
+    assert(edit_frame_preview(result, target, 1).instances.at(0).name == "base");
+    const auto middle = edit_frame_preview(result, target, 3);
+    assert(middle.preview.omitted == 0);
+    const auto id = middle.instances.at(0).character;
+    assert(id != a && id != b);
+    const auto tag = *result.character(id);
+    assert(result.tags()[tag].code == 84);
+    const auto mixed = read_morph_drawing(84, result.data(tag), 32768);
+    assert(mixed.edges.size() == 8);
+    assert(mixed.fills[1].color[2] == 128);
+    assert(mixed.edges[0].control);
+    unsigned keys = 0;
+    timeline::visit_placements(result, target, [&](unsigned, unsigned, const timeline::Instance& instance)
+    {
+        if (instance.id == id)
+        {
+            assert(instance.ratio == (keys * 65535 + 1) / 2);
+            ++keys;
+        }
+    }, nullptr);
+    assert(keys == 3);
+    const auto restored = edit_frame_preview(result, target, 5).instances.at(0);
+    assert(restored.character == a && restored.name == "base");
+    SpriteInstanceEdit paste{5, depth};
+    paste.character = b;
+    paste.replace = true;
+    paste.position = {250, 400};
+    const timeline::CopySource copied{1, items[1].depth, 0};
+    timeline::copy_styles(result, target, {&copied, 1}, {&paste, 1});
+    auto pasted = reopen(replace_timeline_frames(result, target, {&paste, 1}, positions));
+    assert(edit_frame_preview(pasted, target, 5).instances.at(0).character == b);
+    assert(edit_frame_preview(pasted, target, 6).instances.at(0).character == a);
+}
+
 
 int main()
 {
@@ -131,5 +230,7 @@ int main()
     check_timeline(true);
     check_button(false);
     check_button(true);
+    check_layers_and_morphs(false);
+    check_layers_and_morphs(true);
     std::cout << "Stage, clips, layer edits, tween continuity and both button formats passed.\n";
 }

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <map>
 #include <numeric>
+#include <queue>
 
 namespace flash
 {
@@ -592,6 +593,265 @@ ShapeDrawing read_morph_drawing(unsigned code, ByteView payload, unsigned ratio)
         a.to = mix.point(a.to, b.to);
     }
     return drawing;
+}
+
+namespace
+{
+using Contour = std::vector<ShapeEdge>;
+[[noreturn]] void incompatible_morph()
+{
+    throw std::runtime_error("Les formes doivent avoir des tracés et des styles compatibles.");
+}
+
+std::vector<Contour> contours(const ShapeDrawing& drawing)
+{
+    std::vector<Contour> paths;
+    for (const auto& edge : drawing.edges)
+    {
+        if (edge.layer) incompatible_morph();
+        if (paths.empty() || paths.back().back().to != edge.from || paths.back().back().fill0 != edge.fill0 ||
+            paths.back().back().fill1 != edge.fill1 || paths.back().back().stroke != edge.stroke ||
+            paths.back().front().from == edge.from)
+            paths.emplace_back();
+        paths.back().push_back(edge);
+    }
+    return paths;
+}
+
+// Split the longest segments first. Subdivision of a quadratic preserves its
+// original path, including the end poses of a rectangle-to-ellipse tween.
+void subdivide(Contour& path, std::size_t count)
+{
+    if (path.size() == count) return;
+    std::priority_queue<std::pair<double, std::size_t>> queue;
+    std::vector<unsigned> pieces(path.size(), 1);
+    auto distance = [](ShapePoint a, ShapePoint b) { return std::hypot(a.x - b.x, a.y - b.y); };
+    for (std::size_t i = 0; i < path.size(); ++i)
+    {
+        const auto& e = path[i];
+        const auto c = e.control.value_or(e.to);
+        queue.emplace(distance(e.from, c) + distance(c, e.to), i);
+    }
+    for (auto k = path.size(); k < count; ++k)
+    {
+        const auto [length, i] = queue.top();
+        queue.pop();
+        const auto total = length * pieces[i];
+        queue.emplace(total / ++pieces[i], i);
+    }
+    Contour result;
+    result.reserve(count);
+    for (std::size_t i = 0; i < path.size(); ++i)
+    {
+        auto edge = path[i];
+        for (auto n = pieces[i]; n > 1; --n)
+        {
+            const MorphInterpolation mix{1.0 / n};
+            auto part = edge;
+            if (edge.control)
+            {
+                part.control = mix.point(edge.from, *edge.control);
+                edge.control = mix.point(*edge.control, edge.to);
+                part.to = mix.point(*part.control, *edge.control);
+            }
+            else part.to = mix.point(edge.from, edge.to);
+            edge.from = part.to;
+            result.push_back(part);
+        }
+        result.push_back(edge);
+    }
+    path = std::move(result);
+}
+
+void align_contours(Contour& a, Contour& b)
+{
+    const bool closed = a.front().from == a.back().to;
+    if (closed != (b.front().from == b.back().to)) incompatible_morph();
+    const auto count = std::max(a.size(), b.size());
+    subdivide(a, count);
+    subdivide(b, count);
+    if (!closed) return;
+    const auto winding = [](const Contour& path)
+    {
+        double area{};
+        for (const auto& e : path)
+            area += double(e.from.x) * e.to.y - double(e.from.y) * e.to.x;
+        return area;
+    };
+    if (winding(a) * winding(b) < 0)
+    {
+        std::ranges::reverse(b);
+        for (auto& e : b) { std::swap(e.from, e.to); std::swap(e.fill0, e.fill1); }
+    }
+    // Normalize each contour independently before choosing its seam.
+    auto points = [](const Contour& path)
+    {
+        Extent box;
+        for (auto& e : path) box.include(e.from, 0);
+        const auto [l, r, t, bottom] = box.bounds;
+        std::vector<std::pair<double, double>> result;
+        for (auto& e : path) result.emplace_back(double(e.from.x - l) / std::max(1, r - l),
+            double(e.from.y - t) / std::max(1, bottom - t));
+        return result;
+    };
+    const auto u = points(a), v = points(b);
+    double best = std::numeric_limits<double>::max();
+    std::size_t shift = 0;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        double cost = 0;
+        for (std::size_t k = 0; k < count; k += std::max<std::size_t>(1, count / 32))
+        {
+            const auto [x, y] = v[(k + i) % count];
+            const auto dx = x - u[k].first, dy = y - u[k].second;
+            cost += dx * dx + dy * dy;
+        }
+        if (cost < best) { best = cost; shift = i; }
+    }
+    std::rotate(b.begin(), b.begin() + shift, b.end());
+}
+
+void morph_paint(Bytes& out, const ShapePaint& a, const ShapePaint& b, bool extended)
+{
+    if (a.type != b.type) incompatible_morph();
+    out.push_back(a.type);
+    if (!a.type)
+    {
+        write_color(out, a.color, true);
+        write_color(out, b.color, true);
+        return;
+    }
+    if (is_texture(a.type))
+    {
+        if (a.bitmap != b.bitmap) incompatible_morph();
+        put16(out, a.bitmap);
+    }
+    write_matrix(out, a.matrix);
+    write_matrix(out, b.matrix);
+    if (!is_gradient(a.type)) return;
+    if (a.stops.size() != b.stops.size() || a.gradient_flags != b.gradient_flags ||
+        (!extended && (a.type == 0x13 || a.gradient_flags || a.stops.size() > 8))) incompatible_morph();
+    out.push_back(static_cast<std::uint8_t>(a.gradient_flags | a.stops.size()));
+    for (std::size_t i = 0; i < a.stops.size(); ++i)
+        for (auto stop : {a.stops[i], b.stops[i]})
+        {
+            out.push_back(stop.ratio);
+            write_color(out, stop.color, true);
+        }
+    if (a.type == 0x13) { put16(out, a.focal); put16(out, b.focal); }
+}
+
+Bytes morph_edges(const std::vector<Contour>& paths, unsigned fills, unsigned strokes, bool start)
+{
+    Bytes result;
+    BitWriter bits(result);
+    const auto fb = start ? std::bit_width(fills) : 0u, sb = start ? std::bit_width(strokes) : 0u;
+    if (fb > 15 || sb > 15) incompatible_morph();
+    bits.bits(fb, 4);
+    bits.bits(sb, 4);
+    unsigned written = 0;
+    for (const auto& path : paths)
+    {
+        const auto& e = path.front();
+        bits.bits(1u | (fb ? 6u : 0u) | (sb ? 8u : 0u), 6);
+        const auto size = std::max(signed_width(e.from.x), signed_width(e.from.y));
+        bits.bits(size, 5);
+        bits.signed_bits(e.from.x, size);
+        bits.signed_bits(e.from.y, size);
+        if (fb) { bits.bits(e.fill0, fb); bits.bits(e.fill1, fb); }
+        if (sb) bits.bits(e.stroke, sb);
+        for (const auto& edge : path)
+        {
+            const auto previous = written;
+            write_edge(bits, edge.from, edge.to, edge.control, written);
+            if (written != previous + 1) incompatible_morph();
+        }
+    }
+    bits.bits(0, 6);
+    return result;
+}
+}
+
+Bytes encode_morph(const Movie& movie, unsigned from, unsigned to, unsigned character)
+{
+    const bool extended = movie.header().version >= 8;
+    const auto read = [&](unsigned id)
+    {
+        const auto tag = movie.character(id);
+        if (!tag || !is_editable_shape(movie.tags()[*tag].code)) incompatible_morph();
+        return read_shape_drawing(movie.tags()[*tag].code, movie.data(*tag));
+    };
+    const auto a = read(from), b = read(to);
+    auto start = contours(a), end = contours(b);
+    if (start.empty() || start.size() != end.size() || movie.header().version < 3) incompatible_morph();
+    using Pair = std::pair<unsigned, unsigned>;
+    std::map<Pair, unsigned> fills, strokes;
+    const auto index = [](auto& palette, unsigned x, unsigned y)
+    {
+        if (!x && !y) return 0u;
+        if (!x || !y) incompatible_morph();
+        return palette.emplace(Pair{x, y}, static_cast<unsigned>(palette.size() + 1)).first->second;
+    };
+    std::size_t edges = 0;
+    for (std::size_t i = 0; i < start.size(); ++i)
+    {
+        edges += std::max(start[i].size(), end[i].size());
+        if (edges > shape_edge_limit) incompatible_morph();
+        align_contours(start[i], end[i]);
+        auto& e = start[i].front();
+        const auto& f = end[i].front();
+        e.fill0 = index(fills, e.fill0, f.fill0);
+        e.fill1 = index(fills, e.fill1, f.fill1);
+        e.stroke = index(strokes, e.stroke, f.stroke);
+    }
+    const auto ordered = [](const auto& palette)
+    {
+        std::vector<Pair> ids(palette.size());
+        for (auto [pair, idx] : palette) ids[idx - 1] = pair;
+        return ids;
+    };
+    Bytes styles;
+    write_count(styles, fills.size(), 3);
+    for (auto [x, y] : ordered(fills))
+        morph_paint(styles, a.fills[x], b.fills[y], extended);
+    write_count(styles, strokes.size(), 3);
+    for (auto [x, y] : ordered(strokes))
+    {
+        const auto& p = a.strokes[x];
+        const auto& q = b.strokes[y];
+        if (p.flags != q.flags || p.miter != q.miter) incompatible_morph();
+        put16(styles, p.width);
+        put16(styles, q.width);
+        if (extended)
+        {
+            styles.push_back(static_cast<std::uint8_t>(p.flags >> 8));
+            styles.push_back(static_cast<std::uint8_t>(p.flags));
+            if (((p.flags >> 12) & 3) == 2) put16(styles, p.miter);
+        }
+        if (p.flags & 0x0800) morph_paint(styles, p.paint, q.paint, extended);
+        else { write_color(styles, p.paint.color, true); write_color(styles, q.paint.color, true); }
+    }
+    append(styles, morph_edges(start, static_cast<unsigned>(fills.size()), static_cast<unsigned>(strokes.size()), true));
+    Bytes out;
+    put16(out, static_cast<std::uint16_t>(character));
+    write_bounds(out, a.bounds);
+    write_bounds(out, b.bounds);
+    if (extended)
+    {
+        for (auto& paths : {&start, &end})
+        {
+            Extent extent;
+            for (const auto& path : *paths)
+                for (const auto& e : path)
+                    for (auto p : {e.from, e.to, e.control.value_or(e.from)}) extent.include(p, 0);
+            write_bounds(out, extent.bounds);
+        }
+        out.push_back((a.flags | b.flags) & 3);
+    }
+    put32(out, static_cast<std::uint32_t>(styles.size()));
+    append(out, styles);
+    append(out, morph_edges(end, 0, 0, false));
+    return out;
 }
 
 Movie replace_shape_drawing(const Movie& movie, std::size_t tag, const ShapeDrawing& drawing)

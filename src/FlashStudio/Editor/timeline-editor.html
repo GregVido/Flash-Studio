@@ -33,9 +33,19 @@
       </div>
       <div class="track-tools">
         <button id="new-layer" data-title="addLayerHint"><b>＋</b> <span data-label="newLayer"></span></button>
-        <button id="drop-layer" data-title="removeLayer" disabled><b>−</b> <span data-label="removeLayer"></span></button>
+        <button id="drop-layer" data-title="removeLayer" disabled><svg viewBox="0 0 20 20"><path d="M3 5h14m-9 0V3h4v2M5 5l1 12h8l1-12m-7 3v6m4-6v6"/></svg></button>
+        <button id="raise" data-title="raise" disabled><svg viewBox="0 0 20 20"><path d="M4 10l6-6 6 6M10 4v13"/></svg></button>
+        <button id="lower" data-title="lower" disabled><svg viewBox="0 0 20 20"><path d="M4 10l6 6 6-6M10 16V3"/></svg></button>
+        <i></i>
+        <button id="copy-keys" data-title="copyKeys" disabled><svg viewBox="0 0 20 20"><rect x="7" y="6" width="10" height="11" rx="2"/><path d="M13 6V3H3v10h4"/></svg></button>
+        <button id="paste-keys" data-title="pasteKeys" disabled><svg viewBox="0 0 20 20"><path d="M7 4H4v13h12V4h-3M7 9h6m-6 4h6"/><rect x="7" y="2" width="6" height="4" rx="1"/></svg></button>
         <button id="add-key" data-title="keyHint" disabled><b>◆</b> <span data-label="addKey"></span></button>
         <button id="tween" data-title="tweenHint" disabled><b>◆⟶</b> <span data-label="tween"></span></button>
+        <button id="morph" data-title="morphHint" disabled><svg viewBox="0 0 20 20"><rect x="2" y="3" width="10" height="10" rx="1"/><circle cx="13" cy="12" r="5"/></svg><span data-label="morph"></span></button>
+        <div id="onion-tools">
+          <button id="onion" data-title="onion" aria-pressed="false"><svg viewBox="0 0 20 20"><circle cx="7" cy="10" r="5"/><circle cx="13" cy="10" r="5"/></svg><span data-label="ghosts"></span></button>
+          <select id="radius" data-title="radius"><option value="1">±1</option><option value="2">±2</option><option value="3">±3</option></select>
+        </div>
         <small id="track-tip" data-label="dragHint"></small>
       </div>
       <div id="frame-strip" class="frame-strip" role="group" data-title="frame"></div>
@@ -99,6 +109,8 @@
     <form id="motion-form">
       <strong data-label="motionTitle"></strong>
       <p class="hint" id="motion-info"></p>
+      <label id="target-row" hidden><span data-label="target"></span><select id="target"></select></label>
+      <div id="morph-preview" hidden><img alt=""><span>50 %</span></div>
       <div class="coordinates">
         <label><span data-label="endFrame"></span><input id="end-frame" type="number" step="1" required></label>
         <label><span data-label="ease"></span><select id="easing">
@@ -114,6 +126,7 @@
       </div>
       <label class="overwrite"><input id="overwrite" type="checkbox"><span data-label="overwrite"></span></label>
       <p class="hint" data-label="motionNote"></p>
+      <p class="hint" id="morph-status" role="status" hidden></p>
       <div><button id="cancel-motion" type="button" data-label="cancel"></button>
         <button type="submit" class="primary" data-label="createMotion"></button></div>
     </form>

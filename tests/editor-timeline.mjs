@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { keyAt, authoredAt, previewRows } from '../src/FlashStudio/Editor/timeline-strip.js';
-import { keyDestination, angleBetween, rotate, interpolate } from '../src/FlashStudio/Editor/timeline-motion.js';
+import { keyAt, authoredAt, previewRows, orderedRows, snapshotKey } from '../src/FlashStudio/Editor/timeline-strip.js';
+import { keyDestination, angleBetween, rotate, interpolate, ease } from '../src/FlashStudio/Editor/timeline-motion.js';
 
 const keys = [[2, 42, 0, 'orbit'], [8, 0, 0], [30, 7, 1, 'mask'], [65535, 7, 2]];
 assert.equal(keyAt([], 1), undefined);
@@ -36,6 +36,22 @@ const layout = new Map([
 const edited = previewRows(source, new Map(), new Map(), layout, new Map([[6, true]]));
 assert.deepEqual(edited.rows.map(row => row.depth), [0, 6, 5]);
 assert.equal(edited.rows[2].keys[0][0], 5);
+assert.equal(edited.rows[2].keys[0].sourceFrame, 2);
+const original = [3, 42, 0, 'orbit', [1, 0, .5, 1, 7, 9], 0, 16384];
+const snapshot = snapshotKey(5, original, { y: 0 });
+assert.deepEqual(snapshot, { character: 42, keyframe: true, matrix: [1, 0, .5, 1], x: 7, y: 0,
+  name: 'orbit', sourceFrame: 3, sourceDepth: 5, ratio: 16384 });
+assert.deepEqual(snapshotKey(9, keys[2], snapshot), snapshot);
+assert.equal(snapshotKey(9, keys[2], { character: 13 }).name, undefined);
+assert.equal(snapshotKey(5, original, {}, true).name, undefined);
+assert.equal(snapshotKey(5, original, { remove: true }), null);
+assert.equal(snapshotKey(5, keys[1]), null);
+assert.equal(snapshotKey(5, original, { character: 42, target: 7, ratio: 0 }).ratio, 0);
+assert.deepEqual(orderedRows(view.rows.slice(), [1, 5]).map(row => row.depth), [0, 0, 12, 1, 5]);
+assert.deepEqual(orderedRows(view.rows.slice(), [1, 12, 5]).map(row => row.depth), [0, 0, 1, 12, 5]);
+assert.equal(Math.round(ease(0.5, 'smooth') * 65535), 32768);
+assert.equal(ease(0.25, 'in'), 0.0625);
+assert.equal(ease(0.25, 'out'), 0.4375);
 assert.equal(keys[0][0], 2);
 assert.equal(keyDestination(keys, 2, 7), true);
 assert.equal(keyDestination(keys, 2, 8), false);
