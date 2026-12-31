@@ -1,4 +1,5 @@
 import { organizeRows } from './timeline-panels.js';
+import { inSpan } from './timeline-batch.js';
 
 // The SWF display list persists until another placement or removal at the same
 // depth. Keys are [frame, character, mask|hidden, name or cue, transform?, mask end?, ratio?].
@@ -132,6 +133,8 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
       tick.classList.toggle('major', major);
       if (major && String(n).length * 7 > cell) tick.classList.add('wide');
       tick.dataset.frame = n;
+      if (controls.span && n>=controls.span.first && n<=controls.span.last)
+        tick.dataset.editRange='';
       tick.setAttribute('aria-current', 'false');
       tick.title = tick.ariaLabel = states ? states[n - 1] : labels.frame + ' ' + n;
       tick.toggleAttribute('data-changed', changed.has(n) || n > original);
@@ -207,6 +210,8 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
         if (edit?.motion) cellNode.classList.add('motion', edit.endpoint ? 'endpoint' : 'between');
         if (edit?.target || (occupied && symbols.get(occupied)?.type?.startsWith('DefineMorphShape'))) cellNode.classList.add('morph');
         if (layer && controls.cells.has(n + ':' + depth)) cellNode.classList.add('range');
+        if (layer && controls.span && !controls.blocked(depth) && inSpan(controls.span,depth,n) &&
+            (controls.span.cells || controls.spanDepths?.has(depth))) cellNode.dataset.editRange='';
         if (layer && occupied && (key?.[2] & 1)) cellNode.classList.add('mask');
         if (layer && occupied && (key?.[2] & 2)) cellNode.classList.add('hidden');
         const detail = layer ? (occupied ? symbolName(occupied, edit?.name ?? key?.[3]) : labels.empty)

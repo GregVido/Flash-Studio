@@ -124,6 +124,8 @@ export function usedSymbols(definitions, enabled, timelines) {
     if (!def) continue;
     used.add(def.source);
     for (const i of def.instances) used.add(i.character);
+    for (const snapshot of def.snapshots??[])
+      for (const i of snapshot.instances) if (i.character) used.add(i.character);
   }
   return [...definitions.values()].filter(d=>used.has(d.id));
 }

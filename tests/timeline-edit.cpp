@@ -104,6 +104,31 @@ static void check_button(bool modern)
     data.insert(data.end(), actions.begin(), actions.end());
     auto base = shape.movie.insert_root_tag(shape.tag + 1, modern ? 34 : 7, data);
     const auto index = *base.character(2);
+    {
+        const std::array copies{SymbolDraft{3, "Button copy", true, copy_symbol(base, 2)},
+            SymbolDraft{4, "Shape copy", false, copy_symbol(base, id)}};
+        const auto cloned = reopen(declare_symbols(base, copies));
+        const auto button = *cloned.character(3);
+        const auto raw = cloned.data(button);
+        assert(std::equal(raw.begin() + 2, raw.end(), data.begin() + 2, data.end()));
+        SpriteInstanceEdit swap{2, 1};
+        swap.character = 4;
+        swap.replace = true;
+        const timeline::CopySource source{2, 1, 0};
+        timeline::copy_styles(cloned, button, {&source, 1}, {&swap, 1});
+        std::vector<std::size_t> remap;
+        const auto changed = reopen(replace_timeline_frames(cloned, button, {&swap, 1}, remap));
+        assert(edit_frame_preview(changed, changed.character(2), 2).instances.at(0).character == id);
+        assert(edit_frame_preview(changed, changed.character(3), 2).instances.at(0).character == 4);
+        assert(edit_frame_preview(changed, changed.character(3), 1).instances.at(0).character == id);
+        if (modern)
+        {
+            const auto original = timeline::copy_preview(cloned, button, 2, 1, 4);
+            const auto saved = timeline::copy_preview(changed, changed.character(3), 2, 1, 4);
+            assert(std::string(original.bytes.begin(), original.bytes.end()).find("data:image/png;base64,") != std::string::npos);
+            assert(saved.bytes == original.bytes);
+        }
+    }
     std::vector<SpriteInstanceEdit> edits{{2, 1}, {3, 1}, {4, 2}};
     edits[0].position = {640, 100};
     edits[1].remove = true;
@@ -339,6 +364,39 @@ static void check_nested_instances()
     film = place_timeline_character(film, film.character(holder), 2, id, 3400, 1700, "other").movie;
     const auto before = edit_frame_preview(film, film.character(holder), 4).instances;
     assert(before.size() == 2 && before[0].age == 3 && before[1].age == 2);
+    {
+        const SymbolDraft copy{4, "Orbit", false, copy_symbol(film, id)};
+        const auto cloned = reopen(declare_symbols(film, {&copy, 1}));
+        const auto raw = cloned.data(*cloned.character(4)), original = cloned.data(*cloned.character(id));
+        assert(std::equal(raw.begin() + 2, raw.end(), original.begin() + 2, original.end()));
+        SpriteInstanceEdit childEdit{2, 1};
+        childEdit.position = {45, 70};
+        std::vector<std::size_t> positions;
+        auto modified = replace_timeline_frames(cloned, cloned.character(4), {&childEdit, 1}, positions);
+        std::vector<SpriteInstanceEdit> swaps;
+        for (unsigned n = 3; n <= 6; ++n)
+        {
+            SpriteInstanceEdit swap{n, before[0].depth};
+            swap.character = 4;
+            swap.replace = swap.motion = true;
+            swap.position = {100, 200};
+            swap.matrix = {-1, .25, .5, 2};
+            swap.name = "satellite";
+            swaps.push_back(swap);
+        }
+        const auto saved = reopen(replace_timeline_frames(modified, modified.character(holder), swaps, positions));
+        assert(edit_frame_preview(saved, saved.character(4), 2).instances[0].x == 45);
+        assert(edit_frame_preview(saved, saved.character(id), 2).instances[0].x == 0);
+        for (unsigned n = 1; n <= 8; ++n)
+        {
+            const auto row = edit_frame_preview(saved, saved.character(holder), n).instances;
+            const bool inside = n >= 3 && n <= 6;
+            assert(row[0].character == (inside ? 4 : id) && row[0].name == "satellite");
+            assert(row[0].x == 100 && row[0].y == 200 && row[0].matrix[0] == (inside ? -1 : 1));
+            if (inside) assert(row[0].age == n - 3 && row[0].matrix[1] == .25 && row[0].matrix[2] == .5);
+            if (n >= 2) assert(row[1].character == id && row[1].age == n - 2 && row[1].x == 3400);
+        }
+    }
     const auto pair = edit_frame_preview(film, film.character(id), 3).instances;
     std::vector<SpriteInstanceEdit> edits;
     for (const auto& item : pair)

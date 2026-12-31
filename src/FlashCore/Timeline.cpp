@@ -1797,7 +1797,9 @@ Asset timeline::copy_preview(const Movie& movie, std::optional<std::size_t> symb
         auto display = display_at(movie, symbol, frame);
         if (auto it = display.layers.find(depth); it != display.layers.end()) source = std::move(it->second);
     }
-    if (!source.id || source.id != character) throw std::runtime_error("Instance source introuvable.");
+    // A symbol swap deliberately keeps the appearance of a different character.
+    if (!source.id || !movie.character(character)) throw std::runtime_error("Instance source introuvable.");
+    if (source.id != character) source.ratio = 0;
     return Scene(movie).render(1, {}, nullptr, nullptr, character, nullptr, nullptr, &source).image;
 }
 

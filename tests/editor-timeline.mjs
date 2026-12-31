@@ -9,6 +9,50 @@ import { panelRect } from '../src/FlashStudio/Editor/timeline-docks.js';
 import { bounds, center, project, alignmentIndex, snap, applyTransform, transformGesture } from '../src/FlashStudio/Editor/timeline-transform.js';
 import { readRulers } from '../src/FlashStudio/Editor/timeline-rulers.js';
 import { groupIndex, regroup, remapGroups, retimeGroups, distribute, symbolParts, usedSymbols } from '../src/FlashStudio/Editor/timeline-objects.js';
+import { editSpan, inSpan, collectFrames, adjustPose, swapPose, duplicateDefinition } from '../src/FlashStudio/Editor/timeline-batch.js';
+
+{
+  const pose={character:7,matrix:[-1,0,0.25,2],x:15,y:60,name:'orb',sourceFrame:1,sourceDepth:2};
+  const cells=new Map([['9:2',{depth:2,frame:9}],['4:2',{depth:2,frame:4}],['7:5',{depth:5,frame:7}]]);
+  const span=editSpan(1,20,cells);
+  assert.equal(span.first,4);
+  assert.equal(span.last,9);
+  assert.ok(inSpan(span,2,9) && !inSpan(span,2,5) && !inSpan(span,5,9));
+  const read=(d,n)=>n===6 ? null : {...pose,x:n*25};
+  const blocked=d=>d===5;
+  assert.deepEqual(collectFrames(span,[],read,blocked).map(t=>t.frame),[9,4]);
+  const targets=collectFrames(editSpan(7,4),[2,5],read,blocked);
+  assert.deepEqual(targets.map(t=>t.frame),[4,5,7]);
+  assert.deepEqual(targets.map(t=>adjustPose(t.pose,60,0,1,1,0).x),[160,185,235]);
+  assert.equal(collectFrames(span,[],read,blocked,1),null);
+  assert.equal(collectFrames(editSpan(1,65535),[2,3],read,blocked),null);
+  assert.deepEqual(adjustPose(pose,40,-10,2,0.5,90),{x:55,y:50,matrix:[-0,-2,-1,.125]});
+  assert.equal(adjustPose(pose,2**30,0,1,1,0),null);
+  const swap=swapPose(targets[0],8,true,{motion:true,tween:{end:7}});
+  assert.equal(swap.name,pose.name);
+  assert.equal(swap.character,8);
+  assert.equal(swap.x,100);
+  assert.deepEqual(swap.matrix,pose.matrix);
+  assert.notEqual(swap.matrix,pose.matrix);
+  assert.equal(swap.sourceDepth,2);
+  assert.equal(swap.sourceFrame,1);
+  assert.equal(swap.tween.end,7);
+  assert.ok(swap.replace && swap.motion);
+  const clip={type:'MovieClip',character:7};
+  const staged={instances:[{character:11,frame:2,depth:1}]};
+  const copy=duplicateDefinition(12,'Copy',clip,null,staged);
+  assert.equal(copy.copyOf,7);
+  const second=duplicateDefinition(13,'Second',{...clip,character:12},copy,{instances:[]});
+  assert.deepEqual(second.snapshots,[staged,{instances:[]}]);
+  assert.equal(copy.snapshots.length,1);
+  const parts={id:11,source:0,instances:[pose]};
+  const draft=duplicateDefinition(14,'Parts',clip,parts);
+  assert.deepEqual(draft.instances,[pose]);
+  assert.ok(!draft.copyOf);
+  const library=new Map([[11,parts],[12,copy],[13,second]]);
+  assert.deepEqual(usedSymbols(library,[13],[]).map(d=>d.id),[11,13]);
+  console.log('Sparse edits, relative poses, symbol swaps and independent duplication snapshots passed.');
+}
 
 {
   const pair=regroup([], [7,3]);

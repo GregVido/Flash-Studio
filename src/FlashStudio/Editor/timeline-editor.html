@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="timeline-tools.css">
   <link rel="stylesheet" href="timeline-docks.css">
   <link rel="stylesheet" href="timeline-objects.css">
+  <link rel="stylesheet" href="timeline-batch.css">
   <title>Éditeur de timeline</title>
 </head>
 <body>
@@ -32,6 +33,8 @@
           <button id="ungroup-objects"><span data-label="ungroup"></span><kbd data-label="ungroupKey"></kbd></button>
           <hr>
           <button id="convert-symbol"><span data-label="convertTitle"></span><kbd>F8</kbd></button>
+          <button id="duplicate-symbol"><span data-label="duplicateTitle"></span><kbd>Ctrl+D</kbd></button>
+          <button id="swap-symbol"><span data-label="swapTitle"></span><kbd>Ctrl+Alt+R</kbd></button>
           <button id="distribute-objects"><span data-label="distribute"></span><kbd data-label="distributeKey"></kbd></button>
         </div>
         <button id="enter-clip" data-title="enterClip" disabled>
@@ -85,6 +88,7 @@
         <i></i>
         <button id="copy-keys" data-title="copyKeys" disabled><svg viewBox="0 0 20 20"><rect x="7" y="6" width="10" height="11" rx="2"/><path d="M13 6V3H3v10h4"/></svg></button>
         <button id="paste-keys" data-title="pasteKeys" disabled><svg viewBox="0 0 20 20"><path d="M7 4H4v13h12V4h-3M7 9h6m-6 4h6"/><rect x="7" y="2" width="6" height="4" rx="1"/></svg></button>
+        <button id="edit-frames" data-title="multiHint" aria-pressed="false" disabled><svg viewBox="0 0 20 20"><path d="M5 4H2v12h3M15 4h3v12h-3M7 7h6v6H7z"/></svg><span data-label="multi"></span></button>
         <button id="add-key" data-title="keyHint" disabled><b>◆</b> <span data-label="addKey"></span></button>
         <button id="tween" data-title="tweenHint" disabled><b>◆⟶</b> <span data-label="tween"></span></button>
         <button id="morph" data-title="morphHint" disabled><svg viewBox="0 0 20 20"><rect x="2" y="3" width="10" height="10" rx="1"/><circle cx="13" cy="12" r="5"/></svg><span data-label="morph"></span></button>
@@ -93,6 +97,15 @@
           <select id="radius" data-title="radius"><option value="1">±1</option><option value="2">±2</option><option value="3">±3</option></select>
         </div>
         <small id="track-tip" data-label="dragHint"></small>
+        <div id="frame-range" hidden>
+          <strong id="edit-range-label"></strong>
+          <label><span data-label="rangeFrom"></span><input id="range-start" type="number" min="1" step="1"></label>
+          <label><span data-label="rangeTo"></span><input id="range-end" type="number" min="1" step="1"></label>
+          <button id="range-all" data-label="rangeAll"></button>
+          <button id="range-adjust" data-label="adjustTitle"></button>
+          <span id="range-summary"></span>
+          <button id="range-end-edit" data-label="finishRange"></button>
+        </div>
       </div>
       <div id="frame-strip" class="frame-strip" role="group" data-title="frame"></div>
       </section>
@@ -146,6 +159,10 @@
         </div>
         <div id="fields" hidden>
           <output id="identity"></output>
+          <div class="commands symbol-actions">
+            <button id="duplicate-instance" data-label="duplicate" data-title="duplicateTitle"></button>
+            <button id="swap-instance" data-label="swap" data-title="swapTitle"></button>
+          </div>
           <div class="commands">
             <button id="edit-symbol" data-label="editSymbol" data-title="editSymbolHint" hidden></button>
             <button id="remove-instance" data-label="removeInstance" data-title="removeHint"></button>
@@ -171,6 +188,37 @@
     <output id="status" role="status"></output>
     <span data-label="shortcuts"></span>
   </footer>
+  <dialog id="range-dialog" aria-labelledby="adjust-heading" class="batch-dialog">
+    <form id="adjust-form">
+      <header><strong id="adjust-heading" data-label="adjustTitle"></strong></header>
+      <section>
+        <p id="adjust-count"></p>
+        <div class="coordinates">
+          <label>Δ X (px)<input id="adjust-x" type="number" step="any" value="0" required></label>
+          <label>Δ Y (px)<input id="adjust-y" type="number" step="any" value="0" required></label>
+          <label><span data-label="scaleX"></span><input id="adjust-sx" type="number" step="any" value="100" required></label>
+          <label><span data-label="scaleY"></span><input id="adjust-sy" type="number" step="any" value="100" required></label>
+          <label><span data-label="rotation"></span><input id="adjust-angle" type="number" step="any" value="0" required></label>
+        </div>
+        <p class="hint" data-label="adjustNote"></p>
+        <p role="alert" id="adjust-warning"></p>
+      </section>
+      <footer><button type="button" id="cancel-adjust" data-label="cancel"></button><button class="primary" data-label="applyBatch"></button></footer>
+    </form>
+  </dialog>
+  <dialog id="duplicate-dialog" aria-labelledby="duplicate-heading" class="batch-dialog">
+    <form id="duplicate-form">
+      <header><strong id="duplicate-heading" data-label="duplicateTitle"></strong><kbd>Ctrl+D</kbd></header>
+      <section>
+        <p id="copy-source"></p>
+        <label><span data-label="symbolName"></span><input id="copy-name" maxlength="128" required autocomplete="off"></label>
+        <label id="copy-place"><input type="checkbox" id="use-copy" checked><span data-label="useCopy"></span></label>
+        <p class="hint" data-label="copyNote"></p>
+        <p role="alert" id="copy-warning"></p>
+      </section>
+      <footer><button type="button" id="cancel-copy" data-label="cancel"></button><button class="primary" data-label="duplicate"></button></footer>
+    </form>
+  </dialog>
   <dialog id="symbol-dialog" aria-labelledby="convert-heading">
     <form id="symbol-form">
       <header><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 12 12 2l10 10-10 10ZM8 12l4-4 4 4-4 4Z"/></svg>
@@ -259,11 +307,12 @@
     </div>
   </dialog>
   <dialog id="library">
-    <strong data-label="addSymbol"></strong>
+    <strong id="library-title" data-label="addSymbol"></strong>
+    <p id="swap-info" class="hint" hidden></p>
     <input id="symbol-search" type="search" data-placeholder="find" data-title="find">
     <select id="symbol-category" data-title="category"></select>
     <div id="symbols"></div>
-    <div class="commands"><button id="cancel-library" data-label="cancel"></button></div>
+    <div class="commands"><button id="library-copy" hidden></button><button id="cancel-library" data-label="cancel"></button></div>
   </dialog>
   <script type="module" src="timeline-editor.js"></script>
 </body>

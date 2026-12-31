@@ -34,11 +34,19 @@ unsigned available_character_id(const Movie& movie);
 // Inclusive free ranges also exclude imported IDs and linkage records that
 // have no local definition. Editor drafts reserve their IDs before rendering.
 std::vector<std::pair<unsigned, unsigned>> available_character_ranges(const Movie& movie);
+// Each record starts with the character ID. Nested placements intentionally
+// keep their IDs so that the library dependencies remain shared.
+struct SymbolCopy
+{
+    std::vector<std::pair<unsigned, Bytes>> records;
+};
+std::shared_ptr<const SymbolCopy> copy_symbol(const Movie& movie, unsigned id);
 struct SymbolDraft
 {
     unsigned id;
     std::string name;
     bool button;
+    std::shared_ptr<const SymbolCopy> copy{};
 };
 Movie declare_symbols(const Movie& movie, std::span<const SymbolDraft> drafts);
 ResourceEdit insert_symbol(const Movie& movie, unsigned code, ByteView payload, std::optional<std::size_t> before = {});

@@ -544,7 +544,9 @@ static unsigned apply_timeline(TimelineBatch& batch, const JsonObject& payload, 
     return target_frame;
 }
 
-static void apply_definitions(TimelineBatch& batch, const JsonArray& definitions)
+using SymbolCopies = std::map<unsigned, std::shared_ptr<const flash::SymbolCopy>>;
+
+static void apply_definitions(TimelineBatch& batch, const JsonArray& definitions, SymbolCopies& copies)
 {
     if (!definitions.Size()) return;
     if (definitions.Size() > UINT16_MAX) invalid_drawing();
@@ -554,6 +556,16 @@ static void apply_definitions(TimelineBatch& batch, const JsonArray& definitions
         const auto def = definitions.GetObjectAt(i);
         drafts.push_back({static_cast<unsigned>(integer(def.GetNamedNumber(L"id"), 1, UINT16_MAX)),
             winrt::to_string(def.GetNamedString(L"name")), def.GetNamedBoolean(L"button")});
+        if (def.HasKey(L"copyOf"))
+        {
+            const auto source = static_cast<unsigned>(integer(def.GetNamedNumber(L"copyOf"), 1, UINT16_MAX));
+            const auto id = drafts.back().id;
+            // Freeze the source once. Rebuilding the preview, or editing the
+            // original shape later, must not change its independent duplicate.
+            if (!copies.contains(id))
+                copies[id] = copies.contains(source) ? copies.at(source) : flash::copy_symbol(*batch.movie, source);
+            drafts.back().copy = copies.at(id);
+        }
     }
     // Reserve all draft IDs before bitmap and morph conversion allocates
     // additional definitions. Only the original root End tag shifts here.
@@ -565,8 +577,16 @@ static void apply_definitions(TimelineBatch& batch, const JsonArray& definitions
     for (unsigned i = 0; i < definitions.Size(); ++i)
     {
         const auto def = definitions.GetObjectAt(i);
-        const auto from = static_cast<unsigned>(integer(def.GetNamedNumber(L"source"), 0, UINT16_MAX));
-        apply_timeline(batch, def, drafts[i].id, from);
+        if (!drafts[i].copy)
+        {
+            const auto from = static_cast<unsigned>(integer(def.GetNamedNumber(L"source"), 0, UINT16_MAX));
+            apply_timeline(batch, def, drafts[i].id, from);
+        }
+        // Replay the source's pending timeline at duplication time on the
+        // fresh ID, before applying any edits made to the new symbol itself.
+        const auto snapshots = def.GetNamedArray(L"snapshots", JsonArray());
+        for (unsigned j = 0; j < snapshots.Size(); ++j)
+            apply_timeline(batch, snapshots.GetObjectAt(j), drafts[i].id);
     }
 }
 
@@ -582,6 +602,7 @@ struct Workspace::ShapeEdit
     std::filesystem::path path;
     std::map<unsigned, std::string> designs;
     std::weak_ptr<ShapeEdit> parent;
+    SymbolCopies copies;
     TabViewItem document_tab{nullptr};
     std::optional<std::size_t> tag;
     Window window{nullptr};
@@ -689,7 +710,7 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bo
         (main_stage ? (!timeline_frame || mode_ != Mode::stage) : !selected_))) ||
         (parent && (parent != shape_session_ || parent->saving || parent->closed)))
         co_return;
-    const auto movie = parent ? parent->movie : movie_;
+    const auto movie = parent ? (parent->copies.contains(character) ? parent->context : parent->movie) : movie_;
     const auto tag = parent ? movie->character(character) : main_stage ? std::nullopt : timeline_frame ? frame_target() : selected_;
     const auto* resource = tag ? &movie->tags()[*tag] : nullptr;
     const bool button = resource && flash::is_button_tag(resource->code);
@@ -1199,6 +1220,8 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
     unsigned target_frame = 1;
     std::map<unsigned, std::string> designs;
     bool navigating = false;
+    SymbolCopies copies;
+    std::shared_ptr<const flash::SymbolCopy> changed_copy;
     unsigned focus{};
     hstring destination;
     std::shared_ptr<const flash::Movie> parent_context;
@@ -1214,7 +1237,8 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
             if (navigating)
                 focus = static_cast<unsigned>(integer(payload.GetNamedNumber(L"focus"), 0, UINT16_MAX));
             TimelineBatch batch{ session->movie };
-            apply_definitions(batch, payload.GetNamedArray(L"definitions", JsonArray()));
+            copies = session->copies;
+            apply_definitions(batch, payload.GetNamedArray(L"definitions", JsonArray()), copies);
             const auto clips = payload.GetNamedArray(L"clips", JsonArray());
             if (clips.Size() > UINT16_MAX) invalid_drawing();
             std::set<unsigned> seen{ root };
@@ -1241,8 +1265,13 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
                 number(reply, L"count", flash::timeline::edit_count(*edited, tag));
                 reply.SetNamedValue(L"button", JsonValue::CreateBooleanValue(tag && flash::is_button_tag(edited->tags()[*tag].code)));
                 reply.SetNamedValue(L"tracks", timeline_tracks(*edited, tag));
-                const auto saved = session->designs.find(focus);
-                attach_design(reply, session->path, focus, saved == session->designs.end() ? std::string{} : saved->second);
+                if (const auto snapshot = designs.find(focus); snapshot != designs.end())
+                    attach_design(reply, session->path, focus, snapshot->second);
+                else
+                {
+                    const auto saved = session->designs.find(focus);
+                    attach_design(reply, session->path, focus, saved == session->designs.end() ? std::string{} : saved->second);
+                }
                 destination = reply.Stringify();
             }
         }
@@ -1254,9 +1283,11 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
         if (parent)
         {
             parent_context = edited;
-            if (parent->context != session->movie)
+            const auto id = edited->tags()[*session->tag].character_id.value();
+            if (parent->copies.contains(id))
+                changed_copy = flash::copy_symbol(*edited, id);
+            else if (parent->context != session->movie)
             {
-                const auto id = edited->tags()[*session->tag].character_id.value();
                 parent_context = std::make_shared<flash::Movie>(parent->context->replace_tag(
                     parent->context->character(id).value(), edited->data(*session->tag), edited->tags()[*session->tag].code));
             }
@@ -1277,12 +1308,14 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
     }
     if (parent)
     {
-        if (parent->closed || parent->movie != session->movie)
+        if (parent->closed || (changed_copy ? parent->context : parent->movie) != session->movie)
         {
             session->feedback(tr(L"Le SWF a changé depuis l’ouverture de l’éditeur de formes."), true);
             co_return;
         }
-        parent->movie = std::move(edited);
+        const auto id = edited->tags()[*session->tag].character_id.value();
+        if (changed_copy) parent->copies[id] = std::move(changed_copy);
+        else parent->movie = std::move(edited);
         parent->context = std::move(parent_context);
         ++parent->context_version;
         parent->preview.reset();
@@ -1292,7 +1325,7 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
         {
             JsonObject update;
             text(update, L"action", L"drawing-updated");
-            number(update, L"character", parent->movie->tags()[*session->tag].character_id.value_or(0));
+            number(update, L"character", id);
             parent->web.CoreWebView2().PostWebMessageAsJson(update.Stringify());
         }
         catch (const hresult_error&) {}
@@ -1302,6 +1335,7 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
     if (navigating)
     {
         if (session->closed) co_return;
+        session->copies = std::move(copies);
         session->context = std::move(edited);
         session->context_tag = timeline_scope(*session->context, focus);
         ++session->context_version;

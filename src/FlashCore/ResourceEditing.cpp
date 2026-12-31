@@ -129,6 +129,32 @@ std::vector<std::pair<unsigned, unsigned>> available_character_ranges(const Movi
     return result;
 }
 
+std::shared_ptr<const SymbolCopy> copy_symbol(const Movie& movie, unsigned id)
+{
+    const auto index = movie.character(id);
+    const auto& tags = movie.tags();
+    if (!index || tags[*index].parent || !can_place_character(tags[*index].code) ||
+        tags[*index].code == 60 || tags[*index].size < 2)
+        throw std::runtime_error("Impossible de dupliquer ce symbole.");
+    auto copy = std::make_shared<SymbolCopy>();
+    const auto add = [&](std::size_t tag)
+    {
+        const auto data = movie.data(tag);
+        copy->records.emplace_back(tags[tag].code, Bytes(data.begin(), data.end()));
+    };
+    add(*index);
+    // Button sounds and colors, text rendering and 9-slice scaling are
+    // external to the definition. Do not copy linkage or initialization tags.
+    for (std::size_t i = 0; i < tags.size(); i = tags[i].next_sibling)
+    {
+        const auto code = tags[i].code;
+        if ((code == 17 || code == 23 || code == 74 || code == 78) &&
+            tags[i].size >= 2 && Reader(movie.data(i)).u16() == id)
+            add(i);
+    }
+    return copy;
+}
+
 Movie declare_symbols(const Movie& movie, std::span<const SymbolDraft> drafts)
 {
     if (movie.header().version < 3 || drafts.empty() || movie.tags().empty() || movie.tags().back().code != 0)
@@ -142,7 +168,18 @@ Movie declare_symbols(const Movie& movie, std::span<const SymbolDraft> drafts)
             throw std::runtime_error("Identifiant ou nom du symbole invalide.");
         occupied.set(draft.id);
         const auto id = static_cast<std::uint16_t>(draft.id);
-        if (draft.button)
+        if (draft.copy)
+        {
+            for (const auto& [code, data] : draft.copy->records)
+            {
+                if (data.size() < 2 || records.size() + data.size() > 256u * 1024 * 1024)
+                    throw std::runtime_error("Copie de symbole invalide ou trop volumineuse.");
+                put_tag_header(records, code, data.size());
+                put16(records, id);
+                records.insert(records.end(), data.begin() + 2, data.end());
+            }
+        }
+        else if (draft.button)
         {
             put_tag_header(records, 34, 6);
             put16(records, id);
