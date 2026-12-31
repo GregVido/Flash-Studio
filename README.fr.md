@@ -86,6 +86,8 @@ Dans **Éditer la scène** ou **Éditer la timeline**, fais glisser la tête de 
 
 **Ctrl+B** affiche ou masque la barre latérale. **Ctrl+Entrée** ouvre la scène ou la ressource modifiable sélectionnée. Fais glisser les séparateurs pour redimensionner la bibliothèque, la timeline de l’aperçu, les calques ou les propriétés. Double-clique sur un séparateur pour rétablir sa position par défaut.
 
+Dans **Disposition des panneaux**, détache la bibliothèque, les tags, les membres ou la timeline de l’aperçu pour les installer sur un autre écran. Ferme la fenêtre pour rattacher le panneau. Dans l’éditeur de timeline, fais glisser la poignée à six points pour faire flotter un panneau dans l’espace de travail. Dépose-le sur un bord en surbrillance pour l’ancrer. Le bouton de réinitialisation en haut rétablit la disposition initiale.
+
 | Action | Dans la timeline |
 | --- | --- |
 | Ajouter un calque | Clique sur **＋ Calque**, puis place une ressource. Le SWF conserve les calques occupés, chacun à sa propre profondeur. Supprimer le calque laisse les ressources en bibliothèque. |
@@ -94,8 +96,9 @@ Dans **Éditer la scène** ou **Éditer la timeline**, fais glisser la tête de 
 | Masquer une plage | Sélectionne un calque de forme, clique sur **Calque de masque**, puis choisis le dernier calque à révéler à travers la forme. SWF Nova enregistre un masque natif dans le SWF. |
 | Tracer une trajectoire | Ouvre **Guide de mouvement** pour tracer une courbe de Bézier. Ajoute des points intermédiaires, déplace les poignées ou maintiens **Maj** pour aligner les tangentes. Applique le tracé avec **Interpolation**. |
 | Régler la vitesse | Déplace les poignées du graphique **Progression**. L’axe horizontal représente le temps et l’axe vertical la progression. Rouvre la première clé pour ajuster l’interpolation avant de l’appliquer au SWF. |
-| Déplacer une clé | Sélectionne une image et appuie sur **F6** pour créer une clé. Glisse-la sur une cellule libre de la même ligne, sans traverser une autre clé. |
-| Copier des images | Sélectionne une clé ou étends la plage sur son calque avec **Maj+clic**. Appuie sur **Ctrl+C**, choisis la cellule de destination puis appuie sur **Ctrl+V**. Ça fonctionne aussi entre les états d’un bouton. |
+| Modifier le tracé sur la scène | Sélectionne une instance puis appuie sur **P**. Déplace un point ou une poignée, maintiens **Maj** pour aligner les tangentes. Double-clique sur le tracé pour ajouter un point, **Suppr** retire le point intermédiaire sélectionné. Une interpolation liée suit le tracé. Pour un nouveau guide, choisis **Interpolation** pour créer le mouvement. |
+| Déplacer des clés | **F6** crée une clé. **Ctrl+clic** ajoute ou retire une cellule. **Maj+clic** sélectionne une plage sur plusieurs calques. Fais glisser une clé du groupe ou utilise **Ctrl+← / →** pour décaler la sélection d’une image. **Ctrl+Z** annule tout le déplacement. |
+| Copier des images | Utilise **Ctrl+C**, choisis la cellule de destination en haut à gauche, puis **Ctrl+V**. Les intervalles entre les cellules sélectionnées restent intacts. Ça fonctionne aussi entre les états d’un bouton. |
 | Comparer les poses | Active **Pelure d’oignon** et choisis une à trois images de chaque côté. En pause, les poses précédentes apparaissent en bleu et les suivantes en orange. |
 | Interpoler une forme | Sélectionne une forme vectorielle, clique sur **Forme**, puis choisis une deuxième forme aux contours et styles compatibles. Vérifie l’aperçu à mi-parcours, règle l’image finale et le rythme, puis applique l’interpolation native au SWF. |
 | Animer une instance | Choisis **Interpolation**, puis règle l’image finale, la position, la rotation, la taille et le rythme. Le SWF enregistre le mouvement image par image. **Ctrl+Z** annule toute l’interpolation. |

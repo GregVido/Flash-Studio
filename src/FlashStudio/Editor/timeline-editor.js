@@ -1,7 +1,10 @@
 import { timelineStrip, keyAt, authoredAt, snapshotKey } from './timeline-strip.js';
-import { angleBetween, rotate, interpolate, keyDestination, ease, pathSampler } from './timeline-motion.js';
+import { angleBetween, rotate, interpolate, ease, pathSampler } from './timeline-motion.js';
+import { selectCells, offsets, retimePlan } from './timeline-selection.js';
+import { movePoint, splitNear, poseSampler, pathHandles } from './timeline-path.js';
 import { curveEditor, geometry, validGuide } from './timeline-curves.js';
 import { initPanels, physicalDepths } from './timeline-panels.js';
+import { initDocks } from './timeline-docks.js';
 
 const $ = id => document.getElementById(id);
 const host = window.chrome?.webview;
@@ -11,6 +14,11 @@ const canvas = $('canvas');
 const ns = 'http://www.w3.org/2000/svg';
 const messages = {
   fr: {
+    floatPanel: 'Détacher', dockPanel: 'Rattacher', resetDock: 'Réinitialiser la disposition',
+    dragPanel: 'Glisser vers un bord pour ancrer · Double-clic pour détacher ou rattacher',
+    swapPanel: 'Changer de côté', swapRows: 'Inverser les panneaux', timePanel: 'Timeline',
+    pathTool: 'Modifier la trajectoire sur la scène (P)', pathHint: 'Double-clic sur le tracé pour ajouter un point · Suppr pour le retirer · Maj pour aligner',
+    selectedCells: n => n+' cellules sélectionnées',
     resize: 'Glisser pour redimensionner · Double-clic pour réinitialiser', apply: 'Appliquer',
     folderTitle: 'Dossier de calques', folderName: 'Nom du dossier', ungroup: 'Dégrouper',
     folderInfo: 'Le dossier regroupe les lignes de cette plage sans changer leur ordre. Les dossiers et guides sont conservés sur ce PC.',
@@ -35,9 +43,10 @@ const messages = {
     states: ['Repos', 'Survol', 'Pressé', 'Zone active'], buttonInfo: 'Bouton · 4 états indépendants',
     newLayer: 'Calque', addLayerHint: 'Ajouter un calque vide. Placez une ressource pour le conserver dans le SWF.',
     removeLayer: 'Supprimer le calque', addKey: 'Image clé', keyHint: 'Insérer une image clé (F6)',
-    tween: 'Interpolation', tweenHint: 'Créer une interpolation de mouvement', dragHint: 'Glissez une clé sur sa ligne',
+    tween: 'Interpolation', tweenHint: 'Créer une interpolation de mouvement', dragHint: 'Ctrl+clic · Maj+clic',
     layout: 'Calques ou clés modifiés', layerReady: 'Calque vide. Ajoutez une ressource pour le conserver dans le SWF.',
-    conflict: 'Choisissez une image libre entre les clés voisines du même calque.',
+    conflict: 'Déplacement impossible. Vérifie les clés voisines et les calques verrouillés.',
+    pathConflict: 'Le tracé ne correspond plus aux clés. Recrée l’interpolation pour le relier.',
     motionTitle: 'Interpolation de mouvement', endFrame: 'Image de fin', ease: 'Rythme', linear: 'Linéaire',
     easeIn: 'Accélération', easeOut: 'Décélération', smooth: 'Départ et arrêt doux', turn: 'Rotation relative (°)',
     scale: 'Taille relative (%)', motionNote: 'Définissez la position finale. Le SWF conserve le mouvement image par image.',
@@ -72,6 +81,11 @@ const messages = {
       t && `${t} texte${t > 1 ? 's modifiés' : ' modifié'}`].filter(Boolean).join(' · '),
   },
   en: {
+    floatPanel: 'Undock', dockPanel: 'Dock', resetDock: 'Reset layout',
+    dragPanel: 'Drag to an edge to dock · Double-click to float or dock',
+    swapPanel: 'Switch sides', swapRows: 'Swap panels', timePanel: 'Timeline',
+    pathTool: 'Edit path on stage (P)', pathHint: 'Double-click the path to add a point · Delete to remove · Shift to align',
+    selectedCells: n => n+' cells selected',
     resize: 'Drag to resize · Double-click to reset', apply: 'Apply',
     folderTitle: 'Layer folder', folderName: 'Folder name', ungroup: 'Ungroup',
     folderInfo: 'Group the rows in this range without changing their order. Folders and guides are stored on this PC.',
@@ -96,9 +110,10 @@ const messages = {
     states: ['Up', 'Over', 'Down', 'Hit'], buttonInfo: 'Button · 4 independent states',
     newLayer: 'Layer', addLayerHint: 'Add an empty layer. Place an asset to keep it in the SWF.',
     removeLayer: 'Delete layer', addKey: 'Keyframe', keyHint: 'Insert a keyframe (F6)',
-    tween: 'Tween', tweenHint: 'Create a motion tween', dragHint: 'Drag a key along its row',
+    tween: 'Tween', tweenHint: 'Create a motion tween', dragHint: 'Ctrl+click · Shift+click',
     layout: 'Edited layers or keys', layerReady: 'Empty layer. Place an asset to keep it in the SWF.',
-    conflict: 'Choose a free frame between neighboring keys on the same layer.',
+    conflict: 'Cannot move these keys. Check adjacent keys and locked layers.',
+    pathConflict: 'The path no longer matches the keys. Recreate the tween to link it again.',
     motionTitle: 'Motion tween', endFrame: 'End frame', ease: 'Easing', linear: 'Linear',
     easeIn: 'Ease in', easeOut: 'Ease out', smooth: 'Ease in and out', turn: 'Relative rotation (°)',
     scale: 'Relative size (%)', motionNote: 'Set the final position. The SWF stores the motion frame by frame.',
@@ -152,20 +167,30 @@ let initialDesign = '', designDirty = false;
 const nativeMasks = new Set();
 const isMask = d => masks.has(d) ? !!masks.get(d).end : nativeMasks.has(d);
 const blocked = depth => hidden.has(depth) || locked.has(depth);
-const controls = { order, hidden, locked, blocked, toggle: toggleLayer, reorder: moveLayer,
+const controls = { cells:new Map(), selectionVersion:0, order, hidden, locked, blocked, toggle: toggleLayer, reorder: moveLayer,
   folders, guides, folded, hiddenGuides, isMask, folderAction, guideAction, editGuide,
   allFlagged: (folder, flags) => members(folder).every(d => flags.has(d)) };
 let clipboard, onion = false;
 const pendingGhosts = new Set(), requestedGhosts = new Set();
 let ghostCenter;
-const timeline = timelineStrip($('frame-strip'), symbols, instances, sounds, (number, depth, extend) => {
+let anchor;
+function setCells(cells = new Map(), origin) {
+  controls.cells = cells;
+  controls.selectionVersion++;
+  anchor = origin;
+}
+const timeline = timelineStrip($('frame-strip'), symbols, instances, sounds, (number, depth, extend, toggle) => {
   if (!ready || saving) return;
   cancelPlacement();
   setPlaying(false);
-  const anchor = controls.range?.anchor ?? frame;
-  controls.range = extend && depth && selected === depth ?
-    { depth, anchor, start: Math.min(anchor, number), end: Math.max(anchor, number) } : null;
-  if (depth !== undefined && depth !== selected) select(depth, true, false);
+  if (depth) {
+    const point = {depth,frame:number};
+    const start = extend ? anchor ?? {depth:selected ?? depth,frame} : point;
+    const next = selectCells(controls.cells,start,point,timeline.visibleDepths(),extend,toggle);
+    if (!next) return state(labels.limit,true);
+    setCells(next,start);
+  } else setCells();
+  if (depth !== undefined && depth !== selected) select(depth, true, false, true);
   request(number);
 }, layout, newLayers, moveKey, controls);
 let nextCue = 0, pendingSound, activeSound;
@@ -198,6 +223,7 @@ const twips = pixels => Math.max(-(2 ** 30), Math.min(2 ** 30 - 1, Math.round(pi
 function localize(locale) {
   document.documentElement.lang = locale;
   labels = messages[locale] ?? messages.en;
+  initDocks(labels);
   for (const element of document.querySelectorAll('[data-label]')) {
     element.textContent = labels[element.dataset.label];
   }
@@ -212,6 +238,7 @@ function localize(locale) {
 function state(message = '', error = false) {
   $('status').classList.toggle('error', error);
   $('status').textContent = message || (placement ? labels.placementHint : [
+    controls.cells.size > 1 && labels.selectedCells(controls.cells.size),
     labels.dirty(instances.size, texts.size), added() && labels.frameAdded(added()), sounds.size && labels.soundAdded(sounds.size),
     drawingChanged && labels.shapeChanged, (layout.size || order.size || masks.size || designDirty) && labels.layout
   ].filter(Boolean).join(' · '));
@@ -236,11 +263,13 @@ function toolState() {
   $('fields').inert = !editable;
   $('raise').disabled = !editable || index < 1;
   $('lower').disabled = !editable || index < 0 || index === depths.length - 1;
-  $('copy-keys').disabled = !active || index < 0 || (!item() && !controls.range);
+  $('copy-keys').disabled = !active || index < 0 || (!item() && !controls.cells.size);
   $('paste-keys').disabled = !editable || index < 0 || !clipboard;
   $('new-layer').disabled = !active;
   $('folder').disabled = !active || index < 0;
   const activeItem = item(), edit = activeItem && editOf(activeItem);
+  $('edit-path').hidden = buttonMode;
+  $('edit-path').disabled = buttonMode || !editable || (!activeItem && !guides.has(selected));
   $('mask').disabled = buttonMode || !editable || index < 0 || (!isMask(selected) &&
     !activeItem?.editable && !activeItem?.type?.startsWith('DefineMorphShape'));
   $('mask').setAttribute('aria-pressed', !!isMask(selected));
@@ -304,7 +333,7 @@ function history(from, to, restore) {
   if (saving || !from.length) return;
   setPlaying(false);
   const entry = from.pop();
-  controls.range = null;
+  setCells();
   for (const c of entry.changes) apply(c, c[restore]);
   to.push(entry);
   updateFrameCount();
@@ -355,7 +384,7 @@ function request(number) {
   if (!ready || saving || !Number.isFinite(number)) return;
   if (gesture) endGesture(false);
   frame = Math.max(1, Math.min(total, Math.round(number)));
-  if (controls.range && (frame < controls.range.start || frame > controls.range.end)) controls.range = null;
+  if (controls.cells.size && !controls.cells.has(key(selected)) && anchor?.frame !== frame) setCells();
   $('frame').value = frame;
   $('seek').value = frame;
   $('total').value = `/ ${total}`;
@@ -594,8 +623,9 @@ function showFields() {
   $('text').value = textOf(i) ?? '';
 }
 
-function select(depth, reveal = false, revealTrack = true) {
-  if (depth !== selected) controls.range = null;
+function select(depth, reveal = false, revealTrack = true, preserve = false) {
+  if (!preserve) setCells();
+  if (selected !== depth) picked = -1;
   selected = depth;
   drawGuides();
   toolState();
@@ -614,6 +644,7 @@ function drawView() {
   if (!view) return;
   stage.setAttribute('viewBox', `${view.x} ${view.y} ${view.width} ${view.height}`);
   const scale = stage.getScreenCTM()?.a;
+  if (pathMode) drawGuides();
   $('zoom').value = scale ? `${Math.round(scale * 2000)} %` : '';
 }
 
@@ -655,6 +686,14 @@ function endGesture(commit) {
   const drag = gesture;
   gesture = null;
   if (canvas.hasPointerCapture(drag.pointer)) canvas.releasePointerCapture(drag.pointer);
+  if (drag.pathEdit) {
+    if (commit && drag.next) applyPath(drag.pathEdit, drag.next);
+    else {
+      if (drag.item) { refreshLayer(drag.item); showSelection(); }
+      drawGuides();
+    }
+    return;
+  }
   if (!drag.item) return;
   if (commit && drag.next) updateSelected({ x: drag.next[0], y: drag.next[1] });
   else {
@@ -803,18 +842,106 @@ function guideAction(depth, action) {
   if (!hiddenGuides.delete(depth)) hiddenGuides.add(depth);
   refreshWorkspace();
 }
+let pathMode = false, picked = -1;
+
+// A path may be an unbound guide, a draft, or a guide from a previous
+// session whose positions still match the saved SWF keys.
+function pathContext() {
+  if (buttonMode || !selected || playing || blocked(selected) || placement) return;
+  const layer = guides.get(selected);
+  const edit = instances.get(key(selected));
+  const first = edit?.tween ? frame : edit?.spanStart;
+  const tween = first && instances.get(key(selected,first))?.tween;
+  if (tween && frame >= first && frame <= tween.last && tween.last <= total)
+    return {guide:tween.guide, first, last:tween.last, linked:tween.linked && !!layer, tween};
+  if (!layer && item()) {
+    // Let users try the tool without creating a guide or an undo entry.
+    const [x,y] = position(item());
+    const length = Math.min(2000,Math.max(120,Math.round(view.width*.3)));
+    const path = [0,1,2,3].map(i=>[x+length*i/3,y]);
+    return {guide:{path,easing:'linear'},linked:true};
+  }
+  if (!layer || hiddenGuides.has(selected)) return;
+  const span = layer.span;
+  if (span && span[1]<=total && frame>=span[0] && frame<=span[1])
+    return {guide:layer,first:span[0],last:span[1],linked:true};
+  return {guide:layer,linked:true};
+}
+
+function applyPath(context, path) {
+  const {guide,first,last,linked,tween} = context;
+  const updated = {...guide,path}, changes = [];
+  if (!validGuide(updated) || saving || blocked(selected)) return;
+  if (first) {
+    const before = poseSampler(guide), after = poseSampler(updated);
+    const keys = timeline.track(selected).keys;
+    for (let n=first; n<=last; n++) {
+      const t = (n-first)/(last-first);
+      const id = key(selected,n), prev = instances.get(id);
+      const base = authoredAt(keys,n,originalTotal);
+      const [oldX,oldY] = before(t);
+      // Never replace a manually moved key or apply stale metadata after
+      // the same path was opened on a different revision of a movie.
+      if (prev?.remove || (!prev?.character && !base?.[1]) ||
+          (prev?.x ?? base?.[4]?.[4]) !== oldX || (prev?.y ?? base?.[4]?.[5]) !== oldY) {
+        present(current,false);
+        return state(labels.pathConflict,true);
+      }
+      const [x,y] = after(t);
+      const next = {...prev, depth:selected, frame:n, x,y};
+      if (n === first && tween) next.tween = {...tween,guide:updated};
+      changes.push(change(instances,id,next));
+    }
+    updated.span = [first,last];
+  }
+  if (linked) changes.push(change(guides,selected,updated));
+  batch(changes);
+  refreshWorkspace();
+}
+
 function drawGuides() {
   stage.querySelector('[data-guides]')?.remove();
-  if (!guides.size || playing || buttonMode || !artwork) return;
+  $('path-help').hidden = true;
+  if (playing || buttonMode || !artwork) return;
+  const context = pathMode && (gesture?.pathEdit || pathContext());
+  if (!guides.size && !context) return;
   const overlay = svg('g', {'data-guides':'', 'pointer-events':'none', fill:'none'});
   for (const [d, guide] of guides) {
-    if (hiddenGuides.has(d) || hidden.has(d)) continue;
+    if (hiddenGuides.has(d) || hidden.has(d) || (context && selected===d)) continue;
     overlay.append(svg('path', {d:geometry(guide.path), stroke:'#4bd3bc',
       'vector-effect':'non-scaling-stroke', 'stroke-width':1.7, 'stroke-dasharray':'5 4', opacity:selected===d?1:.7}));
+  }
+  if (context) {
+    $('path-help').hidden = false;
+    const guide = gesture?.pathEdit && gesture.next ? {...context.guide,path:gesture.next} : context.guide;
+    pathHandles(overlay,guide,stage.getScreenCTM()?.a || 1,picked);
   }
   stage.append(overlay);
 }
 
+function setPathTool(on) {
+  pathMode = on;
+  picked = -1;
+  $('edit-path').setAttribute('aria-pressed',on);
+  drawGuides();
+}
+$('edit-path').onclick = () => {
+  setPlaying(false);
+  cancelPlacement();
+  hiddenGuides.delete(selected);
+  setPathTool(!pathMode);
+  if (pathMode) fitWorkspace();
+  canvas.focus({preventScroll:true});
+};
+canvas.addEventListener('dblclick', event => {
+  const context = pathMode && pathContext();
+  if (!context || !event.target.hasAttribute('data-trace') || context.guide.path.length >= 97) return;
+  const at = point(event.clientX,event.clientY);
+  if (!at) return;
+  const {path,index} = splitNear(context.guide.path,at.x,at.y);
+  picked = index;
+  applyPath(context,path);
+});
 let organizing;
 $('folder').onclick = () => organize('folder', selected);
 $('mask').onclick = () => organize('mask', selected);
@@ -993,31 +1120,39 @@ function copyPose(depth, n) {
 
 $('copy-keys').onclick = () => {
   setPlaying(false);
-  const { start, end } = controls.range ?? { start: frame, end: frame };
-  clipboard = Array.from({ length: end - start + 1 }, (_, offset) => copyPose(selected, start + offset));
+  const cells = controls.cells.size ? [...controls.cells.values()] : [{depth:selected,frame}];
+  const rows = timeline.depths();
+  if (cells.some(c => !timeline.track(c.depth))) return state(labels.conflict,true);
+  clipboard = offsets(cells, rows).map(({depth,frame,row,offset}) => ({
+    row, offset, pose:copyPose(depth, frame)
+  }));
   state(labels.copied(clipboard.length));
 };
 $('paste-keys').onclick = () => {
   if (!clipboard || blocked(selected) || saving) return;
   setPlaying(false);
-  const last = frame + clipboard.length - 1;
-  if (last > (buttonMode ? 4 : 65535)) return state(labels.tooLong, true);
-  const changes = [];
-  if (last > total) changes.push(change(frameEdits, 'added', last - originalTotal));
-  for (let offset = 0; offset < clipboard.length; offset++) {
-    const n = frame + offset, pose = clipboard[offset], source = baseKey(selected, n);
-    if (source?.[2] & 1) return state(labels.pasteMask, true);
-    const cell = { frame: n, depth: selected };
+  const rows = timeline.depths(), top = rows.indexOf(selected);
+  const changes = [], cells = new Map();
+  let last = frame;
+  for (const {row,offset,pose} of clipboard) {
+    const n = frame + offset, depth = rows[top+row];
+    if (depth == null || n > (buttonMode ? 4 : 65535)) return state(labels.tooLong, true);
+    if (blocked(depth)) return state(labels.blocked,true);
+    const source = baseKey(depth, n);
+    if (isMask(depth) || (source?.[2] & 1)) return state(labels.pasteMask, true);
+    const cell = {frame:n,depth};
     const value = pose ? { ...cell, ...pose, replace: !!source?.[1] } :
       source?.[1] ? { ...cell, remove: true } : undefined;
-    changes.push(change(instances, key(selected, n), value));
+    cells.set(key(depth,n),cell);
+    changes.push(change(instances, key(depth,n), value));
+    last = Math.max(last,n);
   }
-  controls.range = null;
+  if (last > total) changes.push(change(frameEdits, 'added', last - originalTotal));
+  setCells(cells,{depth:selected,frame});
   batch(changes);
   updateFrameCount();
   present(current, false);
 };
-
 $('onion').onclick = () => {
   onion = !onion;
   $('onion').setAttribute('aria-pressed', onion);
@@ -1159,45 +1294,78 @@ $('add-key').onclick = addKey;
 
 function moveKey(depth, from, to) {
   if (!ready || saving || buttonMode || blocked(depth)) return;
-  controls.range = null;
   setPlaying(false);
   cancelPlacement();
-  const keys = timeline.track(depth).keys;
-  const source = keys.findIndex(k => k[0] === from);
-  const prior = instances.get(key(depth, from));
-  if (source < 0 && !prior) return;
-  if (!keyDestination(keys, from, to) || instances.has(key(depth, to))) return state(labels.conflict, true);
-  if (source >= 0) {
-    for (const edit of instances.values())
-      if (edit.depth === depth && edit.frame !== from && edit.frame >= Math.min(to, from) &&
-          edit.frame <= Math.max(to, from)) return state(labels.conflict, true);
+  const id = key(depth,from), delta = to-from;
+  const cells = controls.cells.has(id) ? controls.cells : new Map([[id,{depth,frame:from}]]);
+  const plan = retimePlan(timeline.tracks(),instances,cells,delta,total,blocked);
+  if (!plan?.length) return state(labels.conflict,true);
+
+  // Stage all removals and insertions before touching the document. An
+  // overlapping drag should update a destination exactly once, even on undo.
+  const changes = [], targets = new Map(), next = new Map();
+  const movedSpans = new Map();
+  const spans = new Map();
+  for (const move of plan) {
+    const guide = guides.get(move.depth);
+    if (guide?.span) movedSpans.set(move.depth,guide);
+    if (move.edit?.spanStart != null) {
+      const start = key(move.depth,move.edit.spanStart);
+      spans.set(start,(spans.get(start) ?? 0)+1);
+    }
   }
-  const changes = [];
-  if (source >= 0) {
-    const origin = original.get(depth)[source][0];
-    const id = key(depth, origin);
-    changes.push(change(layout, id, origin === to ? undefined : { depth, from: origin, to }));
+  // Keep the path bound only when the whole tween moved together.
+  for (const [d,guide] of movedSpans) {
+    const [first,last] = guide.span;
+    let count = 0;
+    for (let n=first; n<=last; n++) if (cells.has(key(d,n))) count++;
+    if (!count) continue;
+    const span = count === last-first+1 ? [first+delta,last+delta] : undefined;
+    changes.push(change(guides,d,{...guide,span}));
   }
-  if (prior) {
-    const updated = { ...prior, frame: to };
-    if (source < 0 && !prior.character && !authoredAt(keys, to, originalTotal)?.[1]) {
-      const base = keyAt(keys, from);
-      if (!base?.[1] || prior.remove) return state(labels.conflict, true);
+  let reloadMovie = false;
+  for (const move of plan) {
+    if (move.origin) {
+      reloadMovie = true;
+      changes.push(change(layout, key(move.depth, move.origin), move.origin === move.to ? undefined :
+        { depth:move.depth, from:move.origin, to:move.to }));
+    }
+    if (move.edit) targets.set(key(move.depth,move.from), undefined);
+    next.set(key(move.depth,move.to), {depth:move.depth, frame:move.to});
+  }
+  for (const {depth:d,from:a,to:b,edit,origin} of plan) {
+    if (!edit) continue;
+    const updated = {...edit,frame:b};
+    const span = edit.spanStart != null ? key(d,edit.spanStart) : null;
+    const tween = instances.get(span)?.tween;
+    if (tween && spans.get(span) === tween.last-edit.spanStart+1) updated.spanStart += delta;
+    else {
+      delete updated.spanStart;
+      delete updated.tween;
+    }
+    if (updated.tween) {
+      updated.tween = {...edit.tween,last:edit.tween.last+delta};
+      if (edit.tween.end != null) updated.tween.end += delta;
+    }
+    if (!origin && !edit.character && !baseKey(d,b)?.[1]) {
+      const base = baseKey(d,a);
+      if (!base?.[1] || edit.remove) return state(labels.conflict,true);
       updated.character = base[1];
       updated.matrix ??= base[4]?.slice(0, 4);
       updated.x ??= base[4]?.[4] ?? 0;
       updated.y ??= base[4]?.[5] ?? 0;
       if (base[3]) updated.name ??= base[3];
     }
-    changes.push(change(instances, key(depth, from)), change(instances, key(depth, to), updated));
+    targets.set(key(d,b),updated);
   }
+  for (const [id,value] of targets) changes.push(change(instances,id,value));
+  setCells(next,{depth,frame:to});
   batch(changes);
-  select(depth);
-  if (source >= 0) reload(to);
+  select(depth,false,true,true);
+  if (reloadMovie) reload(to);
   else if (frame === to) present(current, false);
   else request(to);
 }
-
 let motion;
 $('tween').onclick = () => openMotion(false);
 $('morph').onclick = () => openMotion(true);
@@ -1311,7 +1479,7 @@ $('motion-form').onsubmit = event => {
   const depth = instance.depth;
   const keys = timeline.track(depth).keys;
   const changes = [];
-  if ($('keep-guide').checked) changes.push(change(guides,depth,guide));
+  if ($('keep-guide').checked) changes.push(change(guides,depth,{...guide,span:[frame,last]}));
   if (last > total) changes.push(change(frameEdits, 'added', last - originalTotal));
   for (let n = frame; n <= last; n++) {
     const id = key(depth, n), prior = instances.get(id);
@@ -1328,8 +1496,7 @@ $('motion-form').onsubmit = event => {
     const edit = { ...prior, frame: n, depth, ...pose, motion: true, endpoint: n === frame || n === last };
     if (n === frame) edit.tween = {last, rotation, scale, end, target, turn, morph, targetId, guide, linked:$('keep-guide').checked};
     else if (n !== last) delete edit.tween;
-    if (n !== last) edit.spanStart = frame;
-    else delete edit.spanStart;
+    edit.spanStart = frame;
     if (morph) {
       edit.target = targetId;
       edit.ratio = Math.round(ease((n - frame) / (last - frame), guide.easing) * 65535);
@@ -1416,10 +1583,14 @@ canvas.addEventListener('pointerdown', event => {
   if (!p) return;
   // Commit an inspector field before starting a gesture.
   canvas.focus({ preventScroll: true });
-  setPlaying(false);
+  if (playing) setPlaying(false);
   if (event.button === 1 || holdSpace) {
     gesture = { pointer: event.pointerId, pan: true, clientX: event.clientX, clientY: event.clientY,
       scale: stage.getScreenCTM().a, view: { ...view } };
+  } else if (pathMode && pathContext() && event.target.hasAttribute('data-knot')) {
+    picked = Number(event.target.dataset.knot);
+    gesture = {pointer:event.pointerId, point:p, pathEdit:pathContext(), item:item(), index:picked};
+    drawGuides();
   } else if (current?.frame === frame) {
     if (placement) {
       placeAt(p);
@@ -1448,6 +1619,18 @@ canvas.addEventListener('pointermove', event => {
   }
   const p = point(event.clientX, event.clientY);
   if (!p) return;
+  if (gesture.pathEdit) {
+    const {guide,first,last} = gesture.pathEdit;
+    const path = movePoint(guide.path,gesture.index,p.x-gesture.point.x,p.y-gesture.point.y,event.shiftKey);
+    gesture.next = path;
+    if (first && gesture.item) {
+      const xy = poseSampler({...guide,path})((frame-first)/(last-first));
+      refreshLayer(gesture.item,xy);
+      showSelection(xy);
+    }
+    drawGuides();
+    return;
+  }
   const { item: i, point: start, origin } = gesture;
   gesture.next = [twips(px(origin[0] + p.x - start.x)), twips(px(origin[1] + p.y - start.y))];
   refreshLayer(i, gesture.next);
@@ -1591,6 +1774,27 @@ document.addEventListener('keydown', event => {
   }
   if (event.key === 'Escape' && placement) { event.preventDefault(); cancelPlacement(); }
   if (event.target.matches('input, textarea, select') || saving || $('discard').open || $('library').open) return;
+  if (gesture?.pathEdit) {
+    if (event.key === 'Escape') endGesture(false);
+    event.preventDefault();
+    return;
+  }
+  if (!event.ctrlKey && !event.altKey && !buttonMode && event.key.toLowerCase()==='p') {
+    if (!event.repeat) $('edit-path').click();
+    return;
+  }
+  if (pathMode && event.key === 'Escape') { setPathTool(false); return; }
+  if (pathMode && event.key === 'Delete') {
+    event.preventDefault();
+    const context = pathContext();
+    if (context && picked>0 && picked%3===0 && picked<context.guide.path.length-1) {
+      const path = context.guide.path.slice();
+      path.splice(picked-1,3);
+      picked = -1;
+      applyPath(context,path);
+    }
+    return;
+  }
   if (event.ctrlKey && ['c', 'v'].includes(event.key.toLowerCase())) {
     event.preventDefault();
     $(event.key.toLowerCase() === 'c' ? 'copy-keys' : 'paste-keys').click();
@@ -1621,8 +1825,18 @@ document.addEventListener('keydown', event => {
   if (direction && i && !gesture) {
     event.preventDefault();
     setPlaying(false);
+    if (event.ctrlKey && direction[0] && !buttonMode && controls.cells.size) {
+      const {depth,frame:from} = controls.cells.values().next().value;
+      moveKey(depth,from,from+direction[0]);
+      return;
+    }
     const [x, y] = position(i);
     const step = event.shiftKey ? 10 : 1;
+    const path = pathMode && pathContext();
+    if (path && path.guide.path[picked]) {
+      applyPath(path,movePoint(path.guide.path,picked,twips(direction[0]*step),twips(direction[1]*step),false));
+      return;
+    }
     updateSelected({ x: twips(px(x) + direction[0] * step), y: twips(px(y) + direction[1] * step) });
   }
 });

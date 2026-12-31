@@ -159,6 +159,16 @@ static void check_layers_and_morphs(bool nested)
     const auto items = edit_frame_preview(source, symbol, 1).instances;
     assert(items.size() == 2);
     const auto depth = items[0].depth;
+    std::vector<std::size_t> mapping;
+    const std::array group{timeline::Retime{depth, 1, 3}, timeline::Retime{items[1].depth, 1, 3}};
+    const auto shifted = reopen(timeline::retime(source, symbol, group, mapping));
+    assert(edit_frame_preview(shifted, symbol, 2).instances.empty());
+    const auto shifted_items = edit_frame_preview(shifted, symbol, 3).instances;
+    assert(shifted_items.size() == 2);
+    assert(shifted_items.at(0).name == "base" && shifted_items.at(1).name == "top");
+    const std::array back{timeline::Retime{depth, 3, 1}, timeline::Retime{items[1].depth, 3, 1}};
+    const auto returned = reopen(timeline::retime(shifted, symbol, back, mapping));
+    assert(edit_frame_preview(returned, symbol, 1).instances.size() == 2);
     const std::array reversed{depth, items[1].depth};
     auto swapped = reopen(timeline::reorder(source, symbol, reversed));
     assert(edit_frame_preview(swapped, symbol, 4).instances.at(0).character == b);

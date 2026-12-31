@@ -12,6 +12,7 @@ export function initPanels(repaint) {
     const measure = () => vertical ? target.offsetWidth : target.offsetHeight;
     const coord = e => vertical ? e.clientX : e.clientY;
     const key = 'swfnova.timeline.'+id;
+    const direction = () => root.hasAttribute('data-flip-'+id) ? -1 : 1;
     let drag;
     function set(value) {
       const px = Math.max(min, Math.min(Math.round(value), maximum()));
@@ -32,14 +33,14 @@ export function initPanels(repaint) {
       bar.classList.add('dragging');
     };
     bar.onpointermove = e => {
-      if (drag && bar.hasPointerCapture(e.pointerId)) set(drag.size+drag.pos-coord(e));
+      if (drag && bar.hasPointerCapture(e.pointerId)) set(drag.size+direction()*(drag.pos-coord(e)));
     };
     bar.onlostpointercapture = () => {drag=null; bar.classList.remove('dragging'); persist();};
     bar.ondblclick = () => {set(0); persist();};
     bar.onkeydown = e => {
       const delta = vertical ? {ArrowLeft:16,ArrowRight:-16} : {ArrowUp:16,ArrowDown:-16};
       if (!delta[e.key] && e.key !== 'Home') return;
-      set(e.key === 'Home' ? 0 : measure()+delta[e.key]);
+      set(e.key === 'Home' ? 0 : measure()+delta[e.key]*direction());
       persist();
       e.preventDefault();
       e.stopPropagation();

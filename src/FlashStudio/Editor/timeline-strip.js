@@ -109,6 +109,7 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
   }
   let original, total, labels, frame, selected, source, activeTick, states;
   let rows = [], all = [], changed, cues, cell = 23, view = '', drag;
+  const layerIndex = new Map();
   const symbolName = (id, name) => {
     const symbol = symbols.get(id);
     return ((name || symbol?.name || symbol?.type?.replace(/^Define/, '') || '') + ' #' + id).trim();
@@ -119,7 +120,7 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
     const right = Math.min(total, left + Math.ceil((host.clientWidth - gutter) / cell) + 1);
     const first = Math.floor(host.scrollTop / height);
     const last = Math.min(rows.length, first + Math.ceil(host.clientHeight / height) + 1);
-    const range = [left, right, first, last, cell, selected, controls.range?.start, controls.range?.end].join(':');
+    const range = [left, right, first, last, cell, selected, controls.selectionVersion].join(':');
     if (range === view) return;
     view = range;
     ticks.replaceChildren();
@@ -205,7 +206,7 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
         }
         if (edit?.motion) cellNode.classList.add('motion', edit.endpoint ? 'endpoint' : 'between');
         if (edit?.target || (occupied && symbols.get(occupied)?.type?.startsWith('DefineMorphShape'))) cellNode.classList.add('morph');
-        if (controls.range?.depth === depth && n >= controls.range.start && n <= controls.range.end) cellNode.classList.add('range');
+        if (layer && controls.cells.has(n + ':' + depth)) cellNode.classList.add('range');
         if (layer && occupied && (key?.[2] & 1)) cellNode.classList.add('mask');
         if (layer && occupied && (key?.[2] & 2)) cellNode.classList.add('hidden');
         const detail = layer ? (occupied ? symbolName(occupied, edit?.name ?? key?.[3]) : labels.empty)
@@ -262,14 +263,30 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
   host.addEventListener('scroll', render);
   new ResizeObserver(() => { if (frame) { resize(); show(frame, selected, true); } }).observe(host);
   function seek(event) {
-    const x = event.clientX - host.getBoundingClientRect().left - gutter + host.scrollLeft;
+    const bounds = host.getBoundingClientRect();
+    const x = event.clientX - bounds.left - gutter + host.scrollLeft;
     const n = Math.min(total, Math.max(1, Math.floor(x / cell) + 1));
-    if (drag.last === n) return;
+    let depth = drag.depth;
+    if (drag.extend && depth) {
+      const y = event.clientY - bounds.top + host.scrollTop - ruler;
+      depth = rows[Math.floor(y/height)]?.depth || drag.lastDepth || depth;
+    }
+    if (drag.last === n && drag.lastDepth === depth) return;
+    drag.lastDepth = depth;
     drag.last = n;
     if (drag.from) {
       cursor.classList.toggle('moving', n !== drag.from);
       cursor.style.left = (gutter + (n - 1) * cell) + 'px';
-    } else jump(n, drag.depth, drag.extend);
+      if (drag.multi) {
+        const offset = n - drag.from;
+        const first = Number(ticks.firstElementChild?.dataset.frame);
+        for (const row of body.querySelectorAll('[data-layer]')) {
+          let i = first;
+          for (const node of row.querySelector('.cells').children)
+            node.classList.toggle('destination', !!offset && controls.cells.has((i++ - offset)+':'+row.dataset.layer));
+        }
+      }
+    } else jump(n, depth, drag.extend, drag.toggle);
   }
   host.addEventListener('pointerdown', event => {
     if (event.button !== 0 || !total) return;
@@ -280,13 +297,24 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
       return;
     }
     if (!event.target.closest('.ticks, .cells')) return;
-    drag = { depth: row ? Number(row.dataset.layer) : undefined, extend: event.shiftKey, from: event.shiftKey ? 0 : Number(event.target.dataset.key) };
+    drag = { depth: row ? Number(row.dataset.layer) : undefined, extend: event.shiftKey,
+      toggle:event.ctrlKey, from: event.shiftKey ? 0 : Number(event.target.dataset.key) };
+    drag.multi = drag.from && controls.cells.size>1 && controls.cells.has(drag.from+':'+drag.depth);
     host.setPointerCapture(event.pointerId);
     seek(event);
   });
   host.addEventListener('pointermove', event => {
     if (!drag || !host.hasPointerCapture(event.pointerId)) return;
-    if (!drag.lane) return seek(event);
+    if (!drag.lane) {
+      if (drag.from || drag.extend) {
+        const bounds=host.getBoundingClientRect();
+        if (event.clientX<bounds.left+gutter) host.scrollLeft-=cell;
+        if (event.clientX>bounds.right-6) host.scrollLeft+=cell;
+        if (drag.extend && event.clientY<bounds.top+ruler) host.scrollTop-=height;
+        if (drag.extend && event.clientY>bounds.bottom-6) host.scrollTop+=height;
+      }
+      return seek(event);
+    }
     const y = event.clientY - host.getBoundingClientRect().top;
     if (y < ruler || y > host.clientHeight - 8) host.scrollTop += y < ruler ? -height : height;
     const row = rows[Math.floor((y + host.scrollTop - ruler) / height)];
@@ -305,10 +333,11 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
     if (!drag?.from || !host.hasPointerCapture(event.pointerId)) return;
     seek(event);
     const { from, last, depth } = drag;
-    if (last === from) jump(from, depth);
+    if (last === from) jump(from, depth, false, drag.toggle);
     else moveKey(depth, from, last);
   });
   host.addEventListener('lostpointercapture', () => {
+    for (const node of body.querySelectorAll('.destination')) node.classList.remove('destination');
     drag?.mark?.classList.remove('drop-before', 'drop-after');
     drag = null;
     cursor.classList.remove('moving');
@@ -335,13 +364,17 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
       total = count;
       ({ rows: all, changed, cues } = previewRows(source, edits, sounds, layout, added));
       orderedRows(all, controls.order.get('rows'));
+      layerIndex.clear();
+      for (const row of all) if (row.kind === 'layer') layerIndex.set(row.depth,row);
       rows = organizeRows(all, controls.folders, controls.folded, controls.guides);
       view = '';
       resize();
       show(n, depth);
     },
-    track: depth => all.find(row => row.kind === 'layer' && row.depth === depth),
-    depths: () => all.filter(row => row.kind === 'layer').map(row => row.depth),
+    track: depth => layerIndex.get(depth),
+    depths: () => [...layerIndex.keys()],
+    visibleDepths: () => rows.filter(row => row.kind === 'layer').map(row => row.depth),
+    tracks: () => [...layerIndex.values()],
     show
   };
 }

@@ -86,6 +86,8 @@ In **Edit stage** or **Edit timeline**, drag across the ruler to scrub. Open a `
 
 **Ctrl+B** toggles the sidebar. **Ctrl+Enter** opens the stage or the selected editable asset. Drag the dividers to resize the library, preview timeline, layer strip or properties panel. Double-click a divider to restore its default size.
 
+Use **Panel layout** to move the library, tags, members or preview timeline to a separate window on another monitor. Close that window to dock it again. In the timeline editor, drag a six-dot grip to float a panel inside the workspace. Drop it on a highlighted edge to dock it. The reset button at the top restores the original layout.
+
 | Action | In the timeline |
 | --- | --- |
 | Add a layer | Choose **＋ Layer**, then place an asset. SWF stores occupied layers at separate display depths. Deleting a layer keeps its assets in the library. |
@@ -94,8 +96,9 @@ In **Edit stage** or **Edit timeline**, drag across the ruler to scrub. Open a `
 | Mask a range | Select a shape layer, choose **Mask layer**, then select the last layer to reveal through its outline. SWF Nova writes a native SWF mask. |
 | Draw a path | Choose **Motion guide** to draw a Bézier path. Add intermediate points, drag handles or hold **Shift** to align tangents. Use **Tween** to apply the path. |
 | Adjust speed | Drag the handles in **Progress**. Horizontal distance represents time and vertical distance represents progress. Reopen the first key to refine a draft before applying it to the SWF. |
-| Move a key | Select a frame and press **F6** to insert a key. Drag it to an empty cell in the same row without crossing another key. |
-| Copy frames | Select a key or **Shift+click** to extend the range on its layer. Press **Ctrl+C**, select the destination cell and press **Ctrl+V**. This also works between button states. |
+| Edit a path on stage | Select an instance and press **P**. Drag points or handles and hold **Shift** to align tangents. Double-click the path to add a point. **Delete** removes the selected intermediate point. Linked tweens follow the path. For a new guide, use **Tween** to create the motion. |
+| Move keys | **F6** inserts a key. **Ctrl+click** toggles individual cells and **Shift+click** selects a range across layers. Drag a selected key to move the group, or use **Ctrl+← / →** to shift it by one frame. **Ctrl+Z** undoes the entire move. |
+| Copy frames | Press **Ctrl+C**, choose the top-left destination cell and press **Ctrl+V**. Gaps between selected cells stay untouched. This also works between button states. |
 | Compare poses | Turn on **Onion skin** and choose one to three frames on either side. Earlier poses appear in blue and later poses in orange while paused. |
 | Tween a shape | Select a vector shape, choose **Shape**, then pick a second library shape with compatible contours and styles. Preview the midpoint, set the final frame and easing, then apply to store a native SWF morph. |
 | Animate an instance | Choose **Tween** and set the end frame, position, rotation, size and easing. SWF stores the motion frame by frame. **Ctrl+Z** undoes the entire tween. |

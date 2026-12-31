@@ -115,6 +115,8 @@ using namespace ui;
 void Workspace::apply_theme()
 {
     root_.RequestedTheme(element_theme());
+    for (const auto& pane : panel_windows_)
+        if (pane) pane.Content().as<FrameworkElement>().RequestedTheme(element_theme());
     const auto caption = window_.AppWindow().TitleBar();
     caption.ButtonForegroundColor(color(primary));
     caption.ButtonInactiveForegroundColor(color(secondary));

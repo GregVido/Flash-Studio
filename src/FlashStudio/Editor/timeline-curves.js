@@ -14,6 +14,8 @@ const presets = {
   linear:[1/3,1/3,2/3,2/3], in:[1/3,0,2/3,1/3], out:[1/3,2/3,2/3,1], smooth:[1/3,0,2/3,1]
 };
 export const validGuide = g => g && Array.isArray(g.path) && g.path.length >= 4 &&
+  (g.span == null || (Array.isArray(g.span) && g.span.length===2 && g.span.every(Number.isInteger) &&
+    g.span[0] >= 1 && g.span[1] <= 65535 && g.span[0] < g.span[1])) &&
   g.path.length <= 97 && g.path.length % 3 === 1 &&
   g.path.every(p => Array.isArray(p) && p.length === 2 && p.every(v => Number.isFinite(v) && Math.abs(v) <= 1073741824)) &&
   ((typeof g.easing === 'string' && Object.hasOwn(presets, g.easing)) || (Array.isArray(g.easing) && g.easing.length === 4 &&

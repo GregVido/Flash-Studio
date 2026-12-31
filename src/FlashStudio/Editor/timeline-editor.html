@@ -6,11 +6,13 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data: blob:; media-src data:; base-uri 'none'; form-action 'none'">
   <link rel="stylesheet" href="timeline-editor.css">
   <link rel="stylesheet" href="timeline-tools.css">
+  <link rel="stylesheet" href="timeline-docks.css">
   <title>Éditeur de timeline</title>
 </head>
 <body>
   <header>
     <div class="document"><strong id="title"></strong><small id="metadata"></small></div>
+    <button id="reset-layout" data-title="resetDock"><svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none"><rect x="1" y="2" width="14" height="12" rx="1"/><path d="M10 2V14M1 10H10"/></svg></button>
     <button id="undo" data-label="undo" disabled></button>
     <button id="redo" data-label="redo" disabled></button>
     <button id="close" data-label="close"></button>
@@ -21,6 +23,10 @@
       <div class="stage-bar">
         <strong data-label="stage"></strong>
         <button id="add-symbol" data-label="addSymbol" data-title="addSymbolHint" disabled></button>
+        <button id="edit-path" data-title="pathTool" aria-pressed="false" disabled>
+          <svg width="20" height="18" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 16C4 0 20 20 20 4"/><rect x="2" y="14" width="4" height="4"/><rect x="18" y="2" width="4" height="4"/></svg>
+          <span data-label="pathTitle"></span>
+        </button>
         <div class="zoom">
           <button id="zoom-out" aria-label="Zoom −">−</button>
           <output id="zoom"></output>
@@ -31,9 +37,12 @@
       <div id="canvas" tabindex="0">
         <svg id="stage" xmlns="http://www.w3.org/2000/svg"></svg>
         <span id="stage-status" role="status"></span>
+        <span id="path-help" data-label="pathHint" hidden></span>
       </div>
       <div id="split-time" class="split" role="separator" aria-orientation="horizontal" tabindex="0" data-title="resize"></div>
+      <section id="time-pane" class="dock" data-panel="time">
       <div class="track-tools">
+        <div class="dock-tools"></div>
         <button id="new-layer" data-title="addLayerHint"><b>＋</b> <span data-label="newLayer"></span></button>
         <button id="folder" data-title="folderTitle"><svg viewBox="0 0 20 20"><path d="M2 5h6l2 2h8v10H2zM2 9h16"/></svg></button>
         <button id="mask" data-title="maskTitle"><svg viewBox="0 0 20 20"><rect x="2" y="3" width="12" height="12" rx="2"/><circle cx="12" cy="12" r="6"/><path d="m7 13 6-6m-4 8 5-5"/></svg></button>
@@ -54,6 +63,7 @@
         <small id="track-tip" data-label="dragHint"></small>
       </div>
       <div id="frame-strip" class="frame-strip" role="group" data-title="frame"></div>
+      </section>
       <div class="transport">
         <button id="previous" data-title="previous" aria-label="Image précédente">◀</button>
         <button id="play" aria-label="Lire" title="Lire">
@@ -71,9 +81,11 @@
     </section>
     <div id="split-side" class="split" role="separator" aria-orientation="vertical" tabindex="0" data-title="resize"></div>
     <aside>
+      <section id="items-pane" class="dock" data-panel="items">
       <div class="aside-bar">
         <strong data-label="instances"></strong>
         <output id="count"></output>
+        <div class="dock-tools"></div>
       </div>
       <input id="search" type="search" data-placeholder="find" data-title="find">
       <div id="instances" data-title="instances"></div>
@@ -81,9 +93,10 @@
         <strong data-label="frameSounds"></strong>
         <div id="sounds"></div>
       </section>
+      </section>
       <div id="split-props" class="split" role="separator" aria-orientation="horizontal" tabindex="0" data-title="resize"></div>
-      <section id="inspector">
-        <strong data-label="properties"></strong>
+      <section id="inspector" class="dock" data-panel="props">
+        <div class="dock-header"><strong data-label="properties"></strong><div class="dock-tools"></div></div>
         <p id="empty" data-label="select"></p>
         <div id="fields" hidden>
           <output id="identity"></output>

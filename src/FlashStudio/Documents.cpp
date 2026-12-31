@@ -532,6 +532,7 @@ fire_and_forget Workspace::close_document(std::size_t index)
     sync_folder_selection(false);
     reset_explorer();
     refresh_script_tabs();
+    dock_panels();
     workarea_.Visibility(Visibility::Collapsed);
     create_.IsEnabled(false);
     populate_home();

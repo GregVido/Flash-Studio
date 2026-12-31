@@ -127,6 +127,13 @@ private:
     void size_panels();
     void remember_panels() const;
     void toggle_sidebar();
+    void float_panel(unsigned index);
+    void dock_panel(unsigned index, bool close = true);
+    void dock_panels();
+    void panel_menu(const winrt::Microsoft::UI::Xaml::Controls::MenuFlyout& menu);
+    std::array<winrt::Microsoft::UI::Xaml::Window,4> panel_windows_{nullptr, nullptr, nullptr, nullptr};
+    winrt::Microsoft::UI::Xaml::Controls::Grid preview_grid_{nullptr};
+    std::array<bool,4> reversed_panels_{};
     static void save_timeline_designs(const OpenDocument& document);
     std::array<double, 3> panel_sizes_{};
     bool sidebar_hidden_ = false;

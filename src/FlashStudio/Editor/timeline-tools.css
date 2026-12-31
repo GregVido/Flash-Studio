@@ -46,6 +46,16 @@ aside { grid-template-rows: auto auto minmax(36px, 1fr) auto 7px minmax(0, var(-
 .graph .knot { cursor: grab; stroke-width: 2; stroke: var(--accent); fill: var(--panel); }
 .graph .knot:hover, .graph .knot:active { fill: var(--accent); }
 .graph .knot.anchor { stroke: #43b9a2; }
+#edit-path { display: flex; align-items: center; gap: 6px; }
+#edit-path[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+#path-help { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); pointer-events: none;
+  width: max-content; max-width: 90%; font-size: 11px; background: var(--panel); padding: 5px 9px; border-radius: 6px; }
+[data-trace] { cursor: copy; }
+[data-knot] { cursor: grab; }
+[data-knot]:hover { stroke: white; }
+.track .cells .range { background-color: color-mix(in srgb,var(--accent) 32%,var(--control)); }
+.track .cells .destination { outline: 2px solid #54c4af; outline-offset: -2px; }
+@container (width < 700px) { #edit-path span {display:none;} }
 #curves .hint { margin: 5px 0 13px; }
 #motion.guide-only .coordinates label:first-child, #motion.guide-only .coordinates label:nth-last-child(-n+2),
 #motion.guide-only .overwrite, #motion.guide-only [data-label="motionNote"] { display: none; }

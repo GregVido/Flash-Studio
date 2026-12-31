@@ -38,8 +38,8 @@ export function ease(fraction, easing) {
     easing === 'smooth' ? fraction * fraction * (3 - 2 * fraction) : fraction;
 }
 
-export function splitSegment(points, index) {
-  const midpoint = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+export function splitSegment(points, index, t = .5) {
+  const midpoint = (a, b) => [a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t];
   const [a,b,c,d] = points.slice(index, index + 4);
   const p = midpoint(a,b), q = midpoint(b,c), r = midpoint(c,d);
   const u = midpoint(p,q), v = midpoint(q,r);

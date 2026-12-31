@@ -3,6 +3,9 @@ import { keyAt, authoredAt, previewRows, orderedRows, snapshotKey } from '../src
 import { keyDestination, angleBetween, rotate, interpolate, ease, pathSampler, splitSegment } from '../src/FlashStudio/Editor/timeline-motion.js';
 import { organizeRows, physicalDepths } from '../src/FlashStudio/Editor/timeline-panels.js';
 import { validGuide } from '../src/FlashStudio/Editor/timeline-curves.js';
+import { selectCells, offsets, retimePlan } from '../src/FlashStudio/Editor/timeline-selection.js';
+import { movePoint, splitNear, poseSampler } from '../src/FlashStudio/Editor/timeline-path.js';
+import { panelRect } from '../src/FlashStudio/Editor/timeline-docks.js';
 
 const keys = [[2, 42, 0, 'orbit'], [8, 0, 0], [30, 7, 1, 'mask'], [65535, 7, 2]];
 assert.equal(keyAt([], 1), undefined);
@@ -99,5 +102,31 @@ assert.deepEqual(tracks(new Set()), ['labels','folder','layer','guide','layer'])
 assert.deepEqual(tracks(new Set(['Art'])), ['labels','folder']);
 assert.deepEqual([...physicalDepths([1,5,3])], [[1,5],[5,3],[3,1]]);
 console.log('Folder projection, depth remapping, guide subdivision and custom easing passed.');
+const split = splitNear(arc, 50, -75);
+assert.equal(split.index,3);
+assert.equal(split.path.length,7);
+const resampled = poseSampler({path:split.path, easing:curve});
+const initial = poseSampler({path:arc, easing:curve});
+for (let i=0; i<=20; ++i) assert.deepEqual(resampled(i/20), initial(i/20));
+const bent = movePoint(splitSegment(arc,0),3,5,20,false);
+assert.deepEqual(bent.slice(2,5),[[30,-55],[55,-55],[80,-55]]);
+assert.deepEqual(movePoint(bent,2,0,10,true)[4],[80,-65]);
+assert.deepEqual(bent[4],[80,-55]);
+assert.deepEqual(panelRect({left:-50,top:650,width:480,height:180},
+  {left:0,top:58,width:1000,height:600},true),{left:0,top:478,width:480,height:180});
+const one = {depth:5,frame:2}, other = {depth:1,frame:4};
+const rectangle = selectCells([],one,other,[5,1],true,false);
+assert.equal(rectangle.size,6);
+const sparse = selectCells(new Map([['2:5',one]]),one,other,[5,1],false,true);
+assert.deepEqual(offsets([...sparse.values()],[5,1]).map(({row,offset})=>[row,offset]),[[0,0],[1,2]]);
+assert.equal(selectCells(sparse,one,other,[5,1],false,true).size,1);
+const rows = [{depth:5,keys:[[2],[3],[7]]},{depth:1,keys:[[4]]}];
+const plan = (set,delta,lock=()=>false)=>retimePlan(rows,new Map(),set,delta,10,lock);
+assert.equal(plan(sparse,1),null); // May not jump over the unselected key on frame 3.
+assert.equal(plan(rectangle,1,d=>d===1),null);
+assert.equal(plan(rectangle,-2),null);
+assert.deepEqual(plan(rectangle,1).map(({depth,from,to})=>[depth,from,to]),[[5,2,3],[5,3,4],[1,4,5]]);
+assert.equal(plan(rectangle,4),null);
+console.log('On-stage path edits, floating panel geometry and multi-layer selection passed.');
 console.log('Retiming, layer changes, tween rotations and easing passed.');
 console.log('Timeline keys, held and removed frames, depth ordering and sound cues passed.');

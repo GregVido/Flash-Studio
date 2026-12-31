@@ -686,6 +686,7 @@ void Workspace::start(const std::filesystem::path& initial_file, std::optional<s
     window_.Closed([this](auto&&, auto&&)
     {
         closed_ = true;
+        dock_panels();
         if (source_web_)
             source_web_.Close();
         close_shape_editor();
@@ -1930,6 +1931,7 @@ void Workspace::set_view(View view)
     for (std::size_t i = 0; i < tabs_.size(); ++i)
         tabs_[i].IsChecked(i == static_cast<std::size_t>(view));
     frame_bar_.Visibility(view == View::frame ? Visibility::Visible : Visibility::Collapsed);
+    if (view != View::frame) dock_panel(3);
     update_abc_visibility();
     const auto type = selected_script_ ? script_entries_[*selected_script_].type : std::nullopt;
     if (type && abc_)

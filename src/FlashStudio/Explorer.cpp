@@ -1,4 +1,5 @@
 #include "Workspace.hpp"
+#include "FrameTimeline.hpp"
 #include "../FlashCore/Avm1Editing.hpp"
 #include "UiStyle.hpp"
 #include "../FlashCore/ClassEditing.hpp"
@@ -134,6 +135,16 @@ void Workspace::build_modes(const Grid& workspace)
     }
     tabs.Children().Append(divider());
     const bool fr = language() == Language::french;
+    Button layout;
+    layout.HorizontalAlignment(HorizontalAlignment::Stretch);
+    layout.Content(glyph(L'\uE8A1', 17, secondary));
+    const auto layout_hint = fr ? L"Disposition des panneaux" : L"Panel layout";
+    Automation::AutomationProperties::SetName(layout, layout_hint);
+    ToolTipService::SetToolTip(layout, box_value(hstring(layout_hint)));
+    MenuFlyout menu;
+    menu.Opening([this](const IInspectable& sender, auto&&) { panel_menu(sender.as<MenuFlyout>()); });
+    layout.Flyout(menu);
+    tabs.Children().Append(layout);
     for (bool reset : {false, true})
     {
         Button action;
@@ -147,6 +158,8 @@ void Workspace::build_modes(const Grid& workspace)
         action.Click([this, reset](auto&&, auto&&)
         {
             if (!reset) return toggle_sidebar();
+            dock_panels();
+            reversed_panels_ = {};
             panel_sizes_ = {};
             sidebar_hidden_ = false;
             size_panels();
@@ -391,48 +404,213 @@ void Workspace::remember_panels() const
     {
         const auto path = settings_path(L"panels.txt");
         std::filesystem::create_directories(path.parent_path());
-        std::ofstream(path) << panel_sizes_[0] << ' ' << panel_sizes_[1] << ' ' << panel_sizes_[2];
+        std::ofstream file(path);
+        for (auto width : panel_sizes_) file << width << ' ';
+        for (auto reversed : reversed_panels_) file << reversed << ' ';
     }
     catch (const std::exception&) {}
 }
 
 void Workspace::toggle_sidebar()
 {
+    if (panel_windows_[0]) return dock_panel(0);
     sidebar_hidden_ = !sidebar_hidden_;
     size_panels();
 }
 
+void Workspace::panel_menu(const MenuFlyout& menu)
+{
+    const bool fr = language() == Language::french;
+    const auto items = menu.Items();
+    items.Clear();
+    const auto command = [&](std::wstring title, wchar_t icon, auto callback)
+    {
+        MenuFlyoutItem item;
+        item.Text(title);
+        FontIcon symbol;
+        symbol.Glyph(hstring(std::wstring(1, icon)));
+        item.Icon(symbol);
+        item.Click([this, callback](auto&&, auto&&)
+        {
+            // Let the flyout finish closing before moving focus to another XamlRoot.
+            root_.DispatcherQueue().TryEnqueue([weak = weak_from_this(), callback]
+            {
+                if (auto owner = weak.lock(); owner && !owner->closed_) callback(*owner);
+            });
+        });
+        items.Append(item);
+    };
+    const wchar_t* names[] = {tr(L"Bibliothèque"), tr(L"Tags SWF"), tr(L"Membres"), L"Timeline"};
+    for (unsigned i = 0; i < panel_windows_.size(); ++i)
+    {
+        if (i == 1 && listing_.Visibility() != Visibility::Visible) continue;
+        if (i == 2 && outline_.Visibility() != Visibility::Visible) continue;
+        if (i == 3 && (frame_bar_.Visibility() != Visibility::Visible || inspector_.Visibility() != Visibility::Visible)) continue;
+        if (items.Size()) items.Append(MenuFlyoutSeparator());
+        const auto prefix = std::wstring(names[i]) + L"   ·   ";
+        const bool right = i == 2 ? !reversed_panels_[i] : reversed_panels_[i];
+        const auto side = right ? (fr ? L"Ancrer à gauche" : L"Dock left") : (fr ? L"Ancrer à droite" : L"Dock right");
+        const auto edge = right ? (fr ? L"Ancrer en bas" : L"Dock bottom") : (fr ? L"Ancrer en haut" : L"Dock top");
+        command(prefix + (i == 3 ? edge : side),
+            i == 3 ? (right ? L'\uE74B' : L'\uE74A') : (right ? L'\uE72B' : L'\uE72A'), [i](Workspace& owner)
+            {
+                owner.dock_panel(i);
+                if (i == 0) owner.sidebar_hidden_ = false;
+                owner.reversed_panels_[i] = !owner.reversed_panels_[i];
+                owner.size_panels();
+                owner.remember_panels();
+            });
+        if (panel_windows_[i])
+            command(prefix + (fr ? L"Rattacher" : L"Dock"), L'\uE8A1', [i](Workspace& owner) { owner.dock_panel(i); });
+        else
+            command(prefix + (fr ? L"Détacher" : L"Undock"), L'\uE8A7', [i](Workspace& owner) { owner.float_panel(i); });
+    }
+}
+
+void Workspace::float_panel(unsigned index)
+{
+    if (!movie_ || panel_windows_[index] || closed_) return;
+    const FrameworkElement panels[] = {library_panel_, listing_, outline_, frame_bar_};
+    const auto& pane = panels[index];
+    if (index && pane.Visibility() != Visibility::Visible) return;
+    const auto parent = index == 3 ? inspector_ : index == 2 ? preview_grid_ : mode_content_;
+    unsigned at{};
+    if (!parent.Children().IndexOf(pane, at)) return;
+    const wchar_t* titles[] = {tr(L"Bibliothèque"), tr(L"Tags SWF"), tr(L"Membres"), L"Timeline"};
+    Window window;
+    window.Title(std::wstring(L"SWF Nova · ") + titles[index]);
+    set_window_icon(window);
+    const auto scale = root_.XamlRoot().RasterizationScale();
+    window.AppWindow().Resize({int(std::max(index == 3 ? 680. : 340., pane.ActualWidth() + 28) * scale),
+        int((index == 3 ? 350. : std::clamp(root_.ActualHeight() * .8, 320., 820.)) * scale)});
+    Grid host;
+    host.RequestedTheme(element_theme());
+    host.Background(brush(base));
+    host.Padding(pad(7));
+    window.Content(host);
+    panel_windows_[index] = window;
+    parent.Children().RemoveAt(at);
+    try
+    {
+        host.Children().Append(pane);
+        if (index == 3)
+            host.SizeChanged([weak = weak_from_this()](auto&&, const SizeChangedEventArgs& e)
+            {
+                if (auto owner = weak.lock(); owner && !owner->closed_ && owner->panel_windows_[3])
+                    owner->frame_timeline_->floating_height(e.NewSize().Height);
+            });
+        if (!index) sidebar_hidden_ = false;
+        window.Closed([weak = weak_from_this(), index](auto&&, auto&&)
+        {
+            if (auto owner = weak.lock()) owner->dock_panel(index, false);
+        });
+        size_panels();
+        window.Activate();
+    }
+    catch (const hresult_error& error)
+    {
+        dock_panel(index);
+        status(error.message(), true);
+    }
+}
+
+void Workspace::dock_panel(unsigned index, bool close)
+{
+    const auto window = std::exchange(panel_windows_[index], nullptr);
+    if (!window) return;
+    const FrameworkElement panels[] = {library_panel_, listing_, outline_, frame_bar_};
+    const auto& pane = panels[index];
+    if (auto host = pane.Parent().try_as<Grid>()) host.Children().Clear();
+    if (!closed_)
+    {
+        (index == 3 ? inspector_ : index == 2 ? preview_grid_ : mode_content_).Children().Append(pane);
+        if (index == 3) frame_timeline_->floating_height(0);
+        size_panels();
+    }
+    if (close) try { window.Close(); } catch (const hresult_error&) {}
+}
+
+void Workspace::dock_panels()
+{
+    for (unsigned i = 0; i < panel_windows_.size(); ++i) dock_panel(i);
+}
+
 void Workspace::size_panels()
 {
-    if (!outline_handle_) return;
+    if (!outline_handle_ || closed_) return;
     const auto columns = mode_content_.ColumnDefinitions();
     const auto width = std::max(480., mode_content_.ActualWidth());
     const auto actual = [&](unsigned i, double fallback, double min, double max)
     {
         return std::clamp(panel_sizes_[i] > 0 ? panel_sizes_[i] : fallback, min, std::max(min, max));
     };
-    const auto side = sidebar_hidden_ ? 0. : actual(0, root_.ActualWidth() < 1100 ? 176 : 222, 155, width * .42);
-    library_panel_.Visibility(sidebar_hidden_ ? Visibility::Collapsed : Visibility::Visible);
-    library_handle_.Visibility(library_panel_.Visibility());
-    columns.GetAt(0).Width({side, GridUnitType::Pixel});
+    const bool library = !sidebar_hidden_ && !panel_windows_[0];
+    const bool tags = mode_ == Mode::tags && !panel_windows_[1];
+    const bool members = outline_.Visibility() == Visibility::Visible && !panel_windows_[2];
+    const auto side = library ? actual(0, root_.ActualWidth() < 1100 ? 176 : 222, 155, width * .42) : 0.;
     const auto space = width - side - 14;
-    tags_handle_.Visibility(listing_.Visibility());
-    const auto middle = columns.GetAt(1);
-    if (mode_ == Mode::tags && panel_sizes_[1] > 0)
+    const int library_col = reversed_panels_[0] ? 2 : 0;
+    const int start = library_col == 0 ? 1 : 0;
+    const int tags_col = start + int(reversed_panels_[1]);
+    const int view_col = start + int(!reversed_panels_[1]);
+    const auto divider = [](const Border& bar, bool visible, bool right, int col)
+    {
+        bar.Visibility(visible ? Visibility::Visible : Visibility::Collapsed);
+        Grid::SetColumn(bar, col);
+        bar.HorizontalAlignment(right ? HorizontalAlignment::Left : HorizontalAlignment::Right);
+        bar.Margin(right ? pad(-7, 0, 0, 0) : pad(0, 0, -7, 0));
+    };
+    library_panel_.Visibility(sidebar_hidden_ ? Visibility::Collapsed : Visibility::Visible);
+    Grid::SetColumn(library_panel_, library_col);
+    Grid::SetColumn(listing_, tags_col);
+    Grid::SetColumn(inspector_, tags ? view_col : start);
+    Grid::SetColumnSpan(inspector_, tags ? 1 : 2);
+    Grid::SetColumn(gallery_, start);
+    Grid::SetColumnSpan(gallery_, 2);
+    columns.GetAt(library_col).Width({side, GridUnitType::Pixel});
+    columns.GetAt(view_col).Width({1, GridUnitType::Star});
+    const auto middle = columns.GetAt(tags_col);
+    if (tags && panel_sizes_[1] > 0)
         middle.Width({actual(1, 320, 185, space - 310), GridUnitType::Pixel});
     else middle.Width({.65, GridUnitType::Star});
-    outline_handle_.Visibility(outline_.Visibility());
-    const auto outline = actual(2, root_.ActualWidth() < 990 ? 173 : 233, 148, space - 295);
-    outline_column_.Width({outline_.Visibility() == Visibility::Visible ? outline : 0., GridUnitType::Pixel});
-}
+    divider(library_handle_, library, reversed_panels_[0], library_col);
+    divider(tags_handle_, tags, reversed_panels_[1], tags_col);
 
+    const int member_col = reversed_panels_[2] ? 0 : 1;
+    if (Grid::GetColumn(outline_) != member_col)
+    {
+        for (const auto& child : preview_grid_.Children())
+            Grid::SetColumn(child.as<FrameworkElement>(), 1 - member_col);
+        Grid::SetColumn(outline_, member_col);
+        outline_column_ = preview_grid_.ColumnDefinitions().GetAt(member_col);
+        preview_grid_.ColumnDefinitions().GetAt(1 - member_col).Width({1, GridUnitType::Star});
+    }
+    Grid::SetColumn(outline_handle_, member_col);
+    outline_handle_.HorizontalAlignment(member_col ? HorizontalAlignment::Left : HorizontalAlignment::Right);
+    outline_handle_.Visibility(members ? Visibility::Visible : Visibility::Collapsed);
+    const auto outline = actual(2, root_.ActualWidth() < 990 ? 173 : 233, 148, space - 295);
+    outline_column_.Width({members ? outline : 0., GridUnitType::Pixel});
+    const int frame_row = reversed_panels_[3] ? 4 : 5;
+    frame_timeline_->dock_top(reversed_panels_[3]);
+    if (Grid::GetRow(frame_bar_) != frame_row)
+    {
+        Grid::SetRow(frame_bar_, frame_row);
+        Grid::SetRow(preview_grid_, 9 - frame_row);
+        const auto rows = inspector_.RowDefinitions();
+        rows.GetAt(frame_row).Height({1, GridUnitType::Auto});
+        rows.GetAt(9 - frame_row).Height({1, GridUnitType::Star});
+    }
+}
 void Workspace::build_panel_handles(const Grid& preview)
 {
+    preview_grid_ = preview;
     try
     {
         std::ifstream file(settings_path(L"panels.txt"));
         for (auto& width : panel_sizes_)
             if (!(file >> width) || !std::isfinite(width)) width = 0;
+        for (auto& reversed : reversed_panels_)
+            if (!(file >> reversed)) reversed = false;
     }
     catch (const std::exception&) {}
     const auto create = [&](unsigned index)
@@ -463,7 +641,8 @@ void Workspace::build_panel_handles(const Grid& preview)
             if (!point.Properties().IsLeftButtonPressed() || !sender.as<Border>().CapturePointer(e.Pointer())) return;
             drag->id = e.Pointer().PointerId();
             drag->x = point.Position().X;
-            drag->width = index == 2 ? outline_column_.ActualWidth() : mode_content_.ColumnDefinitions().GetAt(index).ActualWidth();
+            drag->width = index == 2 ? outline_column_.ActualWidth() :
+                index == 0 ? library_panel_.ActualWidth() : listing_.ActualWidth();
             e.Handled(true);
         });
         handle.PointerMoved([this, index, drag](auto&&, const Input::PointerRoutedEventArgs& e)
@@ -472,7 +651,8 @@ void Workspace::build_panel_handles(const Grid& preview)
             if (drag->id != e.Pointer().PointerId()) return;
             const auto dx = e.GetCurrentPoint(root_).Position().X - drag->x;
             if (std::abs(dx) < 1) return;
-            panel_sizes_[index] = std::max(1., drag->width + (index == 2 ? -dx : dx));
+            const bool right = index == 2 ? !reversed_panels_[index] : reversed_panels_[index];
+            panel_sizes_[index] = std::max(1., drag->width + (right ? -dx : dx));
             size_panels();
             e.Handled(true);
         });
@@ -535,12 +715,12 @@ void Workspace::update_layout()
     stage_workspace_.Visibility(visibility(stage_mode));
     source_create_.IsEnabled(can_edit() && movie_ && (flash::supports_as3_class_creation(*movie_) || flash::supports_avm1_classes(*movie_)) && !source_session_);
     outline_.Visibility(visibility(outline_open));
+    if (mode_ != Mode::tags) dock_panel(1);
+    if (!outline_open) dock_panel(2);
+    if (gallery_mode && !gallery_selection) dock_panel(3);
     toggle_outline_.Visibility(visibility(class_open));
     size_panels();
     inspector_.Visibility(visibility(!gallery_mode || gallery_selection));
-    Grid::SetColumn(inspector_, mode_ == Mode::tags ? 2 : 1);
-    Grid::SetColumnSpan(inspector_, mode_ == Mode::tags ? 1 : 2);
-    Grid::SetColumnSpan(gallery_, 2);
 }
 
 void Workspace::switch_mode(Mode mode)

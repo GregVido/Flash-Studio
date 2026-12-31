@@ -66,7 +66,8 @@ FrameTimeline::FrameTimeline(std::function<void(unsigned)> seek) : seek_(std::mo
     try { std::ifstream(settings_path(L"timeline-rows.txt")) >> capacity_; }
     catch (const std::exception&) {}
     capacity_ = std::clamp(capacity_, 1u, 16u);
-    Border handle, grip;
+    Border grip;
+    const auto& handle = handle_;
     handle.Height(8);
     handle.Background(brush(base));
     grip.Width(46);
@@ -87,9 +88,9 @@ FrameTimeline::FrameTimeline(std::function<void(unsigned)> seek) : seek_(std::mo
     handle.PointerPressed([this, start](const winrt::Windows::Foundation::IInspectable& sender, const Input::PointerRoutedEventArgs& e)
     {
         const auto p = e.GetCurrentPoint(nullptr);
-        if (p.Properties().IsLeftButtonPressed() && sender.as<Border>().CapturePointer(e.Pointer()))
+        if (!floating_rows_ && p.Properties().IsLeftButtonPressed() && sender.as<Border>().CapturePointer(e.Pointer()))
         {
-            *start = p.Position().Y + rows_ * row_height;
+            *start = (top_docked_ ? -p.Position().Y : p.Position().Y) + rows_ * row_height;
             e.Handled(true);
         }
     });
@@ -97,9 +98,9 @@ FrameTimeline::FrameTimeline(std::function<void(unsigned)> seek) : seek_(std::mo
     {
         SetCursor(LoadCursorW(nullptr, IDC_SIZENS));
         if (!*start) return;
-        const auto top = e.GetCurrentPoint(nullptr).Position().Y;
+        const auto y = e.GetCurrentPoint(nullptr).Position().Y;
         const auto max_rows = std::clamp(std::floor(panel_.XamlRoot().Size().Height * .42 / row_height), 1., 16.);
-        resize_tracks(static_cast<unsigned>(std::clamp(std::round((**start - top) / row_height), 1., max_rows)));
+        resize_tracks(static_cast<unsigned>(std::clamp(std::round((**start + (top_docked_ ? y : -y)) / row_height), 1., max_rows)));
         e.Handled(true);
     });
     handle.PointerEntered([grip](auto&&, auto&&) { grip.Background(brush(accent)); });
@@ -214,11 +215,31 @@ void FrameTimeline::populate(std::vector<Track> tracks)
 void FrameTimeline::resize_tracks(unsigned capacity)
 {
     capacity_ = capacity;
-    rows_ = std::clamp(static_cast<unsigned>(tracks_.size()), 1u, capacity_);
+    rows_ = std::clamp(static_cast<unsigned>(tracks_.size()), 1u, floating_rows_ ? floating_rows_ : capacity_);
     top_ = std::min(top_, static_cast<unsigned>(tracks_.size() > rows_ ? tracks_.size() - rows_ : 0));
     canvas_.Height(ruler + rows_ * row_height);
     vertical_.Visibility(tracks_.size() > rows_ ? Visibility::Visible : Visibility::Collapsed);
     layout();
+}
+
+void FrameTimeline::floating_height(double height)
+{
+    const auto rows = height > 0 ? static_cast<unsigned>(std::clamp(std::floor((height - ruler - 125.) / row_height), 1., 128.)) : 0u;
+    if (floating_rows_ == rows) return;
+    floating_rows_ = rows;
+    handle_.Visibility(rows ? Visibility::Collapsed : Visibility::Visible);
+    resize_tracks(capacity_);
+}
+
+void FrameTimeline::dock_top(bool top)
+{
+    if (top == top_docked_) return;
+    top_docked_ = top;
+    Grid::SetRow(handle_, top ? 2 : 0);
+    Grid::SetRow(zoom_controls_, top ? 2 : 0);
+    Grid::SetRow(canvas_, top ? 0 : 1);
+    Grid::SetRow(vertical_, top ? 0 : 1);
+    Grid::SetRow(horizontal_, top ? 1 : 2);
 }
 
 void FrameTimeline::layout()

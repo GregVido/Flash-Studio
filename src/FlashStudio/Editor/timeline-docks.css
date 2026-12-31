@@ -1,0 +1,64 @@
+main { grid-template-areas: "workspace side rail"; }
+#workspace { grid-area: workspace;
+  grid-template-areas: "bar" "canvas" "divider" "timeline" "transport";
+  grid-template-rows: auto minmax(0,1fr) 7px auto auto; }
+#split-side { grid-area: side; }
+.stage-bar { grid-area: bar; }
+#canvas { grid-area: canvas; }
+#split-time { grid-area: divider; }
+#time-pane { grid-area: timeline; display: grid; min-height: 0; min-width: 0;
+  grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,auto); }
+.transport { grid-area: transport; }
+aside { grid-area: rail; min-width: 0; grid-template-areas: "items" "split" "props";
+  grid-template-columns: minmax(0,1fr);
+  grid-template-rows: minmax(40px,1fr) 7px minmax(0,var(--properties,auto)); }
+#items-pane { display:grid; grid-area:items; min-height:0;
+  grid-template-rows:auto auto minmax(0,1fr) auto; grid-template-columns:minmax(0,1fr); overflow:auto; }
+#items-pane .aside-bar { gap:5px; padding: 8px; }
+#count { color:var(--muted); }
+#split-props { grid-area:split; }
+#inspector { grid-area:props; min-width:0; padding-top:0; }
+#inspector .dock-header { position:sticky; top:0; padding:7px 0; background:var(--panel);
+  display:flex; align-items:center; z-index:2; }
+#reset-layout { display:flex; padding:7px; }
+.dock-tools { display:flex; align-items:center; margin-left:auto; }
+.dock-tools button { display:grid; place-items:center; background:none; border:none;
+  color:var(--muted); padding:0; width:24px; height:24px; }
+.dock-tools button:hover { color:var(--accent); background:var(--control); }
+.dock-tools svg { width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:1.55; stroke-linecap:round; }
+.dock-tools .grip { touch-action:none; cursor:grab; }
+.dock-tools .grip svg { stroke-width:3; }
+.track-tools .dock-tools { margin-left:0; border-right:1px solid var(--line); padding-right:4px; }
+[data-flip-side] main { grid-template-columns:clamp(226px,var(--sidebar,320px),46vw) 7px minmax(0,1fr);
+  grid-template-areas:"rail side workspace"; }
+[data-flip-time] #workspace { grid-template-areas:"bar" "timeline" "divider" "canvas" "transport";
+  grid-template-rows:auto auto 7px minmax(0,1fr) auto; }
+[data-flip-props] aside { grid-template-areas:"props" "split" "items";
+  grid-template-rows:minmax(0,var(--properties,auto)) 7px minmax(40px,1fr); }
+[data-float-time] #workspace { grid-template-areas:"bar" "canvas" "transport";
+  grid-template-rows:auto minmax(0,1fr) auto; }
+[data-float-time] #split-time, [data-float-props] #split-props, [data-float-items] #split-props {display:none;}
+[data-float-items] aside, [data-float-props] aside {grid-template-rows:minmax(0,1fr);}
+[data-float-items] aside {grid-template-areas:"props";}
+[data-float-items] aside #inspector { max-height:none; }
+[data-float-props] aside {grid-template-areas:"items";}
+[data-float-items][data-float-props] main { grid-template-columns:minmax(0,1fr); grid-template-areas:"workspace"; }
+[data-float-items][data-float-props] :is(#split-side,aside) { display:none; }
+.dock.floating { position:fixed; grid-area:auto !important; background:var(--panel);
+  box-shadow:0 12px 30px #0005,0 2px 6px #0004; border:1px solid var(--line);
+  border-radius:10px; overflow:auto; max-height:none !important; }
+.dock.floating:is(:focus-within,.dragging) {border-color:var(--accent);}
+.dock.floating .grip { color:var(--accent); }
+.dock.floating.dragging { cursor:grabbing; user-select:none; }
+.dock-resize { display:none; }
+.floating .dock-resize { display:block; position:absolute; z-index:8; bottom:1px; right:1px;
+  cursor:nwse-resize; width:16px; height:16px; touch-action:none;
+  background:linear-gradient(135deg, transparent 53%,var(--muted) 55% 60%,transparent 62% 70%,var(--muted) 72% 77%,transparent 79%); }
+#time-pane.floating {grid-template-rows:auto minmax(70px,1fr);container-type:inline-size;}
+#time-pane.floating #frame-strip {height:100%;max-height:none;}
+#dock-drop { position:fixed; z-index:9999; pointer-events:none; border-radius:9px;
+  background:color-mix(in srgb,var(--accent) 18%,transparent); border:2px solid var(--accent); }
+@container (width < 1040px) { #track-tip { display:none; } }
+@container (width < 945px) { #onion span, #add-key span { display:none; } }
+@container (width < 755px) { #new-layer span, #morph span, #tween span { display:none; } }
+@container (width < 530px) { .stage-bar strong { display:none; } }
