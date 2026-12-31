@@ -103,6 +103,7 @@ export function symbolParts(poses, box, registration, button) {
     const part = {frame:1,depth:index+1,character:p.character,matrix:p.matrix,
       x:p.x-x,y:p.y-y};
     if (p.sourceFrame) Object.assign(part,{sourceFrame:p.sourceFrame,sourceDepth:p.sourceDepth});
+    if (p.effects) part.effects=p.effects;
     if (p.name && !button) part.name = p.name;
     if (p.ratio!=null && !button) part.ratio = p.ratio;
     if (p.target!=null && !button) part.target = p.target;

@@ -1,3 +1,6 @@
+import { editEffects } from './timeline-effects-panel.js';
+import { effectsAt, emptyEffects, effectSampler } from './timeline-effects.js';
+import { previewEffects } from './timeline-fx-preview.js';
 import { timelineStrip, keyAt, authoredAt, snapshotKey } from './timeline-strip.js';
 import { angleBetween, rotate, interpolate, ease, pathSampler } from './timeline-motion.js';
 import { selectCells, offsets, retimePlan } from './timeline-selection.js';
@@ -19,6 +22,12 @@ const canvas = $('canvas');
 const ns = 'http://www.w3.org/2000/svg';
 const messages = {
   fr: {
+    effects:'Effets et fusion', clearFx:'Réinitialiser', filters:'Filtres', colorFx:'Effet de couleur',
+    blend:'Mode de fusion', animateFx:'Animer jusqu’à une image', motionFx:'Interpoler les effets des deux poses',
+    switchFx:'Bascule (%)', fxHint:'Réglez la pose finale. La bascule détermine quand changer de mode de fusion. Le curseur prévisualise les effets sur la pose actuelle.',
+    approx:'Aperçu approché de la soustraction. Le SWF conserve le mode Soustraction.',
+    legacyFx:'Les filtres et la fusion nécessitent un fichier SWF version 8 ou supérieure.',
+    fxConflict:'La plage doit contenir le même symbole à chaque image sur ce calque.',
     multi:'Multi-image', multiHint:'Modifier plusieurs images · Plage ou cellules choisies avec Ctrl et Maj',
     rangeFrom:'De', rangeTo:'à', rangeAll:'Toutes', finishRange:'Terminer', adjustTitle:'Transformer…',
     adjustNote:'Les valeurs s’ajoutent au mouvement existant. Chaque occurrence tourne et change de taille autour de son origine.',
@@ -118,6 +127,12 @@ const messages = {
       t && `${t} texte${t > 1 ? 's modifiés' : ' modifié'}`].filter(Boolean).join(' · '),
   },
   en: {
+    effects:'Effects and blending', clearFx:'Reset', filters:'Filters', colorFx:'Color effect',
+    blend:'Blend mode', animateFx:'Animate to frame', motionFx:'Tween effects between poses',
+    switchFx:'Switch (%)', fxHint:'Set the final appearance. Switch sets when the blend mode changes. Scrub to preview effects on the current pose.',
+    approx:'Approximate subtract preview. The SWF retains the Subtract mode.',
+    legacyFx:'Filters and blending require SWF version 8 or later.',
+    fxConflict:'All frames in the range must contain the same symbol on this layer.',
     multi:'Multi-frame', multiHint:'Edit multiple frames · Set a range or select cells with Ctrl and Shift',
     rangeFrom:'From', rangeTo:'to', rangeAll:'All', finishRange:'Done', adjustTitle:'Transform…',
     adjustNote:'Values are relative to the existing motion. Each instance rotates and scales around its registration point.',
@@ -328,7 +343,7 @@ function timelinePayload() {
   const depths = physicalDepths(timeline.depths());
   return { scope:scope().id, frame, layout:structural(), order:order.size ? timeline.depths() : [], added:added(),
     masks:[...masks].map(([d,m])=>({depth:depths.get(d),end:depths.get(m.end)??0})), design:designData(depths),
-    instances:Array.from(instances.values(),({tween,spanStart,...edit})=>edit), sounds:[...sounds.values()] };
+    instances:Array.from(instances.values(),({tween,spanStart,effectTween,...edit})=>edit), sounds:[...sounds.values()] };
 }
 function projectPayload(except) {
   const root=trail[0].id, clips=[];
@@ -622,7 +637,7 @@ function normalized(i, fields) {
   }
   if (edit.name === i.name) delete edit.name;
   if (edit.matrix?.every((value, index) => value === i.matrix[index])) delete edit.matrix;
-  return 'x' in edit || 'name' in edit || 'matrix' in edit || edit.character ? edit : undefined;
+  return 'x' in edit || 'name' in edit || 'matrix' in edit || edit.character || edit.effects ? edit : undefined;
 }
 
 function updateSelected(fields) {
@@ -718,6 +733,7 @@ function present(data, resetView) {
   const margin = Math.max(32, Math.max(width, height) * 0.08);
   fitView = { x: x - margin, y: y - margin, width: width + margin * 2, height: height + margin * 2 };
   artwork = document.createElementNS(ns, 'g');
+  artwork.style.isolation='isolate';
   artwork.replaceChildren(...Array.from(parsed.children)
     .filter(node => !data.blank || node.localName === 'rect').map(node => document.importNode(node, true)));
   selection = svg('g',{'data-selection':''});
@@ -757,6 +773,7 @@ function present(data, resetView) {
   const extras = placed();
   for (const i of extras) if (!hidden.has(i.depth)) drawPlaced(i);
   sortArtwork(artwork);
+  paintAppearance();
   compositeMasks(artwork, frame);
   showOnion();
   if (extras.length) {
@@ -1399,6 +1416,8 @@ function showFields() {
   $('fields').hidden = !i;
   if (!i) return;
   $('edit-symbol').hidden = !i.editable;
+  const fx=appearance(i.depth,frame);
+  $('effect-count').textContent=fx ? Math.round(fx.color[3]*100/256)+' %' : '';
   $('identity').value = `${i.type ?? ''} #${i.character} · ${labels.depth} ${i.depth}`;
   $('name').value = nameOf(i);
   const [x, y] = position(i);
@@ -2094,6 +2113,74 @@ function baseKey(depth, n) {
   return buttonMode && source?.[0] !== n ? undefined : source;
 }
 
+let swfVersion=10;
+const appearance=(depth,n)=>effectsAt(baseKey(depth,n),instances.get(key(depth,n)));
+function paintAppearance(depth,fx) {
+  previewEffects(artwork,layers,d=>d===depth ? fx : appearance(d,frame));
+}
+
+$('effects').onclick=()=>{
+  const i=item();
+  if (!i || saving || gesture || blocked(i.depth)) return;
+  setPlaying(false);
+  const first=frame, depth=i.depth, start=appearance(depth,first);
+  const targets=controls.span ? frameTargets() : null;
+  if (controls.span && !targets) return;
+  // A standalone effects tween never rewrites an existing path, rotation,
+  // instance name, action or depth. Only touch the appearance of each pose.
+  const next=timeline.track(depth)?.keys.find(k=>k[0]>first && k[1]===i.character);
+  const last=buttonMode || targets || isMask(depth) ? first : 65535;
+  const suggestion=Math.min(last,first+12,next?.[0]??last,total>first?total:last);
+  const draft=instances.get(key(depth,first))?.effectTween;
+  const previous=draft && draft.last<=total && draft.last<=last && draft.last>first ?
+    {...draft,finish:appearance(depth,draft.last)} : null;
+  const context=targets ? labels.adjustCount(targets.length,new Set(targets.map(t=>t.frame)).size) :
+    (nameOf(i) || i.symbol || '#'+i.character)+' · '+labels.frame+' '+first;
+  editEffects({start,first,last,suggestion,previous,context,version:swfVersion,
+    preview:fx=>paintAppearance(depth,fx),
+    close:()=>{if (artwork && current?.frame===frame) paintAppearance();},
+    apply:(fx,curve,resetAll)=>{
+      const changes=[];
+      const write=(d,n,effects,pose)=>{
+        const id=key(d,n), prior=instances.get(id);
+        const edit={...prior,...pose,depth:d,frame:n,effects};
+        if (curve && n===first) edit.effectTween=curve;
+        if (curve && curve.last>total && n>=total) {
+          edit.motion=true;
+          edit.endpoint=n===first || n===curve.last;
+        }
+        changes.push(change(instances,id,edit));
+      };
+      if (curve) {
+        const sample=effectSampler(start,fx,curve.at);
+        let hold;
+        for (let n=first;n<=curve.last;n++) {
+          if (n<=total) hold=copyPose(depth,n);
+          if (!hold || hold.character!==i.character) return labels.fxConflict;
+          const t=(n-first)/(curve.last-first);
+          write(depth,n,sample(ease(t,curve.easing),t),n>total ? hold : undefined);
+        }
+        if (curve.last>total) changes.push(change(frameEdits,'added',curve.last-originalTotal));
+      } else if (targets) {
+        // Only propagate changed groups of properties. For example, changing
+        // blend across a range must not flatten an existing opacity tween.
+        const initial={...emptyEffects,...start};
+        for (const t of targets) {
+          const current={...emptyEffects,...t.pose.effects};
+          write(t.depth,t.frame,resetAll ? fx : {
+            color:fx.color.map((v,j)=>v===initial.color[j]?current.color[j]:v),
+            blend:fx.blend===initial.blend?current.blend:fx.blend,
+            filters:fx.filters===initial.filters?current.filters:fx.filters
+          });
+        }
+      } else write(depth,first,fx);
+      batch(changes);
+      if (curve?.last>total) updateFrameCount();
+      present(current,false);
+    }
+  });
+};
+
 function copyPose(depth, n) {
   return snapshotKey(depth, baseKey(depth, n), instances.get(key(depth, n)), buttonMode);
 }
@@ -2180,9 +2267,13 @@ function showOnion() {
         const image = symbolImages.get(imageKey(edit));
         if (!image) { requestSymbol(edit); continue; }
         const [x, y, width, height] = image.box;
-        ghost.append(svg('image', { x, y, width, height, href: image.url, 'data-depth':edit.depth,
+        const wrapper=svg('g',{'data-depth':edit.depth});
+        wrapper.append(svg('image', { x, y, width, height, href: image.url,
           transform: 'matrix(' + [...(edit.matrix ?? [1, 0, 0, 1]), edit.x ?? 0, edit.y ?? 0].join(' ') + ')' }));
+        ghost.append(wrapper);
       }
+      const ghostLayers=Array.from(ghost.querySelectorAll('[data-depth]'),node=>[+node.dataset.depth,node]);
+      previewEffects(ghost,ghostLayers,d=>appearance(d,n));
       compositeMasks(ghost, n);
       group.append(ghost);
     }
@@ -2318,6 +2409,7 @@ function moveKey(depth, from, to) {
   for (const {depth:d,from:a,to:b,edit,origin} of plan) {
     if (!edit) continue;
     const updated = {...edit,frame:b};
+    delete updated.effectTween;
     const span = edit.spanStart != null ? key(d,edit.spanStart) : null;
     const tween = instances.get(span)?.tween;
     if (tween && spans.get(span) === tween.last-edit.spanStart+1) updated.spanStart += delta;
@@ -2413,6 +2505,8 @@ function openMotion(morph, guideOnly = false) {
   // overwriting unrelated keys just because they fall inside that span.
   if (draft) $('end-frame').value = draft.last;
   $('overwrite').checked = false;
+  $('motion-fx-row').hidden=guideOnly;
+  $('motion-fx').checked=!guideOnly && !!(draft?.effects ?? (same && (appearance(selected,frame) || appearance(selected,end))));
   $('end-frame').disabled = guideOnly || !!draft;
   motion.draft = draft;
   if (guideOnly) $('motion-info').textContent = labels.guideNote;
@@ -2464,6 +2558,9 @@ $('motion-form').onsubmit = event => {
   const depth = instance.depth;
   const keys = timeline.track(depth).keys;
   const changes = [];
+  const tweenEffects=$('motion-fx').checked;
+  const startFx=appearance(depth,frame);
+  const sampler=tweenEffects ? effectSampler(startFx,appearance(depth,last) ?? (last===end?emptyEffects:startFx)) : null;
   if ($('keep-guide').checked) changes.push(change(guides,depth,{...guide,span:[frame,last]}));
   if (last > total) changes.push(change(frameEdits, 'added', last - originalTotal));
   for (let n = frame; n <= last; n++) {
@@ -2479,7 +2576,11 @@ $('motion-form').onsubmit = event => {
     }
     const pose = interpolate(start, finish, rotation, (n - frame) / (last - frame), guide.easing, sample);
     const edit = { ...prior, frame: n, depth, ...pose, motion: true, endpoint: n === frame || n === last };
-    if (n === frame) edit.tween = {last, rotation, scale, end, target, turn, morph, targetId, guide, linked:$('keep-guide').checked};
+    if (sampler) {
+      const t=(n-frame)/(last-frame);
+      edit.effects=sampler(ease(t,guide.easing),t);
+    } else if (!authored?.[1] && !prior?.effects && startFx) edit.effects=startFx;
+    if (n === frame) edit.tween = {effects:tweenEffects,last, rotation, scale, end, target, turn, morph, targetId, guide, linked:$('keep-guide').checked};
     else if (n !== last) delete edit.tween;
     edit.spanStart = frame;
     if (morph) {
@@ -2896,6 +2997,7 @@ window.addEventListener('blur', () => { holdSpace = false; });
 host?.addEventListener('message', ({ data }) => {
   switch (data.action) {
     case 'open':
+      swfVersion=data.swfVersion??10;
       localize(data.locale);
       drafts.clear(); trail.length=0; symbols.clear();
       definitions.clear(); enabled.clear(); freeIds=data.freeIds??[];

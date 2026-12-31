@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="timeline-docks.css">
   <link rel="stylesheet" href="timeline-objects.css">
   <link rel="stylesheet" href="timeline-batch.css">
+  <link rel="stylesheet" href="timeline-effects.css">
   <title>Éditeur de timeline</title>
 </head>
 <body>
@@ -159,6 +160,7 @@
         </div>
         <div id="fields" hidden>
           <output id="identity"></output>
+          <button type="button" id="effects"><b>FX</b><span data-label="effects"></span><small id="effect-count"></small></button>
           <div class="commands symbol-actions">
             <button id="duplicate-instance" data-label="duplicate" data-title="duplicateTitle"></button>
             <button id="swap-instance" data-label="swap" data-title="swapTitle"></button>
@@ -188,6 +190,38 @@
     <output id="status" role="status"></output>
     <span data-label="shortcuts"></span>
   </footer>
+  <dialog id="fx-dialog" aria-labelledby="fx-title">
+    <form id="fx-form">
+      <header><b>FX</b><strong id="fx-title" data-label="effects"></strong><button id="fx-reset" type="button" data-label="clearFx"></button></header>
+      <section id="fx-body">
+        <p id="fx-context" class="hint"></p>
+        <label id="fx-animate-row"><input id="fx-animate" type="checkbox"><strong data-label="animateFx"></strong></label>
+        <section id="fx-timing" hidden>
+          <div class="fx-grid">
+            <label><span data-label="endFrame"></span><input id="fx-end" type="number" step="1" required></label>
+            <label><span data-label="ease"></span><select id="fx-ease">
+              <option value="linear" data-label="linear"></option><option value="in" data-label="easeIn"></option>
+              <option value="out" data-label="easeOut"></option><option value="smooth" data-label="smooth"></option>
+            </select></label>
+            <label><span data-label="switchFx"></span><input id="fx-switch" type="number" min="1" max="100" step="1" value="100" required></label>
+            <label><output id="fx-position"></output><input id="fx-scrub" type="range" min="0" max="100" value="100"></label>
+          </div>
+          <p class="hint" data-label="fxHint"></p>
+        </section>
+        <label class="fx-line"><strong data-label="blend"></strong><select id="fx-blend"></select></label>
+        <p class="hint" id="fx-approx" data-label="approx" hidden></p>
+        <details open><summary data-label="colorFx"></summary>
+          <select id="fx-preset"></select>
+          <section id="fx-color"></section>
+        </details>
+        <section class="fx-line"><strong data-label="filters"></strong><select id="fx-add"></select></section>
+        <section id="fx-list"></section>
+        <p class="hint" id="fx-legacy" data-label="legacyFx" hidden></p>
+      </section>
+      <p role="alert" id="fx-error"></p>
+      <footer><button type="button" id="fx-cancel" data-label="cancel"></button><button id="fx-apply" class="primary" data-label="apply"></button></footer>
+    </form>
+  </dialog>
   <dialog id="range-dialog" aria-labelledby="adjust-heading" class="batch-dialog">
     <form id="adjust-form">
       <header><strong id="adjust-heading" data-label="adjustTitle"></strong></header>
@@ -276,6 +310,7 @@
         <label><span data-label="scale"></span><input id="end-scale" type="number" min="0" max="10000" step="any" required></label>
       </div>
       <label class="overwrite"><input id="overwrite" type="checkbox"><span data-label="overwrite"></span></label>
+      <label id="motion-fx-row" class="overwrite"><input type="checkbox" id="motion-fx"><span data-label="motionFx"></span></label>
       <p class="hint" data-label="motionNote"></p>
       <p class="hint" id="morph-status" role="status" hidden></p>
       </section>

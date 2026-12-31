@@ -19,6 +19,7 @@ namespace flash
 struct PlacementStyle
 {
     Bytes color, filters, background;
+    bool authored = false;
     std::optional<std::uint8_t> blend, cache, visible;
     unsigned flags() const
     {
@@ -302,7 +303,7 @@ std::string_view blend_name(unsigned mode)
 }
 
 void place_object(Display& display, unsigned code, ByteView payload, unsigned frame, bool* omitted = nullptr,
-    ByteView* actions = nullptr, timeline::FormatEffect format = nullptr, bool preview = false)
+    ByteView* actions = nullptr, timeline::FormatEffect format = nullptr, bool preview = false, bool capture = false)
 {
     Reader input(payload);
     if (code == 4)
@@ -353,11 +354,15 @@ void place_object(Display& display, unsigned code, ByteView payload, unsigned fr
         item.clip_end = input.u16();
     if (!item.id && !actions)
         return;
-    if ((extra & 32) || omitted || code == 94 || preview)
+    if ((extra & 32) || omitted || code == 94 || preview || capture)
     {
         if (extra & 1)
+        {
+            const auto start = input.position();
             item.filters = read_filters(input, preview ? &item.unsupported : omitted, format, &item.filter_color,
                 preview ? &item.shadows : nullptr);
+            if (capture) item.filter_data = std::make_shared<Bytes>(payload.begin() + start, payload.begin() + input.position());
+        }
         if (extra & 2)
         {
             item.blend = input.u8();
@@ -401,13 +406,13 @@ void place_object(Display& display, unsigned code, ByteView payload, unsigned fr
     display.layers[depth] = item;
 }
 
-void apply_display_tag(Display& display, const Movie& movie, std::size_t tag, unsigned frame, bool preview = false)
+void apply_display_tag(Display& display, const Movie& movie, std::size_t tag, unsigned frame, bool preview = false, bool capture = false)
 {
     const auto code = movie.tags()[tag].code;
     switch (code)
     {
     case 4: case 26: case 70: case 94:
-        place_object(display, code, movie.data(tag), frame, nullptr, nullptr, nullptr, preview);
+        place_object(display, code, movie.data(tag), frame, nullptr, nullptr, nullptr, preview, capture);
         break;
     case 5: case 28:
     {
@@ -468,8 +473,17 @@ std::size_t button_records(const Movie& movie, std::size_t index, Accept accept,
         {
             item.color = read_color_transform(input, true);
             item.opacity = item.color.opacity();
-            if (flags & 16) item.filters = read_filters(input, format || preview ? &item.unsupported : nullptr,
-                format, &item.filter_color, preview ? &item.shadows : nullptr);
+            if (flags & 16)
+            {
+                const auto first = input.position();
+                item.filters = read_filters(input, format || preview ? &item.unsupported : nullptr,
+                    format, &item.filter_color, preview ? &item.shadows : nullptr);
+                if (!format && !preview)
+                {
+                    const auto payload = movie.data(index);
+                    item.filter_data = std::make_shared<Bytes>(payload.begin() + first, payload.begin() + input.position());
+                }
+            }
             if (flags & 32) item.blend = input.u8();
         }
         accept(ButtonRecord{flags, depth, std::move(item), movie.data(index).subspan(start, input.position() - start), depth_offset});
@@ -582,7 +596,7 @@ namespace
 class Scene
 {
 public:
-    explicit Scene(const Movie& movie) : movie_(movie) {}
+    explicit Scene(const Movie& movie, bool raw = false) : movie_(movie), raw_(raw) {}
     FramePreview render(unsigned frame, std::optional<std::size_t> sprite, Bounds* viewport = nullptr,
         std::vector<SpriteInstance>* editor_instances = nullptr, std::optional<unsigned> character = {},
         const TimelinePreview::Pose* pose = nullptr, TimelinePreview::HitMap* hits = nullptr,
@@ -623,6 +637,7 @@ private:
     Bounds bounds_;
     std::size_t effect_pixels_ = 0;
     bool editing_ = false;
+    bool raw_ = false;
     const TimelinePreview::Pose* pose_ = nullptr;
     TimelinePreview::HitMap* hits_ = nullptr;
     std::vector<HitPart> hit_masks_;
@@ -908,7 +923,7 @@ void Scene::layers(const Display& display, unsigned frame, const Position& paren
             throw std::runtime_error("Trop d’instances dans cette image.");
         std::erase_if(clips, [at](const Clip& clip) { return clip.end < at; });
         const auto index = movie_.character(item.id);
-        if (!index || (!hit_area && item.opacity == 0))
+        if (!index || (!hit_area && item.opacity == 0 && !(raw_ && depth == 0)))
             continue;
         const auto code = movie_.tags()[*index].code;
         const auto morph = code == 46 || code == 84;
@@ -941,16 +956,18 @@ void Scene::layers(const Display& display, unsigned frame, const Position& paren
             ++omissions_;
             continue;
         }
-        if (item.unsupported)
+        // The WebView applies the editable top-level stack to this unfiltered artwork.
+        const bool raw = raw_ && depth == 0;
+        if (item.unsupported && !raw)
             ++omissions_;
         for (const auto& clip : clips)
             add(objects_, std::format("<g clip-path=\"url(#mask-{})\">", clip.id));
         if (editing_ && depth == 0)
             add(objects_, std::format("<g data-depth=\"{}\">", at));
-        add(objects_, std::format("<g transform=\"{}\" opacity=\"{:g}\">\n", transform(item.transform), hit_area ? 1.0 : item.opacity));
+        add(objects_, std::format("<g transform=\"{}\" opacity=\"{:g}\">\n", transform(item.transform), (hit_area || raw) ? 1.0 : item.opacity));
         const auto start = objects_.size();
         const auto previous = bounds_;
-        const bool filtered = !hit_area && !item.shadows.empty();
+        const bool filtered = !raw && !hit_area && !item.shadows.empty();
         if (filtered) bounds_ = {};
         if (outline)
         {
@@ -1254,7 +1271,7 @@ void timeline::visit_placements(const Movie& movie, std::optional<std::size_t> s
         else
         {
             bool omitted = false;
-            place_object(display, code, movie.data(i), frame, &omitted, nullptr, format);
+            place_object(display, code, movie.data(i), frame, &omitted, nullptr, format, false, !format);
             if (const auto it = display.layers.find(depth); it != display.layers.end())
                 visit(frame, depth, it->second);
         }
@@ -1281,7 +1298,7 @@ std::vector<timeline::Track> timeline::tracks(const Movie& movie, std::optional<
         if (!keys.empty() && keys.back().frame == frame + 1) keys.pop_back();
         if (button || item.id || (!keys.empty() && keys.back().id))
             keys.push_back({frame + 1, item.id, item.name.substr(0, 256), item.clip_end > depth, !item.visible,
-                item.transform, item.clip_end, item.ratio});
+                item.transform, item.clip_end, item.ratio, item.color, item.blend, item.filter_data});
     }, nullptr);
 
     std::vector<Track> result;
@@ -1781,7 +1798,7 @@ FramePreview render_frame(const Movie& movie, unsigned frame, std::optional<std:
 // Resolve the appearance against the original timeline before a move or
 // deletion. Only visual fields travel with the clipboard, never clip actions.
 Asset timeline::copy_preview(const Movie& movie, std::optional<std::size_t> symbol, unsigned frame,
-    unsigned depth, unsigned character)
+    unsigned depth, unsigned character, bool raw)
 {
     if (!frame || frame > edit_count(movie, symbol)) throw std::runtime_error("Image source invalide.");
     Instance source;
@@ -1800,7 +1817,46 @@ Asset timeline::copy_preview(const Movie& movie, std::optional<std::size_t> symb
     // A symbol swap deliberately keeps the appearance of a different character.
     if (!source.id || !movie.character(character)) throw std::runtime_error("Instance source introuvable.");
     if (source.id != character) source.ratio = 0;
-    return Scene(movie).render(1, {}, nullptr, nullptr, character, nullptr, nullptr, &source).image;
+    return Scene(movie, raw).render(1, {}, nullptr, nullptr, character, nullptr, nullptr, &source).image;
+}
+
+void timeline::set_effects(SpriteInstanceEdit& edit, const ColorTransform& color, ByteView filters,
+    unsigned blend, unsigned version)
+{
+    if (edit.remove || blend > 14 || filters.size() > 1024 * 1024)
+        throw std::runtime_error("Effets de l’instance invalides.");
+    if (!filters.empty())
+    {
+        Reader input(filters);
+        read_filters(input, nullptr);
+        if (input.remaining()) throw std::runtime_error("Données de filtre excédentaires.");
+    }
+    if (version < 8 && (blend > 1 || filters.size() > 1))
+        throw std::runtime_error("Les filtres et les modes de fusion nécessitent un SWF de version 8 ou supérieure.");
+    auto style = edit.style ? std::make_shared<PlacementStyle>(*edit.style) : std::make_shared<PlacementStyle>();
+    style->authored = true;
+    style->color.clear();
+    const bool mul = color.multiplier != ColorTransform{}.multiplier;
+    const bool add = color.addition != ColorTransform{}.addition;
+    unsigned width = 0;
+    if (mul) for (auto v : color.multiplier) width = std::max(width, signed_width(v));
+    if (add) for (auto v : color.addition) width = std::max(width, signed_width(v));
+    if (width > 15) throw std::runtime_error("Transformation de couleur hors limites.");
+    BitWriter bits(style->color);
+    bits.bits(add, 1);
+    bits.bits(mul, 1);
+    bits.bits(width, 4);
+    if (mul) for (auto v : color.multiplier) bits.signed_bits(v, width);
+    if (add) for (auto v : color.addition) bits.signed_bits(v, width);
+    // Missing fields on a move inherit the previous value. Write an explicit
+    // empty list and normal blend when clearing effects on a held placement.
+    if (version >= 8)
+    {
+        if (filters.empty()) style->filters = {0};
+        else style->filters.assign(filters.begin(), filters.end());
+        style->blend = static_cast<std::uint8_t>(blend ? blend : 1);
+    }
+    edit.style = std::move(style);
 }
 
 void timeline::copy_styles(const Movie& movie, std::optional<std::size_t> symbol,
@@ -2168,7 +2224,17 @@ namespace
 Movie edit_button(const Movie& movie, std::size_t index, std::span<const SpriteInstanceEdit> edits)
 {
     const auto data = movie.data(index);
-    const bool modern = movie.tags()[index].code == 34;
+    const bool upgrade = movie.tags()[index].code == 7 &&
+        std::ranges::any_of(edits, [](const auto& e) { return e.style && e.style->authored; });
+    const bool modern = upgrade || movie.tags()[index].code == 34;
+    if (upgrade)
+    {
+        if (movie.header().version < 3) throw std::runtime_error("Ce bouton nécessite un SWF de version 3 ou supérieure.");
+        const auto id = Reader(data).u16();
+        for (std::size_t i = 0; i < movie.tags().size(); ++i)
+            if (movie.tags()[i].code == 23 && movie.tags()[i].size >= 2 && Reader(movie.data(i)).u16() == id)
+                throw std::runtime_error("Ce bouton utilise une transformation de couleur externe.");
+    }
     std::map<std::pair<unsigned, unsigned>, const SpriteInstanceEdit*> pending;
     for (const auto& edit : edits)
     {
@@ -2176,7 +2242,8 @@ Movie edit_button(const Movie& movie, std::size_t index, std::span<const SpriteI
         pending.emplace(std::pair{edit.depth, edit.frame}, &edit);
     }
     Bytes out;
-    append(out, data.first(modern ? 5 : 2));
+    append(out, data.first(movie.tags()[index].code == 34 ? 5 : 2));
+    if (upgrade) out.resize(5);
     const auto write = [&](unsigned flags, unsigned depth, unsigned id, Position p, ByteView tail, const SpriteInstanceEdit* edit)
     {
         if (edit && edit->position) { p.x = (*edit->position)[0]; p.y = (*edit->position)[1]; }
@@ -2235,22 +2302,25 @@ Movie edit_button(const Movie& movie, std::size_t index, std::span<const SpriteI
         write(1u << (edit->frame - 1), edit->depth, *edit->character, {}, {}, edit);
     }
     out.push_back(0);
-    if (modern && (data[3] || data[4]))
+    const bool actions = upgrade ? after < data.size() && data[after] != 0 : modern && (data[3] || data[4]);
+    if (actions)
     {
         const auto offset = out.size() - 3;
         if (offset > UINT16_MAX) throw std::runtime_error("Les actions du bouton dépassent la limite SWF.");
         out[3] = static_cast<std::uint8_t>(offset);
         out[4] = static_cast<std::uint8_t>(offset >> 8);
+        // DefineButton runs its action block on release inside the button.
+        if (upgrade) { put16(out, 0); put16(out, 8); }
     }
-    append(out, data.subspan(after));
-    return movie.replace_tag(index, out);
+    if (!upgrade || actions) append(out, data.subspan(after));
+    return movie.replace_tag(index, out, modern ? 34 : 7);
 }
 }
 
-EditableSpriteFrame edit_frame_preview(const Movie& movie, std::optional<std::size_t> sprite, unsigned frame)
+static EditableSpriteFrame editable_frame(const Movie& movie, std::optional<std::size_t> sprite, unsigned frame, bool raw)
 {
     EditableSpriteFrame result;
-    result.preview = Scene(movie).render(frame, sprite, nullptr, &result.instances);
+    result.preview = Scene(movie, raw).render(frame, sprite, nullptr, &result.instances);
     if (sprite && is_button_tag(movie.tags()[*sprite].code)) return result;
     const auto& tags = movie.tags();
     const auto end = sprite ? tags[*sprite].next_sibling : tags.size();
@@ -2271,6 +2341,16 @@ EditableSpriteFrame edit_frame_preview(const Movie& movie, std::optional<std::si
         result.sounds.push_back({frame, id, loops});
     }
     return result;
+}
+
+EditableSpriteFrame edit_frame_preview(const Movie& movie, std::optional<std::size_t> sprite, unsigned frame)
+{
+    return editable_frame(movie, sprite, frame, false);
+}
+
+EditableSpriteFrame timeline::raw_frame(const Movie& movie, std::optional<std::size_t> sprite, unsigned frame)
+{
+    return editable_frame(movie, sprite, frame, true);
 }
 
 Asset timeline_symbol_preview(const Movie& movie, std::size_t tag)
@@ -2330,7 +2410,8 @@ Movie replace_timeline_frames(const Movie& movie, std::optional<std::size_t> spr
     for (const auto& edit : edits)
     {
         if (!edit.frame || edit.frame > frames || !edit.depth || edit.depth > UINT16_MAX ||
-            (edit.remove && edit.character) || (!edit.position && !edit.name && !edit.matrix && !edit.character && !edit.remove) ||
+            (edit.remove && edit.character) || (!edit.position && !edit.name && !edit.matrix && !edit.character &&
+                !edit.remove && !(edit.style && edit.style->authored)) ||
             !by_frame[edit.frame].objects.try_emplace(edit.depth, &edit).second)
             throw std::runtime_error("Modification de timeline invalide.");
         if (edit.name) check_name(movie, *edit.name);
@@ -2434,6 +2515,7 @@ Movie replace_timeline_frames(const Movie& movie, std::optional<std::size_t> spr
     unsigned frame = 1;
     std::size_t cursor = 0;
     Display display;
+    const bool capture_effects = std::ranges::any_of(edits, [](const auto& e) { return e.style && e.style->authored; });
     auto wanted = by_frame.begin();
     std::set<unsigned> continuing;
 
@@ -2442,7 +2524,7 @@ Movie replace_timeline_frames(const Movie& movie, std::optional<std::size_t> spr
     {
         Bytes move;
         const auto matrix_changed = edit.character || edit.position || edit.matrix;
-        const auto* style = edit.character ? edit.style.get() : nullptr;
+        const auto* style = edit.character || (edit.style && edit.style->authored) ? edit.style.get() : nullptr;
         const auto extra = style ? style->flags() : 0u;
         const bool color = style && !style->color.empty();
         move.push_back((edit.character ? 2 : 1) | (matrix_changed ? 4 : 0) | (color ? 8 : 0) |
@@ -2500,7 +2582,7 @@ Movie replace_timeline_frames(const Movie& movie, std::optional<std::size_t> spr
                     }
                 }
             }
-            apply_display_tag(display, movie, index, frame);
+            apply_display_tag(display, movie, index, frame, false, capture_effects);
             continue;
         }
         if (wanted->first == frame)
@@ -2565,15 +2647,23 @@ Movie replace_timeline_frames(const Movie& movie, std::optional<std::size_t> spr
                 for (const auto& [depth, edit] : wanted->second.objects)
                 {
                     const auto before = tags[index].next_sibling;
-                    if (edit->motion && !edit->remove)
+                    const bool effects_only = edit->style && edit->style->authored && !edit->character &&
+                        !edit->position && !edit->matrix && !edit->name;
+                    if ((edit->motion || effects_only) && !edit->remove)
                     {
                         const auto next = by_frame.find(frame + 1);
                         if (next != by_frame.end())
                         {
                             const auto follow = next->second.objects.find(depth);
-                            if (follow != next->second.objects.end() && follow->second->motion &&
+                            // The next authored stack overwrites every effect, even on a
+                            // stationary pose. Avoid emitting a second FILTERLIST per frame.
+                            if (effects_only && follow != next->second.objects.end() && !follow->second->character &&
+                                follow->second->style && follow->second->style->authored)
+                                continue;
+                            if (edit->motion && follow != next->second.objects.end() && follow->second->motion &&
                                 !follow->second->remove && follow->second->character == edit->character &&
-                                follow->second->position && follow->second->matrix && edit->name == follow->second->name)
+                                follow->second->position && follow->second->matrix && edit->name == follow->second->name &&
+                                (!edit->style || !edit->style->authored || (follow->second->style && follow->second->style->authored)))
                             {
                                 if (edit->character) continuing.insert(depth);
                                 continue;
@@ -2598,7 +2688,15 @@ Movie replace_timeline_frames(const Movie& movie, std::optional<std::size_t> spr
                         const auto& p = instance.transform;
                         const bool moved = edit->position && ((*edit->position)[0] != p.x || (*edit->position)[1] != p.y);
                         const bool transformed = edit->matrix && *edit->matrix != std::array{p.a, p.b, p.c, p.d};
-                        if (moved || transformed || (edit->name && *edit->name != instance.name))
+                        if (edit->style && edit->style->authored)
+                        {
+                            auto restore = *edit;
+                            restore.style.reset();
+                            timeline::set_effects(restore, instance.color,
+                                instance.filter_data ? ByteView(*instance.filter_data) : ByteView{}, instance.blend, movie.header().version);
+                            write_placement(depth, restore, p, instance.name, before);
+                        }
+                        else if (moved || transformed || (edit->name && *edit->name != instance.name))
                             write_placement(depth, *edit, p, instance.name, before);
                     }
                 }

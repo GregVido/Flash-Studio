@@ -10,6 +10,39 @@ import { bounds, center, project, alignmentIndex, snap, applyTransform, transfor
 import { readRulers } from '../src/FlashStudio/Editor/timeline-rulers.js';
 import { groupIndex, regroup, remapGroups, retimeGroups, distribute, symbolParts, usedSymbols } from '../src/FlashStudio/Editor/timeline-objects.js';
 import { editSpan, inSpan, collectFrames, adjustPose, swapPose, duplicateDefinition } from '../src/FlashStudio/Editor/timeline-batch.js';
+import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effectSampler, effectsAt } from '../src/FlashStudio/Editor/timeline-effects.js';
+
+{
+  const filters=Array.from({length:8},(_,kind)=>newFilter(kind));
+  const wire=encodeFilters(filters), decoded=decodeFilters(wire);
+  assert.equal(encodeFilters(decoded),wire);
+  assert.deepEqual(decoded.map(f=>f.kind),[0,1,2,3,4,5,6,7]);
+  // A real SWF FILTERLIST has UI8 count, UI8 kind, two 16.16 fixed radii
+  // and a five-bit quality field for BlurFilter.
+  const blur=Buffer.from([1,1,0,0,6,0,0,0,3,0,16]).toString('base64');
+  assert.deepEqual(decodeFilters(blur),[{kind:1,x:6,y:3,flags:16}]);
+  assert.throws(()=>decodeFilters('AQE='),RangeError);
+  assert.throws(()=>decodeFilters('AQk='),RangeError);
+  const finish={color:[0,256,256,128,255,0,0,0],blend:4,filters:blur};
+  const sample=effectSampler(null,finish,0.6);
+  assert.deepEqual(sample(0),emptyEffects);
+  assert.deepEqual(sample(1),finish);
+  const half=sample(.5);
+  assert.deepEqual(half.color,[128,256,256,192,128,0,0,0]);
+  assert.equal(half.blend,1);
+  assert.equal(sample(.25,.6).blend,4);
+  assert.deepEqual(decodeFilters(half.filters),[{kind:1,x:3,y:1.5,flags:16}]);
+  const drop=effectSampler({color:identity,filters:wire},emptyEffects)(.5);
+  assert.equal(decodeFilters(drop.filters)[0].strength,.5);
+  const source=[1,4,0,'clip',[1,0,0,1,0,0],0,0,finish];
+  assert.equal(effectsAt(source),finish);
+  assert.ok(!effectsAt(source,{character:8}));
+  const pose=snapshotKey(1,source);
+  assert.equal(swapPose({frame:1,depth:1,pose},8,true).effects,finish);
+  assert.equal(symbolParts([pose],{x:0,y:0,width:1,height:1},0,false).instances[0].effects,finish);
+  assert.equal(snapshotKey(1,source,{effects:emptyEffects}).effects,emptyEffects);
+  console.log('Eight SWF filter formats, color interpolation, blend timing and appearance transfer passed.');
+}
 
 {
   const pose={character:7,matrix:[-1,0,0.25,2],x:15,y:60,name:'orb',sourceFrame:1,sourceDepth:2};

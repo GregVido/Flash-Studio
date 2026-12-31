@@ -56,6 +56,7 @@ export function swapPose({frame,depth,pose},character,occupied,previous,morph=fa
   const edit={frame,depth,character,replace:occupied,keyframe:true,swap:true,
     matrix:pose.matrix.slice(),x:pose.x,y:pose.y};
   if (pose.name) edit.name=pose.name;
+  if (pose.effects) edit.effects=pose.effects;
   if (pose.sourceFrame) Object.assign(edit,{sourceFrame:pose.sourceFrame,sourceDepth:pose.sourceDepth});
   if (morph && pose.ratio!=null) edit.ratio=pose.ratio;
   // A swap ends an incompatible shape tween but keeps motion keys and

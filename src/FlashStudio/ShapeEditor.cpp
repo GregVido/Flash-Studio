@@ -5,6 +5,8 @@
 
 #include <cmath>
 #include <set>
+#include <winrt/Windows.Security.Cryptography.h>
+#include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Microsoft.Web.WebView2.Core.h>
 #include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
 
@@ -78,6 +80,17 @@ JsonArray timeline_tracks(const flash::Movie& movie, std::optional<std::size_t> 
                 cell.Append(numbers({p.a, p.b, p.c, p.d, double(p.x), double(p.y)}));
                 cell.Append(JsonValue::CreateNumberValue(key.clip_end));
                 cell.Append(JsonValue::CreateNumberValue(key.ratio));
+                if (key.blend > 1 || key.color != flash::timeline::ColorTransform{} || (key.filters && key.filters->size() > 1))
+                {
+                    JsonObject fx;
+                    number(fx, L"blend", key.blend ? key.blend : 1);
+                    JsonArray channels;
+                    for (int v : key.color.multiplier) channels.Append(JsonValue::CreateNumberValue(v));
+                    for (int v : key.color.addition) channels.Append(JsonValue::CreateNumberValue(v));
+                    fx.SetNamedValue(L"color", channels);
+                    if (key.filters) text(fx, L"filters", widen(flash::encode_base64(*key.filters)));
+                    cell.Append(fx);
+                }
             }
             keys.Append(cell);
         }
@@ -434,6 +447,25 @@ static unsigned apply_timeline(TimelineBatch& batch, const JsonObject& payload, 
 
     edited = movie;
     flash::timeline::copy_styles(*edited, source, copies, instances);
+    for (unsigned i = 0; i < fields.Size(); ++i)
+    {
+        const auto item = fields.GetObjectAt(i);
+        if (!item.HasKey(L"effects")) continue;
+        const auto fx = item.GetNamedObject(L"effects");
+        const auto channels = fx.GetNamedArray(L"color");
+        if (channels.Size() != 8) invalid_drawing();
+        flash::timeline::ColorTransform color;
+        for (unsigned j = 0; j < 4; ++j)
+        {
+            color.multiplier[j] = integer(channels.GetNumberAt(j), -16384, 16383);
+            color.addition[j] = integer(channels.GetNumberAt(j + 4), -16384, 16383);
+        }
+        const auto filters = fx.GetNamedString(L"filters", L"AA==");
+        if (filters.size() > 1'400'000) invalid_drawing();
+        auto buffer = winrt::Windows::Security::Cryptography::CryptographicBuffer::DecodeFromBase64String(filters);
+        flash::timeline::set_effects(instances[i], color, {buffer.data(), buffer.Length()},
+            integer(fx.GetNamedNumber(L"blend"), 1, 14), movie->header().version);
+    }
     if (style_source && scope && flash::is_button_tag(movie->tags()[*scope].code))
     {
         // Initialize Up, Over, Down and Hit with independent records. Further
@@ -767,6 +799,7 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bo
             message.SetNamedValue(L"button", JsonValue::CreateBooleanValue(button));
             number(message, L"count", flash::timeline::edit_count(*session->movie, session->tag));
             number(message, L"fps", flash::playback_fps(*session->movie));
+            number(message, L"swfVersion", session->movie->header().version);
             message.SetNamedValue(L"tracks", timeline_tracks(*session->movie, session->tag));
             number(message, L"scope", design_id);
             JsonArray ranges;
@@ -1047,7 +1080,7 @@ fire_and_forget Workspace::load_timeline_frame(std::shared_ptr<ShapeEdit> sessio
                 std::vector<std::size_t> positions;
                 preview = std::make_shared<flash::Movie>(flash::timeline::retime(*movie, scope, changes, positions));
             }
-            const auto view = flash::edit_frame_preview(preview ? *preview : *movie, scope, frame);
+            const auto view = flash::timeline::raw_frame(preview ? *preview : *movie, scope, frame);
             JsonObject message;
             text(message, L"action", ghost ? L"ghost" : L"frame");
             number(message, L"revision", revision);
@@ -1166,7 +1199,7 @@ fire_and_forget Workspace::load_timeline_symbol(std::shared_ptr<ShapeEdit> sessi
             if (target && !morph)
                 morph = std::make_shared<flash::Bytes>(flash::encode_morph(*movie, character, target, character));
             const auto image = target ? flash::export_shape_drawing(flash::read_morph_drawing(code, *morph, ratio), movie.get()) :
-                sourceFrame ? flash::timeline::copy_preview(*movie, symbol, sourceFrame, sourceDepth, character) :
+                sourceFrame ? flash::timeline::copy_preview(*movie, symbol, sourceFrame, sourceDepth, character, true) :
                 flash::timeline_symbol_preview(*movie, *tag);
             if (image.bytes.size() > 2 * 1024 * 1024)
                 throw std::runtime_error("Aperçu de la ressource indisponible.");

@@ -46,6 +46,8 @@ struct Instance
     Bytes metadata;
     unsigned blend{};
     std::vector<std::array<unsigned, 3>> clip_actions;
+    // Keep the original FILTERLIST across matrix-only move records.
+    std::shared_ptr<const Bytes> filter_data;
     bool operator==(const Instance&) const = default;
 };
 
@@ -73,6 +75,9 @@ struct Key
     bool mask = false, hidden = false;
     Position transform{};
     unsigned clip_end{}, ratio{};
+    ColorTransform color{};
+    unsigned blend{};
+    std::shared_ptr<const Bytes> filters;
 };
 struct Track
 {
@@ -87,7 +92,11 @@ Movie reorder(const Movie& movie, std::optional<std::size_t> symbol, std::span<c
 struct Mask { unsigned depth, end; }; // end == 0 removes the mask
 Movie set_masks(const Movie& movie, std::optional<std::size_t> symbol, std::span<const Mask> changes);
 struct CopySource { unsigned frame, depth; std::size_t edit; };
-Asset copy_preview(const Movie& movie, std::optional<std::size_t> symbol, unsigned frame, unsigned depth, unsigned character);
+Asset copy_preview(const Movie& movie, std::optional<std::size_t> symbol, unsigned frame, unsigned depth,
+    unsigned character, bool raw = false);
+EditableSpriteFrame raw_frame(const Movie& movie, std::optional<std::size_t> symbol, unsigned frame);
+void set_effects(SpriteInstanceEdit& edit, const ColorTransform& color, ByteView filters, unsigned blend,
+    unsigned version);
 void copy_styles(const Movie& movie, std::optional<std::size_t> symbol, std::span<const CopySource> sources,
     std::span<SpriteInstanceEdit> edits);
 unsigned edit_count(const Movie& movie, std::optional<std::size_t> symbol);

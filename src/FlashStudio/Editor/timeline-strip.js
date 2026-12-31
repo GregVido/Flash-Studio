@@ -29,6 +29,7 @@ export function snapshotKey(depth, source, edit, button = false) {
     x: edit?.x ?? matrix?.[4] ?? 0, y: edit?.y ?? matrix?.[5] ?? 0 };
   if (edit?.sourceFrame) Object.assign(pose, { sourceFrame: edit.sourceFrame, sourceDepth: edit.sourceDepth });
   else if (source) Object.assign(pose, { sourceFrame: source.sourceFrame ?? source[0], sourceDepth: depth });
+  if (edit?.effects || source?.[7]) pose.effects = edit?.effects ?? source[7];
   if (!button) {
     const name = edit?.name ?? source?.[3];
     if (name) pose.name = name;
@@ -208,6 +209,7 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
           cellNode.dataset.key = n;
         }
         if (edit?.motion) cellNode.classList.add('motion', edit.endpoint ? 'endpoint' : 'between');
+        if (layer && occupied && (edit?.effects || (!edit?.character && key?.[7]))) cellNode.classList.add('has-effects');
         if (edit?.target || (occupied && symbols.get(occupied)?.type?.startsWith('DefineMorphShape'))) cellNode.classList.add('morph');
         if (layer && controls.cells.has(n + ':' + depth)) cellNode.classList.add('range');
         if (layer && controls.span && !controls.blocked(depth) && inSpan(controls.span,depth,n) &&

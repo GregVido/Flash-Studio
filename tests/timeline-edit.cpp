@@ -88,6 +88,90 @@ static void check_timeline(bool nested)
     catch (const std::runtime_error&) {}
 }
 
+static void check_effects(bool nested)
+{
+    const auto shape = create_shape(Movie::create({}, true), ShapePreset::rectangle, 110, 30, {40, 130, 170, 255});
+    const auto clip = create_sprite(shape.movie);
+    const auto target = nested ? std::optional(clip.tag) : std::nullopt;
+    const auto movie = nested ? clip.movie : shape.movie;
+    auto film = place_timeline_character(movie, target, 1, 1, 450, 820, "visible").movie;
+    film = append_timeline_frames(film, target, 6, false).movie;
+    const Bytes blur{1,1, 0,0,6,0, 0,0,4,0, 16};
+    const auto depth = edit_frame_preview(film, target, 1).instances.at(0).depth;
+    std::vector<std::size_t> remap;
+    std::vector<SpriteInstanceEdit> edits;
+    for (unsigned n = 2; n <= 5; ++n)
+    {
+        SpriteInstanceEdit edit{n,depth};
+        timeline::ColorTransform tint;
+        tint.multiplier = {128, 256, -24, int(n-2)*80};
+        tint.addition = {42, -50, 20, 0};
+        timeline::set_effects(edit,tint,blur,n<4 ? 3 : 8,film.header().version);
+        edits.push_back(edit);
+    }
+    const auto result = reopen(replace_timeline_frames(film,target,edits,remap));
+    const auto verify = [&](const Movie& saved,bool reset)
+    {
+        const auto tracks = timeline::tracks(saved,target);
+        const auto& keys = tracks.back().keys;
+        for (unsigned n=1; n<=7; ++n)
+        {
+            const auto& key = *std::prev(std::upper_bound(keys.begin(),keys.end(),n,
+                [](unsigned frame,const auto& k){ return frame < k.frame; }));
+            const bool styled = n>=2 && n<=5 && !(reset && n==3);
+            assert(key.transform.x==450 && key.transform.y==820 && key.name=="visible");
+            if (styled)
+            {
+                assert(key.color.multiplier[3]==int(n-2)*80 && key.color.multiplier[2]==-24);
+                assert(key.color.addition[1]==-50 && key.blend==(n<4?3u:8u));
+                assert(key.filters && *key.filters==blur);
+            }
+            else assert(key.color==timeline::ColorTransform{} && key.blend<=1 && (!key.filters || *key.filters==Bytes{0}));
+            assert(timeline::raw_frame(saved,target,n).instances.at(0).age==n-1);
+        }
+    };
+    verify(result,false);
+    const auto raw=timeline::raw_frame(result,target,2);
+    const auto& bytes=raw.preview.image.bytes;
+    assert(std::string(bytes.begin(),bytes.end()).find("data-depth")!=std::string::npos);
+    SpriteInstanceEdit clear{3,depth};
+    timeline::set_effects(clear,{}, {},1,10);
+    verify(reopen(replace_timeline_frames(result,target,{&clear,1},remap)),true);
+
+    // An appearance-only tween can outlast the source timeline. The added
+    // poses must keep the original placement alive and retain its name.
+    std::vector<SpriteInstanceEdit> extension;
+    for (unsigned n=7; n<=9; ++n)
+    {
+        SpriteInstanceEdit edit{n,depth};
+        edit.motion=true;
+        if (n>7)
+        {
+            edit.character=1;
+            edit.position={450,820};
+        }
+        timeline::ColorTransform tint;
+        tint.multiplier[3]=256-int(n-7)*64;
+        timeline::set_effects(edit,tint,blur,4,film.header().version);
+        extension.push_back(edit);
+    }
+    const auto longer=timeline::extend_motion(result,target,2,extension);
+    const auto saved=reopen(replace_timeline_frames(longer.movie,target,extension,remap));
+    const auto tracks=timeline::tracks(saved,target);
+    const auto& finalKey=tracks.back().keys.back();
+    assert(finalKey.frame==9 && finalKey.color.multiplier[3]==128 && finalKey.blend==4);
+    assert(finalKey.filters && *finalKey.filters==blur && finalKey.name=="visible");
+    assert(timeline::raw_frame(saved,target,9).instances.at(0).age==8);
+
+    const auto reject = [&](Bytes filters,unsigned blend,unsigned version)
+    {
+        try { timeline::set_effects(clear,{},filters,blend,version); }
+        catch (const std::runtime_error&) { return true; }
+        return false;
+    };
+    assert(reject({1,1},1,10) && reject({0,0},1,10) && reject({},15,10) && reject(blur,1,7));
+}
+
 static void check_button(bool modern)
 {
     auto shape = create_shape(Movie::create({}, false), ShapePreset::ellipse, 48, 48, {70, 180, 90, 255});
@@ -104,6 +188,22 @@ static void check_button(bool modern)
     data.insert(data.end(), actions.begin(), actions.end());
     auto base = shape.movie.insert_root_tag(shape.tag + 1, modern ? 34 : 7, data);
     const auto index = *base.character(2);
+    {
+        SpriteInstanceEdit tint{2,1};
+        timeline::ColorTransform cx;
+        cx.addition[0]=-100;
+        const Bytes blur{1,1, 0,0,4,0, 0,0,3,0, 8};
+        timeline::set_effects(tint,cx,blur,4,base.header().version);
+        std::vector<std::size_t> remap;
+        const auto updated = reopen(replace_timeline_frames(base,index,{&tint,1},remap));
+        const auto rows = timeline::tracks(updated,index);
+        const auto& over=rows.back().keys.at(1);
+        assert(over.blend==4 && over.color==cx && over.filters && *over.filters==blur);
+        assert(rows.back().keys.at(0).blend==0 && rows.back().keys.at(2).blend==0);
+        const auto out=updated.data(index);
+        assert(updated.tags()[index].code==34 && std::equal(actions.begin(),actions.end(),out.end()-actions.size()));
+        assert(3 + out[3] + 256*out[4] == out.size() - 6);
+    }
     {
         const std::array copies{SymbolDraft{3, "Button copy", true, copy_symbol(base, 2)},
             SymbolDraft{4, "Shape copy", false, copy_symbol(base, id)}};
@@ -491,6 +591,8 @@ int main()
     check_symbol_conversion(false);
     check_symbol_conversion(true);
     check_nested_instances();
+    check_effects(false);
+    check_effects(true);
     check_timeline(false);
     check_timeline(true);
     check_button(false);
