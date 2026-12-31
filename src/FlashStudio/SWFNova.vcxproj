@@ -9,7 +9,7 @@
   <PropertyGroup Label="Globals">
     <ProjectGuid>{58B9F1DC-020B-4FED-93AC-C1CF835057EC}</ProjectGuid>
     <RootNamespace>SWFNova</RootNamespace>
-    <SWFNovaVersion Condition="'$(SWFNovaVersion)' == ''">1.6.0</SWFNovaVersion>
+    <SWFNovaVersion Condition="'$(SWFNovaVersion)' == ''">1.7.0</SWFNovaVersion>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
     <WindowsTargetPlatformMinVersion>10.0.17763.0</WindowsTargetPlatformMinVersion>
     <WindowsPackageType>None</WindowsPackageType>
