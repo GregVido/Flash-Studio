@@ -3,6 +3,7 @@
 #include "Swf.hpp"
 
 #include <array>
+#include <utility>
 
 namespace flash
 {
@@ -30,6 +31,16 @@ bool can_replace_raw_data(unsigned code) noexcept;
 ResourceEdit replace_raw_data(const Movie& movie, std::size_t tag, ByteView bytes);
 
 unsigned available_character_id(const Movie& movie);
+// Inclusive free ranges also exclude imported IDs and linkage records that
+// have no local definition. Editor drafts reserve their IDs before rendering.
+std::vector<std::pair<unsigned, unsigned>> available_character_ranges(const Movie& movie);
+struct SymbolDraft
+{
+    unsigned id;
+    std::string name;
+    bool button;
+};
+Movie declare_symbols(const Movie& movie, std::span<const SymbolDraft> drafts);
 ResourceEdit insert_symbol(const Movie& movie, unsigned code, ByteView payload, std::optional<std::size_t> before = {});
 std::optional<std::string> export_identifier(const Movie& movie, unsigned character);
 ResourceEdit assign_export_identifier(const Movie& movie, unsigned character, std::string_view name);

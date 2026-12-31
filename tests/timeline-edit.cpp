@@ -142,6 +142,17 @@ static void check_button(bool modern)
         const auto first = markup.find("data:image/png;base64,");
         assert(first != std::string::npos && markup.find("data:image/png;base64,", first + 1) != std::string::npos);
         assert(edit_frame_preview(reordered, index, 1).instances.size() == 1);
+        // Replacing a button record must not inherit its old filter a second time.
+        SpriteInstanceEdit replacement{2, 1};
+        replacement.character = id;
+        replacement.replace = true;
+        const auto clean = reopen(replace_timeline_frames(base, index, {&replacement, 1}, positions));
+        const auto clean_state = edit_frame_preview(clean, index, 2);
+        const auto& plain = clean_state.preview.image.bytes;
+        assert(std::string(plain.begin(), plain.end()).find("data:image/png;base64,") == std::string::npos);
+        const auto untouched = edit_frame_preview(clean, index, 1);
+        const auto& glow = untouched.preview.image.bytes;
+        assert(std::string(glow.begin(), glow.end()).find("data:image/png;base64,") != std::string::npos);
     }
 }
 
@@ -160,6 +171,35 @@ static void check_layers_and_morphs(bool nested)
     assert(items.size() == 2);
     const auto depth = items[0].depth;
     std::vector<std::size_t> mapping;
+    // Distribute a held pair on a single frame. Interleave new tracks with
+    // their originals and check the stacking order on both sides of the edit.
+    const unsigned top = items[1].depth;
+    std::array distribution{SpriteInstanceEdit{2,depth}, SpriteInstanceEdit{2,top},
+        SpriteInstanceEdit{2,top+1}, SpriteInstanceEdit{2,top+2}};
+    for (unsigned j = 0; j < 2; ++j)
+    {
+        distribution[j].remove = true;
+        auto& copy = distribution[j+2];
+        copy.character = items[j].character;
+        copy.name = items[j].name;
+        copy.position = {items[j].x, items[j].y};
+        copy.matrix = items[j].matrix;
+    }
+    const auto separate = replace_timeline_frames(source, symbol, distribution, mapping);
+    const std::array rows{top+2,top,top+1,depth};
+    const auto distributed = reopen(timeline::reorder(separate, symbol, rows));
+    for (unsigned n : {1u,2u,3u})
+    {
+        const auto objects = edit_frame_preview(distributed, symbol, n).instances;
+        assert(objects.size() == 2);
+        assert(objects.front().depth == (n == 2 ? top : depth));
+        assert(objects.back().depth == (n == 2 ? top+2 : top+1));
+        for (unsigned j = 0; j < 2; ++j)
+        {
+            assert(objects[j].character == items[j].character && objects[j].name == items[j].name);
+            assert(objects[j].x == items[j].x && objects[j].y == items[j].y);
+        }
+    }
     const std::array group{timeline::Retime{depth, 1, 3}, timeline::Retime{items[1].depth, 1, 3}};
     const auto shifted = reopen(timeline::retime(source, symbol, group, mapping));
     assert(edit_frame_preview(shifted, symbol, 2).instances.empty());
@@ -323,8 +363,75 @@ static void check_nested_instances()
     assert(edit_frame_preview(saved, saved.character(id), 4).instances[1].x == 1440);
 }
 
+static void check_symbol_conversion(bool as3)
+{
+    const auto shape = create_shape(Movie::create({}, as3), ShapePreset::ellipse, 48, 48, {240, 110, 22, 255});
+    const auto disk = *shape.movie.tags()[shape.tag].character_id;
+    auto film = place_timeline_character(shape.movie, {}, 1, disk, 100, 200, "left").movie;
+    film = place_timeline_character(film, {}, 1, disk, 1700, 100, "right").movie;
+    film = append_timeline_frames(film, {}, 2, false).movie;
+    const unsigned clip = available_character_ranges(film).front().first;
+    const unsigned button = clip + 1;
+    const std::array drafts{SymbolDraft{clip,"Orbit",false}, SymbolDraft{button,"Launch",true}};
+    film = declare_symbols(film, drafts);
+    assert(available_character_id(film) == button + 1);
+    bool rejected = false;
+    try { (void)declare_symbols(film, drafts); }
+    catch (const std::runtime_error&) { rejected = true; }
+    assert(rejected);
+
+    std::vector<std::size_t> positions;
+    std::array children{SpriteInstanceEdit{1,1},SpriteInstanceEdit{1,2}};
+    children[0].position = {-800, 50};
+    children[1].position = {800, -50};
+    children[0].character = children[1].character = disk;
+    children[0].name = "left";
+    children[1].name = "right";
+    children[1].matrix = {0, 1, -1, 0};
+    film = replace_timeline_frames(film, film.character(clip), children, positions);
+    std::vector<SpriteInstanceEdit> states;
+    for (unsigned n = 1; n <= 4; ++n)
+    {
+        SpriteInstanceEdit child{n,1};
+        child.character = clip;
+        child.position = {n == 2 ? 80 : 0, 0};
+        states.push_back(child);
+    }
+    film = replace_timeline_frames(film, film.character(button), states, positions);
+    std::array edits{SpriteInstanceEdit{2,1},SpriteInstanceEdit{2,2}};
+    edits[0].remove = true;
+    edits[1].character = button;
+    edits[1].position = {900,150};
+    edits[1].replace = true;
+    film = reopen(replace_timeline_frames(film, {}, edits, positions));
+    const auto c = *film.character(clip), b = *film.character(button);
+    assert(c < b && film.tags()[c].name == "Orbit" && film.tags()[b].name == "Launch");
+    assert(!export_identifier(film, clip) && !export_identifier(film, button));
+    for (unsigned n = 1; n <= 4; ++n)
+    {
+        const auto state = edit_frame_preview(film, b, n).instances;
+        assert(state.size() == 1 && state[0].character == clip && state[0].x == (n == 2 ? 80 : 0));
+    }
+    const auto parent = edit_frame_preview(film, {}, 2).instances;
+    const auto parts = edit_frame_preview(film, c, 1).instances;
+    assert(parent.size() == 1 && parent[0].character == button && parts.size() == 2);
+    assert(parts[0].name == "left" && parts[1].name == "right" && parts[1].matrix[2] == -1);
+    for (const unsigned n : {1u,3u})
+    {
+        const auto original = edit_frame_preview(film, {}, n).instances;
+        assert(original.size() == 2);
+        for (std::size_t i = 0; i < parts.size(); ++i)
+        {
+            assert(parent[0].x + parts[i].x == original[i].x && parent[0].y + parts[i].y == original[i].y);
+            assert(parts[i].character == original[i].character && parts[i].name == original[i].name);
+        }
+    }
+}
+
 int main()
 {
+    check_symbol_conversion(false);
+    check_symbol_conversion(true);
     check_nested_instances();
     check_timeline(false);
     check_timeline(true);

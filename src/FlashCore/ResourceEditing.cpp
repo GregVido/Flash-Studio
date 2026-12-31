@@ -92,17 +92,80 @@ std::optional<std::string> string_argument(std::string_view input)
 }
 }
 
-unsigned available_character_id(const Movie& movie)
+static std::bitset<65536> occupied_characters(const Movie& movie)
 {
     std::bitset<65536> occupied;
+    occupied.set(0);
     for (const auto& tag : movie.tags())
         if (tag.character_id)
             occupied.set(*tag.character_id);
     symbol_names(movie, [&](unsigned, unsigned id, const std::string&) { occupied.set(id); });
+    for (std::size_t i = 0; i < movie.tags().size(); i = movie.tags()[i].next_sibling)
+        if (movie.tags()[i].code == 40 && movie.tags()[i].size >= 2)
+            occupied.set(Reader(movie.data(i)).u16());
+    return occupied;
+}
+
+unsigned available_character_id(const Movie& movie)
+{
+    const auto occupied = occupied_characters(movie);
     for (unsigned id = 1; id <= UINT16_MAX; ++id)
         if (!occupied.test(id))
             return id;
     throw std::runtime_error("Aucun identifiant de symbole disponible.");
+}
+
+std::vector<std::pair<unsigned, unsigned>> available_character_ranges(const Movie& movie)
+{
+    const auto occupied = occupied_characters(movie);
+    std::vector<std::pair<unsigned, unsigned>> result;
+    for (unsigned id = 1; id <= UINT16_MAX; ++id)
+    {
+        if (occupied.test(id)) continue;
+        const auto first = id;
+        while (id < UINT16_MAX && !occupied.test(id + 1)) ++id;
+        result.emplace_back(first, id);
+    }
+    return result;
+}
+
+Movie declare_symbols(const Movie& movie, std::span<const SymbolDraft> drafts)
+{
+    if (movie.header().version < 3 || drafts.empty() || movie.tags().empty() || movie.tags().back().code != 0)
+        throw std::runtime_error("Impossible de créer les symboles dans ce SWF.");
+    auto occupied = occupied_characters(movie);
+    Bytes records;
+    for (const auto& draft : drafts)
+    {
+        if (draft.id > UINT16_MAX || occupied.test(draft.id) || draft.name.empty() ||
+            draft.name.size() > 1024 || draft.name.find('\0') != std::string::npos)
+            throw std::runtime_error("Identifiant ou nom du symbole invalide.");
+        occupied.set(draft.id);
+        const auto id = static_cast<std::uint16_t>(draft.id);
+        if (draft.button)
+        {
+            put_tag_header(records, 34, 6);
+            put16(records, id);
+            records.insert(records.end(), 4, 0); // flags, ActionOffset, end of button records
+        }
+        else
+        {
+            put_tag_header(records, 39, 8);
+            put16(records, id);
+            put16(records, 1);
+            put_tag_header(records, 1, 0);
+            put_tag_header(records, 0, 0);
+        }
+        // NameCharacter labels the library entry without binding a script or
+        // exposing an unwanted ExportAssets identifier to ActionScript.
+        put_tag_header(records, 40, draft.name.size() + 3);
+        put16(records, id);
+        records.insert(records.end(), draft.name.begin(), draft.name.end());
+        records.push_back(0);
+    }
+    // Keep existing indices stable. The placement pass moves declarations
+    // and their dependencies ahead of the first frame that needs them.
+    return movie.insert_timeline_records(movie.tags().size() - 1, records);
 }
 
 ResourceEdit insert_symbol(const Movie& movie, unsigned code, ByteView payload, std::optional<std::size_t> before)

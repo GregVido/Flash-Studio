@@ -1405,7 +1405,7 @@ struct TimelineLibrary
             switch (tags[index].code)
             {
             case 8: if (!jpeg_tables) jpeg_tables = index; break;
-            case 13: case 17: case 23: case 62: case 73: case 74: case 78: case 88:
+            case 13: case 17: case 23: case 40: case 62: case 73: case 74: case 78: case 88:
                 if (tags[index].size >= 2)
                     related.emplace(Reader(movie.data(index)).u16(), index);
                 break;
@@ -2193,7 +2193,10 @@ Movie edit_button(const Movie& movie, std::size_t index, std::span<const SpriteI
         {
             if (edit->style->color.empty()) out.push_back(0);
             else append(out, edit->style->color);
-            edit->style->append_effects(out);
+            // Button records only have filter and blend fields. PlaceObject3
+            // also stores visibility, cache flags and background bytes.
+            append(out, edit->style->filters);
+            if (edit->style->blend) out.push_back(*edit->style->blend);
         }
         else if (modern && tail.empty()) out.push_back(0);
         else append(out, tail);
@@ -2212,8 +2215,13 @@ Movie edit_button(const Movie& movie, std::size_t index, std::span<const SpriteI
             if (!edit.remove)
             {
                 if (edit.character && !edit.replace) throw std::runtime_error("Cette profondeur est déjà utilisée.");
-                write((record.flags & 0xf0) | bit, record.depth, edit.character.value_or(record.item.id),
-                    record.item.transform, record.tail, &edit);
+                // Replacement poses carry their own transform and style. In
+                // particular, F8 already moved the old effects into the child.
+                if (edit.character)
+                    write(bit, record.depth, *edit.character, {}, {}, &edit);
+                else
+                    write((record.flags & 0xf0) | bit, record.depth, record.item.id,
+                        record.item.transform, record.tail, &edit);
             }
             pending.erase(found);
         }

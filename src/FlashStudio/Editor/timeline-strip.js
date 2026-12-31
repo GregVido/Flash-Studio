@@ -176,7 +176,7 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
         const firstKey = keys.find(k => k[1]);
         const pending = edits.get(frame + ':' + depth);
         const id = pending?.character ?? firstKey?.[1];
-        name = depth + '   ' + (id ? symbolName(id, pending?.name ?? firstKey?.[3]) : labels.layer);
+        name = depth + '   ' + (controls.layerNames?.get(depth) || (id ? symbolName(id, pending?.name ?? firstKey?.[3]) : labels.layer));
       }
       const label = make(row, 'button', 'track-name', name);
       label.title = name;

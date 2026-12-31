@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="timeline-editor.css">
   <link rel="stylesheet" href="timeline-tools.css">
   <link rel="stylesheet" href="timeline-docks.css">
+  <link rel="stylesheet" href="timeline-objects.css">
   <title>Éditeur de timeline</title>
 </head>
 <body>
@@ -22,6 +23,17 @@
     <section id="workspace">
       <div class="stage-bar">
         <button id="add-symbol" data-title="addSymbolHint" disabled><b>＋</b> <span data-label="addSymbol"></span></button>
+        <button id="object-menu" data-title="objectMenu" popovertarget="object-tools" disabled>
+          <svg viewBox="0 0 20 20"><path d="M2 2h10v10H2zM8 12v6h10V8h-6"/></svg>
+          <span data-label="objects"></span>⌄
+        </button>
+        <div id="object-tools" popover>
+          <button id="group-objects"><span data-label="groupObjects"></span><kbd>Ctrl+G</kbd></button>
+          <button id="ungroup-objects"><span data-label="ungroup"></span><kbd data-label="ungroupKey"></kbd></button>
+          <hr>
+          <button id="convert-symbol"><span data-label="convertTitle"></span><kbd>F8</kbd></button>
+          <button id="distribute-objects"><span data-label="distribute"></span><kbd data-label="distributeKey"></kbd></button>
+        </div>
         <button id="enter-clip" data-title="enterClip" disabled>
           <svg viewBox="0 0 20 20"><rect x="7" y="2" width="11" height="11" rx="1"/><path d="M2 9v9h9M3 17l10-10m-5 0h5v5"/></svg>
           <span data-label="clipTitle"></span>
@@ -120,6 +132,11 @@
         <p id="empty" data-label="select"></p>
         <div id="group-fields" hidden>
           <strong id="group-count"></strong>
+          <div class="commands group-actions">
+            <button id="group-toggle"></button>
+            <button id="make-symbol" data-label="makeSymbol"></button>
+            <button id="make-layers" data-label="distribute"></button>
+          </div>
           <div class="commands" id="align-tools">
             <button data-align="x0" data-title="leftEdge">⇤</button><button data-align="x1" data-title="centerX">↔</button><button data-align="x2" data-title="rightEdge">⇥</button>
             <button data-align="y0" data-title="topEdge">⤒</button><button data-align="y1" data-title="centerY">↕</button><button data-align="y2" data-title="bottomEdge">⤓</button>
@@ -154,6 +171,31 @@
     <output id="status" role="status"></output>
     <span data-label="shortcuts"></span>
   </footer>
+  <dialog id="symbol-dialog" aria-labelledby="convert-heading">
+    <form id="symbol-form">
+      <header><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 12 12 2l10 10-10 10ZM8 12l4-4 4 4-4 4Z"/></svg>
+        <strong id="convert-heading" data-label="convertTitle"></strong><kbd>F8</kbd>
+      </header>
+      <section>
+        <label><span data-label="symbolName"></span><input id="definition-name" maxlength="128" required autocomplete="off"></label>
+        <fieldset><legend data-label="kindTitle"></legend>
+          <label><input type="radio" name="kind" value="clip" checked>MovieClip</label>
+          <label><input type="radio" name="kind" value="button"><span data-label="buttonType"></span></label>
+        </fieldset>
+        <p id="definition-note" class="hint"></p>
+        <div class="registration">
+          <fieldset><legend data-label="registration"></legend><div id="registration-grid"></div></fieldset>
+          <section><strong id="origin-readout"></strong><p id="parts-count" class="hint"></p></section>
+        </div>
+        <p class="hint" data-label="convertNote"></p>
+        <p id="definition-warning" role="alert"></p>
+      </section>
+      <footer>
+        <button type="button" id="cancel-symbol" data-label="cancel"></button>
+        <button class="primary" data-label="createSymbol"></button>
+      </footer>
+    </form>
+  </dialog>
   <dialog id="organize">
     <form id="organize-form">
       <strong id="organize-title"></strong>

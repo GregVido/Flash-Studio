@@ -89,9 +89,14 @@ Double-clique sur un **MovieClip** ou sélectionne-le et appuie sur **E** pour m
 | Sur la scène | Commandes |
 | --- | --- |
 | Sélection | Trace un rectangle ou utilise **Maj+clic** sur la scène ou dans la liste des instances. **Ctrl+A** sélectionne les objets disponibles sur l’image. |
+| Groupes | **Ctrl+G** groupe la sélection sur l’image active. Clique sur un membre pour déplacer ou transformer le groupe. **Ctrl+Maj+G** défait un niveau de groupement. SWF Nova conserve les groupes localement, sans changer les chemins ActionScript. |
+| Convertir en symbole | Appuie sur **F8**, donne un nom et choisis l’un des neuf points d’origine. Un **MovieClip** conserve les noms des enfants. Un **bouton** démarre avec quatre états modifiables. Retrouve le symbole dans **Ajouter une ressource**. |
+| Répartir sur des calques | **Ctrl+Maj+D** place chaque objet sélectionné sur son propre calque nommé. Les images voisines conservent leurs objets. **Ctrl+Z** annule toute la répartition. |
 | Transformation libre | **Q** affiche les poignées. Tire un coin pour redimensionner ou le cercle supérieur pour tourner. **Maj** conserve les proportions ou règle l’angle par pas de 15°. Déplace le pivot central et maintiens **Alt** pour redimensionner autour de lui. **Ctrl** sur une poignée latérale incline la sélection. |
 | Alignement | **S** active les repères magnétiques sur les bords et les centres. Les six commandes de **Propriétés** alignent les objets entre eux. |
 | Repères fixes | Ouvre la flèche à côté de **Repères** pour placer une ligne à une coordonnée en pixels. Fais-la glisser pour l’ajuster ou double-clique pour la retirer. Ces repères restent dans les réglages locaux de la timeline. |
+
+Ces commandes sont aussi dans **Objets** et au clic droit sur une instance. **F8** convertit l’image active et place le symbole au niveau de l’objet sélectionné le plus en avant. Si un script accède à un enfant, vérifie son chemin après la conversion.
 
 **Ctrl+B** affiche ou masque la barre latérale. **Ctrl+Entrée** ouvre la scène ou la ressource modifiable sélectionnée. Fais glisser les séparateurs pour redimensionner la bibliothèque, la timeline de l’aperçu, les calques ou les propriétés. Double-clique sur un séparateur pour rétablir sa position par défaut.
 

@@ -5,6 +5,8 @@ import { movePoint, splitNear, poseSampler, pathHandles } from './timeline-path.
 import { curveEditor, geometry, validGuide } from './timeline-curves.js';
 import { initPanels, physicalDepths } from './timeline-panels.js';
 import { initDocks } from './timeline-docks.js';
+import { symbolDialog } from './timeline-symbol.js';
+import { groupIndex, regroup, remapGroups, retimeGroups, distribute, usedSymbols } from './timeline-objects.js';
 import { readRulers, paintRulers } from './timeline-rulers.js';
 import { bounds, project, center, anchors, alignmentIndex, grips, transformGesture, applyTransform } from './timeline-transform.js';
 
@@ -16,11 +18,21 @@ const canvas = $('canvas');
 const ns = 'http://www.w3.org/2000/svg';
 const messages = {
   fr: {
+    objects:'Objets', objectMenu:'Actions sur la sélection', groupObjects:'Grouper', grouped:'Groupe',
+    ungroupKey:'Ctrl+Maj+G', distributeKey:'Ctrl+Maj+D', distribute:'Répartir sur des calques',
+    makeSymbol:'Symbole…', convertTitle:'Convertir en symbole', symbolName:'Nom dans la bibliothèque',
+    kindTitle:'Type', buttonType:'Bouton', registration:'Point d’origine', createSymbol:'Créer le symbole',
+    clipNote:'Les noms des occurrences restent accessibles à l’intérieur du nouveau clip.',
+    buttonNote:'Les quatre états reprennent la sélection. Les boutons ne conservent pas les noms des enfants.',
+    convertNote:'Seule l’image active est convertie. Le symbole prend la place de l’objet au premier plan. Vérifiez les chemins utilisés dans vos scripts.',
+    symbolConflict:'Choisissez un nom de symbole disponible.', noId:'Aucun identifiant de symbole disponible dans ce SWF.',
+    buttonMorph:'Conservez un MovieClip pour préserver les formes interpolées.',
+    parts:(n,f)=>n+' objet'+(n>1?'s':'')+' · Image '+f, splitLayers:'Calques créés',
     otherDrafts:n=>n+' autre'+(n>1?'s timelines modifiées':' timeline modifiée'),
     rulerTitle:'Repères fixes', vertical:'＋ Vertical', horizontal:'＋ Horizontal', rulerPosition:'Position (px)', center:'Centre',
     rulerHint:'Laisse la position vide pour centrer le repère. Glisse une ligne pour la déplacer, double-clique pour la retirer.',
     clearRulers:'Effacer les repères fixes', rulerLimit:'Maximum de 128 repères par timeline.',
-    breadcrumb:'Chemin du symbole', clipTitle:'Modifier le clip', enterClip:'Modifier ce MovieClip sur place (double-clic ou E) · Toutes les occurrences seront mises à jour',
+    breadcrumb:'Chemin du symbole', clipTitle:'Modifier le clip', enterClip:'Modifier ce symbole sur place (double-clic ou E) · Toutes les occurrences seront mises à jour',
     singular:'Ce clip est aplati. Rétablis son échelle pour pouvoir le modifier sur la scène.',
     freeTitle:'Transformation', freeTool:'Transformation libre (Q) · Maj+clic pour sélectionner plusieurs objets',
     freeHint:'Maj pour contraindre · Alt pour transformer autour du pivot · Ctrl sur un côté pour incliner',
@@ -96,11 +108,21 @@ const messages = {
       t && `${t} texte${t > 1 ? 's modifiés' : ' modifié'}`].filter(Boolean).join(' · '),
   },
   en: {
+    objects:'Objects', objectMenu:'Selection actions', groupObjects:'Group', grouped:'Group',
+    ungroupKey:'Ctrl+Shift+G', distributeKey:'Ctrl+Shift+D', distribute:'Distribute to layers',
+    makeSymbol:'Symbol…', convertTitle:'Convert to symbol', symbolName:'Library name',
+    kindTitle:'Type', buttonType:'Button', registration:'Registration', createSymbol:'Create symbol',
+    clipNote:'Instance names remain accessible inside the new clip.',
+    buttonNote:'All four states start with this selection. Buttons do not preserve child instance names.',
+    convertNote:'Only the current frame is converted. The symbol replaces the frontmost selected object. Check paths used in your scripts.',
+    symbolConflict:'Choose an available symbol name.', noId:'No symbol ID is available in this SWF.',
+    buttonMorph:'Use a MovieClip to preserve interpolated shapes.',
+    parts:(n,f)=>n+' object'+(n>1?'s':'')+' · Frame '+f, splitLayers:'Layers created',
     otherDrafts:n=>n+' other edited timeline'+(n>1?'s':''),
     rulerTitle:'Fixed guides', vertical:'＋ Vertical', horizontal:'＋ Horizontal', rulerPosition:'Position (px)', center:'Center',
     rulerHint:'Leave the position blank to center the guide. Drag a line to move it or double-click to remove it.',
     clearRulers:'Clear fixed guides', rulerLimit:'Up to 128 fixed guides per timeline.',
-    breadcrumb:'Symbol path', clipTitle:'Edit clip', enterClip:'Edit this MovieClip in place (double-click or E) · Updates all instances',
+    breadcrumb:'Symbol path', clipTitle:'Edit clip', enterClip:'Edit this symbol in place (double-click or E) · Updates all instances',
     singular:'This clip is flattened. Restore its scale to edit it in place.',
     freeTitle:'Transform', freeTool:'Free transform (Q) · Shift+click to select multiple objects',
     freeHint:'Shift to constrain · Alt to transform around the pivot · Ctrl on a side to skew',
@@ -185,6 +207,9 @@ let artwork, selection, fitView, view;
 const layers = new Map(), instances = new Map(), texts = new Map();
 const frameEdits = new Map(), symbols = new Map(), symbolImages = new Map();
 const sounds = new Map();
+const definitions=new Map(), enabled=new Map();
+let freeIds=[];
+const objectGroups=new Map(), layerNames=new Map();
 const layout = new Map(), newLayers = new Map(), original = new Map();
 let buttonMode = false, revision = 0, previewFrames = 1;
 const structural = () => buttonMode ? [] : [...layout.values()];
@@ -196,7 +221,7 @@ const nativeMasks = new Set();
 const isMask = d => masks.has(d) ? !!masks.get(d).end : nativeMasks.has(d);
 const blocked = depth => hidden.has(depth) || locked.has(depth);
 const controls = { cells:new Map(), selectionVersion:0, order, hidden, locked, blocked, toggle: toggleLayer, reorder: moveLayer,
-  folders, guides, folded, hiddenGuides, isMask, folderAction, guideAction, editGuide,
+  folders, guides, folded, hiddenGuides, layerNames, isMask, folderAction, guideAction, editGuide,
   allFlagged: (folder, flags) => members(folder).every(d => flags.has(d)) };
 let clipboard, onion = false;
 const pendingGhosts = new Set(), requestedGhosts = new Set();
@@ -243,7 +268,7 @@ const matrixOf = i => editOf(i)?.matrix ?? i.matrix;
 const nameOf = i => editOf(i)?.name ?? i.name;
 const textOf = i => texts.get(i.character)?.text ?? originalTexts.get(i.character) ?? i.text;
 const added = () => frameEdits.get('added') ?? 0;
-const dirty = () => drawingChanged || texts.size > 0 || scopeDirty() || [...drafts.values()].some(d=>d.dirty);
+const dirty = () => drawingChanged || enabled.size > 0 || texts.size > 0 || scopeDirty() || [...drafts.values()].some(d=>d.dirty);
 const scopeDirty = () => instances.size > 0 || sounds.size > 0 || added() > 0 ||
   layout.size > 0 || order.size > 0 || masks.size > 0 || designDirty;
 const px = twips => twips / 20;
@@ -255,11 +280,11 @@ const drafts = new Map(), trail = [];
 const rulers = new Map();
 let rulerId=0;
 const scopeState = [instances, frameEdits, layout, newLayers, sounds, order, hidden, locked, rulers,
-  folders, guides, folded, hiddenGuides, masks];
+  folders, guides, folded, hiddenGuides, masks, objectGroups, layerNames];
 let pendingNavigation, plane = stage, stageRect;
 const scope = () => trail.at(-1);
-const canEnter = i => i && (i.type==='DefineSprite' || i.type==='MovieClip' ||
-  symbols.get(i.character)?.type==='MovieClip') && !trail.some(c=>c.id===i.character);
+const canEnter = i => i && ['MovieClip','DefineSprite','DefineButton','DefineButton2']
+  .includes(symbols.get(i.character)?.type ?? i.type) && !trail.some(c=>c.id===i.character);
 function paintCrumbs() {
   const crumbs=$('crumbs');
   crumbs.replaceChildren();
@@ -293,8 +318,8 @@ function projectPayload(except) {
     else if (draft.dirty && id!==except) clips.push(draft.payload);
   }
   if (scope().id===root) payload=timelinePayload();
-  else if (scopeDirty()) clips.push(timelinePayload());
-  return {...payload,clips,texts:[...texts.values()]};
+  else if (scope().id!==except && scopeDirty()) clips.push(timelinePayload());
+  return {...payload,clips,texts:[...texts.values()],definitions:liveSymbols()};
 }
 function snapshotContext(i) {
   const copy=artwork.cloneNode(true);
@@ -338,6 +363,16 @@ function loadScope(data, initial) {
     trail.push({id:data.scope??0,title:data.title,matrix:new DOMMatrix()});
   } else {
     if (!pendingNavigation || data.scope!==pendingNavigation.next.at(-1).id) return;
+    if (pendingNavigation.conversion) {
+      const {definition,changes,depth}=pendingNavigation.conversion;
+      pendingNavigation=null;
+      saving=false;
+      definitions.set(definition.id,definition);
+      batch(changes,[depth]);
+      select(depth);
+      reload(frame);
+      return;
+    }
     const {next,enter}=pendingNavigation;
     pendingNavigation=null;
     drafts.set(scope().id,{dirty:scopeDirty(),payload:timelinePayload(),selected,initialDesign,designDirty,
@@ -456,6 +491,7 @@ function toolState() {
   $('new-layer').disabled = !active;
   $('folder').disabled = !active || index < 0;
   const activeItem = item(), edit = activeItem && editOf(activeItem);
+  objectState(editable && activeItem);
   $('enter-clip').disabled = !editable || !canEnter(activeItem) || trail.length>=32 || group.size>1;
   $('edit-path').hidden = buttonMode;
   $('edit-path').disabled = buttonMode || !editable || (!activeItem && !guides.has(selected));
@@ -473,7 +509,9 @@ function toolState() {
 }
 
 function changed(changes = []) {
-  if (changes.some(c => c.target === guides || c.target === folders || c.target === rulers))
+  if (definitions.size && changes.some(c=>c.target===enabled || (c.target===instances &&
+      (definitions.has(c.before?.character) || definitions.has(c.after?.character))))) syncLibrary();
+  if (changes.some(c => [guides,folders,rulers,objectGroups,layerNames].includes(c.target)))
     designDirty = JSON.stringify(designData()) !== initialDesign;
   post('dirty', { value: dirty() });
   timeline.update(total, frame, selected);
@@ -501,11 +539,12 @@ function record(target, id, before, after) {
 }
 
 function change(target, id, after) { return { target, id, before: target.get(id), after }; }
-function batch(changes) {
+function batch(changes, afterSelection) {
+  if (objectGroups.size && !changes.some(c=>c.target===objectGroups)) pruneGroups(changes);
   changes = changes.filter(c => JSON.stringify(c.before) !== JSON.stringify(c.after));
   if (!changes.length) return;
   for (const c of changes) apply(c, c.after);
-  undo.push({ changes, frame, selected, group:[...group] });
+  undo.push({ changes, frame, selected, group:[...group], afterSelection });
   let retained = 0;
   for (let i = undo.length - 1; i >= 0; --i) {
     retained += undo[i].changes.length;
@@ -526,13 +565,25 @@ function history(from, to, restore) {
   for (const c of entry.changes) apply(c, c[restore]);
   to.push(entry);
   updateFrameCount();
-  selected = entry.selected;
+  const restored=restore==='after' ? entry.afterSelection : undefined;
+  selected = restored ? restored.at(-1) : entry.selected;
   clearGroup();
-  if (frame===entry.frame) group=new Set(entry.group);
-  if (!buttonMode && entry.changes.some(c => c.target === layout)) reload(entry.frame);
-  else if (frame !== entry.frame) request(entry.frame);
-  else if (current) present(current, false);
+  const selection=restored ?? entry.group;
+  if (selection.length>1) group=new Set(selection);
   changed(entry.changes);
+  // A symbol might have been undone before navigating into a different timeline.
+  if (restore==='after' && entry.changes.some(c=>c.target===enabled)) {
+    frame=entry.frame;
+    const focus=scope().id;
+    pendingNavigation={next:trail.slice(),enter:false};
+    saving=true;
+    state(labels.loading);
+    post('navigate',{...projectPayload(focus),focus});
+    return;
+  }
+  if (!buttonMode && entry.changes.some(c => c.target === layout)) reload(entry.frame,true);
+  else if (frame !== entry.frame) request(entry.frame,true);
+  else if (current) present(current, false);
 }
 
 function normalized(i, fields) {
@@ -571,10 +622,10 @@ function remember(data) {
   }
 }
 
-function request(number) {
+function request(number, restoreSelection=false) {
   if (!ready || saving || !Number.isFinite(number)) return;
   if (gesture) endGesture(false);
-  if (number!==frame) clearGroup();
+  if (number!==frame && !restoreSelection) clearGroup();
   frame = Math.max(1, Math.min(total, Math.round(number)));
   if (controls.cells.size && !controls.cells.has(key(selected)) && anchor?.frame !== frame) setCells();
   $('frame').value = frame;
@@ -765,17 +816,28 @@ function selectedItems() {
   return i && !blocked(i.depth)?[i]:[];
 }
 function selectGroup(depths,reveal=false) {
-  const values=[...new Set(depths)].filter(d=>!blocked(d));
+  const index=groupIndex(objectGroups.get(frame));
+  const expanded=new Set();
+  for (const d of depths) {
+    if (expanded.has(d)) continue;
+    for (const member of index.get(d)??[d]) expanded.add(member);
+  }
+  const values=[...expanded].filter(d=>!blocked(d));
   if (values.length>1) setPathTool(false);
   select(values.at(-1)??null,reveal,true,false,values);
   state();
 }
 function chooseObject(depth,toggle) {
-  if (!toggle) return select(depth,true);
+  const members=groupIndex(objectGroups.get(frame)).get(depth);
+  if (!toggle && !members) return select(depth,true);
   if (blocked(depth)) return;
-  const depths=new Set(selectedItems().map(i=>i.depth));
-  if (!depths.delete(depth)) depths.add(depth);
-  selectGroup(depths,true);
+  const depths=new Set(toggle ? selectedItems().map(i=>i.depth) : []);
+  const remove=depths.has(depth);
+  for (const d of members??[depth]) {
+    if (remove) depths.delete(d);
+    else depths.add(d);
+  }
+  selectGroup([...depths],true);
 }
 function screenScale() {
   const m=plane.getScreenCTM();
@@ -973,12 +1035,195 @@ $('clear-rulers').onclick=()=>{
   drawRulers();
 };
 
+// Grouping only affects editor selection. SWF placement depths and the
+// ActionScript parent chain must stay untouched until a structural command.
+function pruneGroups(changes) {
+  const dropped=new Set(), removed=new Map();
+  for (const {target,id,before,after} of changes) {
+    if ((target===newLayers && !after) || (target===layout && after?.from===0))
+      dropped.add(target===newLayers?id:after.depth);
+    if (target!==instances || (!after?.remove && !(before?.character && !after) &&
+        !(after?.character && before?.character!==after.character))) continue;
+    const {depth,frame:n}=after??before;
+    if (!objectGroups.has(n)) continue;
+    if (!removed.has(n)) removed.set(n,new Set());
+    removed.get(n).add(depth);
+  }
+  for (const [n,trees] of objectGroups) {
+    if (!dropped.size && !removed.has(n)) continue;
+    const keep=remapGroups(trees,d=>!dropped.has(d) && !removed.get(n)?.has(d) ? d : null);
+    changes.push(change(objectGroups,n,keep.length?keep:undefined));
+  }
+}
+
+function objectState(active) {
+  const items=active ? (group.size>1 ? selectedItems() : [active]) : [];
+  const depths=items.map(i=>i.depth);
+  const trees=objectGroups.get(frame);
+  const available=items.length>0 && (group.size<2 || group.size===items.length);
+  const multiple=available && items.length>1;
+  const join=multiple && (!trees || regroup(trees,depths));
+  const split=multiple && trees && regroup(trees,depths,true);
+  $('object-menu').disabled=!available;
+  $('group-objects').disabled=!join;
+  $('ungroup-objects').disabled=!split;
+  $('group-toggle').disabled=!join && !split;
+  $('group-toggle').textContent=join ? labels.groupObjects : labels.ungroup;
+  $('make-symbol').disabled=$('convert-symbol').disabled=!available || !freeIds.length;
+  $('make-layers').disabled=$('distribute-objects').disabled=!available;
+}
+
+function regroupSelection(split) {
+  const depths=selectedItems().map(i=>i.depth);
+  const trees=regroup(objectGroups.get(frame),depths,split);
+  if (!trees) return;
+  batch([change(objectGroups,frame,trees.length ? trees : undefined)]);
+  showList();
+  showSelection();
+}
+
+function liveSymbols() {
+  if (!definitions.size) return [];
+  const timelines=[{scope:scope().id,instances:instances.values()}];
+  for (const draft of drafts.values()) if (draft.dirty) timelines.push(draft.payload);
+  return usedSymbols(definitions,enabled.keys(),timelines);
+}
+
+function syncLibrary() {
+  for (const id of definitions.keys()) symbols.delete(id);
+  const categories=new Map();
+  for (const s of symbols.values()) if (s.category) categories.set(s.type,s.category);
+  for (const def of liveSymbols()) {
+    const type=def.button ? 'DefineButton2' : 'MovieClip';
+    const category=categories.get(type) ??
+      (def.button ? labels.buttonType : type);
+    symbols.set(def.id,{character:def.id,type,name:def.name,category});
+  }
+  const filter=$('symbol-category');
+  const current=filter.value;
+  filter.replaceChildren(new Option(labels.all, ''), ...[...new Set(
+    [...symbols.values()].map(entry => entry.category).filter(Boolean)
+  )].sort((a, b) => a.localeCompare(b)).map(category => new Option(category, category)));
+  if ([...filter.options].some(o=>o.value===current)) filter.value=current;
+}
+
+function removal(d) {
+  return change(instances,key(d),baseKey(d,frame)?.[1] ? {frame,depth:d,remove:true} : undefined);
+}
+
+function selectionPlan() {
+  const rows=timeline.depths();
+  const byDepth=new Map(selectedItems().map(i=>[i.depth,i]));
+  const depths=rows.filter(d=>byDepth.has(d));
+  if (!depths.length || depths.length!==byDepth.size) return;
+  if (depths.some(d=>isMask(d) || ((masks.size || nativeMasks.size) && !canReorder(rows,d,depths[0])))) return state(labels.maskBoundary,true);
+  const poses=depths.map(d=>copyPose(d,frame));
+  if (poses.some(p=>!p)) return state(labels.conflict,true);
+  return {rows,depths,poses,byDepth};
+}
+
+function distributeSelection() {
+  const plan=selectionPlan();
+  if (!plan) return;
+  const {rows,depths,poses,byDepth}=plan;
+  const layout=distribute(rows,depths,nextDepth());
+  if (!layout) return state(labels.noDepth,true);
+  const changes=[change(order,'rows',layout.order)];
+  const taken=new Set(layerNames.values()), suffixes=new Map();
+  for (const [index,d] of depths.entries()) {
+    const depth=layout.destinations.get(d);
+    // New tracks start above the highest native mask. Do not silently
+    // change the clipping range when interleaving them with existing tracks.
+    if ((masks.size || nativeMasks.size) && !canReorder(layout.order,depth,d)) return state(labels.maskBoundary,true);
+    const i=byDepth.get(d);
+    const base=(nameOf(i) || i.symbol || i.type+' #'+i.character).slice(0,56);
+    let name=base, suffix=suffixes.get(base)??2;
+    while (taken.has(name)) name=base+' '+suffix++;
+    suffixes.set(base,suffix);
+    taken.add(name);
+    changes.push(change(newLayers,depth,true),change(layerNames,depth,name),
+      change(instances,key(depth),{...poses[index],frame,depth}),removal(d));
+    if (folders.has(d)) changes.push(change(folders,depth,folders.get(d)));
+  }
+  const dest=[...layout.destinations.values()];
+  batch(changes,dest);
+  for (const d of dest) { hidden.delete(d); locked.delete(d); }
+  selectGroup(dest);
+  present(current,false);
+  state(labels.splitLayers+' · '+dest.length);
+}
+
+function convertSelection() {
+  const plan=selectionPlan();
+  if (!plan) return;
+  const {depths,poses,byDepth}=plan;
+  const depth=depths[0];
+  let id;
+  for (const [first,last] of freeIds) {
+    let candidate=first;
+    while (candidate<=last && definitions.has(candidate)) ++candidate;
+    if (candidate<=last) { id=candidate; break; }
+  }
+  if (!id) return state(labels.noId,true);
+  const names=[...symbols.values()].map(s=>s.name).filter(Boolean);
+  symbolDialog({labels,poses,frame,names,stage,measure:()=>bounds([...byDepth.values()].map(boxOf)),
+    submit(name,button,{x,y,instances:parts}) {
+      const focus=scope().id;
+      const definition={id,name,button,frame:1,source:focus,instances:parts};
+      const changes=[change(enabled,id,true),...depths.slice(1).map(removal),
+        change(instances,key(depth),{frame,depth,x,y,character:id,replace:!!baseKey(depth,frame)?.[1]})];
+      const payload=projectPayload(focus);
+      payload.definitions.push(definition);
+      pendingNavigation={next:trail.slice(),enter:false,conversion:{definition,changes,depth}};
+      saving=true;
+      state(labels.loading);
+      post('navigate',{...payload,focus});
+    }});
+}
+
+const objectMenu=$('object-tools');
+function placeObjectMenu(x,y) {
+  objectMenu.style.left=Math.max(4,Math.min(innerWidth-348,x))+'px';
+  objectMenu.style.top=Math.max(4,Math.min(innerHeight-197,y))+'px';
+}
+$('object-menu').onclick=()=>{
+  const rect=$('object-menu').getBoundingClientRect();
+  placeObjectMenu(rect.left,rect.bottom+5);
+};
+for (const area of [canvas,$('instances')]) area.addEventListener('contextmenu',event=>{
+  if (saving || gesture || current?.frame!==frame) return;
+  const node=event.target.closest('[data-depth]');
+  if (!node || (area===canvas && !artwork.contains(node))) return;
+  event.preventDefault();
+  setPlaying(false);
+  const depth=Number(node.dataset.depth);
+  if (blocked(depth)) return;
+  if (!group.has(depth)) chooseObject(depth,false);
+  placeObjectMenu(event.clientX,event.clientY);
+  objectMenu.showPopover();
+});
+for (const [id,command] of [
+  ['group-objects',()=>regroupSelection(false)],['ungroup-objects',()=>regroupSelection(true)],
+  ['convert-symbol',convertSelection],['distribute-objects',distributeSelection]
+]) $(id).onclick=()=>{
+  if (saving || gesture || current?.frame!==frame) return;
+  if (objectMenu.matches(':popover-open')) objectMenu.hidePopover();
+  setPlaying(false);
+  cancelPlacement();
+  setPathTool(false);
+  command();
+};
+$('group-toggle').onclick=()=> $($('group-objects').disabled?'ungroup-objects':'group-objects').click();
+$('make-symbol').onclick=()=>$('convert-symbol').click();
+$('make-layers').onclick=()=>$('distribute-objects').click();
+
 function showList() {
   if (current?.frame !== frame) return;
   const list = $('instances');
   const offset = list.scrollTop;
   const query = $('search').value.trim().toLocaleLowerCase();
   const all = displayed();
+  const index=groupIndex(objectGroups.get(frame));
   const visible = all.filter(i => !query ||
     `${nameOf(i)} ${i.symbol ?? ''} ${i.type ?? ''} #${i.character} ${i.depth}`.toLocaleLowerCase().includes(query));
   const fragment = document.createDocumentFragment();
@@ -986,6 +1231,7 @@ function showList() {
     const button = document.createElement('button');
     button.className = 'instance';
     button.dataset.depth = i.depth;
+    if (index.has(i.depth)) button.dataset.grouped='';
     button.setAttribute('aria-pressed', i.depth === selected || group.has(i.depth));
     const depth = document.createElement('span');
     depth.className = 'depth';
@@ -994,7 +1240,7 @@ function showList() {
     const name = document.createElement('strong');
     name.textContent = nameOf(i) || i.symbol || labels.unnamed;
     const type = document.createElement('small');
-    type.textContent = [`${i.type ?? ''} #${i.character}`, (masks.has(i.depth) ? isMask(i.depth) : i.mask) && labels.mask, !i.visible && labels.hidden]
+    type.textContent = [index.has(i.depth) && labels.grouped, `${i.type ?? ''} #${i.character}`, (masks.has(i.depth) ? isMask(i.depth) : i.mask) && labels.mask, !i.visible && labels.hidden]
       .filter(Boolean).join(' · ');
     button.title = `${name.textContent} · ${type.textContent}`;
     identity.append(name, type);
@@ -1229,14 +1475,23 @@ function cancelPlacement() {
 function designData(depths) {
   const values = map => [...map].filter(([d]) => !depths || depths.has(d))
     .map(([d,value]) => [depths?.get(d) ?? d, value]).sort(([a],[b]) => a-b);
-  return {folders: values(folders), guides: values(guides), rulers:[...rulers.values()]};
+  const groups=[...objectGroups].map(([n,trees])=>[n,remapGroups(trees,d=>depths?depths.get(d):d)])
+    .filter(([,trees])=>trees.length).sort(([a],[b])=>a-b);
+  return {folders: values(folders), guides: values(guides), rulers:[...rulers.values()], layers:values(layerNames), groups};
 }
 function restoreDesign(data) {
+  objectGroups.clear();
+  layerNames.clear();
+  if (Array.isArray(data?.groups)) for (const row of data.groups) {
+    if (!Array.isArray(row) || !Number.isInteger(row[0]) || row[0]<1 || row[0]>65535) continue;
+    const trees=remapGroups(row[1],d=>original.has(d) ? d : null);
+    if (trees.length) objectGroups.set(row[0],trees);
+  }
   folders.clear();
   guides.clear();
   rulers.clear();
   for (const guide of readRulers(data?.rulers)) rulers.set(++rulerId,guide);
-  for (const [map, list] of [[folders,data?.folders],[guides,data?.guides]]) {
+  for (const [map, list] of [[folders,data?.folders],[guides,data?.guides],[layerNames,data?.layers]]) {
     if (!Array.isArray(list)) continue;
     for (const row of list) {
       if (!Array.isArray(row) || !original.has(row[0])) continue;
@@ -1378,7 +1633,7 @@ canvas.addEventListener('dblclick', event => {
       return;
     }
     const node=hit?.closest('[data-depth]');
-    if (node && artwork?.contains(node) && canEnter(item()) && +node.dataset.depth===selected) navigate();
+    if (node && group.size<2 && artwork?.contains(node) && canEnter(item()) && +node.dataset.depth===selected) navigate();
     return;
   }
   const context = pathMode && pathContext();
@@ -1657,7 +1912,7 @@ function showOnion() {
 }
 
 
-function reload(n) {
+function reload(n, restoreSelection=false) {
   pendingGhosts.clear();
   requestedGhosts.clear();
   revision++;
@@ -1666,7 +1921,7 @@ function reload(n) {
   current = null;
   cache.clear();
   cacheSize = 0;
-  request(n);
+  request(n,restoreSelection);
 }
 
 function nextDepth() {
@@ -1698,7 +1953,7 @@ $('drop-layer').onclick = () => {
   if (!timeline.track(depth)) return;
   const changes = [];
   if (newLayers.has(depth)) changes.push(change(newLayers, depth));
-  for (const map of [folders, guides, masks]) if (map.has(depth)) changes.push(change(map, depth));
+  for (const map of [folders, guides, masks, layerNames]) if (map.has(depth)) changes.push(change(map, depth));
   for (const [d, mask] of masks) if (mask.end === depth) changes.push(change(masks, d, {end:0}));
   for (const [id, edit] of instances) if (edit.depth === depth) changes.push(change(instances, id));
   for (const [id, move] of layout) if (move.depth === depth) changes.push(change(layout, id));
@@ -1807,6 +2062,9 @@ function moveKey(depth, from, to) {
     targets.set(key(d,b),updated);
   }
   for (const [id,value] of targets) changes.push(change(instances,id,value));
+  if (objectGroups.size)
+    for (const [n,trees] of retimeGroups(objectGroups,plan))
+      changes.push(change(objectGroups,n,trees.length ? trees : undefined));
   setCells(next,{depth,frame:to});
   batch(changes);
   select(depth,false,true,true);
@@ -2063,7 +2321,7 @@ canvas.addEventListener('pointerdown', event => {
         event.preventDefault();
         return;
       }
-      if (!group.has(depth)) select(depth,true);
+      if (!group.has(depth)) chooseObject(depth,false);
       if (!blocked(depth)) gesture=beginTransform(event.pointerId,p,'move');
     } else if (item() && layers.get(selected)?.dataset.maskDepth!==undefined) {
       gesture=beginTransform(event.pointerId,p,'move');
@@ -2125,7 +2383,7 @@ $('instances').addEventListener('click', event => {
 });
 $('instances').ondblclick=event=>{
   const row=event.target.closest('[data-depth]');
-  if (row && +row.dataset.depth===selected && canEnter(item())) navigate();
+  if (row && group.size<2 && +row.dataset.depth===selected && canEnter(item())) navigate();
 };
 $('add-symbol').onclick = openLibrary;
 $('cancel-library').onclick = () => $('library').close();
@@ -2236,7 +2494,7 @@ $('discard-edits').onclick = () => post('close');
 $('save').onclick = save;
 
 document.addEventListener('keydown', event => {
-  if ($('motion').open || $('organize').open || $('ruler-options').matches(':popover-open')) return;
+  if ($('symbol-dialog').open || $('motion').open || $('organize').open || $('ruler-options').matches(':popover-open')) return;
   if (event.ctrlKey && event.key.toLowerCase() === 's') {
     event.preventDefault();
     save();
@@ -2248,6 +2506,15 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     return;
   }
+  const command = !event.altKey && (event.key==='F8' ? 'convert-symbol' :
+    event.ctrlKey && event.key.toLowerCase()==='g' ? (event.shiftKey ? 'ungroup-objects' : 'group-objects') :
+    event.ctrlKey && event.shiftKey && event.key.toLowerCase()==='d' ? 'distribute-objects' : null);
+  if (command) {
+    event.preventDefault();
+    if (!event.repeat) $(command).click();
+    return;
+  }
+  if (objectMenu.matches(':popover-open')) return;
   if (!event.ctrlKey && !event.altKey && !buttonMode && event.key.toLowerCase()==='p') {
     if (!event.repeat) $('edit-path').click();
     return;
@@ -2334,10 +2601,9 @@ host?.addEventListener('message', ({ data }) => {
     case 'open':
       localize(data.locale);
       drafts.clear(); trail.length=0; symbols.clear();
+      definitions.clear(); enabled.clear(); freeIds=data.freeIds??[];
       for (const entry of data.symbols ?? []) symbols.set(entry.character, entry);
-      $('symbol-category').replaceChildren(new Option(labels.all, ''), ...[...new Set(
-        [...symbols.values()].map(entry => entry.category).filter(Boolean)
-      )].sort((a, b) => a.localeCompare(b)).map(category => new Option(category, category)));
+      syncLibrary();
       fps = data.fps;
       loadScope(data,true);
       break;

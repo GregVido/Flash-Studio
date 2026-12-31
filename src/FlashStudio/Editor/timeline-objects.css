@@ -1,0 +1,40 @@
+#object-tools {
+  margin:0; width:min(340px,95vw); padding:5px; background:var(--panel); color:var(--text);
+  border:1px solid var(--line); border-radius:9px; box-shadow:0 12px 26px #0005;
+}
+#object-tools button {
+  width:100%; display:flex; align-items:center; justify-content:space-between; gap:20px;
+  padding:8px; background:none; border-color:transparent;
+}
+#object-tools button span {display:inline;}
+#object-tools button:hover:enabled {background:var(--control);}
+#object-tools hr {border:none; border-top:1px solid var(--line); margin:4px;}
+#object-tools kbd, #symbol-form kbd {font:12px 'Segoe UI',sans-serif; color:var(--muted);}
+#group-fields .group-actions {margin-top:8px;}
+.group-actions button {flex:auto;}
+#group-toggle, #convert-heading, .instance[data-grouped] .depth {color:var(--accent);}
+.instance[data-grouped] {box-shadow:inset 3px 0 var(--accent);}
+#symbol-dialog {padding:0; width:min(430px,94vw);}
+#symbol-form header {font-size:17px; padding:16px 21px;}
+#symbol-form header svg {color:var(--accent);}
+#symbol-form kbd {margin-left:auto;}
+#symbol-form > section {padding:18px 22px; display:grid; gap:13px;}
+#symbol-form label {display:grid; gap:6px;}
+#symbol-form fieldset {border:0; margin:0; padding:0; display:flex; gap:8px;}
+#symbol-form legend {padding:0; margin-bottom:6px;}
+#symbol-form fieldset label {align-items:center; display:flex; padding:9px; border:1px solid var(--line); border-radius:7px; cursor:pointer; flex:1;}
+#symbol-form fieldset label:has(:checked) {background:var(--selected); border-color:var(--accent);}
+#symbol-form input[type=radio] {width:auto; accent-color:var(--accent);}
+#symbol-form .registration {
+  display:flex; align-items:center; justify-content:flex-start; gap:24px;
+  background:var(--base); border-radius:8px; padding:14px; margin:0;
+}
+#symbol-form .registration section {display:grid; gap:5px;}
+#registration-grid {display:grid; grid-template-columns:repeat(3,21px); gap:5px; margin:0;}
+#registration-grid button {background:var(--control); width:21px; height:21px; padding:0; border-radius:4px;}
+#registration-grid button[aria-pressed=true] {border-color:var(--accent); background:var(--accent); box-shadow:inset 0 0 0 4px var(--base);}
+#definition-warning {margin:0; color:var(--accent);}
+#definition-warning:empty {display:none;}
+#symbol-form footer {justify-content:flex-end; padding:12px 20px; font-size:13px; color:var(--text); background:var(--base);}
+@container (width < 1020px) { .stage-bar > button:not(#add-symbol,#object-menu) span, #edit-path span {display:none;} }
+@container (width < 630px) { .stage-bar > button {padding-inline:6px;} .stage-bar {gap:4px;} }

@@ -8,6 +8,59 @@ import { movePoint, splitNear, poseSampler } from '../src/FlashStudio/Editor/tim
 import { panelRect } from '../src/FlashStudio/Editor/timeline-docks.js';
 import { bounds, center, project, alignmentIndex, snap, applyTransform, transformGesture } from '../src/FlashStudio/Editor/timeline-transform.js';
 import { readRulers } from '../src/FlashStudio/Editor/timeline-rulers.js';
+import { groupIndex, regroup, remapGroups, retimeGroups, distribute, symbolParts, usedSymbols } from '../src/FlashStudio/Editor/timeline-objects.js';
+
+{
+  const pair=regroup([], [7,3]);
+  const nested=regroup(pair,[3,7,9]);
+  assert.deepEqual(groupIndex(nested).get(3),[7,3,9]);
+  assert.equal(regroup(nested,[7,3,9]),null);
+  assert.equal(regroup(nested,[7,4]),null);
+  assert.equal(regroup(nested,[9],true),null);
+  assert.deepEqual(regroup(nested,[7,3,9],true),pair);
+  assert.deepEqual(regroup(pair,[7,3],true),[]);
+  const moved=retimeGroups(new Map([[1,nested],[2,pair]]),[1,2].flatMap(from=>
+    [7,3].map(depth=>({depth,from,to:from+1}))));
+  assert.deepEqual(moved.get(1),[]);
+  assert.deepEqual(moved.get(2),pair);
+  assert.deepEqual(moved.get(3),pair);
+  assert.deepEqual(remapGroups(nested,d=>d===3?null:d+10),[[17,19]]);
+  assert.deepEqual(remapGroups([[1,2,2,0],[1,3],[4,5]],d=>d),[[1,2],[4,5]]);
+  const plan=distribute([7,5,3],[3,7],8);
+  assert.deepEqual(plan.order,[9,7,5,8,3]);
+  assert.deepEqual([...plan.destinations],[[7,9],[3,8]]);
+  const remap=physicalDepths(plan.order);
+  assert.ok(remap.get(9)>remap.get(5) && remap.get(5)>remap.get(8));
+  assert.equal(distribute([1,2],[1,2],65535),null);
+  assert.equal(distribute([1],[2],2),null);
+
+  const poses=[{character:4,x:-200,y:40,matrix:[0,-1,-1,.25],name:'front',sourceFrame:7,sourceDepth:12},
+    {character:3,x:25,y:37,matrix:[1,0,0,1],ratio:0}];
+  const box={x:-250,y:-30,width:400,height:120};
+  for (let r=0;r<9;++r) {
+    const {x,y,instances}=symbolParts(poses,box,r,false);
+    assert.equal(x,[-250,-50,150][r%3]);
+    assert.equal(y,[-30,30,90][Math.floor(r/3)]);
+    assert.deepEqual(instances.map(i=>i.depth),[1,2]);
+    assert.equal(instances[1].sourceFrame,7);
+    assert.equal(instances[1].sourceDepth,12);
+    assert.equal(instances[1].name,'front');
+    assert.equal(instances[0].ratio,0);
+    for (const [j,p] of poses.entries()) {
+      const local=instances[1-j];
+      assert.equal(local.x+x,p.x);
+      assert.equal(local.y+y,p.y);
+      assert.deepEqual(local.matrix,p.matrix);
+    }
+  }
+  assert.ok(!('name' in symbolParts(poses,box,4,true).instances[1]));
+  const library=new Map([[5,{id:5,source:0,instances:poses}],[6,{id:6,source:0,instances:[{character:5}]}],
+    [7,{id:7,source:6,instances:[]}]]);
+  assert.deepEqual(usedSymbols(library,[],[]),[]);
+  assert.deepEqual(usedSymbols(library,[7],[]).map(d=>d.id),[5,6,7]);
+  assert.deepEqual(usedSymbols(library,[],[{scope:0,instances:[{character:6}]}]).map(d=>d.id),[5,6]);
+  console.log('Nested groups, layer distribution, symbol registration and draft dependencies passed.');
+}
 
 {
   const box=bounds([{x:0,y:0,width:20,height:30},{x:80,y:30,width:20,height:20}]);

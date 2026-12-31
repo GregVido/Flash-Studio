@@ -89,9 +89,14 @@ Double-click a **MovieClip** or select it and press **E** to edit it in place. T
 | On the stage | Controls |
 | --- | --- |
 | Selection | Drag a marquee or **Shift+click** on the stage or in the instance list. **Ctrl+A** selects the available objects on the frame. |
+| Groups | **Ctrl+G** groups the selection on the current frame. Click a member to move or transform the group. **Ctrl+Shift+G** removes one level of grouping. SWF Nova stores groups locally and leaves ActionScript paths intact. |
+| Convert to symbol | Press **F8**, enter a name and choose one of nine registration points. A **MovieClip** keeps child instance names. A **button** starts with four editable states. Reuse the symbol through **Add resource**. |
+| Distribute to layers | **Ctrl+Shift+D** moves each selected object to a separate named layer. Adjacent frames retain their objects. **Ctrl+Z** undoes the entire operation. |
 | Free transform | Press **Q** for handles. Drag a corner to resize or the top circle to rotate. **Shift** preserves proportions or snaps rotation to 15° steps. Move the center pivot and hold **Alt** to resize around it. **Ctrl** on a side handle skews the selection. |
 | Alignment | **S** toggles snapping to edges and centers. Use the six controls in **Properties** to align objects within the selection. |
 | Fixed guides | Open the arrow beside **Guides** to place a line at a pixel coordinate. Drag the line to adjust it or double-click to remove it. These guides are stored in the timeline's local settings. |
+
+Open **Objects** or right-click an instance for the same commands. **F8** converts the current frame and places the symbol at the depth of the frontmost selected object. Check any scripts that access the children by path after conversion.
 
 **Ctrl+B** toggles the sidebar. **Ctrl+Enter** opens the stage or the selected editable asset. Drag the dividers to resize the library, preview timeline, layer strip or properties panel. Double-click a divider to restore its default size.
 

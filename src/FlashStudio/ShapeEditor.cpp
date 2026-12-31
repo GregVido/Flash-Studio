@@ -354,16 +354,19 @@ static void apply_texts(TimelineBatch& batch, const JsonObject& payload)
     }
 }
 
-static unsigned apply_timeline(TimelineBatch& batch, const JsonObject& payload, unsigned id)
+static unsigned apply_timeline(TimelineBatch& batch, const JsonObject& payload, unsigned id,
+    std::optional<unsigned> style_source = {})
 {
     const auto movie = batch.movie;
     const auto scope = timeline_scope(*movie, id);
+    const auto source = style_source ? timeline_scope(*movie, *style_source) : scope;
     std::shared_ptr<const flash::Movie> edited;
     std::vector<std::size_t> insertions, tag_positions;
     std::string design;
     unsigned target_frame;
     auto& removed_actions = batch.removed_actions;
     const auto existing = flash::timeline::edit_count(*movie, scope);
+    const auto source_count = style_source ? flash::timeline::edit_count(*movie, source) : existing;
     if (payload.HasKey(L"design"))
     {
         design = winrt::to_string(payload.GetNamedObject(L"design").Stringify());
@@ -413,7 +416,7 @@ static unsigned apply_timeline(TimelineBatch& batch, const JsonObject& payload, 
         edit.motion = item.GetNamedBoolean(L"motion", false);
         edit.replace = item.GetNamedBoolean(L"replace", false);
         if (item.HasKey(L"sourceFrame"))
-            copies.push_back({static_cast<unsigned>(integer(item.GetNamedNumber(L"sourceFrame"), 1, existing)),
+            copies.push_back({static_cast<unsigned>(integer(item.GetNamedNumber(L"sourceFrame"), 1, source_count)),
                 static_cast<unsigned>(integer(item.GetNamedNumber(L"sourceDepth"), 1, UINT16_MAX)), i});
         if (item.HasKey(L"target"))
             edit.morph_target = integer(item.GetNamedNumber(L"target"), 1, UINT16_MAX);
@@ -430,7 +433,20 @@ static unsigned apply_timeline(TimelineBatch& batch, const JsonObject& payload, 
     }
 
     edited = movie;
-    flash::timeline::copy_styles(*edited, scope, copies, instances);
+    flash::timeline::copy_styles(*edited, source, copies, instances);
+    if (style_source && scope && flash::is_button_tag(movie->tags()[*scope].code))
+    {
+        // Initialize Up, Over, Down and Hit with independent records. Further
+        // edits to a state go through the ordinary button timeline.
+        const auto count = instances.size();
+        instances.reserve(count * 4);
+        for (unsigned frame = 2; frame <= 4; ++frame)
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                instances.push_back(instances[i]);
+                instances.back().frame = frame;
+            }
+    }
     std::vector<std::size_t> reordered;
     if (!changes.empty())
     {
@@ -526,6 +542,32 @@ static unsigned apply_timeline(TimelineBatch& batch, const JsonObject& payload, 
     if (!design.empty()) batch.designs[id] = std::move(design);
     batch.movie = std::move(edited);
     return target_frame;
+}
+
+static void apply_definitions(TimelineBatch& batch, const JsonArray& definitions)
+{
+    if (!definitions.Size()) return;
+    if (definitions.Size() > UINT16_MAX) invalid_drawing();
+    std::vector<flash::SymbolDraft> drafts;
+    for (unsigned i = 0; i < definitions.Size(); ++i)
+    {
+        const auto def = definitions.GetObjectAt(i);
+        drafts.push_back({static_cast<unsigned>(integer(def.GetNamedNumber(L"id"), 1, UINT16_MAX)),
+            winrt::to_string(def.GetNamedString(L"name")), def.GetNamedBoolean(L"button")});
+    }
+    // Reserve all draft IDs before bitmap and morph conversion allocates
+    // additional definitions. Only the original root End tag shifts here.
+    const auto original = batch.movie->tags().size();
+    batch.movie = std::make_shared<flash::Movie>(flash::declare_symbols(*batch.movie, drafts));
+    batch.positions.resize(original);
+    for (std::size_t i = 0; i < original; ++i) batch.positions[i] = i;
+    batch.positions.back() = batch.movie->tags().size() - 1;
+    for (unsigned i = 0; i < definitions.Size(); ++i)
+    {
+        const auto def = definitions.GetObjectAt(i);
+        const auto from = static_cast<unsigned>(integer(def.GetNamedNumber(L"source"), 0, UINT16_MAX));
+        apply_timeline(batch, def, drafts[i].id, from);
+    }
 }
 
 struct Workspace::ShapeEdit
@@ -706,6 +748,22 @@ fire_and_forget Workspace::edit_shape(std::optional<unsigned> timeline_frame, bo
             number(message, L"fps", flash::playback_fps(*session->movie));
             message.SetNamedValue(L"tracks", timeline_tracks(*session->movie, session->tag));
             number(message, L"scope", design_id);
+            JsonArray ranges;
+            if (movie->header().version >= 3)
+            {
+                try
+                {
+                    for (const auto& [first, last] : flash::available_character_ranges(*movie))
+                        ranges.Append(numbers({double(first), double(last)}));
+                }
+                catch (const std::runtime_error&)
+                {
+                    // A broken linkage table prevents safe ID allocation, but
+                    // should not prevent editing the existing timeline.
+                    ranges.Clear();
+                }
+            }
+            message.SetNamedValue(L"freeIds", ranges);
             attach_design(message, path, design_id, std::move(design));
             JsonArray symbols;
             const auto& tags = movie->tags();
@@ -1156,6 +1214,7 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
             if (navigating)
                 focus = static_cast<unsigned>(integer(payload.GetNamedNumber(L"focus"), 0, UINT16_MAX));
             TimelineBatch batch{ session->movie };
+            apply_definitions(batch, payload.GetNamedArray(L"definitions", JsonArray()));
             const auto clips = payload.GetNamedArray(L"clips", JsonArray());
             if (clips.Size() > UINT16_MAX) invalid_drawing();
             std::set<unsigned> seen{ root };
@@ -1175,7 +1234,7 @@ fire_and_forget Workspace::save_shape(std::shared_ptr<ShapeEdit> session, hstrin
             if (navigating)
             {
                 const auto tag = timeline_scope(*edited, focus);
-                if (focus != root && (!tag || edited->tags()[*tag].code != 39)) invalid_drawing();
+                if (focus != root && !tag) invalid_drawing();
                 JsonObject reply;
                 text(reply, L"action", L"scope");
                 number(reply, L"scope", focus);
