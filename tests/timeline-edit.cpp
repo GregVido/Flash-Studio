@@ -283,8 +283,49 @@ static void check_layers_and_morphs(bool nested)
 }
 
 
+static void check_nested_instances()
+{
+    const auto shape = create_shape(Movie::create({}, true), ShapePreset::ellipse, 48, 48, {255, 115, 22, 255});
+    const auto disk = *shape.movie.tags()[shape.tag].character_id;
+    const auto child = create_sprite(shape.movie);
+    const auto id = *child.movie.tags()[child.tag].character_id;
+    auto content = place_timeline_character(child.movie, child.tag, 1, disk, 0, 0, "left").movie;
+    content = place_timeline_character(content, content.character(id), 1, disk, 1440, 0, "right").movie;
+    content = append_timeline_frames(content, content.character(id), 3, false).movie;
+    const auto parent = create_sprite(content);
+    const auto holder = *parent.movie.tags()[parent.tag].character_id;
+    auto film = place_timeline_character(parent.movie, parent.tag, 1, id, 100, 200, "satellite").movie;
+    film = append_timeline_frames(film, film.character(holder), 7, false).movie;
+    film = place_timeline_character(film, film.character(holder), 2, id, 3400, 1700, "other").movie;
+    const auto before = edit_frame_preview(film, film.character(holder), 4).instances;
+    assert(before.size() == 2 && before[0].age == 3 && before[1].age == 2);
+    const auto pair = edit_frame_preview(film, film.character(id), 3).instances;
+    std::vector<SpriteInstanceEdit> edits;
+    for (const auto& item : pair)
+    {
+        SpriteInstanceEdit edit{3, item.depth};
+        edit.position = {960, item.x + 480};
+        edit.matrix = {0, 1, -1, 0};
+        edits.push_back(edit);
+    }
+    std::vector<std::size_t> remap;
+    auto updated = replace_timeline_frames(film, film.character(id), edits, remap);
+    assert(updated.character(holder) == remap.at(*film.character(holder)));
+    SpriteInstanceEdit translated{4, before[0].depth};
+    translated.position = {500, 300};
+    const auto saved = reopen(replace_timeline_frames(updated, updated.character(holder), {&translated, 1}, remap));
+    const auto instances = edit_frame_preview(saved, saved.character(holder), 4).instances;
+    assert(instances[0].character == id && instances[1].character == id);
+    assert(instances[0].x == 500 && instances[1].x == before[1].x);
+    const auto turned = edit_frame_preview(saved, saved.character(id), 3).instances;
+    assert(turned.size() == 2 && turned[0].matrix[1] == 1 && turned[1].matrix[2] == -1);
+    assert(turned[1].y - turned[0].y == 1440);
+    assert(edit_frame_preview(saved, saved.character(id), 4).instances[1].x == 1440);
+}
+
 int main()
 {
+    check_nested_instances();
     check_timeline(false);
     check_timeline(true);
     check_button(false);

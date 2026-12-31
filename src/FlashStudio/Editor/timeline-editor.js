@@ -5,6 +5,8 @@ import { movePoint, splitNear, poseSampler, pathHandles } from './timeline-path.
 import { curveEditor, geometry, validGuide } from './timeline-curves.js';
 import { initPanels, physicalDepths } from './timeline-panels.js';
 import { initDocks } from './timeline-docks.js';
+import { readRulers, paintRulers } from './timeline-rulers.js';
+import { bounds, project, center, anchors, alignmentIndex, grips, transformGesture, applyTransform } from './timeline-transform.js';
 
 const $ = id => document.getElementById(id);
 const host = window.chrome?.webview;
@@ -14,6 +16,19 @@ const canvas = $('canvas');
 const ns = 'http://www.w3.org/2000/svg';
 const messages = {
   fr: {
+    otherDrafts:n=>n+' autre'+(n>1?'s timelines modifiées':' timeline modifiée'),
+    rulerTitle:'Repères fixes', vertical:'＋ Vertical', horizontal:'＋ Horizontal', rulerPosition:'Position (px)', center:'Centre',
+    rulerHint:'Laisse la position vide pour centrer le repère. Glisse une ligne pour la déplacer, double-clique pour la retirer.',
+    clearRulers:'Effacer les repères fixes', rulerLimit:'Maximum de 128 repères par timeline.',
+    breadcrumb:'Chemin du symbole', clipTitle:'Modifier le clip', enterClip:'Modifier ce MovieClip sur place (double-clic ou E) · Toutes les occurrences seront mises à jour',
+    singular:'Ce clip est aplati. Rétablis son échelle pour pouvoir le modifier sur la scène.',
+    freeTitle:'Transformation', freeTool:'Transformation libre (Q) · Maj+clic pour sélectionner plusieurs objets',
+    freeHint:'Maj pour contraindre · Alt pour transformer autour du pivot · Ctrl sur un côté pour incliner',
+    groupCount:n=>n+' instances sélectionnées', removeGroup:'Retirer la sélection',
+    groupHint:'Aligne les objets sur les bords ou le centre de la sélection. Glisse le cercle central pour déplacer le pivot.',
+    leftEdge:'À gauche',rightEdge:'À droite',centerX:'Centrer horizontalement',topEdge:'En haut',bottomEdge:'En bas',centerY:'Centrer verticalement',
+    snapTitle:'Repères', snapTool:'Repères d’alignement magnétiques (S) · Alt pour les suspendre',
+    invalidTransform:'Transformation hors des limites du SWF.',
     floatPanel: 'Détacher', dockPanel: 'Rattacher', resetDock: 'Réinitialiser la disposition',
     dragPanel: 'Glisser vers un bord pour ancrer · Double-clic pour détacher ou rattacher',
     swapPanel: 'Changer de côté', swapRows: 'Inverser les panneaux', timePanel: 'Timeline',
@@ -81,6 +96,19 @@ const messages = {
       t && `${t} texte${t > 1 ? 's modifiés' : ' modifié'}`].filter(Boolean).join(' · '),
   },
   en: {
+    otherDrafts:n=>n+' other edited timeline'+(n>1?'s':''),
+    rulerTitle:'Fixed guides', vertical:'＋ Vertical', horizontal:'＋ Horizontal', rulerPosition:'Position (px)', center:'Center',
+    rulerHint:'Leave the position blank to center the guide. Drag a line to move it or double-click to remove it.',
+    clearRulers:'Clear fixed guides', rulerLimit:'Up to 128 fixed guides per timeline.',
+    breadcrumb:'Symbol path', clipTitle:'Edit clip', enterClip:'Edit this MovieClip in place (double-click or E) · Updates all instances',
+    singular:'This clip is flattened. Restore its scale to edit it in place.',
+    freeTitle:'Transform', freeTool:'Free transform (Q) · Shift+click to select multiple objects',
+    freeHint:'Shift to constrain · Alt to transform around the pivot · Ctrl on a side to skew',
+    groupCount:n=>n+' instances selected', removeGroup:'Remove selection',
+    groupHint:'Align objects to the edges or center of the selection. Drag the center circle to move the pivot.',
+    leftEdge:'Align left',rightEdge:'Align right',centerX:'Center horizontally',topEdge:'Align top',bottomEdge:'Align bottom',centerY:'Center vertically',
+    snapTitle:'Guides', snapTool:'Smart alignment guides (S) · Hold Alt to suspend snapping',
+    invalidTransform:'Transform exceeds the SWF limits.',
     floatPanel: 'Undock', dockPanel: 'Dock', resetDock: 'Reset layout',
     dragPanel: 'Drag to an edge to dock · Double-click to float or dock',
     swapPanel: 'Switch sides', swapRows: 'Swap panels', timePanel: 'Timeline',
@@ -190,7 +218,7 @@ const timeline = timelineStrip($('frame-strip'), symbols, instances, sounds, (nu
     if (!next) return state(labels.limit,true);
     setCells(next,start);
   } else setCells();
-  if (depth !== undefined && depth !== selected) select(depth, true, false, true);
+  if (depth !== undefined && (depth !== selected || group.size)) select(depth, true, false, true);
   request(number);
 }, layout, newLayers, moveKey, controls);
 let nextCue = 0, pendingSound, activeSound;
@@ -202,7 +230,7 @@ let cacheSize = 0;
 const key = (depth, index = frame) => `${index}:${depth}`;
 const editOf = i => instances.get(key(i.depth));
 // Rebuild the placement index only on edit, never on a playback tick.
-const perFrame = new Map();
+const perFrame = new Map(), originalTexts = new Map();
 const placed = () => Array.from(perFrame.get(frame)?.values() ?? [], edit => {
     const meta = symbols.get(edit.character);
     return { ...meta, depth: edit.depth, matrix: [1, 0, 0, 1], x: 0, y: 0, name: '',
@@ -213,12 +241,167 @@ const item = () => displayed().find(i => i.depth === selected);
 const position = i => [editOf(i)?.x ?? i.x, editOf(i)?.y ?? i.y];
 const matrixOf = i => editOf(i)?.matrix ?? i.matrix;
 const nameOf = i => editOf(i)?.name ?? i.name;
-const textOf = i => texts.get(i.character)?.text ?? i.text;
+const textOf = i => texts.get(i.character)?.text ?? originalTexts.get(i.character) ?? i.text;
 const added = () => frameEdits.get('added') ?? 0;
-const dirty = () => instances.size > 0 || texts.size > 0 || sounds.size > 0 || added() > 0 || drawingChanged ||
+const dirty = () => drawingChanged || texts.size > 0 || scopeDirty() || [...drafts.values()].some(d=>d.dirty);
+const scopeDirty = () => instances.size > 0 || sounds.size > 0 || added() > 0 ||
   layout.size > 0 || order.size > 0 || masks.size > 0 || designDirty;
 const px = twips => twips / 20;
 const twips = pixels => Math.max(-(2 ** 30), Math.min(2 ** 30 - 1, Math.round(pixels * 20)));
+
+// A symbol owns a single draft, including its undo stacks. An occurrence owns
+// the parent transform and faded surroundings. Never bake either into the SWF.
+const drafts = new Map(), trail = [];
+const rulers = new Map();
+let rulerId=0;
+const scopeState = [instances, frameEdits, layout, newLayers, sounds, order, hidden, locked, rulers,
+  folders, guides, folded, hiddenGuides, masks];
+let pendingNavigation, plane = stage, stageRect;
+const scope = () => trail.at(-1);
+const canEnter = i => i && (i.type==='DefineSprite' || i.type==='MovieClip' ||
+  symbols.get(i.character)?.type==='MovieClip') && !trail.some(c=>c.id===i.character);
+function paintCrumbs() {
+  const crumbs=$('crumbs');
+  crumbs.replaceChildren();
+  trail.forEach((entry,index)=>{
+    if (index) {
+      const chevron=document.createElement('i');
+      chevron.textContent='›';
+      crumbs.append(chevron);
+    }
+    const last=index===trail.length-1;
+    const label=document.createElement(last?'strong':'button');
+    if (last) { label.id='title'; label.setAttribute('aria-current','page'); }
+    else label.onclick=()=>navigate(index);
+    label.title=label.textContent=entry.title;
+    crumbs.append(label);
+  });
+  crumbs.scrollLeft=crumbs.scrollWidth;
+}
+function timelinePayload() {
+  const depths = physicalDepths(timeline.depths());
+  return { scope:scope().id, frame, layout:structural(), order:order.size ? timeline.depths() : [], added:added(),
+    masks:[...masks].map(([d,m])=>({depth:depths.get(d),end:depths.get(m.end)??0})), design:designData(depths),
+    instances:Array.from(instances.values(),({tween,spanStart,...edit})=>edit), sounds:[...sounds.values()] };
+}
+function projectPayload(except) {
+  const root=trail[0].id, clips=[];
+  let payload;
+  for (const [id,draft] of drafts) {
+    if (id===scope().id) continue;
+    if (id===root) payload=draft.payload;
+    else if (draft.dirty && id!==except) clips.push(draft.payload);
+  }
+  if (scope().id===root) payload=timelinePayload();
+  else if (scopeDirty()) clips.push(timelinePayload());
+  return {...payload,clips,texts:[...texts.values()]};
+}
+function snapshotContext(i) {
+  const copy=artwork.cloneNode(true);
+  copy.querySelector('[data-ghosts]')?.remove();
+  copy.querySelector('[data-depth="'+i.depth+'"]')?.remove();
+  // SVG masks, filters and gradient IDs are local to a frame.
+  const xml=new XMLSerializer().serializeToString(copy)
+    .replace(/(\bid="|url\(#|href="#)/g,'$1back-'+trail.length+'-');
+  const backdrop=document.importNode(new DOMParser().parseFromString(xml,'image/svg+xml').documentElement,true);
+  backdrop.setAttribute('data-backdrop','');
+  backdrop.setAttribute('opacity','.36');
+  backdrop.setAttribute('transform',scope().matrix.toString());
+  return backdrop;
+}
+function navigate(index) {
+  if (!ready || saving || gesture || (current?.frame!==frame && index==null)) return;
+  document.activeElement?.blur();
+  setPlaying(false); cancelPlacement();
+  let next;
+  if (index==null) {
+    const i=item();
+    if (!canEnter(i) || blocked(i.depth) || trail.length>=32) return;
+    const matrix=scope().matrix.multiply(new DOMMatrix([...matrixOf(i),...position(i)]));
+    if (Math.abs(matrix.a*matrix.d-matrix.b*matrix.c)<1e-10) return state(labels.singular,true);
+    const title=nameOf(i)||i.symbol||('MovieClip #'+i.character);
+    next=[...trail,{id:i.character,title,matrix,age:i.age??0,backdrop:snapshotContext(i),urls:[]}];
+  } else {
+    if (index<0 || index>=trail.length-1) return;
+    next=trail.slice(0,index+1);
+  }
+  const focus=next.at(-1).id;
+  pendingNavigation={next,enter:index==null};
+  saving=true;
+  state(labels.loading);
+  post('navigate',{...projectPayload(focus),focus});
+}
+
+function loadScope(data, initial) {
+  let targetFrame=data.frame, restored=false;
+  if (initial) {
+    trail.push({id:data.scope??0,title:data.title,matrix:new DOMMatrix()});
+  } else {
+    if (!pendingNavigation || data.scope!==pendingNavigation.next.at(-1).id) return;
+    const {next,enter}=pendingNavigation;
+    pendingNavigation=null;
+    drafts.set(scope().id,{dirty:scopeDirty(),payload:timelinePayload(),selected,initialDesign,designDirty,
+      stores:scopeState.map(m=>[...m]),undo:undo.splice(0),redo:redo.splice(0),view:{...view},query:$('search').value});
+    for (const old of trail.slice(next.length)) for (const url of old.urls) URL.revokeObjectURL(url);
+    for (const [id,d] of drafts) {
+      if (!d.dirty && !d.undo.length && !d.redo.length && !next.some(entry=>entry.id===id)) drafts.delete(id);
+    }
+    trail.splice(0,trail.length,...next);
+    for (const store of scopeState) store.clear();
+    perFrame.clear();
+    const draft=drafts.get(scope().id);
+    drafts.delete(scope().id);
+    if (draft) {
+      draft.stores.forEach((entries,j)=>{
+        const store=scopeState[j];
+        if (store instanceof Set) for (const value of entries) store.add(value);
+        else for (const [id,value] of entries) apply({target:store,id},value);
+      });
+      undo.push(...draft.undo);
+      redo.push(...draft.redo);
+      initialDesign=draft.initialDesign; designDirty=draft.designDirty;
+      restored=true;
+    }
+    selected=enter?null:draft?.selected;
+    targetFrame=enter?1+scope().age%(data.count+added()):draft?.payload.frame??1;
+    if (!enter && draft) view=draft.view;
+    $('search').value=draft?.query??'';
+    picked=-1; setPathTool(false); setCells(); clearGroup();
+    clipboard=null; activeSound?.pause(); pendingSound=undefined;
+    cache.clear(); cacheSize=0; current=null;
+    pendingGhosts.clear(); requestedGhosts.clear(); waitingSymbols.clear();
+    const pinned=enter && new Set([...scope().backdrop.querySelectorAll('image')].map(img=>img.getAttribute('href')));
+    for (const image of symbolImages.values()) {
+      if (pinned && pinned.has(image.url)) scope().urls.push(image.url);
+      else URL.revokeObjectURL(image.url);
+    }
+    symbolImages.clear();
+    saving=false;
+    stage.replaceChildren();
+    artwork=selection=null;
+    plane=stage;
+  }
+  buttonMode=!!data.button;
+  original.clear();
+  nativeMasks.clear();
+  for (const row of data.tracks??[]) if (row.kind==='layer') {
+    original.set(row.depth,row.keys);
+    if (row.keys.some(k=>k[5]>row.depth)) nativeMasks.add(row.depth);
+  }
+  if (!restored) restoreDesign(data.design);
+  $('mask').hidden=$('guide').hidden=buttonMode;
+  for (const id of ['add-frame','add-key','tween','morph','onion-tools','track-tip','play']) $(id).hidden=buttonMode;
+  $('name').parentElement.hidden=document.querySelector('[data-label="renameHint"]').hidden=buttonMode;
+  timeline.load(data,labels);
+  paintCrumbs();
+  previewFrames=originalTotal=data.count;
+  frame=targetFrame;
+  ready=true;
+  updateFrameCount();
+  if (initial) request(frame);
+  else { reload(frame); changed(); canvas.focus({preventScroll:true}); }
+}
+$('enter-clip').onclick=()=>navigate();
 
 function localize(locale) {
   document.documentElement.lang = locale;
@@ -236,9 +419,11 @@ function localize(locale) {
 }
 
 function state(message = '', error = false) {
+  const others=[...drafts.values()].filter(d=>d.dirty).length;
   $('status').classList.toggle('error', error);
   $('status').textContent = message || (placement ? labels.placementHint : [
     controls.cells.size > 1 && labels.selectedCells(controls.cells.size),
+    others && labels.otherDrafts(others),
     labels.dirty(instances.size, texts.size), added() && labels.frameAdded(added()), sounds.size && labels.soundAdded(sounds.size),
     drawingChanged && labels.shapeChanged, (layout.size || order.size || masks.size || designDirty) && labels.layout
   ].filter(Boolean).join(' · '));
@@ -261,6 +446,9 @@ function toolState() {
   const editable = active && !blocked(selected);
   const depths = timeline.depths(), index = depths.indexOf(selected);
   $('fields').inert = !editable;
+  $('group-fields').inert = !editable;
+  $('transform').disabled = $('align').disabled = $('rule-menu').disabled = !active;
+  $('crumbs').inert = saving;
   $('raise').disabled = !editable || index < 1;
   $('lower').disabled = !editable || index < 0 || index === depths.length - 1;
   $('copy-keys').disabled = !active || index < 0 || (!item() && !controls.cells.size);
@@ -268,6 +456,7 @@ function toolState() {
   $('new-layer').disabled = !active;
   $('folder').disabled = !active || index < 0;
   const activeItem = item(), edit = activeItem && editOf(activeItem);
+  $('enter-clip').disabled = !editable || !canEnter(activeItem) || trail.length>=32 || group.size>1;
   $('edit-path').hidden = buttonMode;
   $('edit-path').disabled = buttonMode || !editable || (!activeItem && !guides.has(selected));
   $('mask').disabled = buttonMode || !editable || index < 0 || (!isMask(selected) &&
@@ -278,13 +467,13 @@ function toolState() {
   $('drop-layer').disabled = !editable || index < 0;
   $('add-key').disabled = buttonMode || !editable || (!item() && !previousPose()) || !!instances.get(key(selected)) ||
     keyAt(timeline.track(selected)?.keys ?? [], frame)?.[0] === frame;
-  const canTween = !buttonMode && editable && frame < 65535 && !!activeItem;
+  const canTween = !buttonMode && editable && frame < 65535 && !!activeItem && group.size<2;
   $('tween').disabled = !canTween || !!edit?.target;
   $('morph').disabled = !canTween || !activeItem.editable || isMask(selected) || (!!edit?.target && !edit.tween?.morph);
 }
 
 function changed(changes = []) {
-  if (changes.some(c => c.target === guides || c.target === folders))
+  if (changes.some(c => c.target === guides || c.target === folders || c.target === rulers))
     designDirty = JSON.stringify(designData()) !== initialDesign;
   post('dirty', { value: dirty() });
   timeline.update(total, frame, selected);
@@ -316,7 +505,7 @@ function batch(changes) {
   changes = changes.filter(c => JSON.stringify(c.before) !== JSON.stringify(c.after));
   if (!changes.length) return;
   for (const c of changes) apply(c, c.after);
-  undo.push({ changes, frame, selected });
+  undo.push({ changes, frame, selected, group:[...group] });
   let retained = 0;
   for (let i = undo.length - 1; i >= 0; --i) {
     retained += undo[i].changes.length;
@@ -338,6 +527,8 @@ function history(from, to, restore) {
   to.push(entry);
   updateFrameCount();
   selected = entry.selected;
+  clearGroup();
+  if (frame===entry.frame) group=new Set(entry.group);
   if (!buttonMode && entry.changes.some(c => c.target === layout)) reload(entry.frame);
   else if (frame !== entry.frame) request(entry.frame);
   else if (current) present(current, false);
@@ -383,6 +574,7 @@ function remember(data) {
 function request(number) {
   if (!ready || saving || !Number.isFinite(number)) return;
   if (gesture) endGesture(false);
+  if (number!==frame) clearGroup();
   frame = Math.max(1, Math.min(total, Math.round(number)));
   if (controls.cells.size && !controls.cells.has(key(selected)) && anchor?.frame !== frame) setCells();
   $('frame').value = frame;
@@ -444,15 +636,21 @@ function present(data, resetView) {
   artwork = document.createElementNS(ns, 'g');
   artwork.replaceChildren(...Array.from(parsed.children)
     .filter(node => !data.blank || node.localName === 'rect').map(node => document.importNode(node, true)));
-  selection = document.createElementNS(ns, 'rect');
+  selection = svg('g',{'data-selection':''});
   selection.setAttribute('fill', 'none');
   selection.setAttribute('vector-effect', 'non-scaling-stroke');
   selection.setAttribute('stroke', '#ff883b');
   selection.setAttribute('stroke-width', '1.5');
-  selection.setAttribute('stroke-dasharray', '4 2');
+  selection.setAttribute('stroke-linejoin', 'round');
   selection.setAttribute('pointer-events', 'none');
   selection.style.display = 'none';
-  stage.replaceChildren(artwork, selection);
+  plane=stage;
+  stageRect = trail.length===1 && !scope().id ? {x,y,width,height} : null;
+  if (trail.length>1) {
+    plane=svg('g',{transform:scope().matrix.toString(),'data-scope':scope().id});
+    stage.replaceChildren(...trail.slice(1).map(c=>c.backdrop),plane);
+  }
+  plane.replaceChildren(artwork, selection);
   layers.clear();
   for (const node of artwork.querySelectorAll('[data-depth], [data-mask-depth]')) {
     layers.set(Number(node.dataset.depth ?? node.dataset.maskDepth), node);
@@ -470,7 +668,7 @@ function present(data, resetView) {
       continue;
     }
     refreshLayer(i);
-    if (texts.has(i.character)) refreshText(i);
+    if (texts.has(i.character) || (originalTexts.has(i.character) && textOf(i)!==i.text)) refreshText(i);
   }
   const extras = placed();
   for (const i of extras) if (!hidden.has(i.depth)) drawPlaced(i);
@@ -486,6 +684,7 @@ function present(data, resetView) {
       fitView = { x: left - padding, y: top - padding, width: right - left + 2 * padding, height: bottom - top + 2 * padding };
     }
   }
+  if (plane!==stage) fitView=project(fitView,scope().matrix);
   if (buttonMode && view && resetView) {
     // Keep a common registration point when comparing button states.
     const right = Math.max(view.x + view.width, fitView.x + fitView.width);
@@ -532,9 +731,9 @@ function svg(tag, attributes = {}) {
   return node;
 }
 
-function refreshLayer(i, point = position(i)) {
+function refreshLayer(i, point = position(i), matrix = matrixOf(i)) {
   const node = layers.get(i.depth)?.firstElementChild;
-  if (node) node.setAttribute('transform', `matrix(${[...matrixOf(i), ...point].join(' ')})`);
+  if (node) node.setAttribute('transform', `matrix(${[...matrix, ...point].join(' ')})`);
 }
 
 function refreshText(i) {
@@ -554,21 +753,225 @@ function refreshText(i) {
   }));
 }
 
-function showSelection(point) {
-  if (!selection || !view) return;
-  const i = blocked(selected) ? null : item();
-  selection.style.display = i ? '' : 'none';
-  if (!i) return;
-  const [x, y] = point ?? position(i);
-  const node = layers.get(i.depth);
-  const box = node?.getBBox();
-  const visible = box && (box.width > 0 || box.height > 0);
-  const minimum = 5 * view.width / Math.max(1, canvas.clientWidth);
-  selection.setAttribute('x', visible ? box.x : x - minimum);
-  selection.setAttribute('y', visible ? box.y : y - minimum);
-  selection.setAttribute('width', visible ? Math.max(box.width, minimum) : minimum * 2);
-  selection.setAttribute('height', visible ? Math.max(box.height, minimum) : minimum * 2);
+let group=new Set(), freeMode=false, snapping=true, customPivot=null;
+function clearGroup() {
+  group.clear();
+  customPivot=null;
 }
+function selectedItems() {
+  if (group.size>1 && group.has(selected))
+    return displayed().filter(i=>group.has(i.depth)&&!blocked(i.depth));
+  const i=item();
+  return i && !blocked(i.depth)?[i]:[];
+}
+function selectGroup(depths,reveal=false) {
+  const values=[...new Set(depths)].filter(d=>!blocked(d));
+  if (values.length>1) setPathTool(false);
+  select(values.at(-1)??null,reveal,true,false,values);
+  state();
+}
+function chooseObject(depth,toggle) {
+  if (!toggle) return select(depth,true);
+  if (blocked(depth)) return;
+  const depths=new Set(selectedItems().map(i=>i.depth));
+  if (!depths.delete(depth)) depths.add(depth);
+  selectGroup(depths,true);
+}
+function screenScale() {
+  const m=plane.getScreenCTM();
+  return {x:Math.hypot(m.a,m.b)||1, y:Math.hypot(m.c,m.d)||1};
+}
+function boxOf(i) {
+  const box=layers.get(i.depth)?.getBBox();
+  if (box && (box.width || box.height)) return box;
+  const [x,y]=position(i);
+  return {x,y,width:0,height:0};
+}
+function drawSelection(items,rects,box) {
+  const scale=screenScale(), ux=1/scale.x, uy=1/scale.y;
+  const mark=(tag,attrs)=>selection.append(svg(tag,{'vector-effect':'non-scaling-stroke',...attrs}));
+  if (items.length>1) for (const rect of rects) mark('rect',{...rect,'stroke-width':1,opacity:.7});
+  const outline={x:box.x,y:box.y,width:Math.max(box.width,ux*5),height:Math.max(box.height,uy*5)};
+  mark('rect',{...outline,'stroke-dasharray':freeMode||items.length>1?'none':'4 2'});
+  if ((!freeMode && items.length===1) || pathMode || playing || gesture?.handle==='move') return;
+  const mid=center(box), pivot=gesture?.newPivot??customPivot??mid;
+  const grip=(tag,handle,cursor,attrs)=>mark(tag,{'data-grip':handle,fill:'#fff',cursor,...attrs});
+  mark('line',{x1:mid.x,y1:box.y,x2:mid.x,y2:box.y-24*uy});
+  grip('ellipse','rotate','grab',{cx:mid.x,cy:box.y-24*uy,rx:5*ux,ry:5*uy});
+  const xs=anchors(box,'x'),ys=anchors(box,'y');
+  for (const [handle,[a,b]] of Object.entries(grips)) {
+    if ((a===1 && box.width<24*ux) || (b===1 && box.height<24*uy)) continue;
+    grip('rect',handle,handle+'-resize',{x:xs[a]-4*ux,y:ys[b]-4*uy,width:8*ux,height:8*uy});
+  }
+  grip('ellipse','pivot','crosshair',{cx:pivot.x,cy:pivot.y,rx:5*ux,ry:5*uy,fill:'#2b211c'});
+  mark('ellipse',{cx:pivot.x,cy:pivot.y,rx:1.6*ux,ry:1.6*uy,fill:'white',stroke:'none'});
+}
+
+function showSelection() {
+  if (!selection || !view || !plane.isConnected) return;
+  selection.replaceChildren();
+  const items=selectedItems();
+  $('transform').setAttribute('aria-pressed',freeMode || items.length>1);
+  selection.style.display=items.length?'':'none';
+  $('transform-help').hidden=playing || pathMode || !items.length || (!freeMode && items.length<2);
+  if (!items.length) return;
+  const rects=items.map(boxOf);
+  drawSelection(items,rects,bounds(rects));
+}
+function drawSnap(lines,box,scale) {
+  for (const {axis,value,rect} of lines) {
+    const vertical=axis==='x', along=vertical?'y':'x', area=rect?bounds([rect,box]):box;
+    const low=area[along]-10/scale[along], high=area[along]+(vertical?area.height:area.width)+10/scale[along];
+    const coords=vertical?{x1:value,x2:value,y1:low,y2:high}:{x1:low,x2:high,y1:value,y2:value};
+    selection.append(svg('line',{...coords,'data-align-guide':axis,'vector-effect':'non-scaling-stroke',
+      stroke:'#ef49c7','stroke-width':1.4}));
+  }
+}
+function beginTransform(pointer,start,handle) {
+  const items=selectedItems();
+  if (!items.length) return;
+  const poses=items.map(i=>({i,x:position(i)[0],y:position(i)[1],matrix:matrixOf(i),rect:boxOf(i)}));
+  const box=bounds(poses.map(p=>p.rect));
+  let index;
+  if (snapping && handle!=='rotate') {
+    const depths=new Set(items.map(i=>i.depth));
+    const targets=displayed().filter(i=>!depths.has(i.depth)&&!hidden.has(i.depth)&&
+      i.visible!==false&&!isMask(i.depth)&&layers.has(i.depth)).map(boxOf);
+    if (stageRect) targets.push(stageRect);
+    else targets.push({x:0,y:0,width:0,height:0});
+    index=alignmentIndex(targets,[...rulers.values()]);
+  }
+  return {pointer,start,handle,poses,box,index,pivot:customPivot??center(box),scale:screenScale()};
+}
+
+function previewTransform(drag,p,event) {
+  const {matrix,lines}=transformGesture(drag,p,event);
+  if (drag.handle==='pivot') {
+    drag.newPivot={x:drag.pivot.x+matrix[4],y:drag.pivot.y+matrix[5]};
+    showSelection();
+    drawSnap(lines,drag.box,drag.scale);
+    return;
+  }
+  const poses=drag.poses.map(pose=>applyTransform(matrix,pose));
+  if (poses.some(p=>!p)) { drag.invalid=true; return; }
+  drag.invalid=false;
+  drag.next=poses;
+  if (customPivot) {
+    const [a,b,c,d,x,y]=matrix;
+    drag.newPivot={x:a*customPivot.x+c*customPivot.y+x,y:b*customPivot.x+d*customPivot.y+y};
+  }
+  for (const [j,pose] of poses.entries()) {
+    const i=drag.poses[j].i;
+    refreshLayer(i,[pose.x,pose.y],pose.matrix);
+    if (i.depth===selected) {
+      $('x').value=px(pose.x);
+      $('y').value=px(pose.y);
+    }
+  }
+  // Bounds for dragging and scaling come from the original snapshots. Do
+  // not force the renderer to lay out all the SVG paths after every write.
+  const rects=drag.poses.map(p=>project(p.rect,{a:matrix[0],b:matrix[1],c:matrix[2],d:matrix[3],e:matrix[4],f:matrix[5]}));
+  const box=bounds(rects);
+  selection.replaceChildren();
+  drawSelection(drag.poses,rects,box);
+  drawSnap(lines,box,drag.scale);
+}
+function commitPoses(items,poses) {
+  if (poses.some(p=>!p)) return state(labels.invalidTransform,true);
+  batch(items.map((i,j)=>change(instances,key(i.depth),normalized(i,{...editOf(i),...poses[j]}))));
+  for (const i of items) refreshLayer(i);
+  drawGuides();
+  showFields();
+  showSelection();
+}
+function alignGroup(axis,edge) {
+  const items=selectedItems();
+  if (items.length<2 || saving) return;
+  setPlaying(false);
+  const rects=items.map(boxOf), anchor=anchors(bounds(rects),axis)[edge];
+  customPivot=null;
+  commitPoses(items,items.map((i,index)=>{
+    const [x,y]=position(i);
+    const delta=anchor-anchors(rects[index],axis)[edge];
+    return {x:twips(px(x+(axis==='x'?delta:0))),y:twips(px(y+(axis==='y'?delta:0)))};
+  }));
+}
+function marquee(drag,p) {
+  const rect={x:Math.min(drag.start.x,p.x),y:Math.min(drag.start.y,p.y),
+    width:Math.abs(drag.start.x-p.x),height:Math.abs(drag.start.y-p.y)};
+  drag.mark??=svg('rect',{fill:'#ff883b22',stroke:'#ff883b','pointer-events':'none','vector-effect':'non-scaling-stroke'});
+  for (const [k,v] of Object.entries(rect)) drag.mark.setAttribute(k,v);
+  if (!drag.mark.isConnected) plane.append(drag.mark);
+  drag.region=rect;
+}
+function finishMarquee(drag) {
+  const depths=drag.extend?selectedItems().map(i=>i.depth):[];
+  const r=drag.region;
+  if (r) for (const i of displayed()) {
+    if (blocked(i.depth) || i.visible===false || !layers.has(i.depth) || isMask(i.depth)) continue;
+    const b=boxOf(i);
+    if (r.x<=b.x+b.width && r.x+r.width>=b.x && r.y<=b.y+b.height && r.y+r.height>=b.y) depths.push(i.depth);
+  }
+  selectGroup(depths);
+}
+$('align-tools').onclick=event=>{
+  const id=event.target.dataset.align;
+  if (id) alignGroup(id[0],Number(id[1]));
+};
+$('remove-group').onclick=()=>removeInstance();
+function setFree(on) {
+  freeMode=on;
+  $('transform').setAttribute('aria-pressed',on);
+  canvas.toggleAttribute('data-transform',on);
+  if (!on) customPivot=null;
+  showSelection();
+}
+$('transform').onclick=()=>{
+  setPlaying(false);
+  cancelPlacement();
+  setPathTool(false);
+  setFree(!freeMode && group.size<2);
+  if (!freeMode && group.size>1) select(selected);
+  canvas.focus({preventScroll:true});
+};
+function drawRulers() {
+  paintRulers(plane,stage,!playing && snapping && !pathMode ? rulers : null,gesture,svg);
+}
+function setSnap(enabled) {
+  snapping=enabled;
+  $('align').setAttribute('aria-pressed',snapping);
+  drawRulers();
+  canvas.focus({preventScroll:true});
+}
+$('align').onclick=()=>setSnap(!snapping);
+$('ruler-options').addEventListener('beforetoggle',e=>{
+  if (e.newState!=='open') return;
+  setPlaying(false);
+  const menu=$('ruler-options'), r=$('rule-menu').getBoundingClientRect();
+  menu.style.left=Math.max(0,Math.min(window.innerWidth-275,r.right-200))+'px';
+  menu.style.top=Math.max(0,Math.min(window.innerHeight-275,r.bottom+6))+'px';
+  $('ruler-position').value='';
+  $('ruler-position').placeholder=labels.center;
+  $('clear-rulers').disabled=!rulers.size;
+});
+function addRuler(axis) {
+  $('ruler-options').hidePopover();
+  if (rulers.size>=128) return state(labels.rulerLimit,true);
+  const field=$('ruler-position');
+  const box=canvas.getBoundingClientRect();
+  const mid=point(box.left+box.width/2,box.top+box.height/2);
+  const value=twips(Number.isFinite(field.valueAsNumber)?field.valueAsNumber:px(mid[axis]));
+  record(rulers,++rulerId,undefined,{axis,value});
+  setPathTool(false);
+  setSnap(true);
+}
+$('vertical').onclick=()=>addRuler('x');
+$('horizontal').onclick=()=>addRuler('y');
+$('clear-rulers').onclick=()=>{
+  $('ruler-options').hidePopover();
+  batch([...rulers.keys()].map(id=>change(rulers,id)));
+  drawRulers();
+};
 
 function showList() {
   if (current?.frame !== frame) return;
@@ -583,7 +986,7 @@ function showList() {
     const button = document.createElement('button');
     button.className = 'instance';
     button.dataset.depth = i.depth;
-    button.setAttribute('aria-pressed', i.depth === selected);
+    button.setAttribute('aria-pressed', i.depth === selected || group.has(i.depth));
     const depth = document.createElement('span');
     depth.className = 'depth';
     depth.textContent = i.depth;
@@ -604,6 +1007,13 @@ function showList() {
 }
 
 function showFields() {
+  const many=group.size>1 && selectedItems().length>1;
+  $('group-fields').hidden=!many;
+  if (many) {
+    $('group-count').textContent=labels.groupCount(group.size);
+    $('fields').hidden=$('empty').hidden=true;
+    return;
+  }
   const i = item();
   $('empty').hidden = Boolean(i);
   $('fields').hidden = !i;
@@ -623,7 +1033,9 @@ function showFields() {
   $('text').value = textOf(i) ?? '';
 }
 
-function select(depth, reveal = false, revealTrack = true, preserve = false) {
+function select(depth, reveal = false, revealTrack = true, preserve = false, multi = []) {
+  clearGroup();
+  if (multi.length>1) group=new Set(multi);
   if (!preserve) setCells();
   if (selected !== depth) picked = -1;
   selected = depth;
@@ -632,9 +1044,9 @@ function select(depth, reveal = false, revealTrack = true, preserve = false) {
   timeline.show(frame, depth, revealTrack);
   const list = $('instances');
   for (const button of list.children) {
-    const active = Number(button.dataset.depth) === depth;
+    const active = Number(button.dataset.depth) === depth || group.has(+button.dataset.depth);
     button.setAttribute('aria-pressed', active);
-    if (active && reveal) button.scrollIntoView({ block: 'nearest' });
+    if (active && reveal && +button.dataset.depth===depth) button.scrollIntoView({ block: 'nearest' });
   }
   showFields();
   showSelection();
@@ -645,11 +1057,13 @@ function drawView() {
   stage.setAttribute('viewBox', `${view.x} ${view.y} ${view.width} ${view.height}`);
   const scale = stage.getScreenCTM()?.a;
   if (pathMode) drawGuides();
+  drawRulers();
+  if (!gesture || gesture.pan) showSelection();
   $('zoom').value = scale ? `${Math.round(scale * 2000)} %` : '';
 }
 
 function point(clientX, clientY) {
-  const matrix = stage.getScreenCTM();
+  const matrix = plane.getScreenCTM();
   return matrix ? new DOMPoint(clientX, clientY).matrixTransform(matrix.inverse()) : null;
 }
 
@@ -670,7 +1084,9 @@ function schedule() {
 
 function setPlaying(value) {
   playing = value;
+  drawRulers();
   drawGuides();
+  showSelection();
   const caption = playing ? labels.pause : labels.play;
   $('play').title = caption;
   $('play').setAttribute('aria-label', caption);
@@ -694,12 +1110,22 @@ function endGesture(commit) {
     }
     return;
   }
-  if (!drag.item) return;
-  if (commit && drag.next) updateSelected({ x: drag.next[0], y: drag.next[1] });
-  else {
-    refreshLayer(drag.item);
-    showFields();
-    showSelection();
+  if (drag.ruler) {
+    if (commit && drag.next) record(rulers,drag.ruler,drag.initial,drag.next);
+    drawRulers();
+    state();
+  } else if (drag.marquee) {
+    drag.mark?.remove();
+    if (commit) finishMarquee(drag);
+  } else if (drag.handle) {
+    if (commit && !drag.invalid && drag.newPivot) customPivot=drag.newPivot;
+    if (commit && !drag.invalid && drag.next) commitPoses(drag.poses.map(p=>p.i),drag.next);
+    else {
+      for (const {i} of drag.poses) refreshLayer(i);
+      showFields();
+      showSelection();
+      if (drag.invalid) state(labels.invalidTransform,true);
+    }
   }
 }
 
@@ -718,6 +1144,7 @@ function renderLibrary() {
   const category = $('symbol-category').value;
   const rows = document.createDocumentFragment();
   for (const symbol of symbols.values()) {
+    if ((buttonMode && symbol.sound) || trail.some(c=>c.id===symbol.character)) continue;
     const label = `${symbol.name ? symbol.name + ' · ' : ''}${symbol.type} #${symbol.character} · ${symbol.category ?? ''}`;
     if ((category && symbol.category !== category) || (query && !label.toLocaleLowerCase().includes(query))) continue;
     const row = document.createElement('button');
@@ -802,11 +1229,13 @@ function cancelPlacement() {
 function designData(depths) {
   const values = map => [...map].filter(([d]) => !depths || depths.has(d))
     .map(([d,value]) => [depths?.get(d) ?? d, value]).sort(([a],[b]) => a-b);
-  return {folders: values(folders), guides: values(guides)};
+  return {folders: values(folders), guides: values(guides), rulers:[...rulers.values()]};
 }
 function restoreDesign(data) {
   folders.clear();
   guides.clear();
+  rulers.clear();
+  for (const guide of readRulers(data?.rulers)) rulers.set(++rulerId,guide);
   for (const [map, list] of [[folders,data?.folders],[guides,data?.guides]]) {
     if (!Array.isArray(list)) continue;
     for (const row of list) {
@@ -833,6 +1262,7 @@ function folderAction(folder, action) {
   } else {
     const flags = action === 'hide' ? hidden : locked;
     const set = !controls.allFlagged(folder, flags);
+    clearGroup();
     for (const d of members(folder)) set ? flags.add(d) : flags.delete(d);
   }
   refreshWorkspace();
@@ -914,26 +1344,43 @@ function drawGuides() {
   if (context) {
     $('path-help').hidden = false;
     const guide = gesture?.pathEdit && gesture.next ? {...context.guide,path:gesture.next} : context.guide;
-    pathHandles(overlay,guide,stage.getScreenCTM()?.a || 1,picked);
+    pathHandles(overlay,guide,screenScale().x,picked);
   }
-  stage.append(overlay);
+  plane.append(overlay);
 }
 
 function setPathTool(on) {
   pathMode = on;
   picked = -1;
   $('edit-path').setAttribute('aria-pressed',on);
+  drawRulers();
   drawGuides();
 }
 $('edit-path').onclick = () => {
   setPlaying(false);
   cancelPlacement();
   hiddenGuides.delete(selected);
+  if (!pathMode) {
+    setFree(false);
+    if (group.size>1) select(selected);
+  }
   setPathTool(!pathMode);
   if (pathMode) fitWorkspace();
   canvas.focus({preventScroll:true});
 };
 canvas.addEventListener('dblclick', event => {
+  if (!pathMode) {
+    const hit=document.elementFromPoint(event.clientX,event.clientY);
+    const id=Number(hit?.dataset.ruler);
+    if (rulers.has(id)) {
+      record(rulers,id,rulers.get(id),undefined);
+      drawRulers();
+      return;
+    }
+    const node=hit?.closest('[data-depth]');
+    if (node && artwork?.contains(node) && canEnter(item()) && +node.dataset.depth===selected) navigate();
+    return;
+  }
   const context = pathMode && pathContext();
   if (!context || !event.target.hasAttribute('data-trace') || context.guide.path.length >= 97) return;
   const at = point(event.clientX,event.clientY);
@@ -1069,6 +1516,7 @@ function toggleLayer(depth, kind) {
   cancelPlacement();
   const flags = kind === 'lock' ? locked : hidden;
   if (!flags.delete(depth)) flags.add(depth);
+  if (group.has(depth)) clearGroup();
   timeline.update(total, frame, selected);
   if (current?.frame === frame) present(current, false);
   else toolState();
@@ -1527,23 +1975,28 @@ function placeAt(point) {
   const character = placement;
   cancelPlacement();
   if (depth > 65535) { state(labels.noDepth, true); return; }
+  clearGroup();
   selected = depth;
   record(instances, key(depth), undefined, { frame, depth, character, x: twips(px(point.x)), y: twips(px(point.y)) });
   present(current, !current.instances.length && placed().length === 1);
 }
 
 function removeInstance() {
-  const i = item();
-  if (!i || saving || blocked(i.depth)) return;
+  const items=selectedItems();
+  if (!items.length || saving) return;
   setPlaying(false);
-  const prior = editOf(i);
-  record(instances, key(i.depth), prior, prior?.character && !prior.replace ? undefined : { frame, depth: i.depth, remove: true });
-  selected = null;
-  present(current, false);
+  batch(items.map(i=>{
+    const prior=editOf(i);
+    return change(instances,key(i.depth),prior?.character && !prior.replace ? undefined : {frame,depth:i.depth,remove:true});
+  }));
+  clearGroup();
+  selected=null;
+  present(current,false);
 }
 
 function editSymbol() {
   const i = item();
+  if (canEnter(i)) return navigate();
   if (!i?.editable || saving || blocked(i.depth)) return;
   setPlaying(false);
   post('edit-symbol', { character: i.character });
@@ -1587,6 +2040,9 @@ canvas.addEventListener('pointerdown', event => {
   if (event.button === 1 || holdSpace) {
     gesture = { pointer: event.pointerId, pan: true, clientX: event.clientX, clientY: event.clientY,
       scale: stage.getScreenCTM().a, view: { ...view } };
+  } else if (!placement && event.target.hasAttribute('data-ruler')) {
+    const ruler=Number(event.target.dataset.ruler);
+    gesture={pointer:event.pointerId,ruler,start:p,initial:rulers.get(ruler)};
   } else if (pathMode && pathContext() && event.target.hasAttribute('data-knot')) {
     picked = Number(event.target.dataset.knot);
     gesture = {pointer:event.pointerId, point:p, pathEdit:pathContext(), item:item(), index:picked};
@@ -1598,10 +2054,22 @@ canvas.addEventListener('pointerdown', event => {
       return;
     }
     const node = event.target.closest('[data-depth]');
-    if (node) select(Number(node.dataset.depth), true);
-    const i = item();
-    if (!i || blocked(i.depth) || (!node && layers.get(i.depth)?.dataset.depth !== undefined)) return;
-    gesture = { pointer: event.pointerId, item: i, point: p, origin: position(i) };
+    const handle=event.target.dataset.grip;
+    if (handle) gesture=beginTransform(event.pointerId,p,handle);
+    else if (node && artwork.contains(node)) {
+      const depth=Number(node.dataset.depth);
+      if (event.shiftKey || event.ctrlKey) {
+        chooseObject(depth,true);
+        event.preventDefault();
+        return;
+      }
+      if (!group.has(depth)) select(depth,true);
+      if (!blocked(depth)) gesture=beginTransform(event.pointerId,p,'move');
+    } else if (item() && layers.get(selected)?.dataset.maskDepth!==undefined) {
+      gesture=beginTransform(event.pointerId,p,'move');
+    } else if (!pathMode) {
+      gesture={pointer:event.pointerId,marquee:true,start:p,extend:event.shiftKey||event.ctrlKey};
+    }
   }
   if (gesture) {
     canvas.setPointerCapture(event.pointerId);
@@ -1631,19 +2099,20 @@ canvas.addEventListener('pointermove', event => {
     drawGuides();
     return;
   }
-  const { item: i, point: start, origin } = gesture;
-  gesture.next = [twips(px(origin[0] + p.x - start.x)), twips(px(origin[1] + p.y - start.y))];
-  refreshLayer(i, gesture.next);
-  $('x').value = px(gesture.next[0]);
-  $('y').value = px(gesture.next[1]);
-  showSelection(gesture.next);
+  if (gesture.ruler) {
+    const {axis,value}=gesture.initial;
+    gesture.next={axis,value:twips(px(value+p[axis]-gesture.start[axis]))};
+    state(axis.toUpperCase()+' = '+px(gesture.next.value)+' px');
+    drawRulers();
+  } else if (gesture.marquee) marquee(gesture,p);
+  else previewTransform(gesture,p,event);
 });
 canvas.addEventListener('pointerup', event => { if (gesture?.pointer === event.pointerId) endGesture(true); });
 canvas.addEventListener('lostpointercapture', event => { if (gesture?.pointer === event.pointerId) endGesture(false); });
 canvas.addEventListener('wheel', event => {
   if (!view || gesture) return;
   event.preventDefault();
-  zoom(event.deltaY < 0 ? 1.18 : 1 / 1.18, point(event.clientX, event.clientY));
+  zoom(event.deltaY < 0 ? 1.18 : 1 / 1.18, point(event.clientX, event.clientY)?.matrixTransform(scope().matrix));
 }, { passive: false });
 new ResizeObserver(drawView).observe(canvas);
 
@@ -1651,9 +2120,13 @@ $('instances').addEventListener('click', event => {
   const row = event.target.closest('[data-depth]');
   if (row && current?.frame === frame && !saving) {
     setPlaying(false);
-    select(Number(row.dataset.depth));
+    chooseObject(Number(row.dataset.depth),event.shiftKey||event.ctrlKey);
   }
 });
+$('instances').ondblclick=event=>{
+  const row=event.target.closest('[data-depth]');
+  if (row && +row.dataset.depth===selected && canEnter(item())) navigate();
+};
 $('add-symbol').onclick = openLibrary;
 $('cancel-library').onclick = () => $('library').close();
 $('symbols').onclick = event => {
@@ -1705,7 +2178,8 @@ $('text').addEventListener('change', event => {
   const i = item();
   if (!i || saving) return;
   const text = event.target.value;
-  record(texts, i.character, texts.get(i.character), text === i.text ? undefined : { character: i.character, text });
+  if (!originalTexts.has(i.character)) originalTexts.set(i.character,i.text);
+  record(texts,i.character,texts.get(i.character),text===originalTexts.get(i.character)?undefined:{character:i.character,text});
   for (const other of current.instances) if (other.character === i.character) refreshText(other);
   showSelection();
 });
@@ -1724,7 +2198,7 @@ function fitWorkspace() {
   view = { ...fitView };
   const overlay = stage.querySelector('[data-guides]');
   if (overlay?.childElementCount) {
-    const box = overlay.getBBox(), margin = Math.max(box.width, box.height) * .05;
+    const box = project(overlay.getBBox(),scope().matrix), margin = Math.max(box.width, box.height) * .05;
     const right = Math.max(view.x + view.width, box.x + box.width + margin);
     const bottom = Math.max(view.y + view.height, box.y + box.height + margin);
     view.x = Math.min(view.x, box.x - margin);
@@ -1749,16 +2223,11 @@ function close() {
 
 function save() {
   document.activeElement?.blur();
-  if (saving || !dirty()) return;
+  if (saving || gesture || !dirty() || pendingNavigation) return;
   setPlaying(false);
   saving = true;
   state();
-  const depths = physicalDepths(timeline.depths());
-  const ranges = [...masks].map(([d,m]) => ({depth:depths.get(d), end:depths.get(m.end) ?? 0}));
-  post('save', { frame, layout: structural(), order: order.size ? timeline.depths() : [], added: added(),
-    masks: ranges, design: designData(depths),
-    instances: Array.from(instances.values(), ({tween, spanStart, ...edit}) => edit),
-    texts: [...texts.values()], sounds: [...sounds.values()] });
+  post('save',projectPayload());
 }
 
 $('close').onclick = close;
@@ -1767,14 +2236,14 @@ $('discard-edits').onclick = () => post('close');
 $('save').onclick = save;
 
 document.addEventListener('keydown', event => {
-  if ($('motion').open || $('organize').open) return;
+  if ($('motion').open || $('organize').open || $('ruler-options').matches(':popover-open')) return;
   if (event.ctrlKey && event.key.toLowerCase() === 's') {
     event.preventDefault();
     save();
   }
-  if (event.key === 'Escape' && placement) { event.preventDefault(); cancelPlacement(); }
+  if (event.key === 'Escape' && placement) { event.preventDefault(); cancelPlacement(); return; }
   if (event.target.matches('input, textarea, select') || saving || $('discard').open || $('library').open) return;
-  if (gesture?.pathEdit) {
+  if (gesture) {
     if (event.key === 'Escape') endGesture(false);
     event.preventDefault();
     return;
@@ -1784,6 +2253,17 @@ document.addEventListener('keydown', event => {
     return;
   }
   if (pathMode && event.key === 'Escape') { setPathTool(false); return; }
+  if (event.key==='Escape') {
+    if (group.size>1 || freeMode) { setFree(false); select(selected); }
+    else if (trail.length>1) navigate(trail.length-2);
+    else select(null);
+    return;
+  }
+  if (event.ctrlKey && event.key.toLowerCase()==='a') {
+    event.preventDefault();
+    selectGroup(displayed().map(i=>i.depth));
+    return;
+  }
   if (pathMode && event.key === 'Delete') {
     event.preventDefault();
     const context = pathContext();
@@ -1801,11 +2281,12 @@ document.addEventListener('keydown', event => {
     return;
   }
   if (!event.ctrlKey && !event.altKey) {
-    const shortcuts = { i: openLibrary, e: editSymbol, f6: addKey, f7: appendFrame, delete: removeInstance };
+    const shortcuts = { i: openLibrary, e: editSymbol, q: ()=>$('transform').click(), s: ()=>$('align').click(),
+      f6: addKey, f7: appendFrame, delete: removeInstance };
     const shortcut = shortcuts[event.key.toLowerCase()];
     if (shortcut) { event.preventDefault(); shortcut(); return; }
   }
-  if (event.target.matches('button') && !event.ctrlKey) return;
+  if (event.target.matches('button') && !event.ctrlKey && !event.target.closest('#instances')) return;
   if (event.key === ' ') {
     holdSpace = true;
     event.preventDefault();
@@ -1837,7 +2318,12 @@ document.addEventListener('keydown', event => {
       applyPath(path,movePoint(path.guide.path,picked,twips(direction[0]*step),twips(direction[1]*step),false));
       return;
     }
-    updateSelected({ x: twips(px(x) + direction[0] * step), y: twips(px(y) + direction[1] * step) });
+    if (group.size>1) {
+      const items=selectedItems();
+      const dx=twips(direction[0]*step),dy=twips(direction[1]*step);
+      if (customPivot) customPivot={x:customPivot.x+dx,y:customPivot.y+dy};
+      commitPoses(items,items.map(i=>({x:twips(px(position(i)[0]+dx)),y:twips(px(position(i)[1]+dy))})));
+    } else updateSelected({ x: twips(px(x) + direction[0] * step), y: twips(px(y) + direction[1] * step) });
   }
 });
 document.addEventListener('keyup', event => { if (event.key === ' ') holdSpace = false; });
@@ -1847,28 +2333,16 @@ host?.addEventListener('message', ({ data }) => {
   switch (data.action) {
     case 'open':
       localize(data.locale);
-      buttonMode = !!data.button;
-      original.clear();
-      nativeMasks.clear();
-      for (const row of data.tracks ?? []) if (row.kind === 'layer') {
-        original.set(row.depth, row.keys);
-        if (row.keys.some(k => k[5] > row.depth)) nativeMasks.add(row.depth);
-      }
-      restoreDesign(data.design);
-      $('mask').hidden = $('guide').hidden = buttonMode;
-      for (const id of ['add-frame', 'add-key', 'tween', 'morph', 'onion-tools', 'track-tip', 'play']) $(id).hidden = buttonMode;
-      $('name').parentElement.hidden = document.querySelector('[data-label="renameHint"]').hidden = buttonMode;
-      timeline.load(data, labels);
-      $('title').textContent = data.title;
-      previewFrames = originalTotal = data.count;
+      drafts.clear(); trail.length=0; symbols.clear();
       for (const entry of data.symbols ?? []) symbols.set(entry.character, entry);
       $('symbol-category').replaceChildren(new Option(labels.all, ''), ...[...new Set(
         [...symbols.values()].map(entry => entry.category).filter(Boolean)
       )].sort((a, b) => a.localeCompare(b)).map(category => new Option(category, category)));
       fps = data.fps;
-      ready = true;
-      updateFrameCount();
-      request(data.frame);
+      loadScope(data,true);
+      break;
+    case 'scope':
+      loadScope(data,false);
       break;
     case 'frame':
       if ((data.revision ?? 0) !== revision) return;
@@ -1930,6 +2404,7 @@ host?.addEventListener('message', ({ data }) => {
       break;
     case 'state':
       saving = data.saving;
+      if (!saving) pendingNavigation=null;
       state(data.message, data.error);
       break;
     case 'request-close':

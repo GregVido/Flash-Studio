@@ -126,6 +126,7 @@ struct SpriteInstance
     bool mask, visible;
     std::array<double, 4> matrix;
     unsigned clip_end{};
+    unsigned age{}; // Frames elapsed since this placement started.
 };
 
 struct TimelineSound

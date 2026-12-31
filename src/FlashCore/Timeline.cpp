@@ -1097,7 +1097,8 @@ FramePreview Scene::render(unsigned frame, std::optional<std::size_t> sprite, Bo
         {
             const auto& p = item.transform;
             editor_instances->push_back({depth, item.id, item.name, static_cast<std::int32_t>(p.x),
-                static_cast<std::int32_t>(p.y), item.clip_end > depth, item.visible, {p.a, p.b, p.c, p.d}, item.clip_end});
+                static_cast<std::int32_t>(p.y), item.clip_end > depth, item.visible, {p.a, p.b, p.c, p.d}, item.clip_end,
+                frame >= item.placed ? frame - item.placed : 0u});
         }
         if (!bounds_.valid)
         {

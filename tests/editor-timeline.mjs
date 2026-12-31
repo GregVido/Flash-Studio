@@ -6,6 +6,43 @@ import { validGuide } from '../src/FlashStudio/Editor/timeline-curves.js';
 import { selectCells, offsets, retimePlan } from '../src/FlashStudio/Editor/timeline-selection.js';
 import { movePoint, splitNear, poseSampler } from '../src/FlashStudio/Editor/timeline-path.js';
 import { panelRect } from '../src/FlashStudio/Editor/timeline-docks.js';
+import { bounds, center, project, alignmentIndex, snap, applyTransform, transformGesture } from '../src/FlashStudio/Editor/timeline-transform.js';
+import { readRulers } from '../src/FlashStudio/Editor/timeline-rulers.js';
+
+{
+  const box=bounds([{x:0,y:0,width:20,height:30},{x:80,y:30,width:20,height:20}]);
+  assert.deepEqual(center(box),{x:50,y:25});
+  assert.deepEqual(project(box,{a:0,b:2,c:-1,d:0,e:70,f:9}),{x:20,y:9,width:50,height:200});
+  const drag={box,pivot:center(box),start:{x:100,y:50},handle:'se',scale:{x:1,y:1}};
+  const resize=(keys={})=>transformGesture(drag,{x:200,y:70},keys).matrix;
+  assert.deepEqual(resize(),[2,0,0,1.4,0,0]);
+  assert.deepEqual(resize({shiftKey:true}),[2,0,0,2,0,0]);
+  assert.deepEqual(resize({altKey:true}),[3,0,0,1.8,-100,-20]);
+  const pose={matrix:[0,1,-1,.5],x:20,y:35};
+  assert.deepEqual(applyTransform(resize({shiftKey:true}),pose),{matrix:[0,2,-2,1],x:40,y:70});
+  const turn=transformGesture({...drag,handle:'rotate',start:{x:80,y:25}},{x:51,y:55},{shiftKey:true});
+  const rotated=applyTransform(turn.matrix,pose);
+  assert.equal(rotated.x,40);
+  assert.equal(rotated.y,-5);
+  assert.equal(rotated.matrix[0],-1);
+  const shear=transformGesture({...drag,handle:'e'},{x:100,y:80},{ctrlKey:true});
+  assert.equal(shear.matrix[1],.3);
+  assert.equal(applyTransform([20000,0,0,1,1,2],pose),null);
+  const index=alignmentIndex([{x:200,y:90,width:45,height:10}]);
+  assert.equal(snap(index,'x',[223],1).delta,-.5);
+  const guides=readRulers([{axis:'x',value:820},null,{axis:'z',value:200},{axis:'x',value:Infinity}]);
+  assert.deepEqual(guides,[{axis:'x',value:820}]);
+  const fixed=alignmentIndex([],guides);
+  assert.equal(snap(fixed,'x',[822],3).delta,-2);
+  assert.equal(snap(fixed,'y',[822],3),undefined);
+  const move={...drag,index,handle:'move'};
+  const near=transformGesture(move,{x:196,y:89},{});
+  assert.deepEqual(near.matrix.slice(4),[100,40]);
+  assert.equal(near.lines.length,2);
+  assert.deepEqual(transformGesture(move,{x:196,y:89},{altKey:true}).matrix.slice(4),[96,39]);
+  assert.deepEqual(transformGesture({...move,scale:{x:2,y:1}},{x:196,y:89},{}).matrix.slice(4),[96,40]);
+  console.log('Free transforms, projections, constrained motion and alignment guides passed.');
+}
 
 const keys = [[2, 42, 0, 'orbit'], [8, 0, 0], [30, 7, 1, 'mask'], [65535, 7, 2]];
 assert.equal(keyAt([], 1), undefined);

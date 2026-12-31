@@ -84,6 +84,15 @@ Open [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) and scrub through the 
 
 In **Edit stage** or **Edit timeline**, drag across the ruler to scrub. Open a `ShowFrame` tag to jump directly to its frame.
 
+Double-click a **MovieClip** or select it and press **E** to edit it in place. The surrounding artwork fades into the background. Click a breadcrumb to return to any level, or press **Esc** to go up one level after leaving the active tool. Each timeline keeps its own undo history. **Apply to SWF** applies all levels together. Editing a clip's contents updates every instance. To move just one instance, transform it in its parent timeline.
+
+| On the stage | Controls |
+| --- | --- |
+| Selection | Drag a marquee or **Shift+click** on the stage or in the instance list. **Ctrl+A** selects the available objects on the frame. |
+| Free transform | Press **Q** for handles. Drag a corner to resize or the top circle to rotate. **Shift** preserves proportions or snaps rotation to 15° steps. Move the center pivot and hold **Alt** to resize around it. **Ctrl** on a side handle skews the selection. |
+| Alignment | **S** toggles snapping to edges and centers. Use the six controls in **Properties** to align objects within the selection. |
+| Fixed guides | Open the arrow beside **Guides** to place a line at a pixel coordinate. Drag the line to adjust it or double-click to remove it. These guides are stored in the timeline's local settings. |
+
 **Ctrl+B** toggles the sidebar. **Ctrl+Enter** opens the stage or the selected editable asset. Drag the dividers to resize the library, preview timeline, layer strip or properties panel. Double-click a divider to restore its default size.
 
 Use **Panel layout** to move the library, tags, members or preview timeline to a separate window on another monitor. Close that window to dock it again. In the timeline editor, drag a six-dot grip to float a panel inside the workspace. Drop it on a highlighted edge to dock it. The reset button at the top restores the original layout.

@@ -84,6 +84,15 @@ Ouvre [Studio-Robot.swf](benchmarks/avm2/Studio-Robot.swf) et parcours les 60 im
 
 Dans **Éditer la scène** ou **Éditer la timeline**, fais glisser la tête de lecture sur la règle. Ouvre un tag `ShowFrame` pour accéder directement à son image.
 
+Double-clique sur un **MovieClip** ou sélectionne-le et appuie sur **E** pour modifier son contenu sur la scène. Le décor reste visible en transparence. Clique sur un niveau du fil d’Ariane pour y revenir ou appuie sur **Échap** pour remonter d’un niveau après avoir quitté l’outil actif. Chaque timeline garde son historique. **Appliquer au SWF** regroupe les modifications de tous les niveaux. Modifier le contenu du clip affecte toutes ses occurrences. Pour déplacer une seule occurrence, transforme-la dans la timeline parente.
+
+| Sur la scène | Commandes |
+| --- | --- |
+| Sélection | Trace un rectangle ou utilise **Maj+clic** sur la scène ou dans la liste des instances. **Ctrl+A** sélectionne les objets disponibles sur l’image. |
+| Transformation libre | **Q** affiche les poignées. Tire un coin pour redimensionner ou le cercle supérieur pour tourner. **Maj** conserve les proportions ou règle l’angle par pas de 15°. Déplace le pivot central et maintiens **Alt** pour redimensionner autour de lui. **Ctrl** sur une poignée latérale incline la sélection. |
+| Alignement | **S** active les repères magnétiques sur les bords et les centres. Les six commandes de **Propriétés** alignent les objets entre eux. |
+| Repères fixes | Ouvre la flèche à côté de **Repères** pour placer une ligne à une coordonnée en pixels. Fais-la glisser pour l’ajuster ou double-clique pour la retirer. Ces repères restent dans les réglages locaux de la timeline. |
+
 **Ctrl+B** affiche ou masque la barre latérale. **Ctrl+Entrée** ouvre la scène ou la ressource modifiable sélectionnée. Fais glisser les séparateurs pour redimensionner la bibliothèque, la timeline de l’aperçu, les calques ou les propriétés. Double-clique sur un séparateur pour rétablir sa position par défaut.
 
 Dans **Disposition des panneaux**, détache la bibliothèque, les tags, les membres ou la timeline de l’aperçu pour les installer sur un autre écran. Ferme la fenêtre pour rattacher le panneau. Dans l’éditeur de timeline, fais glisser la poignée à six points pour faire flotter un panneau dans l’espace de travail. Dépose-le sur un bord en surbrillance pour l’ancrer. Le bouton de réinitialisation en haut rétablit la disposition initiale.

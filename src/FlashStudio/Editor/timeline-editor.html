@@ -11,7 +11,7 @@
 </head>
 <body>
   <header>
-    <div class="document"><strong id="title"></strong><small id="metadata"></small></div>
+    <div class="document"><nav id="crumbs" data-title="breadcrumb"><strong id="title"></strong></nav><small id="metadata"></small></div>
     <button id="reset-layout" data-title="resetDock"><svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none"><rect x="1" y="2" width="14" height="12" rx="1"/><path d="M10 2V14M1 10H10"/></svg></button>
     <button id="undo" data-label="undo" disabled></button>
     <button id="redo" data-label="redo" disabled></button>
@@ -21,8 +21,27 @@
   <main>
     <section id="workspace">
       <div class="stage-bar">
-        <strong data-label="stage"></strong>
-        <button id="add-symbol" data-label="addSymbol" data-title="addSymbolHint" disabled></button>
+        <button id="add-symbol" data-title="addSymbolHint" disabled><b>＋</b> <span data-label="addSymbol"></span></button>
+        <button id="enter-clip" data-title="enterClip" disabled>
+          <svg viewBox="0 0 20 20"><rect x="7" y="2" width="11" height="11" rx="1"/><path d="M2 9v9h9M3 17l10-10m-5 0h5v5"/></svg>
+          <span data-label="clipTitle"></span>
+        </button>
+        <button id="transform" data-title="freeTool" aria-pressed="false">
+          <svg viewBox="0 0 20 20"><path d="M6 4h8m2 2v8m-2 2H6m-2-2V6M2 2h4v4H2zM14 2h4v4h-4zM2 14h4v4H2zM14 14h4v4h-4z"/><circle cx="10" cy="10" r="1.5"/></svg>
+          <span data-label="freeTitle"></span>
+        </button>
+        <button id="align" data-title="snapTool" aria-pressed="true">
+          <svg viewBox="0 0 20 20"><path d="M10 1v18M2 4h16v5H2zM5 12h10v4H5z"/></svg>
+          <span data-label="snapTitle"></span>
+        </button>
+        <button id="rule-menu" data-title="rulerTitle" popovertarget="ruler-options">⌄</button>
+        <div id="ruler-options" popover>
+          <strong data-label="rulerTitle"></strong>
+          <label><span data-label="rulerPosition"></span><input id="ruler-position" type="number" step=".05"></label>
+          <div class="commands"><button id="vertical" data-label="vertical"></button><button id="horizontal" data-label="horizontal"></button></div>
+          <p class="hint" data-label="rulerHint"></p>
+          <button id="clear-rulers" data-label="clearRulers"></button>
+        </div>
         <button id="edit-path" data-title="pathTool" aria-pressed="false" disabled>
           <svg width="20" height="18" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 16C4 0 20 20 20 4"/><rect x="2" y="14" width="4" height="4"/><rect x="18" y="2" width="4" height="4"/></svg>
           <span data-label="pathTitle"></span>
@@ -38,6 +57,7 @@
         <svg id="stage" xmlns="http://www.w3.org/2000/svg"></svg>
         <span id="stage-status" role="status"></span>
         <span id="path-help" data-label="pathHint" hidden></span>
+        <span id="transform-help" data-label="freeHint" hidden></span>
       </div>
       <div id="split-time" class="split" role="separator" aria-orientation="horizontal" tabindex="0" data-title="resize"></div>
       <section id="time-pane" class="dock" data-panel="time">
@@ -98,6 +118,15 @@
       <section id="inspector" class="dock" data-panel="props">
         <div class="dock-header"><strong data-label="properties"></strong><div class="dock-tools"></div></div>
         <p id="empty" data-label="select"></p>
+        <div id="group-fields" hidden>
+          <strong id="group-count"></strong>
+          <div class="commands" id="align-tools">
+            <button data-align="x0" data-title="leftEdge">⇤</button><button data-align="x1" data-title="centerX">↔</button><button data-align="x2" data-title="rightEdge">⇥</button>
+            <button data-align="y0" data-title="topEdge">⤒</button><button data-align="y1" data-title="centerY">↕</button><button data-align="y2" data-title="bottomEdge">⤓</button>
+          </div>
+          <p class="hint" data-label="groupHint"></p>
+          <button id="remove-group" data-label="removeGroup"></button>
+        </div>
         <div id="fields" hidden>
           <output id="identity"></output>
           <div class="commands">
