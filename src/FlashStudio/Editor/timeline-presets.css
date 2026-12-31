@@ -1,0 +1,34 @@
+#motion-header, #motion-orientation, #preset-form, #preset-controls, #preset-options, #preset-confirm {
+  display:flex; align-items:center; gap:8px;
+}
+#motion-header { justify-content:space-between; }
+#motion-header strong { line-height:1.2; }
+#motion-warning { flex:1; font-size:12px; color:var(--danger); }
+#motion-presets { padding:5px 9px; font-size:12px; color:var(--accent); }
+#motion.guide-only #motion-presets, #motion.guide-only #motion-orientation { display:none; }
+#motion-orientation { flex-wrap:wrap; padding-top:8px; border-top:1px solid var(--line); font-size:12px; }
+#motion-orientation label,#preset-options label { display:flex; align-items:center; gap:7px; }
+#motion-orientation label+label { margin-left:auto; }
+#motion-orientation #orient-offset { width:75px; height:28px; }
+#motion-orientation label:has(:disabled),#preset-options label:has(:disabled) { opacity:.64; }
+#preset-dialog { width:min(520px,96vw); scrollbar-width:thin; }
+#preset-title { font-size:17px; }
+#preset-dialog .hint { margin:6px 0 14px; line-height:1.45; }
+#preset-name { min-width:0; flex:1; }
+#preset-list { margin:12px 0; max-height:min(310px,37vh); overflow:auto; scrollbar-width:thin;
+  padding:6px; background:var(--base); border:1px solid var(--line); border-radius:9px; color:var(--muted); }
+#preset-list:empty,#preset-list:not(:has(button)) { padding:22px; text-align:center; }
+#preset-list button { width:100%; display:grid; grid-template-columns:92px minmax(0,1fr); align-items:center;
+  text-align:left; gap:3px 12px; color:var(--text); background:transparent; border:1px solid transparent; }
+#preset-list button:hover { background:var(--control); }
+#preset-list button[aria-pressed=true] { border-color:var(--accent); background:var(--selected); }
+#preset-list svg { grid-row:1/3; width:90px; height:44px; color:var(--accent); }
+#preset-list b, #preset-list small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#preset-controls, #preset-options, #preset-confirm { flex-wrap:wrap; }
+#preset-controls button { font-size:12px; }
+#preset-confirm b { flex:1; overflow-wrap:anywhere; }
+#preset-remove { color:var(--danger); margin-left:auto; }
+#preset-options { margin-top:14px; gap:10px 20px; font-size:12px; }
+#preset-options input { accent-color:var(--accent); margin:0; }
+#preset-dialog footer { justify-content:flex-end; padding:13px 0 0; background:none; }
+#preset-status { min-height:16px; font-size:12px; color:var(--accent); margin:10px 0; }

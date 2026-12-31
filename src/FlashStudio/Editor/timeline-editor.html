@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="timeline-batch.css">
   <link rel="stylesheet" href="timeline-effects.css">
   <link rel="stylesheet" href="timeline-timing.css">
+  <link rel="stylesheet" href="timeline-presets.css">
   <title>Éditeur de timeline</title>
 </head>
 <body>
@@ -295,10 +296,37 @@
     <section id="timing-slot"></section>
     <div><button id="timing-cancel" data-label="cancel"></button><button id="timing-apply" class="primary" data-label="apply"></button></div>
   </dialog>
+  <dialog id="preset-dialog" aria-labelledby="preset-title">
+    <strong id="preset-title" data-label="presets"></strong>
+    <p class="hint" data-label="presetHint"></p>
+    <form id="preset-form">
+      <input id="preset-name" data-title="presetName" maxlength="64" required autocomplete="off">
+      <button id="preset-save" type="submit" data-label="savePreset"></button>
+    </form>
+    <section id="preset-list" aria-labelledby="preset-title"></section>
+    <section id="preset-controls">
+      <button id="preset-rename" data-label="renamePreset"></button>
+      <button id="preset-update" data-label="updatePreset"></button>
+      <button id="preset-remove" data-label="removePreset"></button>
+    </section>
+    <section id="preset-confirm" hidden>
+      <b></b>
+      <button id="preset-no" data-label="cancel"></button>
+      <button id="preset-yes" data-label="apply"></button>
+    </section>
+    <section id="preset-options">
+      <label><input id="preset-fit" type="checkbox"><span data-label="keepDuration"></span></label>
+      <label><input id="preset-fx" type="checkbox" checked><span data-label="usePresetFx"></span></label>
+    </section>
+    <p id="preset-status" role="status"></p>
+    <footer><button id="preset-close" data-label="cancel"></button>
+      <button id="preset-apply" class="primary" data-label="usePreset"></button></footer>
+  </dialog>
   <dialog id="motion">
     <form id="motion-form">
       <section class="motion-values">
-      <strong data-label="motionTitle"></strong>
+      <section id="motion-header"><strong data-label="motionTitle"></strong>
+        <button id="motion-presets" type="button" data-label="presets"></button></section>
       <p class="hint" id="motion-info"></p>
       <label id="target-row" hidden><span data-label="target"></span><select id="target"></select></label>
       <div id="morph-preview" hidden><img alt=""><span>50 %</span></div>
@@ -361,6 +389,10 @@
           </section>
           <p class="hint" data-label="timeHelp"></p>
         </section>
+        <section id="motion-orientation">
+          <label data-title="orientHelp"><input id="orient-path" type="checkbox"><span data-label="orientPath"></span></label>
+          <label><span data-label="angleOffset"></span><input id="orient-offset" type="number" step="any" min="-360" max="360" value="0" required></label>
+        </section>
         <section id="motion-appearance">
           <label id="motion-fx-row"><input type="checkbox" id="motion-fx"><span data-label="motionFx"></span></label>
           <button type="button" id="motion-end-fx" data-label="finishFx"></button>
@@ -370,6 +402,7 @@
         <p class="hint" data-label="motionNote"></p>
       </section>
       <div class="motion-actions"><button type="button" id="delete-guide" data-label="removeGuide" hidden></button>
+        <span id="motion-warning" role="alert" hidden></span>
         <button id="cancel-motion" type="button" data-label="cancel"></button>
         <button type="submit" class="primary" data-label="createMotion"></button></div>
     </form>

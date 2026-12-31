@@ -49,6 +49,7 @@ export function curveEditor() {
     svg(board,'path',{d:geometry(nodes),fill:'none',stroke:'currentColor','stroke-width':2});
     sample=pathSampler(points);
     const profile=timing.value();
+    options.prepare?.({...profile,path:points},sample);
     const trail=Array.from({length:49},(_,n)=>toBoard(pathPoint(sample,timingAt(profile,n/48))));
     if (profile.curves?.['position.x'] || profile.curves?.['position.y'])
       svg(board,'path',{d:'M'+trail.join('L'),fill:'none',stroke:'#45c3ad','stroke-dasharray':'3 2'});

@@ -5,7 +5,8 @@ import { organizeRows, physicalDepths } from '../src/FlashStudio/Editor/timeline
 import { validGuide } from '../src/FlashStudio/Editor/timeline-curves.js';
 import { timingAt, curveFor, validEase } from '../src/FlashStudio/Editor/timeline-motion.js';
 import { insertTimeKey, moveTimeKey } from '../src/FlashStudio/Editor/timeline-timing.js';
-import { validProfile, matchesProfile, destinationMatrix } from '../src/FlashStudio/Editor/timeline-profiles.js';
+import { validProfile, matchesProfile, destinationMatrix, motionSampler, pathHeading } from '../src/FlashStudio/Editor/timeline-profiles.js';
+import { loadPresets, storePreset, makePreset, placePreset, validPreset } from '../src/FlashStudio/Editor/timeline-presets.js';
 import { selectCells, offsets, retimePlan } from '../src/FlashStudio/Editor/timeline-selection.js';
 import { movePoint, splitNear, poseSampler } from '../src/FlashStudio/Editor/timeline-path.js';
 import { panelRect } from '../src/FlashStudio/Editor/timeline-docks.js';
@@ -82,6 +83,70 @@ import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effect
   for (const change of [{character:3},{x:999},{matrix:start.matrix},{effects:emptyEffects}])
     assert.ok(!matchesProfile(profile,2,n=>n===4?{...pose,...change}:samples[n-2]));
   console.log('Independent motion, color and repeated filter channels, path and profile checks passed.');
+}
+
+{
+  const start={x:100,y:200,matrix:[0,2,-3,0]};
+  const guide={path:[[100,200],[400,500],[700,800],[1000,1100]],easing:'linear',
+    curves:{'position.x':'in','position.y':'out'}};
+  const profile={guide,last:6,end:null,at:.5,rotation:0,turn:0,scale:1.5,scaleY:2,target:start.matrix,
+    skew:[0,0],orient:true,offset:15,basis:start.matrix,morph:false,effects:true};
+  const sample=motionSampler(start,profile);
+  const poses=Array.from({length:5},(_,i)=>({...sample(i/4),character:12}));
+  for (const [i,angle] of [[0,105],[2,60],[4,15]]) {
+    const [a,b,c,d]=poses[i].matrix;
+    assert.ok(Math.abs(Math.atan2(b,a)*180/Math.PI-angle)<.01);
+    assert.ok(Math.abs(Math.hypot(a,b)-(2+i/4))<1e-6);
+    assert.ok(Math.abs(Math.hypot(c,d)-(3+i*3/4))<1e-6);
+  }
+  assert.ok(matchesProfile(profile,2,n=>poses[n-2]));
+  assert.ok(!matchesProfile({...profile,offset:0},2,n=>poses[n-2]));
+  assert.ok(!validProfile({...profile,basis:[]}));
+  assert.deepEqual(motionSampler(start,{...profile,orient:false})(0).matrix,start.matrix);
+  const still={path:Array(4).fill([100,200]),easing:'linear'};
+  assert.deepEqual(motionSampler(start,{...profile,guide:still})(0).matrix,start.matrix);
+  const line=pathSampler([[0,0],[20,0],[40,0],[60,0]]);
+  const reverse={easing:[.25,1,.75,0,.8,0,.85,0,.9,1]};
+  assert.ok(validEase(reverse.easing));
+  assert.equal(Math.abs(pathHeading(line,reverse,.75)),180);
+  assert.equal(pathHeading(line,{easing:[.1,0,.2,0,.4,0,.6,.3,.8,.9]},.1),0);
+
+  const fx={...emptyEffects,blend:4,filters:encodeFilters([newFilter(1)])};
+  const preset=makePreset('  Envol  ',2,{...start,character:12,depth:5},profile,fx);
+  const other={x:-400,y:355,matrix:[-2,0,.5,1.5],character:50};
+  const copy=placePreset(preset,100,other);
+  assert.equal(copy.last,104);
+  assert.deepEqual(copy.guide.path[0],[-400,355]);
+  assert.deepEqual(copy.guide.path.at(-1),[500,1255]);
+  assert.deepEqual(copy.target,other.matrix);
+  assert.deepEqual(copy.finish,fx);
+  assert.equal(copy.offset,15);
+  assert.ok(!('character' in copy || 'depth' in copy));
+  copy.guide.curves['position.x']='linear';
+  copy.finish.color[0]=0;
+  assert.equal(preset.guide.curves['position.x'],'in');
+  assert.equal(preset.finish.color[0],256);
+  const fitted=placePreset(preset,100,other,110,false);
+  assert.equal(fitted.last,110);
+  assert.equal(fitted.finish,null);
+  const imported=makePreset('Spin',2,start,{...profile,end:6,target:[-4,0,-1,-3],turn:90},fx);
+  assert.deepEqual(placePreset(imported,8,other).target,[-0,-4,-4/3,1]);
+  assert.equal(placePreset(preset,65533,other),null);
+  assert.equal(placePreset(preset,100,other,100),null);
+  assert.ok(!validPreset({...preset,offset:361}));
+  assert.ok(!validPreset({...preset,finish:{...fx,filters:'broken'}}));
+  const storage=new Map();
+  storage.getItem=storage.get;
+  storage.setItem=storage.set;
+  assert.equal(storePreset(storage,null,preset),null);
+  const [saved]=loadPresets(storage);
+  assert.equal(saved.name,'Envol');
+  assert.equal(storePreset(storage,null,{...saved,name:'envol'}),'duplicate');
+  assert.equal(storePreset(storage,saved,{...saved,name:'Loop'}),null);
+  assert.equal(storePreset(storage,saved,null),'stale');
+  assert.equal(storePreset(storage,loadPresets(storage)[0],null),null);
+  assert.deepEqual(loadPresets(storage),[]);
+  console.log('Reusable presets, independent axes, heading, rest, reversal and local library checks passed.');
 }
 
 {

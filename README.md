@@ -116,6 +116,8 @@ Use **Panel layout** to move the library, tags, members or preview timeline to a
 | Mask a range | Select a shape layer, choose **Mask layer**, then select the last layer to reveal through its outline. SWF Nova writes a native SWF mask. |
 | Draw a path | Choose **Motion guide** to draw a Bézier path. Add intermediate points, drag handles or hold **Shift** to align tangents. Use **Tween** to apply the path. |
 | Edit motion curves | Open **Tween → Motion curves**. Start with **All properties**, then give position, rotation, scale, skew or shape progression a different rhythm. Expand X and Y to vary their timing separately. A dashed teal line shows the resulting path when the axes differ. |
+| Save a motion preset | In **Tween → Presets**, name the motion and choose **Save preset**. The library stays on this PC. Select another instance, open **Presets**, then choose **Load motion**. The path starts at the new instance’s position. Preview it, adjust the duration or leave out the end effects, then choose **Create tween**. |
+| Follow a path | Enable **Orient to path**. The instance’s positive X axis follows the direction of travel, including separate X and Y curves. Use **Offset (°)** for artwork facing another way. Edit the path with **P** to recalculate the angles. The SWF stores the resulting poses. |
 | Shape a curve | Drag the handles or enter **Time %** and **Value %**. **+ Point** splits a segment without changing its shape. Double-click to place a point anywhere on the graph. Use **Copy** and **Paste** between properties, or **Inherit** to follow the parent again. |
 | Animate color and filters | Choose **End effects…** to set the final appearance. Expand a color channel to separate its multiplier and offset, or a filter to vary its radius, intensity or angle. Use the slider to compare the preview with the overlaid curves. You can also open **Motion curves** from an effects-only tween. |
 | Edit a path on stage | Select an instance and press **P**. Drag points or handles and hold **Shift** to align tangents. Double-click the path to add a point. **Delete** removes the selected intermediate point. Linked tweens follow the path. For a new guide, use **Tween** to create the motion. |
@@ -272,7 +274,7 @@ SWF Nova is distributed under [GNU GPL version 3 only](LICENSE). See [third-part
 
 ## 🪟 Updating on Windows
 
-**Upgrading from 1.6.0 or earlier?** Download the next installer or ZIP directly from [GitHub Releases](https://github.com/GregVido/SWF-Nova/releases/latest). These builds check the previous repository or package names.
+**Upgrading from 1.6.0 or earlier?** Download the latest installer or ZIP directly from [GitHub Releases](https://github.com/GregVido/SWF-Nova/releases/latest). These builds check the previous repository or package names.
 
 Go to **Settings → Check for updates**. Choose the **Windows installer** or **portable ZIP** for your build. SWF Nova saves the package in your Downloads folder and checks its size and SHA-256 against the [GitHub release](https://github.com/GregVido/SWF-Nova/releases/latest). Save your work, then start the installer or unpack the ZIP in a new folder.
 

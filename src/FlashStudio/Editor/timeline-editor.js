@@ -2,8 +2,9 @@ import { editEffects } from './timeline-effects-panel.js';
 import { effectsAt, emptyEffects, effectSampler } from './timeline-effects.js';
 import { paint as paintEffect, previewEffects } from './timeline-fx-preview.js';
 import { timelineStrip, keyAt, authoredAt, snapshotKey } from './timeline-strip.js';
-import { angleBetween, interpolate, timingAt, pathSampler } from './timeline-motion.js';
-import { destinationMatrix, validProfile, matchesProfile } from './timeline-profiles.js';
+import { angleBetween, timingAt } from './timeline-motion.js';
+import { motionSampler, validProfile, matchesProfile } from './timeline-profiles.js';
+import { presetLibrary } from './timeline-preset-panel.js';
 import { selectCells, offsets, retimePlan } from './timeline-selection.js';
 import { movePoint, splitNear, poseSampler, pathHandles } from './timeline-path.js';
 import { curveEditor, geometry, validGuide } from './timeline-curves.js';
@@ -76,6 +77,16 @@ const messages = {
     removeGuide: 'Retirer le guide', custom: 'Personnalisé', curveTitle: 'Progression', pathTitle: 'Trajectoire',
     knot: '＋ Point', removeKnot: 'Retirer le point intermédiaire sélectionné', straight: 'Ligne droite',
     pathHelp: 'Déplace les points et les poignées. Maintiens Maj pour aligner les tangentes. Les repères sont espacés à temps égal.',
+    orientPath:'Orienter selon la trajectoire', angleOffset:'Décalage (°)', presets:'Préréglages',
+    orientHelp:'L’axe X positif suit le déplacement. Ajuste le décalage si ton dessin pointe dans une autre direction.',
+    presetHint:'Enregistre ce mouvement sur ce PC ou choisis un préréglage. La trajectoire repart de la position de l’occurrence sélectionnée.',
+    presetName:'Nom du préréglage', savePreset:'Enregistrer', usePreset:'Charger le mouvement', keepDuration:'Garder la durée actuelle',
+    usePresetFx:'Reprendre les effets de fin', renamePreset:'Renommer', updatePreset:'Remplacer', removePreset:'Supprimer',
+    presetEmpty:'Aucun mouvement enregistré. Donne un nom à ton interpolation pour la réutiliser.',
+    presetSaved:'Préréglage enregistré', presetRemoved:'Préréglage supprimé', presetDuplicate:'Ce nom est déjà utilisé.',
+    presetStale:'Ce préréglage a changé dans une autre fenêtre. Rouvre la bibliothèque.',
+    presetError:'Impossible de lire ou d’enregistrer la bibliothèque locale.', presetBounds:'Ce mouvement dépasse les limites de la timeline ou de la scène.',
+    presetInvalid:'Vérifie le nom, les valeurs et la durée du mouvement.', presetFrames:'images', presetCurves:'courbes',
     skew:'Inclinaison relative', timingTitle:'Courbes de mouvement', linkScale:'Lier les échelles X et Y', compareCurves:'Superposer les courbes',
     finishFx:'Effets de fin…', timeAdd:'+ Point', timeX:'Temps %', timeY:'Valeur %', copyCurve:'Copier', pasteCurve:'Coller',
     timeHelp:'Double-clique pour ajouter un point. Glisse les poignées pour ajuster la progression. Les propriétés sans courbe suivent leur parent.',
@@ -183,6 +194,16 @@ const messages = {
     removeGuide: 'Remove guide', custom: 'Custom', curveTitle: 'Progress', pathTitle: 'Motion path',
     knot: '＋ Point', removeKnot: 'Remove the selected intermediate point', straight: 'Straight line',
     pathHelp: 'Drag the points and handles. Hold Shift to align tangents. The dots show positions at equal time intervals.',
+    orientPath:'Orient to path', angleOffset:'Offset (°)', presets:'Presets',
+    orientHelp:'The positive X axis follows the direction of travel. Adjust the offset if your artwork faces another way.',
+    presetHint:'Save this motion on this PC or choose a preset. The path starts at the selected instance’s position.',
+    presetName:'Preset name', savePreset:'Save preset', usePreset:'Load motion', keepDuration:'Keep current duration',
+    usePresetFx:'Include end effects', renamePreset:'Rename', updatePreset:'Replace', removePreset:'Delete',
+    presetEmpty:'No saved motions yet. Name your tween to reuse it on another instance.',
+    presetSaved:'Preset saved', presetRemoved:'Preset deleted', presetDuplicate:'This name is already in use.',
+    presetStale:'This preset changed in another window. Reopen the library.',
+    presetError:'Unable to read or save the local library.', presetBounds:'This motion exceeds the timeline or stage limits.',
+    presetInvalid:'Check the preset name, values and motion duration.', presetFrames:'frames', presetCurves:'curves',
     skew:'Relative skew', timingTitle:'Motion curves', linkScale:'Link X and Y scale', compareCurves:'Overlay curves',
     finishFx:'End effects…', timeAdd:'+ Point', timeX:'Time %', timeY:'Value %', copyCurve:'Copy', pasteCurve:'Paste',
     timeHelp:'Double-click to add a point. Drag handles to shape the progression. Properties without a curve follow their parent.',
@@ -1757,6 +1778,13 @@ function pathContext() {
   const tween = first && instances.get(key(selected,first))?.tween;
   if (tween && frame >= first && frame <= tween.last && tween.last <= total)
     return {guide:tween.guide, first, last:tween.last, linked:tween.linked && !!layer, tween};
+  // A preset does not have to create a visible guide to remain editable.
+  for (const saved of savedProfiles.values()) {
+    const p=saved.curve;
+    if (saved.depth===selected && p.guide && p.orient && saved.frame<=frame && frame<=p.last && p.last<=total &&
+        !instances.get(key(selected,saved.frame))?.tween)
+      return {guide:p.guide,first:saved.frame,last:p.last,linked:p.linked && layer?.span?.[0]===saved.frame,saved};
+  }
   if (!layer && item()) {
     // Let users try the tool without creating a guide or an undo entry.
     const [x,y] = position(item());
@@ -1771,6 +1799,11 @@ function pathContext() {
   return {guide:layer,linked:true};
 }
 
+function pathMotion(context,guide) {
+  const p=context.tween??context.saved?.curve;
+  if (!p?.orient) return;
+  return motionSampler({x:guide.path[0][0],y:guide.path[0][1],matrix:p.basis},{...p,guide});
+}
 function applyPath(context, path) {
   const {guide,first,last,linked,tween} = context;
   const updated = {...guide,path}, changes = [];
@@ -1778,7 +1811,12 @@ function applyPath(context, path) {
   if (first) {
     const before = poseSampler(guide), after = poseSampler(updated);
     const saved=savedProfiles.get(key(selected,first));
-    if (!tween && saved?.curve?.linked && saved.curve.last===last && saved.curve.guide) {
+    const orient=pathMotion(context,updated);
+    if (orient && !matchesProfile(tween??context.saved.curve,first,n=>copyPose(selected,n))) {
+      present(current,false);
+      return state(labels.pathConflict,true);
+    }
+    if (!tween && (context.saved || saved?.curve?.linked) && saved.curve.last===last && saved.curve.guide) {
       changes.push(change(savedProfiles,key(selected,first),{...saved,curve:{...saved.curve,guide:updated}}));
     }
     const keys = timeline.track(selected).keys;
@@ -1796,6 +1834,7 @@ function applyPath(context, path) {
       }
       const [x,y] = after(t);
       const next = {...prev, depth:selected, frame:n, x,y};
+      if (orient) next.matrix=orient(t).matrix;
       if (n === first && tween) next.tween = {...tween,guide:updated};
       changes.push(change(instances,id,next));
     }
@@ -2517,12 +2556,20 @@ function motionEffects() {
   $('motion-at').disabled=!fx;
   return {fx,startFx,finishFx,last};
 }
+function motionProfile(guide) {
+  const {start,target,turn,morph}=motion;
+  const orient=$('orient-path').checked;
+  // An imported key is tied to its frame. A preset's relative destination
+  // follows the end of the draft even when the user changes its duration.
+  const end=motion.fromPreset ? $('end-frame').valueAsNumber : motion.end;
+  return {guide,target,turn,end,morph,linked:$('keep-guide').checked,
+    last:$('end-frame').valueAsNumber,rotation:$('turn').valueAsNumber||0,
+    scale:$('end-scale').valueAsNumber/100||0,scaleY:$('end-scale-y').valueAsNumber/100||0,skew:motionSkew(),
+    effects:$('motion-fx').checked,at:$('motion-at').valueAsNumber/100,
+    orient,offset:orient?$('orient-offset').valueAsNumber||0:0,basis:orient?start.matrix:undefined};
+}
 function previewMotion(wrapper,node,t,at,x,y) {
-  const {start,target,turn,end}=motion;
-  const rotation=$('turn').valueAsNumber||0;
-  const matrix=destinationMatrix(start,target,rotation,turn,$('end-scale').valueAsNumber/100||0,
-    $('end-scale-y').valueAsNumber/100||0,$('end-frame').valueAsNumber===end);
-  const pose=interpolate(start,{x,y,matrix},rotation,t,null,null,at,motionSkew());
+  const pose=motion.preview(t,at);
   const size=+wrapper.parentNode.dataset.size;
   wrapper.parentNode.setAttribute('transform','translate('+[x,y]+') scale('+size+')');
   node.setAttribute('transform','matrix('+[...pose.matrix,0,0]+')');
@@ -2550,6 +2597,48 @@ for (const id of ['end-scale','end-scale-y','turn','link-scale','skew-x','skew-y
   curves.refresh({});
 };
 
+function loadMotionCurves(guide) {
+  const {start,instance,morph,guideOnly}=motion;
+  curves.load(start,guide,guideOnly,{first:frame,morph,...motionEffects(),
+    source:guideOnly?null:layers.get(instance.depth)?.firstElementChild,preview:previewMotion,
+    prepare:(path,sample)=>{motion.preview=motionSampler(start,motionProfile(path),sample);}});
+}
+function orientationControls(orient=false,offset=0) {
+  $('orient-path').checked=orient;
+  $('orient-offset').disabled=!orient;
+  $('orient-offset').value=offset;
+}
+$('orient-path').onchange=()=>{
+  $('orient-offset').disabled=!$('orient-path').checked;
+  curves.refresh({});
+};
+$('orient-offset').oninput=()=>curves.refresh({});
+$('motion-presets').onclick=()=>{
+  if (!motion || motion.guideOnly || !$('motion-form').reportValidity()) return;
+  curves.pause();
+  presetLibrary({labels,start:motion.start,first:frame,until:$('end-frame').valueAsNumber,
+    existing:!!motion.draft || motion.end!=null,locked:!!motion.draft,version:swfVersion,
+    read:()=>({profile:motionProfile(curves.value()),finishFx:motionEffects().finishFx}),
+    accept:p=>{
+      // Load into the draft only. Editing or cancelling it cannot mutate the
+      // stored preset or the existing keys before the user applies the tween.
+      const linked=$('keep-guide').checked;
+      Object.assign(motion,{fromPreset:true,end:p.end,target:p.target,turn:p.turn,finishFx:p.finish});
+      $('end-frame').value=p.last;
+      $('turn').value=p.rotation;
+      $('end-scale').value=p.scale*100;
+      $('end-scale-y').value=p.scaleY*100;
+      $('link-scale').checked=p.scale===p.scaleY;
+      $('skew-x').value=p.skew[0];$('skew-y').value=p.skew[1];
+      $('skew-options').open=p.skew.some(Boolean);
+      $('motion-fx').checked=!!p.finish;
+      $('motion-at').value=Math.round(p.at*100);
+      orientationControls(p.orient,p.offset);
+      $('motion-warning').hidden=true;
+      loadMotionCurves(p.guide);
+      $('keep-guide').checked=linked;
+    }});
+};
 function openMotion(morph, guideOnly = false) {
   const saved = instances.get(key(selected))?.tween ?? (!guideOnly && !morph ? savedProfile(selected,true) : null);
   const draft = !guideOnly && saved?.morph === morph ? saved : null;
@@ -2560,7 +2649,7 @@ function openMotion(morph, guideOnly = false) {
   if (!instance || buttonMode || saving || blocked(selected)) return;
   setPlaying(false);
   const [x, y] = position(instance);
-  const start = { x, y, matrix: matrixOf(instance) };
+  const start = { x, y, matrix: draft?.orient ? draft.basis : matrixOf(instance) };
   const keys = timeline.track(selected).keys;
   const next = keys.find(k => k[0] > frame && k[1]);
   let end = next?.[0] ?? 65535;
@@ -2606,13 +2695,14 @@ function openMotion(morph, guideOnly = false) {
   // overwriting unrelated keys just because they fall inside that span.
   if (draft) $('end-frame').value = draft.last;
   $('overwrite').checked = false;
+  $('motion-warning').hidden=true;
   $('motion-fx-row').hidden=guideOnly;
   $('motion-fx').checked=!guideOnly && !!(draft?.effects ?? (same && (appearance(selected,frame) || appearance(selected,end))));
   $('end-frame').disabled = guideOnly || !!draft;
   motion.draft = draft;
   if (guideOnly) $('motion-info').textContent = labels.guideNote;
-  curves.load(start,guide,guideOnly,{first:frame,morph,...motionEffects(),
-    source:guideOnly?null:layers.get(selected)?.firstElementChild,preview:previewMotion});
+  orientationControls(draft?.orient,draft?.offset);
+  loadMotionCurves(guide);
   if (draft) $('keep-guide').checked = draft.linked && sameSpan && guides.has(selected);
   $('motion').showModal();
   if (morph) validateMorph();
@@ -2636,9 +2726,10 @@ $('motion').onclose = () => {
   motion = null;
 };
 $('cancel-motion').onclick = () => $('motion').close();
+$('motion-form').oninput=()=>{ $('motion-warning').hidden=true; };
 $('motion-form').onsubmit = event => {
   event.preventDefault();
-  const { start, instance, end, target, turn, morph } = motion;
+  const { start, instance, morph } = motion;
   if ($('motion').querySelector('.primary').disabled) return;
   const guide = curves.value();
   if (!validGuide(guide)) return;
@@ -2650,20 +2741,15 @@ $('motion-form').onsubmit = event => {
     fitWorkspace();
     return;
   }
-  const sample = pathSampler(guide.path);
+  const profile=motionProfile(guide);
+  const sample=motionSampler(start,profile);
   const targetId = morph ? Number($('target').value) : null;
-  const last = $('end-frame').valueAsNumber;
-  const rotation = $('turn').valueAsNumber;
-  const scale = $('end-scale').valueAsNumber / 100;
-  const scaleY=$('end-scale-y').valueAsNumber/100, skew=motionSkew();
-  const matrix=destinationMatrix(start,target,rotation,turn,scale,scaleY,last===end);
-  const finish = { x: twips($('end-x').valueAsNumber), y: twips($('end-y').valueAsNumber), matrix };
+  const {last}=profile;
   const depth = instance.depth;
   const keys = timeline.track(depth).keys;
   const changes = [];
-  const {fx:tweenEffects,startFx}=motionEffects();
+  const {startFx}=motionEffects();
   const sampler=motion.sampler;
-  const at=$('motion-at').valueAsNumber/100;
   if ($('keep-guide').checked) changes.push(change(guides,depth,{...guide,span:[frame,last]}));
   if (last > total) changes.push(change(frameEdits, 'added', last - originalTotal));
   for (let n = frame; n <= last; n++) {
@@ -2674,16 +2760,18 @@ $('motion-form').onsubmit = event => {
     if (prior?.remove || (occupied && occupied !== instance.character && !(morph && n === last && occupied === targetId)) ||
         (morph && (authored?.[2] & 1)) ||
         (n > frame && n < last && !refining && (prior || authored?.[0] === n) && !$('overwrite').checked)) {
-      $('motion').close();
-      return state(labels.limit, true);
+      // Keep the draft open so the span can be shortened or overwrite explicitly enabled.
+      $('motion-warning').textContent=labels.frame+' '+n+' · '+labels.limit;
+      $('motion-warning').hidden=false;
+      return;
     }
     const t=(n-frame)/(last-frame), progress=timingAt(guide,t);
-    const pose=interpolate(start,finish,rotation,t,guide.easing,sample,progress,skew);
+    const pose=sample(t,progress);
     const edit = { ...prior, frame: n, depth, ...pose, motion: true, endpoint: n === frame || n === last };
     if (sampler) {
       edit.effects=sampler(progress(''),t,progress);
     } else if (!authored?.[1] && !prior?.effects && startFx) edit.effects=startFx;
-    if (n === frame) edit.tween = {effects:tweenEffects,at,last,rotation,scale,scaleY,skew,end,target,turn,morph,targetId,guide, linked:$('keep-guide').checked};
+    if (n === frame) edit.tween = {...profile,targetId};
     else if (n !== last) delete edit.tween;
     edit.spanStart = frame;
     if (morph) {
@@ -2842,8 +2930,10 @@ canvas.addEventListener('pointermove', event => {
     const path = movePoint(guide.path,gesture.index,p.x-gesture.point.x,p.y-gesture.point.y,event.shiftKey);
     gesture.next = path;
     if (first && gesture.item) {
-      const xy = poseSampler({...guide,path})((frame-first)/(last-first));
-      refreshLayer(gesture.item,xy);
+      const next={...guide,path}, t=(frame-first)/(last-first);
+      const oriented=pathMotion(gesture.pathEdit,next)?.(t);
+      const xy=oriented?[oriented.x,oriented.y]:poseSampler(next)(t);
+      refreshLayer(gesture.item,xy,oriented?.matrix);
       showSelection(xy);
     }
     drawGuides();
