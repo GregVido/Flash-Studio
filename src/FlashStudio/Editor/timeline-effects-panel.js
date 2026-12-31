@@ -1,5 +1,5 @@
 import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effectSampler } from './timeline-effects.js';
-import { ease } from './timeline-motion.js';
+import { timingAt } from './timeline-motion.js';
 
 const $=id=>document.getElementById('fx-'+id);
 const element=(parent,tag,caption,cls)=>{
@@ -12,25 +12,43 @@ const element=(parent,tag,caption,cls)=>{
 const options=(node,names,first=0)=>node.replaceChildren(...names.map((name,i)=>new Option(name,first+i)));
 const hex=rgba=>'#'+rgba.slice(0,3).map(v=>v.toString(16).padStart(2,'0')).join('');
 
-export function editEffects({start,context,first,last,suggestion,previous,version,preview,apply,close}) {
+export const filterNames=fr=>fr ? ['Ombre portée','Flou','Lueur','Biseau','Lueur dégradée','Convolution','Matrice de couleur','Biseau dégradé'] :
+    ['Drop shadow','Blur','Glow','Bevel','Gradient glow','Convolution','Color matrix','Gradient bevel'];
+
+export function editEffects({start,context,first,last,suggestion,previous,version,preview,apply,close,tune}) {
   const tr=(fr,en)=>document.documentElement.lang==='fr'?fr:en;
-  const families=tr(['Ombre portée','Flou','Lueur','Biseau','Lueur dégradée','Convolution','Matrice de couleur','Biseau dégradé'],
-    ['Drop shadow','Blur','Glow','Bevel','Gradient glow','Convolution','Color matrix','Gradient bevel']);
+  const families=filterNames(document.documentElement.lang==='fr');
   const dialog=$('dialog'), form=$('form'), end=$('end'), animate=$('animate');
   const from={...emptyEffects,...start};
   let color=from.color.slice(), list=decodeFilters(from.filters), pending=0;
   let preset=4, tint=[255,132,44,255], amount=50, resetAll=false;
   const values=()=>({color:color.slice(),filters:encodeFilters(list),blend:Number($('blend').value)});
-  const curve=()=>({last:end.valueAsNumber,easing:$('ease').value,at:$('switch').valueAsNumber/100});
+  let profile={easing:previous?.easing??'linear',curves:previous?.curves};
+  const curve=()=>({...profile,last:end.valueAsNumber,at:$('switch').valueAsNumber/100});
+  function syncPreset() {
+    const field=$('ease');
+    field.querySelector('[value="custom"]')?.remove();
+    if (Array.isArray(profile.easing)) field.add(new Option(tr('Personnalisé','Custom'),'custom'));
+    field.value=Array.isArray(profile.easing)?'custom':profile.easing;
+  }
+  $('ease').oninput=()=>{profile.easing=$('ease').value;syncPreset();};
+  $('curves').onclick=()=>{
+    if (!tune || !form.reportValidity()) return;
+    const fx=values(), sample=effectSampler(from,fx,curve().at);
+    tune(profile,from,fx,end.valueAsNumber,(t,at)=>preview(sample(at(''),t,at)),next=>{
+      if (next) { profile=next;syncPreset(); }
+      refresh();
+    },first);
+  };
   function refresh() {
     if (pending) return;
     pending=requestAnimationFrame(()=>{
       pending=0;
       if (!dialog.open) return;
-      const t=Number($('scrub').value)/100, fx=values(), {easing,at}=curve();
+      const t=Number($('scrub').value)/100, fx=values(), progress=timingAt(profile,t);
       $('position').textContent=tr('Aperçu ','Preview ')+Math.round(t*100)+' %';
       $('approx').hidden=fx.blend!==9;
-      preview(animate.checked ? effectSampler(from,fx,at)(ease(t,easing),t) : fx);
+      preview(animate.checked ? effectSampler(from,fx,curve().at)(progress(''),t,progress) : fx);
     });
   }
   function button(parent,title,call,disabled=false) {
@@ -168,6 +186,7 @@ export function editEffects({start,context,first,last,suggestion,previous,versio
     });
   }
   form.reset();
+  syncPreset();
   options($('preset'),tr(['Aucun','Alpha','Teinte','Luminosité','Avancé · RGBA'],['None','Alpha','Tint','Brightness','Advanced · RGBA']));
   options($('blend'),tr(['Normal','Calque','Produit','Écran','Éclaircir','Assombrir','Différence','Addition','Soustraction',
     'Inverser','Alpha','Effacer','Incrustation','Lumière crue'],['Normal','Layer','Multiply','Screen','Lighten','Darken',
@@ -187,14 +206,13 @@ export function editEffects({start,context,first,last,suggestion,previous,versio
       // Unchecking returns to editing just the current key.
       color=from.color.slice();list=decodeFilters(from.filters);$('blend').value=from.blend;
       preset=4;paintColor();paintFilters();
-      previous=null;
+      profile={easing:'linear'};syncPreset();previous=null;
     }
     $('scrub').value=100;refresh();
   };
   if (previous?.finish) {
     animate.checked=true;
     end.value=previous.last;
-    $('ease').value=previous.easing;
     $('switch').value=Math.round(previous.at*100);
     color=previous.finish.color.slice();
     list=decodeFilters(previous.finish.filters);
@@ -225,6 +243,7 @@ export function editEffects({start,context,first,last,suggestion,previous,versio
   dialog.onclose=()=>{
     cancelAnimationFrame(pending);
     form.onsubmit=form.oninput=null;
+    $('curves').onclick=null;
     close();
   };
   paintColor();paintFilters(0);

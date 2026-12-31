@@ -1,4 +1,5 @@
-import { ease, pathSampler, splitSegment } from './timeline-motion.js';
+import { pathSampler, splitSegment, pathPoint, timingAt, validEase, validCurves } from './timeline-motion.js';
+import { timingEditor } from './timeline-timing.js';
 
 const $ = id => document.getElementById(id);
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -10,21 +11,23 @@ const svg = (parent, name, attributes) => {
   return shape;
 };
 export const geometry = points => 'M' + points[0] + ' C' + points.slice(1).join(' ');
-const presets = {
-  linear:[1/3,1/3,2/3,2/3], in:[1/3,0,2/3,1/3], out:[1/3,2/3,2/3,1], smooth:[1/3,0,2/3,1]
-};
+let previewId=0;
 export const validGuide = g => g && Array.isArray(g.path) && g.path.length >= 4 &&
   (g.span == null || (Array.isArray(g.span) && g.span.length===2 && g.span.every(Number.isInteger) &&
     g.span[0] >= 1 && g.span[1] <= 65535 && g.span[0] < g.span[1])) &&
   g.path.length <= 97 && g.path.length % 3 === 1 &&
   g.path.every(p => Array.isArray(p) && p.length === 2 && p.every(v => Number.isFinite(v) && Math.abs(v) <= 1073741824)) &&
-  ((typeof g.easing === 'string' && Object.hasOwn(presets, g.easing)) || (Array.isArray(g.easing) && g.easing.length === 4 &&
-    g.easing.every(v => Number.isFinite(v) && v >= 0 && v <= 1)));
+  validEase(g.easing) && validCurves(g.curves);
 
 export function curveEditor() {
-  const board = $('path-graph'), graph = $('time-graph'), mode = $('easing');
-  let points, control, drag, scale, ox, oy, timer, dot, sample, chosen, anchor;
-  const easing = () => mode.value === 'custom' ? control : mode.value;
+  const board = $('path-graph'), timing=timingEditor();
+  let points,drag,scale,ox,oy,dot,sample,chosen,anchor,preview,options,pose;
+  const show=(t,at)=>{
+    const [x,y]=toBoard(pathPoint(sample,at));
+    dot.setAttribute('cx',x);
+    dot.setAttribute('cy',y);
+    if (preview) options.preview(preview,pose,t,at,x,y);
+  };
   const toBoard = ([x,y]) => [x * scale + ox, y * scale + oy];
   const end = () => point($('end-x').valueAsNumber * 20 || 0, $('end-y').valueAsNumber * 20 || 0);
   function fit() {
@@ -38,79 +41,75 @@ export function curveEditor() {
     const between = t => a.map((v,k) => v + (b[k] - v)*t);
     return [a, between(1/3), between(2/3), b];
   }
-  function draw(target, nodes, spatial) {
-    target.replaceChildren();
-    for (let i=0; i<nodes.length-1; i+=3)
-      svg(target,'path',{d:'M'+nodes[i]+' L'+nodes[i+1]+' M'+nodes[i+2]+' L'+nodes[i+3],stroke:'var(--muted)','stroke-dasharray':'4 3',fill:'none'});
-    svg(target,'path',{d:geometry(nodes),fill:'none',stroke:'currentColor','stroke-width':2});
-    if (spatial) {
-      sample = pathSampler(points);
-      for (let n=1; n<12; ++n) {
-        const [cx,cy] = toBoard(sample(ease(n/12,easing())));
-        svg(target,'circle',{cx,cy,r:2.2,fill:'var(--text)'});
-      }
-      dot = svg(target,'circle',{cx:nodes[0][0],cy:nodes[0][1],r:6,fill:'#51d3ba','pointer-events':'none'});
-    }
-    nodes.forEach(([cx,cy],i) => {
-      if (!i || (!spatial && i===3)) return;
-      if (spatial && i === anchor)
-        svg(target,'circle',{cx,cy,r:10,stroke:'#43b9a2',fill:'none','pointer-events':'none'});
-      svg(target,'circle',{cx,cy,r:6,class:i%3 ? 'knot' : 'knot anchor','data-index':i});
-    });
-  }
   function paint() {
-    const c = mode.value === 'custom' ? control : presets[mode.value];
-    draw(graph, [[16,116],[16+c[0]*328,116-c[1]*102],[16+c[2]*328,116-c[3]*102],[344,14]], false);
-    draw(board,points.map(toBoard),true);
-    $('curve-points').value = c.map(n=>n.toFixed(2)).join('  ·  ');
-    $('path-add').disabled = points.length >= 97;
-    $('path-remove').disabled = !anchor;
-  }
-  function animate(now) {
-    const [x,y] = toBoard(sample(ease((now % 2400)/2400,easing())));
-    dot.setAttribute('cx',x);
-    dot.setAttribute('cy',y);
-    timer = requestAnimationFrame(animate);
-  }
-  for (const target of [board, graph]) {
-    target.onpointerdown = e => {
-      const i = Number(e.target.dataset.index);
-      if (!i || e.button !== 0) return;
-      if (target === graph) {
-        if (mode.value !== 'custom') control = [...presets[mode.value]];
-        mode.value = 'custom';
-      } else {
-        chosen = Math.min(points.length-4, Math.floor((i-1)/3)*3);
-        anchor = points.length === 4 ? 0 : clamp(Math.round(i/3)*3, 3, points.length-4);
-        paint();
+    const nodes=points.map(toBoard);
+    board.replaceChildren();
+    for (let i=0; i<nodes.length-1; i+=3)
+      svg(board,'path',{d:'M'+nodes[i]+' L'+nodes[i+1]+' M'+nodes[i+2]+' L'+nodes[i+3],stroke:'var(--muted)','stroke-dasharray':'4 3',fill:'none'});
+    svg(board,'path',{d:geometry(nodes),fill:'none',stroke:'currentColor','stroke-width':2});
+    sample=pathSampler(points);
+    const profile=timing.value();
+    const trail=Array.from({length:49},(_,n)=>toBoard(pathPoint(sample,timingAt(profile,n/48))));
+    if (profile.curves?.['position.x'] || profile.curves?.['position.y'])
+      svg(board,'path',{d:'M'+trail.join('L'),fill:'none',stroke:'#45c3ad','stroke-dasharray':'3 2'});
+    for (let n=4;n<48;n+=4) {
+      const [cx,cy]=trail[n];
+      svg(board,'circle',{cx,cy,r:2.2,fill:'var(--text)'});
+    }
+    preview=null;
+    const source=options.source;
+    if (source && source.isConnected && options.preview) {
+      const box=source.getBBox();
+      const transforms=source.transform.baseVal;
+      const m=transforms.numberOfItems===1 ? transforms.getItem(0).matrix : null;
+      if (m && Math.abs(m.a*m.d-m.b*m.c)>1e-8 && box.width && box.height) {
+        if (!source.id) source.id='motion-object-'+(++previewId);
+        const size=44/Math.max(box.width,box.height);
+        const wrapper=svg(board,'g',{'pointer-events':'none'});
+        preview=svg(wrapper,'g',{});
+        pose=svg(preview,'g',{});
+        const {a,b,c,d,e,f}=m.inverse();
+        svg(pose,'use',{href:'#'+source.id,transform:'translate('+[-box.x-box.width/2,-box.y-box.height/2]+') matrix('+[a,b,c,d,e,f]+')'});
+        wrapper.dataset.size=size;
       }
-      drag = {target,i};
-      target.setPointerCapture(e.pointerId);
-      e.preventDefault();
-    };
-    target.onpointermove = e => {
-      if (drag?.target !== target || !target.hasPointerCapture(e.pointerId)) return;
-      const {x,y} = new DOMPoint(e.clientX,e.clientY).matrixTransform(target.getScreenCTM().inverse());
-      const i = drag.i;
-      if (target === graph) {
-        control[2*i-2] = clamp((x-16)/328,0,1);
-        control[2*i-1] = clamp((116-y)/102,0,1);
-      } else {
-        const next = point((clamp(x,8,352)-ox)/scale,(clamp(y,8,176)-oy)/scale);
-        if (i%3===0) {
-          for (const j of [i-1,i+1]) if (points[j])
-            points[j] = point(...points[j].map((v,k)=>v+next[k]-points[i][k]));
-        } else if (e.shiftKey) {
-          const center = Math.round(i/3)*3, other = 2*center-i;
-          if (points[other]) points[other] = point(...points[center].map((v,k)=>2*v-next[k]));
-        }
-        points[i] = next;
-        syncEnd();
-      }
-      paint();
-    };
-    target.onlostpointercapture = () => {drag = null;};
+    }
+    dot=svg(board,'circle',{r:preview?2:6,fill:'#51d3ba','pointer-events':'none'});
+    nodes.forEach(([cx,cy],i) => {
+      if (!i) return;
+      if (i===anchor)
+        svg(board,'circle',{cx,cy,r:10,stroke:'#43b9a2',fill:'none','pointer-events':'none'});
+      svg(board,'circle',{cx,cy,r:6,class:i%3 ? 'knot' : 'knot anchor','data-index':i});
+    });
+    $('path-add').disabled=points.length>=97;
+    $('path-remove').disabled=!anchor;
   }
+  board.onpointerdown = e => {
+    const i=Number(e.target.dataset.index);
+    if (!i || e.button!==0) return;
+    chosen=Math.min(points.length-4,Math.floor((i-1)/3)*3);
+    anchor=points.length===4?0:clamp(Math.round(i/3)*3,3,points.length-4);
+    drag=i;
+    timing.repaint();
+    board.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  };
+  board.onpointermove = e => {
+    if (!drag || !board.hasPointerCapture(e.pointerId)) return;
+    const {x,y}=new DOMPoint(e.clientX,e.clientY).matrixTransform(board.getScreenCTM().inverse());
+    const i=drag;
+    const next=point((clamp(x,8,352)-ox)/scale,(clamp(y,8,176)-oy)/scale);
+    if (i%3===0) {
+      for (const j of [i-1,i+1]) if (points[j])
+        points[j]=point(...points[j].map((v,k)=>v+next[k]-points[i][k]));
+    } else if (e.shiftKey) {
+      const center=Math.round(i/3)*3, other=2*center-i;
+      if (points[other]) points[other]=point(...points[center].map((v,k)=>2*v-next[k]));
+    }
+    points[i]=next;
+    syncEnd();
+    timing.repaint();
+  };
+  board.onlostpointercapture=()=>{drag=0;};
   function syncEnd() {
     $('end-x').value = points.at(-1)[0]/20;
     $('end-y').value = points.at(-1)[1]/20;
@@ -119,7 +118,7 @@ export function curveEditor() {
     points = splitSegment(points, chosen);
     chosen += 3;
     anchor = chosen;
-    paint();
+    timing.repaint();
   };
   $('path-remove').onclick = () => {
     if (!anchor) return;
@@ -127,37 +126,37 @@ export function curveEditor() {
     chosen = anchor-3;
     anchor = Math.min(anchor, points.length-4);
     fit();
-    paint();
+    timing.repaint();
   };
-  $('path-reset').onclick = () => {points = line(points[0],end()); chosen=anchor=0; fit(); paint();};
+  $('path-reset').onclick = () => {points = line(points[0],end()); chosen=anchor=0; fit(); timing.repaint();};
   for (const id of ['end-x','end-y']) $(id).onchange = $(id).oninput = () => {
     if (points.length === 4 && points.every((p,i) => i===0 || i===3 ||
         p.every((v,k)=>Math.abs(v-points[0][k]-(points[3][k]-points[0][k])*i/3)<.01)))
       points = line(points[0],end());
     else points[points.length-1] = end();
     fit();
-    paint();
+    timing.repaint();
   };
-  $('curve-reset').onclick = () => {mode.value = 'linear'; paint();};
-  mode.onchange = paint;
-  $('motion').addEventListener('close',()=>cancelAnimationFrame(timer));
+  $('motion').addEventListener('close',()=>{
+    timing.release();
+    board.replaceChildren();
+    preview=pose=options=null;
+  });
   return {
-    load(start, guide, guideOnly) {
+    load(start,guide,guideOnly,config) {
+      options=config;
       const a = guideOnly && guide ? guide.path[0] : [start.x,start.y];
       chosen = 0;
       $('motion').classList.toggle('guide-only',guideOnly);
       $('delete-guide').hidden = !(guideOnly && guide);
       $('keep-guide').checked = !!guide;
-      control = Array.isArray(guide?.easing) ? [...guide.easing] : [.25,.1,.25,1];
-      mode.value = Array.isArray(guide?.easing) ? 'custom' : guide?.easing ?? 'linear';
       points = guide ? guide.path.map(p => p.map((v,k)=>clamp(a[k]+v-guide.path[0][k], -1073741824, 1073741823))) : line(a,end());
       anchor = points.length > 4 ? 3 : 0;
       syncEnd();
       fit();
-      paint();
-      cancelAnimationFrame(timer);
-      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) timer = requestAnimationFrame(animate);
+      timing.load(guide,{...config,guideOnly,redraw:paint,preview:show});
     },
-    value: () => ({path: points.map(p=>[...p]), easing:easing()}),
+    value: () => ({path: points.map(p=>[...p]), ...timing.value()}),
+    refresh:timing.refresh, tune:timing.tune, pause:timing.pause, seek:timing.seek,
   };
 }

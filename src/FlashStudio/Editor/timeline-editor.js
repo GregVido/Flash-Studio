@@ -1,8 +1,9 @@
 import { editEffects } from './timeline-effects-panel.js';
 import { effectsAt, emptyEffects, effectSampler } from './timeline-effects.js';
-import { previewEffects } from './timeline-fx-preview.js';
+import { paint as paintEffect, previewEffects } from './timeline-fx-preview.js';
 import { timelineStrip, keyAt, authoredAt, snapshotKey } from './timeline-strip.js';
-import { angleBetween, rotate, interpolate, ease, pathSampler } from './timeline-motion.js';
+import { angleBetween, interpolate, timingAt, pathSampler } from './timeline-motion.js';
+import { destinationMatrix, validProfile, matchesProfile } from './timeline-profiles.js';
 import { selectCells, offsets, retimePlan } from './timeline-selection.js';
 import { movePoint, splitNear, poseSampler, pathHandles } from './timeline-path.js';
 import { curveEditor, geometry, validGuide } from './timeline-curves.js';
@@ -75,7 +76,9 @@ const messages = {
     removeGuide: 'Retirer le guide', custom: 'Personnalisé', curveTitle: 'Progression', pathTitle: 'Trajectoire',
     knot: '＋ Point', removeKnot: 'Retirer le point intermédiaire sélectionné', straight: 'Ligne droite',
     pathHelp: 'Déplace les points et les poignées. Maintiens Maj pour aligner les tangentes. Les repères sont espacés à temps égal.',
-    timeHelp: 'Temps en abscisse, progression en ordonnée. Déplace les poignées pour régler la vitesse.',
+    skew:'Inclinaison relative', timingTitle:'Courbes de mouvement', linkScale:'Lier les échelles X et Y', compareCurves:'Superposer les courbes',
+    finishFx:'Effets de fin…', timeAdd:'+ Point', timeX:'Temps %', timeY:'Valeur %', copyCurve:'Copier', pasteCurve:'Coller',
+    timeHelp:'Double-clique pour ajouter un point. Glisse les poignées pour ajuster la progression. Les propriétés sans courbe suivent leur parent.',
     guideNote: 'Le guide reste invisible à la lecture. Utilise Interpolation pour appliquer son tracé au mouvement.',
     hide: 'Masquer dans l’éditeur', hideOff: 'Afficher le calque', lock: 'Verrouiller', lockOff: 'Déverrouiller',
     raise: 'Monter le calque', lower: 'Descendre le calque', copyKeys: 'Copier les images (Ctrl+C) · Maj+clic pour étendre',
@@ -180,7 +183,9 @@ const messages = {
     removeGuide: 'Remove guide', custom: 'Custom', curveTitle: 'Progress', pathTitle: 'Motion path',
     knot: '＋ Point', removeKnot: 'Remove the selected intermediate point', straight: 'Straight line',
     pathHelp: 'Drag the points and handles. Hold Shift to align tangents. The dots show positions at equal time intervals.',
-    timeHelp: 'Time runs horizontally and progress vertically. Drag the handles to adjust speed.',
+    skew:'Relative skew', timingTitle:'Motion curves', linkScale:'Link X and Y scale', compareCurves:'Overlay curves',
+    finishFx:'End effects…', timeAdd:'+ Point', timeX:'Time %', timeY:'Value %', copyCurve:'Copy', pasteCurve:'Paste',
+    timeHelp:'Double-click to add a point. Drag handles to shape the progression. Properties without a curve follow their parent.',
     guideNote: 'Guides stay hidden during playback. Choose Tween to apply this path to the motion.',
     hide: 'Hide in editor', hideOff: 'Show layer', lock: 'Lock layer', lockOff: 'Unlock layer',
     raise: 'Move layer up', lower: 'Move layer down', copyKeys: 'Copy frames (Ctrl+C) · Shift+click to extend',
@@ -313,10 +318,11 @@ const twips = pixels => Math.max(-(2 ** 30), Math.min(2 ** 30 - 1, Math.round(pi
 // A symbol owns a single draft, including its undo stacks. An occurrence owns
 // the parent transform and faded surroundings. Never bake either into the SWF.
 const drafts = new Map(), trail = [];
+const savedProfiles = new Map();
 const rulers = new Map();
 let rulerId=0;
 const scopeState = [instances, frameEdits, layout, newLayers, sounds, order, hidden, locked, rulers,
-  folders, guides, folded, hiddenGuides, masks, objectGroups, layerNames];
+  folders, guides, folded, hiddenGuides, masks, objectGroups, layerNames, savedProfiles];
 let pendingNavigation, plane = stage, stageRect;
 const scope = () => trail.at(-1);
 const canEnter = i => i && ['MovieClip','DefineSprite','DefineButton','DefineButton2']
@@ -1660,9 +1666,38 @@ function designData(depths) {
     .map(([d,value]) => [depths?.get(d) ?? d, value]).sort(([a],[b]) => a-b);
   const groups=[...objectGroups].map(([n,trees])=>[n,remapGroups(trees,d=>depths?depths.get(d):d)])
     .filter(([,trees])=>trees.length).sort(([a],[b])=>a-b);
-  return {folders: values(folders), guides: values(guides), rulers:[...rulers.values()], layers:values(layerNames), groups};
+  const design={folders:values(folders),guides:values(guides),rulers:[...rulers.values()],layers:values(layerNames),groups};
+  if (depths && !buttonMode) {
+    const profiles=new Map(savedProfiles);
+    for (const [id,edit] of instances) {
+      if (edit.tween || edit.effectTween || edit.remove)
+        profiles.delete(id);
+      // A native morph is baked into a new character, not the two original shapes.
+      const curve=edit.tween??edit.effectTween;
+      if (curve && !curve.morph) profiles.set(id,{depth:edit.depth,frame:edit.frame,curve});
+    }
+    // Leave room for number formatting in the native JSON writer (1 MiB).
+    let budget=900000-new TextEncoder().encode(JSON.stringify(design)).length;
+    const rows=[];
+    for (const {depth,frame,curve} of profiles.values()) if (depths.has(depth)) {
+      const row=[depths.get(depth),frame,curve];
+      const size=JSON.stringify(row).length+1;
+      if (size>budget) continue;
+      budget-=size;
+      rows.push(row);
+    }
+    if (rows.length) design.tweens=rows;
+  }
+  return design;
 }
 function restoreDesign(data) {
+  savedProfiles.clear();
+  if (!buttonMode && Array.isArray(data?.tweens)) for (const row of data.tweens) {
+    if (!Array.isArray(row)) continue;
+    const [depth,n,curve]=row;
+    if (original.has(depth) && Number.isInteger(n) && n>=1 && validProfile(curve) && curve.last>n)
+      savedProfiles.set(key(depth,n),{depth,frame:n,curve});
+  }
   objectGroups.clear();
   layerNames.clear();
   if (Array.isArray(data?.groups)) for (const row of data.groups) {
@@ -1742,6 +1777,10 @@ function applyPath(context, path) {
   if (!validGuide(updated) || saving || blocked(selected)) return;
   if (first) {
     const before = poseSampler(guide), after = poseSampler(updated);
+    const saved=savedProfiles.get(key(selected,first));
+    if (!tween && saved?.curve?.linked && saved.curve.last===last && saved.curve.guide) {
+      changes.push(change(savedProfiles,key(selected,first),{...saved,curve:{...saved.curve,guide:updated}}));
+    }
     const keys = timeline.track(selected).keys;
     for (let n=first; n<=last; n++) {
       const t = (n-first)/(last-first);
@@ -2131,12 +2170,12 @@ $('effects').onclick=()=>{
   const next=timeline.track(depth)?.keys.find(k=>k[0]>first && k[1]===i.character);
   const last=buttonMode || targets || isMask(depth) ? first : 65535;
   const suggestion=Math.min(last,first+12,next?.[0]??last,total>first?total:last);
-  const draft=instances.get(key(depth,first))?.effectTween;
+  const draft=instances.get(key(depth,first))?.effectTween??savedProfile(depth,false);
   const previous=draft && draft.last<=total && draft.last<=last && draft.last>first ?
-    {...draft,finish:appearance(depth,draft.last)} : null;
+    {...draft,finish:{...emptyEffects,...appearance(depth,draft.last)}} : null;
   const context=targets ? labels.adjustCount(targets.length,new Set(targets.map(t=>t.frame)).size) :
     (nameOf(i) || i.symbol || '#'+i.character)+' · '+labels.frame+' '+first;
-  editEffects({start,first,last,suggestion,previous,context,version:swfVersion,
+  editEffects({start,first,last,suggestion,previous,context,version:swfVersion,tune:curves.tune,
     preview:fx=>paintAppearance(depth,fx),
     close:()=>{if (artwork && current?.frame===frame) paintAppearance();},
     apply:(fx,curve,resetAll)=>{
@@ -2158,7 +2197,8 @@ $('effects').onclick=()=>{
           if (n<=total) hold=copyPose(depth,n);
           if (!hold || hold.character!==i.character) return labels.fxConflict;
           const t=(n-first)/(curve.last-first);
-          write(depth,n,sample(ease(t,curve.easing),t),n>total ? hold : undefined);
+          const at=timingAt(curve,t);
+          write(depth,n,sample(at(''),t,at),n>total ? hold : undefined);
         }
         if (curve.last>total) changes.push(change(frameEdits,'added',curve.last-originalTotal));
       } else if (targets) {
@@ -2457,10 +2497,65 @@ $('delete-guide').onclick = () => {
   record(guides, selected, guides.get(selected), undefined);
   refreshWorkspace();
 };
+function savedProfile(depth,movement) {
+  const p=savedProfiles.get(key(depth))?.curve;
+  if (!p || !!p.guide!==movement || p.last>total || instances.get(key(depth))?.tween) return;
+  if (!matchesProfile(p,frame,n=>copyPose(depth,n))) return;
+  return {...p,restored:true};
+}
+
+const motionSkew=()=>[$('skew-x').valueAsNumber||0,$('skew-y').valueAsNumber||0];
+function motionEffects() {
+  const depth=motion.instance.depth, last=$('end-frame').valueAsNumber;
+  const startFx=appearance(depth,frame);
+  const defined=last===motion.end || (motion.draft?.restored && motion.draft.effects);
+  const finishFx=motion.finishFx ?? appearance(depth,last) ?? (defined?emptyEffects:startFx);
+  const fx=$('motion-fx').checked;
+  const at=$('motion-at').valueAsNumber/100;
+  motion.sampler=fx?effectSampler(startFx,finishFx,at):null;
+  $('motion-at-row').hidden=!fx;
+  $('motion-at').disabled=!fx;
+  return {fx,startFx,finishFx,last};
+}
+function previewMotion(wrapper,node,t,at,x,y) {
+  const {start,target,turn,end}=motion;
+  const rotation=$('turn').valueAsNumber||0;
+  const matrix=destinationMatrix(start,target,rotation,turn,$('end-scale').valueAsNumber/100||0,
+    $('end-scale-y').valueAsNumber/100||0,$('end-frame').valueAsNumber===end);
+  const pose=interpolate(start,{x,y,matrix},rotation,t,null,null,at,motionSkew());
+  const size=+wrapper.parentNode.dataset.size;
+  wrapper.parentNode.setAttribute('transform','translate('+[x,y]+') scale('+size+')');
+  node.setAttribute('transform','matrix('+[...pose.matrix,0,0]+')');
+  paintEffect(wrapper,motion.sampler?.(at(''),t,at)??appearance(selected,frame));
+}
+$('motion-end-fx').onclick=()=>{
+  curves.pause();
+  if (!$('end-frame').reportValidity()) return;
+  const {finishFx,last}=motionEffects();
+  curves.seek(1);
+  editEffects({start:finishFx,first:last,last,suggestion:last,context:labels.finishFx+' · '+labels.frame+' '+last,
+    version:swfVersion,preview:fx=>{
+      if (!motion) return;
+      motion.sampler=()=>fx;curves.seek(1);
+    },apply:fx=>{motion.finishFx=fx;$('motion-fx').checked=true;},
+    close:()=>{if (motion) curves.refresh(motionEffects());}
+  });
+};
+$('motion-fx').onchange=$('end-frame').oninput=$('end-frame').onchange=$('motion-at').oninput=()=>curves.refresh(motionEffects());
+for (const id of ['end-scale','end-scale-y','turn','link-scale','skew-x','skew-y']) $(id).oninput=()=>{
+  if ($('link-scale').checked && (id.startsWith('end-scale') || id==='link-scale')) {
+    const y=id==='end-scale-y';
+    $(y?'end-scale':'end-scale-y').value=$(y?'end-scale-y':'end-scale').value;
+  }
+  curves.refresh({});
+};
+
 function openMotion(morph, guideOnly = false) {
-  const saved = instances.get(key(selected))?.tween;
+  const saved = instances.get(key(selected))?.tween ?? (!guideOnly && !morph ? savedProfile(selected,true) : null);
   const draft = !guideOnly && saved?.morph === morph ? saved : null;
-  const guide = (draft?.linked ? guides.get(selected) : null) ?? draft?.guide ?? guides.get(selected);
+  const layer=guides.get(selected);
+  const sameSpan=!layer?.span || (layer.span[0]===frame && layer.span[1]===draft?.last);
+  const guide = (draft?.linked && sameSpan ? layer : null) ?? draft?.guide ?? layer;
   const instance = item() ?? (guideOnly && guide ? {depth:selected,x:guide.path[0][0],y:guide.path[0][1],matrix:[1,0,0,1]} : null);
   if (!instance || buttonMode || saving || blocked(selected)) return;
   setPlaying(false);
@@ -2501,6 +2596,12 @@ function openMotion(morph, guideOnly = false) {
   $('end-y').value = same ? px(pending?.y ?? values[5] ?? y) : px(y);
   $('turn').value = draft?.rotation ?? turn;
   $('end-scale').value = draft ? draft.scale * 100 : 100;
+  $('end-scale-y').value = draft ? (draft.scaleY??draft.scale) * 100 : 100;
+  $('link-scale').checked = $('end-scale-y').value===$('end-scale').value;
+  $('motion-at').value = Math.round((draft?.at??1)*100);
+  $('skew-x').value=draft?.skew?.[0]??0;
+  $('skew-y').value=draft?.skew?.[1]??0;
+  $('skew-options').open=motionSkew().some(Boolean);
   // Keep the existing span intact when refining a draft. Never opt in to
   // overwriting unrelated keys just because they fall inside that span.
   if (draft) $('end-frame').value = draft.last;
@@ -2510,8 +2611,9 @@ function openMotion(morph, guideOnly = false) {
   $('end-frame').disabled = guideOnly || !!draft;
   motion.draft = draft;
   if (guideOnly) $('motion-info').textContent = labels.guideNote;
-  curves.load(start,guide,guideOnly);
-  if (draft) $('keep-guide').checked = draft.linked && guides.has(selected);
+  curves.load(start,guide,guideOnly,{first:frame,morph,...motionEffects(),
+    source:guideOnly?null:layers.get(selected)?.firstElementChild,preview:previewMotion});
+  if (draft) $('keep-guide').checked = draft.linked && sameSpan && guides.has(selected);
   $('motion').showModal();
   if (morph) validateMorph();
 }
@@ -2553,39 +2655,40 @@ $('motion-form').onsubmit = event => {
   const last = $('end-frame').valueAsNumber;
   const rotation = $('turn').valueAsNumber;
   const scale = $('end-scale').valueAsNumber / 100;
-  const matrix = last === end ? rotate(target, rotation - turn, scale) : rotate(start.matrix, rotation, scale);
+  const scaleY=$('end-scale-y').valueAsNumber/100, skew=motionSkew();
+  const matrix=destinationMatrix(start,target,rotation,turn,scale,scaleY,last===end);
   const finish = { x: twips($('end-x').valueAsNumber), y: twips($('end-y').valueAsNumber), matrix };
   const depth = instance.depth;
   const keys = timeline.track(depth).keys;
   const changes = [];
-  const tweenEffects=$('motion-fx').checked;
-  const startFx=appearance(depth,frame);
-  const sampler=tweenEffects ? effectSampler(startFx,appearance(depth,last) ?? (last===end?emptyEffects:startFx)) : null;
+  const {fx:tweenEffects,startFx}=motionEffects();
+  const sampler=motion.sampler;
+  const at=$('motion-at').valueAsNumber/100;
   if ($('keep-guide').checked) changes.push(change(guides,depth,{...guide,span:[frame,last]}));
   if (last > total) changes.push(change(frameEdits, 'added', last - originalTotal));
   for (let n = frame; n <= last; n++) {
     const id = key(depth, n), prior = instances.get(id);
     const authored = authoredAt(keys, n, originalTotal);
     const occupied = prior?.character || authored?.[1];
-    const refining = motion.draft && prior?.spanStart === frame;
+    const refining = motion.draft && (motion.draft.restored || prior?.spanStart === frame);
     if (prior?.remove || (occupied && occupied !== instance.character && !(morph && n === last && occupied === targetId)) ||
         (morph && (authored?.[2] & 1)) ||
         (n > frame && n < last && !refining && (prior || authored?.[0] === n) && !$('overwrite').checked)) {
       $('motion').close();
       return state(labels.limit, true);
     }
-    const pose = interpolate(start, finish, rotation, (n - frame) / (last - frame), guide.easing, sample);
+    const t=(n-frame)/(last-frame), progress=timingAt(guide,t);
+    const pose=interpolate(start,finish,rotation,t,guide.easing,sample,progress,skew);
     const edit = { ...prior, frame: n, depth, ...pose, motion: true, endpoint: n === frame || n === last };
     if (sampler) {
-      const t=(n-frame)/(last-frame);
-      edit.effects=sampler(ease(t,guide.easing),t);
+      edit.effects=sampler(progress(''),t,progress);
     } else if (!authored?.[1] && !prior?.effects && startFx) edit.effects=startFx;
-    if (n === frame) edit.tween = {effects:tweenEffects,last, rotation, scale, end, target, turn, morph, targetId, guide, linked:$('keep-guide').checked};
+    if (n === frame) edit.tween = {effects:tweenEffects,at,last,rotation,scale,scaleY,skew,end,target,turn,morph,targetId,guide, linked:$('keep-guide').checked};
     else if (n !== last) delete edit.tween;
     edit.spanStart = frame;
     if (morph) {
       edit.target = targetId;
-      edit.ratio = Math.round(ease((n - frame) / (last - frame), guide.easing) * 65535);
+      edit.ratio = Math.round(progress('morph') * 65535);
       edit.replace = !!authored?.[1];
       if (edit.replace && !prior?.character) {
         edit.sourceFrame = authored.sourceFrame ?? authored[0];

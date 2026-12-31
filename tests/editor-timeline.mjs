@@ -3,6 +3,9 @@ import { keyAt, authoredAt, previewRows, orderedRows, snapshotKey } from '../src
 import { keyDestination, angleBetween, rotate, interpolate, ease, pathSampler, splitSegment } from '../src/FlashStudio/Editor/timeline-motion.js';
 import { organizeRows, physicalDepths } from '../src/FlashStudio/Editor/timeline-panels.js';
 import { validGuide } from '../src/FlashStudio/Editor/timeline-curves.js';
+import { timingAt, curveFor, validEase } from '../src/FlashStudio/Editor/timeline-motion.js';
+import { insertTimeKey, moveTimeKey } from '../src/FlashStudio/Editor/timeline-timing.js';
+import { validProfile, matchesProfile, destinationMatrix } from '../src/FlashStudio/Editor/timeline-profiles.js';
 import { selectCells, offsets, retimePlan } from '../src/FlashStudio/Editor/timeline-selection.js';
 import { movePoint, splitNear, poseSampler } from '../src/FlashStudio/Editor/timeline-path.js';
 import { panelRect } from '../src/FlashStudio/Editor/timeline-docks.js';
@@ -11,6 +14,75 @@ import { readRulers } from '../src/FlashStudio/Editor/timeline-rulers.js';
 import { groupIndex, regroup, remapGroups, retimeGroups, distribute, symbolParts, usedSymbols } from '../src/FlashStudio/Editor/timeline-objects.js';
 import { editSpan, inSpan, collectFrames, adjustPose, swapPose, duplicateDefinition } from '../src/FlashStudio/Editor/timeline-batch.js';
 import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effectSampler, effectsAt } from '../src/FlashStudio/Editor/timeline-effects.js';
+
+{
+  const source=[.27,.1,.64,.92];
+  const split=insertTimeKey(source,.27);
+  const added=insertTimeKey(split.curve,.63);
+  assert.ok(validEase(added.curve));
+  for (let i=0;i<=100;i++) assert.ok(Math.abs(ease(i/100,source)-ease(i/100,added.curve))<1e-6);
+  assert.equal(insertTimeKey(added.curve,.27),undefined);
+  const edited=insertTimeKey(added.curve,.48,.9);
+  assert.ok(Math.abs(ease(.48,edited.curve)-.9)<1e-8);
+  assert.ok(ease(.48,edited.curve)>ease(.63,edited.curve));
+  const points=[[0,0],[.1,0],[.3,.25],[.5,.4],[.6,.6],[.7,.8],[1,1]];
+  moveTimeKey(points,3,.99,1.3);
+  assert.ok(validEase(points.slice(1,-1).flat()));
+  moveTimeKey(points,4,0,-.8);
+  assert.deepEqual(points[4],[.99,0]);
+  assert.ok(!validEase([.5,0,.7,1,.4,.5,.5,.6,.7,.8]));
+  assert.ok(!validEase([.3,.4,.6,.7,1]));
+  console.log('Piecewise easing, lossless key insertion, changing direction and constrained handles passed.');
+}
+
+{
+  const path=[[100,200],[200,300],[300,400],[400,500]];
+  const guide={path,easing:'smooth',curves:{position:'in','position.y':'out',scale:'in','scale.y':'out',
+    rotation:'out',color:'out','color.r':'in','color.r.add':'linear',filters:'in','filters.1-1.y':'out',
+    'filters.1-2':'linear','filters.2-1.strength':'out',morph:'out'}};
+  assert.ok(validGuide(guide));
+  assert.ok(!validGuide({...guide,curves:{scale:'bad'}}));
+  assert.ok(!validGuide({...guide,curves:{'color.r':[0,0,1,3]}}));
+  assert.ok(!validGuide({...guide,curves:{'__proto__.x':'in'}}));
+  assert.equal(curveFor(guide,'position.x'),'in');
+  assert.equal(curveFor(guide,'color.r.mult'),'in');
+  const at=timingAt(guide,.5);
+  assert.equal(at('morph'),.75);
+  const flat={x:0,y:0,matrix:[1,0,0,1]};
+  const tilt=timingAt({easing:'linear',curves:{'skew.x':'out','skew.y':'in'}},.5);
+  const [a,b,c,d]=interpolate(flat,flat,0,.5,'linear',null,tilt,[60,-40]).matrix;
+  assert.ok(Math.abs(Math.atan2(c,d)*180/Math.PI-45)<1e-8);
+  assert.ok(Math.abs(Math.atan2(b,a)*180/Math.PI+10)<1e-8);
+  assert.deepEqual(interpolate(flat,flat,0,1,'linear',null,null,[0,0]),flat);
+  const finishFx={color:[0,0,256,128,100,0,0,0],blend:4,filters:encodeFilters([newFilter(1),newFilter(2),newFilter(1)])};
+  const sample=effectSampler(null,finishFx,.6), mid=sample(at(''),.5,at);
+  assert.deepEqual(mid.color,[192,64,256,160,50,0,0,0]);
+  assert.equal(mid.blend,1);
+  const [blur,glow,other]=decodeFilters(mid.filters);
+  assert.deepEqual([blur.x,blur.y,glow.strength,other.x,other.y],[1.5,4.5,.75,3,3]);
+  const start={x:100,y:200,matrix:[1,0,0,1]};
+  const end={x:400,y:500,matrix:destinationMatrix(start,null,180,0,2,3,false)};
+  const pathAt=pathSampler(path), marker=poseSampler(guide);
+  const samples=Array.from({length:5},(_,i)=>{
+    const t=i/4, progress=timingAt(guide,t);
+    const pose=interpolate(start,end,180,t,guide.easing,pathAt,progress);
+    assert.deepEqual([pose.x,pose.y],marker(t));
+    return {...pose,character:32,effects:sample(progress(''),t,progress)};
+  });
+  const pose=samples[2];
+  assert.deepEqual([pose.x,pose.y],[175,425]);
+  assert.ok(Math.abs(Math.atan2(pose.matrix[1],pose.matrix[0])-Math.PI*.75)<1e-6);
+  assert.ok(Math.abs(Math.hypot(...pose.matrix.slice(0,2))-1.25)<1e-6);
+  assert.ok(Math.abs(Math.hypot(...pose.matrix.slice(2))-2.5)<1e-6);
+  const profile={guide,last:6,end:null,at:.6,rotation:180,turn:0,scale:2,scaleY:3,target:start.matrix,morph:false,effects:true};
+  assert.ok(validProfile(profile));
+  assert.ok(!validProfile({...profile,at:-1}));
+  assert.ok(matchesProfile(profile,2,n=>samples[n-2]));
+  assert.ok(matchesProfile({...guide,at:.6,last:6},2,n=>samples[n-2]));
+  for (const change of [{character:3},{x:999},{matrix:start.matrix},{effects:emptyEffects}])
+    assert.ok(!matchesProfile(profile,2,n=>n===4?{...pose,...change}:samples[n-2]));
+  console.log('Independent motion, color and repeated filter channels, path and profile checks passed.');
+}
 
 {
   const filters=Array.from({length:8},(_,kind)=>newFilter(kind));

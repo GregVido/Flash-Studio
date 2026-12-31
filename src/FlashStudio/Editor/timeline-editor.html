@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="timeline-objects.css">
   <link rel="stylesheet" href="timeline-batch.css">
   <link rel="stylesheet" href="timeline-effects.css">
+  <link rel="stylesheet" href="timeline-timing.css">
   <title>Éditeur de timeline</title>
 </head>
 <body>
@@ -206,6 +207,7 @@
             <label><span data-label="switchFx"></span><input id="fx-switch" type="number" min="1" max="100" step="1" value="100" required></label>
             <label><output id="fx-position"></output><input id="fx-scrub" type="range" min="0" max="100" value="100"></label>
           </div>
+          <button id="fx-curves" type="button" data-label="timingTitle"></button>
           <p class="hint" data-label="fxHint"></p>
         </section>
         <label class="fx-line"><strong data-label="blend"></strong><select id="fx-blend"></select></label>
@@ -288,6 +290,11 @@
         <button class="primary" data-label="apply"></button></div>
     </form>
   </dialog>
+  <dialog id="timing-dialog">
+    <strong data-label="timingTitle"></strong>
+    <section id="timing-slot"></section>
+    <div><button id="timing-cancel" data-label="cancel"></button><button id="timing-apply" class="primary" data-label="apply"></button></div>
+  </dialog>
   <dialog id="motion">
     <form id="motion-form">
       <section class="motion-values">
@@ -297,23 +304,20 @@
       <div id="morph-preview" hidden><img alt=""><span>50 %</span></div>
       <div class="coordinates">
         <label><span data-label="endFrame"></span><input id="end-frame" type="number" step="1" required></label>
-        <label><span data-label="ease"></span><select id="easing">
-          <option value="linear" data-label="linear"></option>
-          <option value="in" data-label="easeIn"></option>
-          <option value="out" data-label="easeOut"></option>
-          <option value="smooth" data-label="smooth"></option>
-          <option value="custom" data-label="custom"></option>
-        </select></label>
+        <label><span data-label="turn"></span><input id="turn" type="number" step="any" min="-36000" max="36000" required></label>
         <label>X (px)<input id="end-x" type="number" step="any" min="-53687091" max="53687091" required></label>
         <label>Y (px)<input id="end-y" type="number" step="any" min="-53687091" max="53687091" required></label>
-        <label><span data-label="turn"></span><input id="turn" type="number" step="any" min="-36000" max="36000" required></label>
-        <label><span data-label="scale"></span><input id="end-scale" type="number" min="0" max="10000" step="any" required></label>
+        <label><span data-label="scaleX"></span><input id="end-scale" type="number" min="0" max="10000" step="any" required></label>
+        <label><span data-label="scaleY"></span><input id="end-scale-y" type="number" min="0" max="10000" step="any" required></label>
       </div>
-      <label class="overwrite"><input id="overwrite" type="checkbox"><span data-label="overwrite"></span></label>
-      <label id="motion-fx-row" class="overwrite"><input type="checkbox" id="motion-fx"><span data-label="motionFx"></span></label>
-      <p class="hint" data-label="motionNote"></p>
-      <p class="hint" id="morph-status" role="status" hidden></p>
-      </section>
+      <label class="overwrite"><input type="checkbox" id="link-scale" checked><span data-label="linkScale"></span></label>
+      <details id="skew-options">
+        <summary data-label="skew"></summary>
+        <section class="coordinates">
+          <label>X (°)<input id="skew-x" type="number" step="any" min="-360" max="360" value="0" required></label>
+          <label>Y (°)<input id="skew-y" type="number" step="any" min="-360" max="360" value="0" required></label>
+        </section>
+      </details>
       <section id="curves">
         <section class="curve-head">
           <b data-label="pathTitle"></b><button type="button" id="path-add" data-label="knot"></button>
@@ -322,11 +326,48 @@
         </section>
         <svg id="path-graph" class="graph" viewBox="0 0 360 184" data-title="pathHelp"></svg>
         <p class="hint" data-label="pathHelp"></p>
-        <section class="curve-head"><b data-label="curveTitle"></b><output id="curve-points"></output>
-          <button type="button" id="curve-reset" data-label="linear"></button></section>
-        <svg id="time-graph" class="graph" viewBox="0 0 360 130" data-title="timeHelp"></svg>
-        <p class="hint" data-label="timeHelp"></p>
         <label class="overwrite"><input type="checkbox" id="keep-guide"><span data-label="keepGuide"></span></label>
+      </section>
+      <p class="hint" id="morph-status" role="status" hidden></p>
+      </section>
+      <section id="timing-home">
+        <section id="timing-editor">
+          <section class="timing-head"><b data-label="timingTitle"></b><label><input id="compare-curves" type="checkbox" checked><span data-label="compareCurves"></span></label></section>
+          <section class="timing-grid">
+            <section id="channels"></section>
+            <section id="progression">
+              <section class="curve-head"><b id="channel-title"></b><select id="easing" data-title="ease">
+                <option value="linear" data-label="linear"></option><option value="in" data-label="easeIn"></option>
+                <option value="out" data-label="easeOut"></option><option value="smooth" data-label="smooth"></option>
+                <option value="custom" data-label="custom"></option></select></section>
+              <svg id="time-graph" class="graph" viewBox="0 0 360 200" data-title="timeHelp"></svg>
+              <section class="curve-head">
+                <button type="button" id="time-add" data-label="timeAdd"></button>
+                <button type="button" id="time-remove" data-title="removeKnot">−</button>
+                <label><span data-label="timeX"></span><input type="number" step="any" id="time-x"></label>
+                <label><span data-label="timeY"></span><input type="number" step="any" id="time-y"></label>
+              </section>
+              <section class="curve-head">
+                <button type="button" id="time-copy" data-label="copyCurve"></button>
+                <button type="button" id="time-paste" data-label="pasteCurve"></button>
+                <button type="button" id="curve-reset" data-label="linear"></button>
+              </section>
+            </section>
+          </section>
+          <section id="timing-player">
+            <button type="button" id="time-play" data-title="play">▶</button>
+            <input id="time-scrub" type="range" min="0" max="1000" data-title="timeHelp">
+            <output id="curve-points"></output>
+          </section>
+          <p class="hint" data-label="timeHelp"></p>
+        </section>
+        <section id="motion-appearance">
+          <label id="motion-fx-row"><input type="checkbox" id="motion-fx"><span data-label="motionFx"></span></label>
+          <button type="button" id="motion-end-fx" data-label="finishFx"></button>
+          <label id="motion-at-row"><span data-label="switchFx"></span><input id="motion-at" type="number" min="1" max="100" step="1" value="100" required></label>
+        </section>
+        <label class="overwrite"><input id="overwrite" type="checkbox"><span data-label="overwrite"></span></label>
+        <p class="hint" data-label="motionNote"></p>
       </section>
       <div class="motion-actions"><button type="button" id="delete-guide" data-label="removeGuide" hidden></button>
         <button id="cancel-motion" type="button" data-label="cancel"></button>

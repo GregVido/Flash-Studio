@@ -1,0 +1,62 @@
+#motion { width:min(1010px,97vw); padding:18px 22px 14px; max-height:96dvh; scrollbar-width:thin; }
+#motion-form { grid-template-columns:minmax(246px,32%) minmax(0,1fr); gap:10px 24px; }
+#motion #motion-info { margin:5px 0 10px; }
+#motion .coordinates { margin:0; gap:7px 12px; }
+#motion .coordinates input { min-width:0; height:30px; }
+#motion .coordinates label { font-size:12px; color:var(--muted); gap:3px; }
+#motion .overwrite { margin:9px 0 6px; }
+#motion input[type=checkbox], #timing-editor input[type=checkbox] { width:15px; height:15px; margin:0; accent-color:var(--accent); }
+#motion #curves { border-top:1px solid var(--line); padding-top:10px; margin-top:12px; }
+#skew-options summary { cursor:pointer; padding:4px 0; color:var(--muted); font-size:12px; }
+#motion.guide-only #skew-options, #motion.guide-only #motion-appearance, #motion.guide-only .coordinates label:nth-child(2) { display:none; }
+#motion.guide-only #curves { margin-top:0; }
+#motion #curves .hint, #timing-home .hint, #timing-editor .hint { margin:7px 0; font-size:12px; line-height:1.4; }
+#motion .motion-actions { position:sticky; bottom:-14px; padding:10px 0 0; background:var(--panel); z-index:1; }
+#motion .motion-actions::after { content:''; position:absolute; top:100%; width:100%; height:14px; background:inherit; }
+#motion-appearance { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin-top:10px; padding-top:10px; border-top:1px solid var(--line); }
+#motion-appearance label, #timing-editor label { display:flex; gap:6px; align-items:center; font-size:12px; }
+#motion-end-fx { margin-left:auto; }
+#motion #motion-at { width:58px; height:29px; }
+#timing-dialog { width:min(684px,96vw); }
+#timing-slot { margin-top:14px; }
+#timing-home, #progression { min-width:0; }
+.timing-head, #timing-editor .curve-head, #timing-player { display:flex; gap:6px; align-items:center; justify-content:space-between; }
+.timing-head { margin:0 0 10px; font-size:16px; }
+.timing-head label { color:var(--muted); }
+.timing-grid { display:grid; grid-template-columns:minmax(144px,30%) minmax(0,1fr); gap:14px; }
+#channels { min-height:0; height:100%; contain:size; padding:4px; background:var(--base); overflow:auto; scrollbar-width:thin; border:1px solid var(--line); border-radius:8px; }
+.channel { display:flex; align-items:center; gap:1px; border-radius:5px; }
+.channel:has([aria-pressed=true]) { background:var(--selected); }
+.channel:hover { background:var(--control); }
+.channel button { font-size:12px; background:none; border:none; white-space:nowrap; padding:7px 2px; }
+.channel [aria-expanded] { width:18px; font-size:16px; padding:0; color:var(--muted); }
+.channel [data-channel] { display:flex; align-items:center; gap:7px; text-align:left; flex:1; color:var(--muted); }
+.channel [data-channel]:only-child { margin-left:19px; }
+.channel [data-channel]::before { content:''; height:6px; width:6px; border-radius:50%; border:1px solid var(--line); }
+.channel [aria-pressed=true] { color:var(--accent); font-weight:600; }
+.channel .has-curve::before { background:var(--accent); border-color:var(--accent); }
+.channel .has-children::before { border-color:var(--accent); }
+#timing-editor .curve-head { margin:0; flex-wrap:wrap; }
+#channel-title { flex:1; min-width:64px; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; color:var(--accent); }
+#timing-editor #easing { width:auto; max-width:60%; height:30px; font:inherit; background:var(--control); color:var(--text); border:1px solid var(--line); border-radius:6px; }
+#time-graph { margin:8px 0; background:var(--base); cursor:crosshair; }
+#timing-editor .curve-head+ .curve-head { justify-content:flex-start; margin-top:8px; }
+#timing-editor #curve-reset { margin-left:auto; }
+#timing-editor label { color:var(--muted); }
+#timing-editor input[type=number] { width:54px; height:27px; padding:3px 4px; appearance:textfield; font-variant-numeric:tabular-nums; }
+#timing-editor input::-webkit-inner-spin-button { appearance:none; }
+#timing-player { margin:10px 0 0; gap:10px; }
+#time-play { width:32px; height:28px; padding:0; }
+#timing-editor #time-scrub { accent-color:var(--accent); flex:1; min-width:0; height:18px; padding:0; }
+#curve-points { min-width:100px; text-align:right; font-size:12px; }
+#fx-curves { width:100%; margin-top:10px; }
+@media(max-width:850px) {
+  #motion-form { grid-template-columns:minmax(0,1fr); }
+  #motion .motion-values { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 12px; }
+  #motion .motion-values > :not(#curves) { grid-column:1; }
+  #motion #curves { grid-column:2; grid-row:1 / span 8; border:none; margin:0; padding:0; }
+}
+@media(max-width:530px) {
+  #motion .motion-values,.timing-grid { display:block; }
+  #channels { height:130px; margin-bottom:10px; }
+}

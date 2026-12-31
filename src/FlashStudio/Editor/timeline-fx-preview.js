@@ -74,7 +74,7 @@ function stack(fx,list) {
 
 // Place the SVG filter outside the transformed group. Flash blur distances
 // use stage pixels, independent of the occurrence's own scale and rotation.
-function paint(wrapper,effect) {
+export function paint(wrapper,effect) {
   wrapper.querySelector(':scope > [data-fx-defs]')?.remove();
   wrapper.removeAttribute('filter');
   wrapper.style.mixBlendMode='';

@@ -20,19 +20,66 @@ const cubic = (a, b, c, d, t) => {
 
 // The X axis is elapsed time, not the cubic parameter. Solve the monotone
 // time equation before evaluating the Y (progress) axis.
+export const presets = {
+  linear:[1/3,1/3,2/3,2/3], in:[1/3,0,2/3,1/3], out:[1/3,2/3,2/3,1], smooth:[1/3,0,2/3,1]
+};
+
+// Endpoints (0,0) and (1,1) are implicit. Each additional segment stores
+// one interior key and two handles. Handle times may cross within a segment.
+export function validEase(curve) {
+  if (typeof curve==='string') return Object.hasOwn(presets,curve);
+  if (!Array.isArray(curve) || curve.length>190 || curve.length%6!==4 ||
+      !curve.every(v=>Number.isFinite(v) && v>=0 && v<=1)) return false;
+  for (let i=0;i<curve.length;i+=6) {
+    const a=curve[i-2]??0, b=curve[i+4]??1;
+    if (b-a<.0001 || curve[i]<a || curve[i]>b || curve[i+2]<a || curve[i+2]>b) return false;
+  }
+  return true;
+}
+
+export function validCurves(curves) {
+  if (curves===undefined) return true;
+  return curves!==null && typeof curves==='object' && !Array.isArray(curves) &&
+    Object.keys(curves).length<=4096 && Object.entries(curves).every(([k,c])=>
+      /^(position|rotation|scale|skew|color|filters|morph)(\.[a-zA-Z0-9-]{1,20}){0,3}$/.test(k) && validEase(c));
+}
+
+export function curveFor({easing,curves},key) {
+  while (key && curves) {
+    if (Object.hasOwn(curves,key)) return curves[key];
+    key=key.slice(0,Math.max(0,key.lastIndexOf('.')));
+  }
+  return easing;
+}
+
+// Share one solve per distinct curve per frame, even for long filter stacks.
+export function timingAt(profile,t) {
+  const common=ease(t,profile.easing);
+  if (!profile.curves) return ()=>common;
+  const values=new Map([[profile.easing,common]]);
+  return key=>{
+    const curve=curveFor(profile,key);
+    if (!values.has(curve)) values.set(curve,ease(t,curve));
+    return values.get(curve);
+  };
+}
+
 export function ease(fraction, easing) {
   if (Array.isArray(easing)) {
     if (fraction <= 0 || fraction >= 1) return fraction;
-    const [x1, y1, x2, y2] = easing;
+    let i=0;
+    while (i+4<easing.length && fraction>easing[i+4]) i+=6;
+    const x0=easing[i-2]??0, x3=easing[i+4]??1, y0=easing[i-1]??0, y3=easing[i+5]??1;
+    if (fraction===x3) return y3;
     let low = 0, high = 1;
-    for (let i = 0; i < 24; ++i) {
+    for (let j = 0; j < 26; ++j) {
       const t = (low + high) / 2;
-      const x = cubic(0, x1, x2, 1, t);
-      if (x === fraction) return cubic(0, y1, y2, 1, t);
+      const x = cubic(x0, easing[i], easing[i+2], x3, t);
+      if (x === fraction) { low=high=t; break; }
       if (x < fraction) low = t;
       else high = t;
     }
-    return cubic(0, y1, y2, 1, (low + high) / 2);
+    return cubic(y0, easing[i+1], easing[i+3], y3, (low + high) / 2);
   }
   return easing === 'in' ? fraction ** 2 : easing === 'out' ? 1 - (1 - fraction) ** 2 :
     easing === 'smooth' ? fraction * fraction * (3 - 2 * fraction) : fraction;
@@ -76,14 +123,31 @@ export function pathSampler(points) {
   };
 }
 
-export function interpolate(start, end, turn, fraction, easing, sample) {
+export function pathPoint(sample,progress) {
+  const x=progress('position.x'), y=progress('position.y');
+  return x===y ? sample(x) : [sample(x)[0],sample(y)[1]];
+}
+
+// Relative skew turns the two local axes independently. X skew tilts
+// the vertical axis toward +X; Y skew tilts the horizontal axis toward +Y.
+export function interpolate(start, end, turn, fraction, easing, sample, progress, skew) {
   if (fraction <= 0) return start;
-  if (fraction >= 1) return end;
-  const t = ease(fraction, easing);
-  const mix = (a, b) => a + (b - a) * t;
+  const tilt=skew && (skew[0] || skew[1]);
+  if (fraction >= 1 && !tilt) return end;
+  const at=progress ?? timingAt({easing},fraction);
+  const mix = (a,b,t) => a+(b-a)*t;
   const basis = rotate(end.matrix, -turn);
-  const matrix = rotate(start.matrix.map((value, i) => mix(value, basis[i])), t * turn);
-  const [x,y] = sample ? sample(t) : [mix(start.x, end.x), mix(start.y, end.y)];
+  const sx=at('scale.x'), sy=at('scale.y');
+  let matrix = fraction>=1 ? end.matrix :
+    rotate(start.matrix.map((value,i)=>mix(value,basis[i],i<2?sx:sy)), at('rotation')*turn);
+  if (tilt) {
+    const [a,b]=rotate(matrix,skew[1]*at('skew.y'));
+    const [,,c,d]=rotate(matrix,-skew[0]*at('skew.x'));
+    matrix=[a,b,c,d];
+  }
+  if (fraction>=1) return {...end,matrix};
+  const [x,y] = sample ? pathPoint(sample,at) :
+    [mix(start.x,end.x,at('position.x')),mix(start.y,end.y,at('position.y'))];
   return { x: Math.round(x), y: Math.round(y), matrix };
 }
 

@@ -95,31 +95,37 @@ function neutral(f) {
 }
 const mix=(a,b,t)=>a+(b-a)*t;
 const channels=(a,b,t)=>a.map((v,i)=>Math.round(mix(v,b[i],t)));
-function mixFilter(a,b,t,switched) {
+export const filterFields=['x','y','strength','distance','bias','divisor','angle','color','light','colors','ratios','matrix','kernel'];
+const rgba=['r','g','b','a'];
+const colorKeys=['mult','add'].flatMap(field=>rgba.map(c=>'color.'+c+'.'+field));
+
+function mixFilter({x:a,y:b,id},amount,switched,progress) {
+  const at=k=>progress ? progress(id+'.'+k) : amount;
   const f={...(switched?b:a)};
   for (const key of ['x','y','strength','distance','bias','divisor'])
-    if (a[key]!=null) f[key]=mix(a[key],b[key],t);
+    if (a[key]!=null) f[key]=mix(a[key],b[key],at(key));
   if (a.angle!=null) {
     const turn=b.angle-a.angle;
-    f.angle=a.angle+Math.atan2(Math.sin(turn),Math.cos(turn))*t;
+    f.angle=a.angle+Math.atan2(Math.sin(turn),Math.cos(turn))*at('angle');
   }
-  if (a.color) f.color=channels(a.color,b.color,t);
-  if (a.light) f.light=channels(a.light,b.light,t);
+  if (a.color) f.color=channels(a.color,b.color,at('color'));
+  if (a.light) f.light=channels(a.light,b.light,at('light'));
   if (a.colors) {
-    f.colors=a.colors.map((c,i)=>channels(c,b.colors[i],t));
-    f.ratios=channels(a.ratios,b.ratios,t);
+    f.colors=a.colors.map((c,i)=>channels(c,b.colors[i],at('colors')));
+    f.ratios=channels(a.ratios,b.ratios,at('ratios'));
   }
   for (const key of ['matrix','kernel'])
-    if (a[key]) f[key]=a[key].map((v,i)=>mix(v,b[key][i],t));
+    if (a[key]) {
+      const t=at(key);
+      f[key]=a[key].map((v,i)=>mix(v,b[key][i],t));
+    }
   return f;
 }
 
 // Match ordered filters by family. A new shadow fades in from zero strength,
 // a disappearing blur shrinks to zero. Discrete properties switch in time.
-export function effectSampler(start,end,at=1) {
-  const a={...emptyEffects,...start}, b={...emptyEffects,...end};
-  const same=a.filters===b.filters;
-  const left=same?[]:decodeFilters(a.filters),right=same?[]:decodeFilters(b.filters);
+export function filterPairs(start,end) {
+  const left=decodeFilters(start?.filters),right=decodeFilters(end?.filters);
   const pairs=right.map((y,index)=>{
     const i=left.findIndex(x=>x && x.kind===y.kind && x.cols===y.cols && x.rows===y.rows &&
       x.colors?.length===y.colors?.length);
@@ -128,14 +134,27 @@ export function effectSampler(start,end,at=1) {
     return {x,y,before:i};
   });
   left.forEach((x,i)=>{if(x) pairs.push({x,y:neutral(x),before:i});});
+  // Bind by filter family and ordinal, independent of the order in which
+  // the two stacks are painted on either side of the blend switch.
+  const counts=Array(8).fill(0);
+  for (const pair of pairs) pair.id='filters.'+pair.x.kind+'-'+(++counts[pair.x.kind]);
+  return pairs;
+}
+
+export function effectSampler(start,end,at=1) {
+  const a={...emptyEffects,...start}, b={...emptyEffects,...end};
+  const same=a.filters===b.filters;
+  const pairs=same?[]:filterPairs(a,b);
   const first=pairs.slice().sort((x,y)=>x.before-y.before);
-  return (amount,time=amount)=>{
+  return (amount,time=amount,progress)=>{
     if (time<=0) return a;
     if (time>=1) return b;
     const t=clamp(amount,0,1), switched=time>=at;
     const filters=same || pairs.length>255 ? (switched?b:a).filters :
-      encodeFilters((switched?pairs:first).map(({x,y})=>mixFilter(x,y,t,switched)));
-    return {color:channels(a.color,b.color,t),blend:(switched?b:a).blend,filters};
+      encodeFilters((switched?pairs:first).map(pair=>mixFilter(pair,t,switched,progress)));
+    const color=progress ? a.color.map((v,i)=>Math.round(mix(v,b.color[i],progress(colorKeys[i])))) :
+      channels(a.color,b.color,t);
+    return {color,blend:(switched?b:a).blend,filters};
   };
 }
 

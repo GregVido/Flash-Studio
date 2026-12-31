@@ -1,4 +1,4 @@
-import { ease, pathSampler, splitSegment } from './timeline-motion.js';
+import { timingAt, pathPoint, pathSampler, splitSegment } from './timeline-motion.js';
 import { geometry } from './timeline-curves.js';
 
 const clamp = v => Math.round(Math.max(-1073741824, Math.min(1073741823, v)));
@@ -43,7 +43,7 @@ export function splitNear(path, x, y) {
 
 export function poseSampler(guide) {
   const sample = pathSampler(guide.path);
-  return t => sample(ease(t,guide.easing)).map(clamp);
+  return t => pathPoint(sample,timingAt(guide,t)).map(clamp);
 }
 
 export function pathHandles(root, guide, scale, selected) {
@@ -56,6 +56,12 @@ export function pathHandles(root, guide, scale, selected) {
   const stroke = {'vector-effect':'non-scaling-stroke'};
   draw('path',{...stroke,d:geometry(points),stroke:'#ff9045','stroke-width':2});
   const sample = poseSampler(guide);
+  // Different timing on X and Y can take the artwork off the drawn guide.
+  if (guide.curves?.['position.x'] || guide.curves?.['position.y']) {
+    const trace=Array.from({length:65},(_,n)=>sample(n/64));
+    draw('path',{...stroke,d:'M'+trace.join('L'),stroke:'#42d9c0','stroke-width':1.7,
+      'stroke-dasharray':'4 3','pointer-events':'none'});
+  }
   for (let i=1;i<16;i++) {
     const [cx,cy] = sample(i/16);
     draw('circle',{cx,cy,r:2.4/scale,fill:'white',stroke:'#402210',...stroke});
