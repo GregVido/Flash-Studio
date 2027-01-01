@@ -17,6 +17,14 @@ function transfer([a,b,c,d],[x,y,u,v]) {
   return [a*x-b*y,a*y+b*x,c*u-d*v,c*v+d*u];
 }
 
+// Attach the end of a backwards path to an existing pose. Compute one
+// complex multiplier per axis so reflections and shear are preserved.
+export function attachEnd(from,to) {
+  if ((!from[0] && !from[1]) || (!from[2] && !from[3])) return null;
+  const change=[...axisChange(from,to),...axisChange(from.slice(2),to.slice(2))];
+  return matrix=>transfer(matrix,change);
+}
+
 export function makePreset(name,first,start,profile,finishFx) {
   const {guide,last,rotation,scale,scaleY,skew,orient,offset,effects,at,target}=profile;
   const path=guide.path.map(([x,y])=>[x-start.x,y-start.y]);

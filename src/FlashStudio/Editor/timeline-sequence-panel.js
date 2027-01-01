@@ -25,6 +25,7 @@ export function sequencePanel({labels,items,first,select}) {
   $('cycles').disabled=true;
   $('reverse').checked=$('overwrite').checked=false;
   $('detail').append($('fx').parentElement);
+  $('step-mode').replaceChildren(...Array.from($('mode').options,o=>o.cloneNode(true)));
 
   const schedule=()=>motionSchedule(items,first,steps,$('gap').valueAsNumber,$('order').value,
     {mode:$('mode').value,cycles:$('cycles').valueAsNumber,reverse:$('reverse').checked});
@@ -44,9 +45,11 @@ export function sequencePanel({labels,items,first,select}) {
     const ranges=$('steps').querySelectorAll('small');
     for (const [i,range] of ranges.entries()) {
       const span=plan?.spans[i];
-      const offset=span && (plan.timing.reverse ? plan.timing.length-span.offset-span.length : span.offset);
-      const frames=span ? (first+offset)+' → '+(first+offset+span.length-1) : '—';
-      range.textContent=(steps[i].withEffects?'FX · ':'')+frames;
+      const offset=span && (plan.timing.reverse ? plan.timing.length-span.offset-span.clock.frames : span.offset);
+      const frames=span ? (first+offset)+' → '+(first+offset+span.clock.frames-1) : '—';
+      const {mode,cycles,withEffects,reverse}=steps[i];
+      const playback=mode==='once'?'':(mode==='loop'?'↻':'⇄')+' × '+(cycles||'—');
+      range.textContent=[reverse?'←':'',playback,withEffects?'FX':'',frames].filter(Boolean).join(' · ');
     }
     if (!plan || single) return;
     const span=plan.last-first+1;
@@ -69,6 +72,11 @@ export function sequencePanel({labels,items,first,select}) {
     $('length').disabled=!step;
     $('length').value=Number.isInteger(step?.length)?step.length:'';
     $('fx').checked=!!step?.withEffects;
+    $('local').hidden=!step || (steps.length===1 && !step.reverse && step.mode==='once');
+    $('step-reverse').checked=!!step?.reverse;
+    $('step-mode').value=step?.mode??'once';
+    $('step-cycles').disabled=$('step-mode').value==='once';
+    $('step-cycles').value=$('step-cycles').disabled?1:step.cycles||'';
     for (const [i,row] of Array.from($('steps').children).entries())
       row.firstElementChild.setAttribute('aria-pressed',i===active);
     $('steps').children[active]?.scrollIntoView({block:'nearest'});
@@ -100,13 +108,21 @@ export function sequencePanel({labels,items,first,select}) {
     if (!preset) { render(active);return; }
     if (!append && preset===steps[active]?.preset) return;
     const index=append?steps.length:active;
-    steps[index]={preset,length:preset.duration+1,withEffects:!!preset.finish};
+    steps[index]={mode:'once',cycles:2,reverse:false,preset,length:preset.duration+1,withEffects:!!preset.finish};
     render(index);
   }
-  $('detail').oninput=()=>{
-    if (!steps[active]) return;
-    steps[active].length=$('length').valueAsNumber;
-    steps[active].withEffects=$('fx').checked;
+  $('detail').oninput=event=>{
+    const step=steps[active];
+    if (!step) return;
+    step.length=$('length').valueAsNumber;
+    step.withEffects=$('fx').checked;
+    step.reverse=$('step-reverse').checked;
+    step.mode=$('step-mode').value;
+    if (event.target===$('step-cycles')) step.cycles=$('step-cycles').valueAsNumber;
+    if (event.target===$('step-mode')) {
+      $('step-cycles').disabled=step.mode==='once';
+      $('step-cycles').value=step.mode==='once'?1:step.cycles||'';
+    }
     refresh();
   };
   $('sequence').oninput=refresh;

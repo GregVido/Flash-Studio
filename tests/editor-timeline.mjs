@@ -272,6 +272,27 @@ import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effect
   assert.equal(staggerMotion(motionSchedule([first],2,[...steps,{preset:null,length:2}],0,'layers'),
     {read,original:8}).error,'presetBounds');
   console.log('Chained poses, FX carry, shared keys, staggered returns and late conflicts passed.');
+
+  const build=(parts,global)=>motionSchedule([first],2,parts,0,'layers',global);
+  const invert={...steps[0],reverse:true};
+  assert.deepEqual(values(play(build([invert]))),reverse);
+  assert.deepEqual(values(play(build([...steps,invert]))),[...forward,...reverse.slice(1)]);
+  const collapsed={...steps[0],preset:{...animated,scale:0}};
+  const restore=play(build([collapsed,{...collapsed,reverse:true}]));
+  assert.deepEqual(values(restore.slice(0,5)),values(restore.slice(4)).reverse());
+  const local=[...slide(5),{preset:rise,length:3,reverse:true,mode:'pingpong',cycles:2},
+    {...slide(3)[0],mode:'loop',cycles:2,withEffects:false}];
+  const samples=play(build(local));
+  assert.deepEqual(samples.filter(e=>e.endpoint).map(e=>[e.frame,e.x,e.y]),
+    [[2,250,200],[6,550,200],[8,550,500],[10,550,200],[12,550,500],[14,550,200],
+      [16,850,200],[17,550,200],[19,850,200]]);
+  assert.deepEqual(values(samples.slice(4,7)),values(samples.slice(6,9)).reverse());
+  assert.deepEqual(values(samples.slice(4,5)),values(samples.slice(12,13)));
+  assert.deepEqual(values(play(build(local,{reverse:true,mode:'pingpong'}))),
+    [...values(samples).reverse(),...values(samples.slice(1))]);
+  assert.equal(build([...steps,{...invert,mode:'loop',cycles:65535}]),null);
+  assert.equal(build([...steps,{...invert,mode:'loop',cycles:0}]),null);
+  console.log('Independent step reversal, collapsed transforms, nested loops and local playback bounds passed.');
 }
 
 {
