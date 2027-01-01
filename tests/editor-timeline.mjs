@@ -218,6 +218,29 @@ import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effect
     d===6&&n===2?{...read(d,n),prior:{x:50,y:400}}:read(d,n)});
   assert.equal(shifted.edits.find(e=>e.depth===6 && e.frame===7).x,50);
   console.log('Staggered starts, layer and spatial order, holds, extension, conflicts and independent poses passed.');
+
+  const playback=(mode,cycles,reverse=false)=>motionSchedule([first],2,5,0,'layers',{mode,cycles,reverse});
+  const animated={...preset,orient:true,offset:30,rotation:90,
+    guide:{path:[[0,0],[110,200],[230,300],[300,100]],easing:'in'},
+    finish:{...preset.finish,blend:4,filters:encodeFilters([newFilter(1)])}};
+  const play=plan=>staggerMotion(plan,animated,{read,original:8,withEffects:true}).edits;
+  const values=rows=>rows.map(({x,y,matrix,effects})=>({x,y,matrix,effects}));
+  const forward=values(play(playback('once',1))),reverse=forward.slice().reverse();
+  assert.deepEqual(values(play(playback('once',1,true))),reverse);
+  assert.deepEqual(values(play(playback('loop',3))),[...forward,...forward,...forward]);
+  const bounce=play(playback('pingpong',2,true));
+  assert.deepEqual(values(bounce),[reverse[0],...reverse.slice(1),...forward.slice(1),...reverse.slice(1),...forward.slice(1)]);
+  assert.deepEqual(bounce.filter(e=>e.endpoint).map(e=>e.frame),[2,6,10,14,18]);
+  assert.ok(bounce.every(e=>!e.tween && !e.hold));
+  const delayed=play(motionSchedule(items,2,5,4,'layers',{mode:'loop',cycles:2,reverse:true}));
+  const other=delayed.filter(e=>e.depth===6);
+  assert.deepEqual(values(other.slice(0,4)),Array(4).fill(values(other)[4]));
+  assert.ok(other.slice(0,4).every(e=>e.hold && !e.endpoint && e.effects.blend===4));
+  for (const bad of [0,1.5,NaN,Infinity,8192]) assert.equal(playback('pingpong',bad),null);
+  assert.equal(playback('unknown',1),null);
+  assert.equal(motionSchedule(items,65526,5,1,'layers',{mode:'pingpong'}).last,65535);
+  assert.equal(motionSchedule(items,65527,5,1,'layers',{mode:'pingpong'}),null);
+  console.log('Reverse, looping and ping-pong match the exact transforms and FX of the original motion.');
 }
 
 {

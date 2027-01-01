@@ -164,6 +164,7 @@
         <div id="fields" hidden>
           <output id="identity"></output>
           <button type="button" id="effects"><b>FX</b><span data-label="effects"></span><small id="effect-count"></small></button>
+          <button type="button" id="instance-sequence" data-label="sequenceTitle"></button>
           <div class="commands symbol-actions">
             <button id="duplicate-instance" data-label="duplicate" data-title="duplicateTitle"></button>
             <button id="swap-instance" data-label="swap" data-title="swapTitle"></button>
@@ -326,6 +327,15 @@
       <label><input id="preset-fx" type="checkbox" checked><span data-label="usePresetFx"></span></label>
     </section>
     <section id="preset-sequence" hidden>
+      <section class="playback-controls">
+        <label><span data-label="playbackMode"></span><select id="preset-mode">
+          <option value="once" data-label="playOnce"></option>
+          <option value="loop" data-label="playLoop"></option>
+          <option value="pingpong" data-label="playPing"></option>
+        </select></label>
+        <label><span data-label="playCycles"></span><input id="preset-cycles" type="number" min="1" max="32767" step="1" value="1" required></label>
+        <label class="direction"><input type="checkbox" id="preset-reverse"><span data-label="reverseMotion"></span></label>
+      </section>
       <section class="sequence-controls">
         <label><span data-label="staggerGap"></span><input id="preset-gap" type="number" min="0" max="65533" step="1" value="2" required></label>
         <label><span data-label="staggerLength"></span><input id="preset-length" type="number" min="2" max="65535" step="1" required></label>
@@ -338,7 +348,7 @@
           <option value="up" data-label="fromBottom"></option>
         </select></label>
       </section>
-      <p id="preset-summary"></p>
+      <p id="preset-summary" aria-live="polite"></p>
       <ol id="preset-bars"></ol>
       <label class="overwrite"><input type="checkbox" id="preset-overwrite"><span data-label="staggerOverwrite"></span></label>
     </section>
@@ -352,6 +362,7 @@
       <section id="motion-header"><strong data-label="motionTitle"></strong>
         <button id="motion-presets" type="button" data-label="presets"></button></section>
       <p class="hint" id="motion-info"></p>
+      <button id="motion-playback" type="button" data-label="playMotion"></button>
       <label id="target-row" hidden><span data-label="target"></span><select id="target"></select></label>
       <div id="morph-preview" hidden><img alt=""><span>50 %</span></div>
       <div class="coordinates">

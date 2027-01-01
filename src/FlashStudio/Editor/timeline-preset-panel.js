@@ -30,30 +30,38 @@ function thumbnail(guide) {
   return icon;
 }
 
-export function presetLibrary({labels,start,first,until,existing,locked,read,accept,version,items}) {
+export function presetLibrary({labels,start,first,until,existing,locked,read,accept,version,items,currentPreset}) {
   const dialog=$('dialog'),name=$('name'),list=$('list'),status=$('status');
   let selected,confirm;
   const many=!!items;
+  const single=items?.length===1;
   dialog.classList.toggle('multi',many);
-  $('title').textContent=many?labels.staggerTitle:labels.presets;
-  $('hint').textContent=many?labels.staggerHint:labels.presetHint;
-  $('apply').textContent=many?labels.staggerApply(items.length):labels.usePreset;
+  dialog.classList.toggle('single',single);
+  $('title').textContent=single?labels.sequenceTitle:many?labels.staggerTitle:labels.presets;
+  $('hint').textContent=single?labels.sequenceHint:many?labels.staggerHint:labels.presetHint;
+  $('apply').textContent=single?labels.applySequence:many?labels.staggerApply(items.length):labels.usePreset;
   for (const id of ['form','rename','remove','update']) $(id).hidden=many;
   $('fit').parentElement.hidden=many;
   $('sequence').hidden=!many;
-  $('gap').value=2;
+  $('gap').parentElement.hidden=$('order').parentElement.hidden=single;
+  $('gap').value=single?0:2;
   $('order').value='layers';
+  $('mode').value='once';
+  $('cycles').value=2;
+  $('reverse').checked=false;
   $('overwrite').checked=false;
-  const schedule=()=>motionSchedule(items,first,$('length').valueAsNumber,$('gap').valueAsNumber,$('order').value);
+  const schedule=()=>motionSchedule(items,first,$('length').valueAsNumber,$('gap').valueAsNumber,$('order').value,
+    {mode:$('mode').value,cycles:$('cycles').valueAsNumber,reverse:$('reverse').checked});
   function showSequence() {
     if (!many) return;
+    $('cycles').disabled=$('mode').value==='once';
     $('bars').replaceChildren();
     status.textContent='';
     status.classList.remove('error');
     const plan=selected && schedule();
     $('apply').disabled=!plan;
     $('summary').textContent=plan?labels.staggerRange(first,plan.last):selected?labels.presetBounds:'';
-    if (!plan) return;
+    if (!plan || single) return;
     const span=plan.last-first+1;
     for (const {item,start,end} of plan.rows) {
       const row=document.createElement('li'),title=document.createElement('span');
@@ -72,11 +80,12 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
     $('apply').disabled=!selected;
     status.textContent='';
     status.classList.remove('error');
+    if (many) showSequence();
   }
   function choose(preset) {
     selected=preset;cancel();
     for (const btn of list.querySelectorAll('button'))
-      btn.setAttribute('aria-pressed',btn.dataset.name===preset?.name);
+      btn.setAttribute('aria-pressed',btn.dataset.name===preset?.name && btn.hasAttribute('data-current')===(preset===currentPreset));
     name.value=preset?.name??'';
     for (const id of ['rename','remove','update','export','export-all']) $(id).disabled=!preset;
     $('fx').disabled=!preset?.finish;
@@ -108,10 +117,13 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
     let items;
     try {items=loadPresets(localStorage);}
     catch {choose(null);status.textContent=labels.presetError;return;}
+    $('export-all').hidden=!!currentPreset && !items.length;
+    if (currentPreset) items.unshift(currentPreset);
     if (!items.length) list.textContent=many?labels.staggerEmpty:labels.presetEmpty;
     for (const p of items) {
       const row=document.createElement('button');
       row.type='button';row.dataset.name=p.name;
+      row.toggleAttribute('data-current',p===currentPreset);
       const title=document.createElement('b'),info=document.createElement('small');
       title.textContent=title.title=p.name;
       info.textContent=[(p.duration+1)+' '+labels.presetFrames,
@@ -201,6 +213,7 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
   };
   dialog.showModal();
   render();
-  if (many) { $('gap').focus();$('gap').select(); }
+  if (single) $('mode').focus();
+  else if (many) { $('gap').focus();$('gap').select(); }
   else { name.focus();name.select(); }
 }

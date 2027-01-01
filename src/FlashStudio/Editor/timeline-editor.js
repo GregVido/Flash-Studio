@@ -5,6 +5,7 @@ import { timelineStrip, keyAt, authoredAt, snapshotKey } from './timeline-strip.
 import { angleBetween, timingAt } from './timeline-motion.js';
 import { motionSampler, validProfile, matchesProfile } from './timeline-profiles.js';
 import { presetLibrary } from './timeline-preset-panel.js';
+import { makePreset } from './timeline-presets.js';
 import { staggerMotion } from './timeline-stagger.js';
 import { selectCells, offsets, retimePlan } from './timeline-selection.js';
 import { movePoint, splitNear, poseSampler, pathHandles } from './timeline-path.js';
@@ -93,6 +94,10 @@ const messages = {
     presetImportFailed:'Fichier de préréglages invalide, incompatible ou trop volumineux. Bibliothèque inchangée.',
     presetWriteFailed:'Impossible d’enregistrer le fichier de préréglages.',
     staggerTitle:'Mouvement en série', staggerApply:n=>'Animer les '+n+' occurrences',
+    sequenceTitle:'Séquence de mouvement', playMotion:'Inverser ou répéter…', currentMotion:'Interpolation en cours',
+    sequenceHint:'Choisis un mouvement et sa durée pour un trajet. Les cycles sont inscrits dans la timeline.',
+    playbackMode:'Lecture', playOnce:'Une fois', playLoop:'Boucle', playPing:'Aller-retour',
+    playCycles:'Cycles', reverseMotion:'Inverser le mouvement', applySequence:'Appliquer la séquence',
     staggerHint:'Chaque occurrence part de sa position, attend son tour puis garde sa pose finale. Mets le décalage à 0 pour un départ simultané.',
     staggerEmpty:'Importe un préréglage ou enregistre un mouvement depuis l’interpolation d’une seule occurrence.',
     staggerGap:'Décalage (images)', staggerLength:'Durée (images)', staggerOrder:'Ordre de départ',
@@ -224,6 +229,10 @@ const messages = {
     presetImportFailed:'Invalid, unsupported or oversized preset file. Your library is unchanged.',
     presetWriteFailed:'Could not save the motion preset file.',
     staggerTitle:'Stagger motion', staggerApply:n=>'Animate '+n+' instances',
+    sequenceTitle:'Motion sequence', playMotion:'Reverse or repeat…', currentMotion:'Current tween',
+    sequenceHint:'Choose a motion and the length of one pass. Cycles are written to the timeline.',
+    playbackMode:'Playback', playOnce:'Once', playLoop:'Loop', playPing:'Ping-pong',
+    playCycles:'Cycles', reverseMotion:'Reverse motion', applySequence:'Apply sequence',
     staggerHint:'Each instance waits at its current position and holds its final pose. Set the delay to 0 to start all instances together.',
     staggerEmpty:'Import a preset or save one from the tween editor on a single instance.',
     staggerGap:'Delay (frames)', staggerLength:'Length (frames)', staggerOrder:'Start order',
@@ -606,6 +615,8 @@ function toolState() {
   $('tween').disabled = !canTween || !!edit?.target;
   $('group-motion').hidden=buttonMode;
   $('group-motion').disabled=$('tween').disabled;
+  $('instance-sequence').hidden=buttonMode;
+  $('instance-sequence').disabled=$('tween').disabled;
   $('tween').title=$('tween').ariaLabel=group.size>1?labels.staggerTitle:labels.tweenHint;
   $('morph').disabled = !canTween || group.size>1 || !activeItem.editable || isMask(selected) || (!!edit?.target && !edit.tween?.morph);
 }
@@ -2555,9 +2566,9 @@ function moveKey(depth, from, to) {
   else request(to);
 }
 let motion;
-function openSequence() {
+function openSequence(currentPreset) {
   const targets=selectedItems();
-  if (buttonMode || saving || gesture || targets.length<2 || targets.length!==group.size) return;
+  if (buttonMode || saving || gesture || !targets.length || (group.size>1 && targets.length!==group.size)) return;
   setPlaying(false);
   const byDepth=new Map(targets.map(i=>[i.depth,i]));
   const items=timeline.depths().filter(d=>byDepth.has(d)).map(depth=>{
@@ -2565,21 +2576,31 @@ function openSequence() {
     return {depth,x,y,character:i.character,name,matrix:matrixOf(i),effects:appearance(depth,frame),
       label:name||layerNames.get(depth)||symbols.get(i.character)?.name||'#'+i.character};
   });
-  presetLibrary({labels,first:frame,items,version:swfVersion,accept:(preset,plan,withEffects,overwrite)=>{
+  const draft=currentPreset && motion.draft;
+  presetLibrary({labels,first:frame,items,currentPreset,version:swfVersion,accept:(preset,plan,withEffects,overwrite)=>{
     if (items.some(i=>blocked(i.depth))) return labels.blocked;
+    const active=currentPreset && preset===currentPreset;
+    if (active) plan.rows[0].item={...items[0],...motion.start};
     const result=staggerMotion(plan,preset,{withEffects,overwrite,original:originalTotal,
+      refining:(n,prior)=>active && draft && n<=draft.last && (draft.restored || prior?.spanStart===frame),
       capacity:100000-instances.size,
       read:(depth,n)=>({source:baseKey(depth,n),prior:instances.get(key(depth,n))})});
     if (result.error) return [result.depth && labels.depth+' '+result.depth,
       result.frame && labels.frame+' '+result.frame,labels[result.error]].filter(Boolean).join(' · ');
     const changes=result.edits.map(edit=>change(instances,key(edit.depth,edit.frame),edit));
+    if (currentPreset) $('motion').close();
     if (result.last>total) changes.push(change(frameEdits,'added',result.last-originalTotal));
     batch(changes);
     updateFrameCount();
     present(current,false);
   }});
 }
-$('group-motion').onclick=openSequence;
+$('group-motion').onclick=$('instance-sequence').onclick=()=>openSequence();
+$('motion-playback').onclick=()=>{
+  if (!motion || motion.morph || motion.guideOnly || !$('motion-form').reportValidity()) return;
+  curves.pause();
+  openSequence(makePreset(labels.currentMotion,frame,motion.start,motionProfile(curves.value()),motionEffects().finishFx));
+};
 $('tween').onclick = () => group.size>1?openSequence():openMotion(false);
 $('morph').onclick = () => openMotion(true);
 function editGuide(depth) {
@@ -2726,6 +2747,7 @@ function openMotion(morph, guideOnly = false) {
   $('motion').querySelector('.primary').textContent = guideOnly ? labels.apply : labels.createMotion;
   $('motion').querySelector('[data-label="motionNote"]').textContent = morph ? labels.morphNote : labels.motionNote;
   $('target-row').hidden = !morph;
+  $('motion-playback').hidden = morph || guideOnly;
   $('morph-preview').hidden = $('morph-status').hidden = true;
   $('motion').querySelector('.primary').disabled = false;
   if (morph) {
