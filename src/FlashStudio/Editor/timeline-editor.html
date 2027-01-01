@@ -302,6 +302,8 @@
     <header id="preset-toolbar">
       <strong id="preset-title" data-label="presets"></strong>
       <button id="preset-library" data-label="sequenceLibrary" hidden></button>
+      <button id="preset-import-sequence" data-label="importSequence" hidden></button>
+      <button id="preset-export-sequence" data-label="exportSequence" hidden></button>
       <input id="preset-files" type="file" accept=".json,application/json" multiple hidden>
       <button id="preset-import" data-label="importMotions"></button>
       <button id="preset-export-all" data-label="exportMotions"></button>
@@ -385,6 +387,9 @@
   <dialog id="sequence-dialog" aria-labelledby="sequence-title">
     <header>
       <strong id="sequence-title" data-label="sequenceLibrary"></strong>
+      <input id="sequence-files" type="file" accept=".json,application/json" multiple hidden>
+      <button id="sequence-import" data-label="importMotions"></button>
+      <button id="sequence-export-all" data-label="exportMotions"></button>
     </header>
     <p class="hint" data-label="sequenceNote"></p>
     <form id="sequence-form">
@@ -395,6 +400,7 @@
     <section id="sequence-actions">
       <button id="sequence-rename" data-label="renamePreset"></button>
       <button id="sequence-update" data-label="replaceSequence"></button>
+      <button id="sequence-export" data-label="exportMotion"></button>
       <button id="sequence-remove" data-label="removePreset"></button>
     </section>
     <section id="sequence-confirm" hidden>

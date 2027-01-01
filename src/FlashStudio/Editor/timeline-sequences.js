@@ -1,8 +1,9 @@
 import { presetName, storeNamedPreset } from './timeline-presets.js';
-import { portable as portableMotion } from './timeline-preset-files.js';
+import { portable as portableMotion, importLibraryFiles, libraryFile, writeLibraryFile } from './timeline-preset-files.js';
 import { sequenceTiming } from './timeline-stagger.js';
 
 export const sequenceStorage='swfnova.timeline.motion-sequences.v1';
+const format='swfnova.motion-sequences';
 
 function requireValid(value) {
   if (!value) throw new TypeError('Invalid motion sequence');
@@ -67,3 +68,8 @@ export function storeSequence(storage,previous,next) {
   const entries=loadSequences(storage);
   return storeNamedPreset(storage,sequenceStorage,entries,previous,next && portableSequence(next));
 }
+
+export const sequenceFile=entries=>libraryFile(format,entries,portableSequence);
+export const exportSequenceFile=entries=>writeLibraryFile(entries,sequenceFile(entries),'.sequence.json');
+export const importSequenceFiles=(storage,files)=>importLibraryFiles(storage,files,
+  {format,key:sequenceStorage,normalize:portableSequence,load:loadSequences});

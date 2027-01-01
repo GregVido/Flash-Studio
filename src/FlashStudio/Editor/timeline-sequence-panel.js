@@ -47,7 +47,7 @@ export function sequencePanel({labels,items,first,select,preview}) {
     $('status').classList.remove('error');
     const plan=schedule();
     player.update(plan);
-    $('store').disabled=!plan && !(sequenceTiming(steps,draft().playback) && $('gap').validity.valid);
+    $('export-sequence').disabled=$('store').disabled=!plan && !(sequenceTiming(steps,draft().playback) && $('gap').validity.valid);
     $('apply').disabled=!plan;
     $('summary').textContent=plan?labels.staggerRange(first,plan.last):steps.length?labels.presetBounds:'';
     const ranges=$('steps').querySelectorAll('small');

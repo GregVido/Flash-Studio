@@ -2,6 +2,7 @@ import { loadPresets, storePreset, makePreset, presetName, placePreset } from '.
 import { importPresetFiles, exportPresetFile } from './timeline-preset-files.js';
 import { sequencePanel } from './timeline-sequence-panel.js';
 import { sequenceLibrary } from './timeline-sequence-library.js';
+import { captureSequence, exportSequenceFile } from './timeline-sequences.js';
 import { pathPoint, pathSampler, timingAt } from './timeline-motion.js';
 
 const $=id=>document.getElementById('preset-'+id);
@@ -35,21 +36,34 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
   const dialog=$('dialog'),name=$('name'),list=$('list'),status=$('status');
   let selected,confirm;
   const sequence=items && sequencePanel({labels,items,first,select,preview});
-  let loaded;
+  let loaded,sourceName;
   const presets=new WeakMap();
-  $('library').hidden=$('store').hidden=!sequence;
+  for (const id of ['library','store','import-sequence','export-sequence']) $(id).hidden=!sequence;
+  $('import').textContent=sequence?labels.importStep:labels.importMotions;
+  $('export').textContent=sequence?labels.exportStep:labels.exportMotion;
   if (sequence) {
-    const open=saving=>{
+    $('preview').after($('import'));
+    const open=(saving,importing=false)=>{
       sequence.pause();
-      sequenceLibrary({labels,saving,active:loaded,remember:title=>{loaded=title;},draft:$('store').disabled?null:sequence.draft(),
-        apply:(title,data)=>{
+      sequenceLibrary({labels,saving,importing,active:loaded,draft:$('store').disabled?null:sequence.draft(),
+        remember:(title,snapshot,before)=>{
           loaded=title;
+          if (snapshot || sourceName===before) sourceName=title;
+        },
+        apply:(title,data)=>{
+          sourceName=loaded=title;
           render(null,data);
           status.textContent=labels.sequenceLoaded+' · '+title;
         }});
     };
     $('library').onclick=()=>open(false);
     $('store').onclick=()=>open(true);
+    $('import-sequence').onclick=()=>open(false,true);
+    $('export-sequence').onclick=()=>transfer(async()=>{
+      const current=captureSequence(sourceName??labels.sequenceTitle,sequence.draft());
+      await exportSequenceFile([current]);
+      status.textContent=labels.presetExported;
+    },labels.presetWriteFailed);
   }
   const single=items?.length===1;
   dialog.classList.toggle('multi',!!sequence);
@@ -103,8 +117,11 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
     list.replaceChildren();
     let items;
     try {items=loadPresets(localStorage);}
-    catch {choose(null);status.textContent=labels.presetError;return;}
-    $('export-all').hidden=!!sequence && !items.length;
+    catch {
+      if (!data) { choose(null);status.textContent=labels.presetError;return; }
+      items=[];
+    }
+    $('export-all').hidden=!!sequence;
     if (currentPreset) items.unshift(currentPreset);
     // Keep saved snapshots usable even if their original library entries
     // were renamed, changed or deleted. Do not write them to that library.
@@ -215,6 +232,8 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
     list.replaceChildren();
     for (const id of ['update','rename','remove','yes','no','apply','close','import','export','export-all','store','library']) $(id).onclick=null;
     $('files').onchange=null;
+    $('export-sequence').onclick=$('import-sequence').onclick=null;
+    $('files').after($('import'));
     sequence?.close();
     $('form').onsubmit=name.oninput=dialog.onclose=null;
   };

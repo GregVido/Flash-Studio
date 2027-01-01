@@ -9,7 +9,8 @@ import { validProfile, matchesProfile, destinationMatrix, motionSampler, pathHea
 import { loadPresets, storePreset, makePreset, placePreset, validPreset } from '../src/FlashStudio/Editor/timeline-presets.js';
 import { importPresetFiles, presetFile } from '../src/FlashStudio/Editor/timeline-preset-files.js';
 import { motionSchedule, prepareSequence, staggerMotion } from '../src/FlashStudio/Editor/timeline-stagger.js';
-import { captureSequence, restoreSequence, loadSequences, storeSequence, sequenceStorage } from '../src/FlashStudio/Editor/timeline-sequences.js';
+import { captureSequence, restoreSequence, loadSequences, storeSequence, sequenceStorage,
+  sequenceFile, importSequenceFiles } from '../src/FlashStudio/Editor/timeline-sequences.js';
 import { selectCells, offsets, retimePlan } from '../src/FlashStudio/Editor/timeline-selection.js';
 import { movePoint, splitNear, poseSampler } from '../src/FlashStudio/Editor/timeline-path.js';
 import { panelRect } from '../src/FlashStudio/Editor/timeline-docks.js';
@@ -356,6 +357,46 @@ import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effect
   assert.equal(storeSequence(storage,loadSequences(storage)[0],null),null);
   assert.deepEqual(loadSequences(storage),[]);
   console.log('Reusable sequences retain shared motions, timing and layer order across library changes.');
+
+  const file=entries=>new Blob([sequenceFile(entries)]);
+  const batch=file([blueprint,{...blueprint,name:'Autre'}]);
+  assert.deepEqual(await importSequenceFiles(storage,[batch,batch]),{added:2,renamed:0,active:'Retour'});
+  const imported=loadSequences(storage).find(s=>s.name==='Retour');
+  assert.deepEqual(animate(restoreSequence(imported)),animate(draft));
+  const conflictFile=file([{...blueprint,gap:12}]);
+  assert.deepEqual(await importSequenceFiles(storage,[conflictFile]),{added:1,renamed:1,active:'Retour (2)'});
+  assert.equal((await importSequenceFiles(storage,[conflictFile])).added,0);
+  assert.equal(loadSequences(storage).find(s=>s.name==='Retour (2)').gap,12);
+  const unchanged=memory.get(sequenceStorage);
+  const incoming=file([{...blueprint,name:'Unrelated'}]);
+  for (const corrupt of [
+    entry=>entry.steps[0].motion=entry.motions.length,
+    entry=>entry.steps[0].length=65536,
+    entry=>entry.steps[0].pause=-1,
+    entry=>entry.steps[0].reverse=1,
+    entry=>entry.steps[0].withEffects='yes',
+    entry=>entry.steps[0].mode='unknown',
+    entry=>entry.order='random',
+    entry=>entry.gap=1.5,
+    entry=>entry.playback.cycles=0,
+    entry=>entry.motions[0].guide.path[0][0]=42,
+    entry=>entry.motions[0].finish.filters='???',
+    entry=>entry.motions=[]
+  ]) {
+    const data=JSON.parse(sequenceFile([blueprint]));
+    corrupt(data.presets[0]);
+    await assert.rejects(importSequenceFiles(storage,[incoming,new Blob([JSON.stringify(data)])]));
+    assert.equal(memory.get(sequenceStorage),unchanged);
+  }
+  for (const bad of [presetFile([animated]),sequenceFile([blueprint]).replace('"version":1','"version":2'),
+    '{',new Uint8Array([0xff])]) await assert.rejects(importSequenceFiles(storage,[incoming,new Blob([bad])]));
+  await assert.rejects(importSequenceFiles(storage,[{size:1024**3}]),RangeError);
+  await assert.rejects(importSequenceFiles({...storage,setItem:()=>{throw Error('quota');}},[incoming]),/quota/);
+  assert.equal(memory.get(sequenceStorage),unchanged);
+  const sanitized=sequenceFile([{...blueprint,depth:9,overwrite:true,
+    steps:blueprint.steps.map(s=>({...s,sourceFrame:4,character:86}))}]);
+  assert.doesNotMatch(sanitized,/"(depth|overwrite|sourceFrame|character)"/);
+  console.log('Portable sequence libraries, isolated imports, malformed data, conflicts and quota checks passed.');
 }
 
 {

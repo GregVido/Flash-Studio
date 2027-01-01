@@ -15,28 +15,32 @@ export function portable(p) {
     skew,orient,offset,at,finish:finish && {color:finish.color,filters:finish.filters,blend:finish.blend}};
 }
 
-export function presetFile(items) {
+export function libraryFile(format,items,normalize) {
   if (!items.length) throw new TypeError('Empty motion library');
-  return JSON.stringify({format,version,presets:items.map(portable)})+'\n';
+  const text=JSON.stringify({format,version,presets:items.map(normalize)})+'\n';
+  if (new TextEncoder().encode(text).length>maxBytes) throw new RangeError('Motion files too large');
+  return text;
 }
 
-function parseFile(text) {
+export const presetFile=items=>libraryFile(format,items,portable);
+
+function parseFile(text,format,normalize) {
   const data=JSON.parse(text.replace(/^\uFEFF/,''));
   if (data?.format!==format || data.version!==version || !Array.isArray(data.presets) || !data.presets.length)
     throw new TypeError('Unsupported motion file');
-  return data.presets.map(portable);
+  return data.presets.map(normalize);
 }
 
 // One atomic storage write after validating the entire selection. Keep the
 // original when a name collides, and ignore identical copies on reimport.
-export async function importPresetFiles(storage,files) {
+export async function importLibraryFiles(storage,files,{format,key,normalize,load}) {
   if (!files.length || files.reduce((sum,f)=>sum+f.size,0)>maxBytes) throw new RangeError('Motion files too large');
   const incoming=[];
   for (const file of files) {
     const text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
-    for (const entry of parseFile(text)) incoming.push(entry);
+    for (const entry of parseFile(text,format,normalize)) incoming.push(entry);
   }
-  const items=loadPresets(storage);
+  const items=load(storage);
   const used=new Map(items.map(p=>[p.name.toLowerCase(),p]));
   const copies=new Set(),numbers=new Map();
   let added=0,renamed=0,active;
@@ -47,7 +51,7 @@ export async function importPresetFiles(storage,files) {
     let name=p.name, number=numbers.get(root)??1;
     while (used.has(name.toLowerCase())) {
       const previous=used.get(name.toLowerCase());
-      if (JSON.stringify({...portable(previous),name})===JSON.stringify({...p,name})) {
+      if (JSON.stringify({...normalize(previous),name})===JSON.stringify({...p,name})) {
         name=previous.name;
         break;
       }
@@ -65,14 +69,18 @@ export async function importPresetFiles(storage,files) {
     numbers.set(root,number);
     copies.add(signature);
   }
-  if (added) storage.setItem(presetStorage,JSON.stringify(items));
+  if (added) storage.setItem(key,JSON.stringify(items));
   return {added,renamed,active};
 }
 
-export async function exportPresetFile(items) {
-  const data=presetFile(items);
+export const importPresetFiles=(storage,files)=>importLibraryFiles(storage,files,
+  {format,key:presetStorage,normalize:portable,load:loadPresets});
+
+export const exportPresetFile=items=>writeLibraryFile(items,presetFile(items),'.motion.json');
+
+export async function writeLibraryFile(items,data,suffix) {
   const title=items.length===1 ? items[0].name.replace(/[<>:"/\\|?*]/g,'-') : 'SWF Nova';
-  const suggestedName=title+'.motion.json';
+  const suggestedName=title+suffix;
   const handle=await window.showSaveFilePicker({suggestedName,
     types:[{description:'SWF Nova',accept:{'application/json':['.json']}}]});
   const stream=await handle.createWritable();
