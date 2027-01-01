@@ -1,6 +1,6 @@
 import { attachEnd, placePreset } from './timeline-presets.js';
 import { motionSampler } from './timeline-profiles.js';
-import { timingAt } from './timeline-motion.js';
+import { timingAt, pathSampler, pathPoint } from './timeline-motion.js';
 import { effectSampler, emptyEffects } from './timeline-effects.js';
 
 // Map output frames back to the original samples. Reversing the time index
@@ -64,7 +64,8 @@ function prepareStep(step,first,entry,prior) {
   const {finish,...properties}=draft;
   const profile={...properties,morph:false,linked:false,effects:!!finish,
     basis:draft.orient?base.matrix:undefined};
-  const sample=motionSampler(base,profile);
+  const path=pathSampler(profile.guide.path);
+  const sample=motionSampler(base,profile,path);
   const end=anchored && sample(1);
   const align=anchored && attachEnd(end.matrix,pose.matrix);
   if (anchored && !align) return null;
@@ -72,7 +73,11 @@ function prepareStep(step,first,entry,prior) {
   // and run the transition towards that target with reversed timing.
   const appearance=finish && (anchored ? effectSampler(finish,style,profile.at) :
     effectSampler(style,finish,profile.at));
-  return {profile,at(t) {
+  const position=t=>{
+    const [x,y]=pathPoint(path,timingAt(profile.guide,t));
+    return anchored ? [pose.x+x-end.x,pose.y+y-end.y] : [x,y];
+  };
+  return {profile,position,at(t) {
     if (prior && t===(anchored?1:0)) return entry;
     const progress=timingAt(profile.guide,t),p=sample(t,progress);
     return {pose:anchored ? {x:pose.x+p.x-end.x,y:pose.y+p.y-end.y,matrix:align(p.matrix)} : p,
@@ -105,6 +110,19 @@ export function prepareSequence({x,y,matrix,effects},start,{spans,timing}) {
   const cache=timing.frames>timing.length ? [] : null;
   const plain=parts.length===1 && !timing.reverse && !cache && !spans[0].reverse && spans[0].clock.frames===spans[0].length;
   return {hasEffects,profile:plain ? parts[0].curve.profile : null,
+    get maxScale() {
+      let size=0;
+      for (const {curve} of parts) for (const t of [0,1]) {
+        const [a,b,c,d]=curve.at(t).pose.matrix;
+        size=Math.max(size,Math.hypot(a,b),Math.hypot(c,d));
+      }
+      return size;
+    },
+    // Trace each path just once. Scrubbing need not allocate a filter stack
+    // or an SVG path per frame of a long or repeated sequence.
+    traces() {
+      return parts.map(({curve})=>Array.from({length:33},(_,i)=>curve.position(i/32)));
+    },
     sample(frame) {
       const index=timing.index(frame);
       if (cache?.[index]) return cache[index];
@@ -115,7 +133,8 @@ export function prepareSequence({x,y,matrix,effects},start,{spans,timing}) {
         if (parts[mid].offset<index) a=mid; else b=mid;
       }
       const part=parts[a], local=index-part.offset;
-      const value=local===spans[a].clock.frames-1 ? part.end : part.at(local);
+      const sample=local===spans[a].clock.frames-1 ? part.end : part.at(local);
+      const value={...sample,step:a};
       if (cache) cache[index]=value;
       return value;
     }};

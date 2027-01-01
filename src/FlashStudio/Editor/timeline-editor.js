@@ -99,6 +99,7 @@ const messages = {
     sequenceSteps:'Étapes', stepLength:'Durée de l’étape', addStep:'Ajouter à la fin', upStep:'Monter', downStep:'Descendre',
     dropStep:'Supprimer l’étape', copyStep:'Dupliquer l’étape',
     stepPlayback:'Lecture de l’étape', stepReverse:'Inverser l’étape',
+    previewMotion:'Aperçu', previewFirst:'Aperçu de la première occurrence',
     playbackMode:'Lecture de la séquence', playOnce:'Une fois', playLoop:'Boucle', playPing:'Aller-retour',
     playCycles:'Cycles', reverseMotion:'Inverser la séquence', applySequence:'Appliquer la séquence',
     staggerHint:'Avec un décalage de 0, toutes les occurrences démarrent ensemble.',
@@ -237,6 +238,7 @@ const messages = {
     sequenceSteps:'Steps', stepLength:'Step length', addStep:'Append step', upStep:'Move up', downStep:'Move down',
     dropStep:'Delete step', copyStep:'Duplicate step',
     stepPlayback:'Step playback', stepReverse:'Reverse step',
+    previewMotion:'Preview', previewFirst:'Preview the first instance',
     playbackMode:'Sequence playback', playOnce:'Once', playLoop:'Loop', playPing:'Ping-pong',
     playCycles:'Cycles', reverseMotion:'Reverse sequence', applySequence:'Apply sequence',
     staggerHint:'Set the delay to 0 to start all instances together.',
@@ -2583,10 +2585,13 @@ function openSequence(currentPreset) {
       label:name||layerNames.get(depth)||symbols.get(i.character)?.name||'#'+i.character};
   });
   const draft=currentPreset && motion.draft;
-  presetLibrary({labels,first:frame,items,currentPreset,version:swfVersion,accept:(plan,overwrite)=>{
+  const fromDraft=plan=>currentPreset && plan.spans[0].preset===currentPreset;
+  const preview={fps,source:depth=>layers.get(depth)?.firstElementChild,
+    base:plan=>fromDraft(plan)?{...items[0],...motion.start}:plan.rows[0].item};
+  presetLibrary({labels,first:frame,items,currentPreset,preview,version:swfVersion,accept:(plan,overwrite)=>{
     if (items.some(i=>blocked(i.depth))) return labels.blocked;
-    const active=currentPreset && plan.spans[0].preset===currentPreset;
-    if (active) plan.rows[0].item={...items[0],...motion.start};
+    const active=fromDraft(plan);
+    if (active) plan.rows[0].item=preview.base(plan);
     const result=staggerMotion(plan,{overwrite,original:originalTotal,
       refining:(n,prior)=>active && draft && n<=draft.last && (draft.restored || prior?.spanStart===frame),
       capacity:100000-instances.size,

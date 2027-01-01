@@ -12,6 +12,18 @@ const svg = (parent, name, attributes) => {
 };
 export const geometry = points => 'M' + points[0] + ' C' + points.slice(1).join(' ');
 let previewId=0;
+// Reuse the artwork in the stage SVG without cloning definitions or the
+// instance's placement matrix. Both motion previews apply their own poses.
+export function previewArtwork(source) {
+  if (!source?.isConnected || !source.transform || !source.getBBox) return null;
+  const box=source.getBBox(),transforms=source.transform.baseVal;
+  const m=transforms.numberOfItems===1 ? transforms.getItem(0).matrix : null;
+  if (!m || Math.abs(m.a*m.d-m.b*m.c)<=1e-8 || !box.width || !box.height) return null;
+  if (!source.id) source.id='motion-object-'+(++previewId);
+  const {a,b,c,d,e,f}=m.inverse();
+  return {size:44/Math.max(box.width,box.height),
+    use:{href:'#'+source.id,transform:'translate('+[-box.x-box.width/2,-box.y-box.height/2]+') matrix('+[a,b,c,d,e,f]+')'}};
+}
 export const validGuide = g => g && Array.isArray(g.path) && g.path.length >= 4 &&
   (g.span == null || (Array.isArray(g.span) && g.span.length===2 && g.span.every(Number.isInteger) &&
     g.span[0] >= 1 && g.span[1] <= 65535 && g.span[0] < g.span[1])) &&
@@ -58,21 +70,13 @@ export function curveEditor() {
       svg(board,'circle',{cx,cy,r:2.2,fill:'var(--text)'});
     }
     preview=null;
-    const source=options.source;
-    if (source && source.isConnected && options.preview) {
-      const box=source.getBBox();
-      const transforms=source.transform.baseVal;
-      const m=transforms.numberOfItems===1 ? transforms.getItem(0).matrix : null;
-      if (m && Math.abs(m.a*m.d-m.b*m.c)>1e-8 && box.width && box.height) {
-        if (!source.id) source.id='motion-object-'+(++previewId);
-        const size=44/Math.max(box.width,box.height);
-        const wrapper=svg(board,'g',{'pointer-events':'none'});
-        preview=svg(wrapper,'g',{});
-        pose=svg(preview,'g',{});
-        const {a,b,c,d,e,f}=m.inverse();
-        svg(pose,'use',{href:'#'+source.id,transform:'translate('+[-box.x-box.width/2,-box.y-box.height/2]+') matrix('+[a,b,c,d,e,f]+')'});
-        wrapper.dataset.size=size;
-      }
+    const art=options.preview && previewArtwork(options.source);
+    if (art) {
+      const wrapper=svg(board,'g',{'pointer-events':'none'});
+      preview=svg(wrapper,'g',{});
+      pose=svg(preview,'g',{});
+      svg(pose,'use',art.use);
+      wrapper.dataset.size=art.size;
     }
     dot=svg(board,'circle',{r:preview?2:6,fill:'#51d3ba','pointer-events':'none'});
     nodes.forEach(([cx,cy],i) => {

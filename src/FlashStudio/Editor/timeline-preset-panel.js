@@ -30,10 +30,10 @@ function thumbnail(guide) {
   return icon;
 }
 
-export function presetLibrary({labels,start,first,until,existing,locked,read,accept,version,items,currentPreset}) {
+export function presetLibrary({labels,start,first,until,existing,locked,read,accept,version,items,currentPreset,preview}) {
   const dialog=$('dialog'),name=$('name'),list=$('list'),status=$('status');
   let selected,confirm;
-  const sequence=items && sequencePanel({labels,items,first,select});
+  const sequence=items && sequencePanel({labels,items,first,select,preview});
   const single=items?.length===1;
   dialog.classList.toggle('multi',!!sequence);
   dialog.classList.toggle('single',single);
@@ -42,6 +42,7 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
   $('apply').textContent=single?labels.applySequence:sequence?labels.staggerApply(items.length):labels.usePreset;
   for (const id of ['form','rename','remove','update']) $(id).hidden=!!sequence;
   $('fit').parentElement.hidden=!!sequence;
+  $('preview').hidden=!sequence;
   $('track').hidden=$('sequence').hidden=!sequence;
 
   function cancel() {

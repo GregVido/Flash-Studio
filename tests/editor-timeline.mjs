@@ -8,7 +8,7 @@ import { insertTimeKey, moveTimeKey } from '../src/FlashStudio/Editor/timeline-t
 import { validProfile, matchesProfile, destinationMatrix, motionSampler, pathHeading } from '../src/FlashStudio/Editor/timeline-profiles.js';
 import { loadPresets, storePreset, makePreset, placePreset, validPreset } from '../src/FlashStudio/Editor/timeline-presets.js';
 import { importPresetFiles, presetFile } from '../src/FlashStudio/Editor/timeline-preset-files.js';
-import { motionSchedule, staggerMotion } from '../src/FlashStudio/Editor/timeline-stagger.js';
+import { motionSchedule, prepareSequence, staggerMotion } from '../src/FlashStudio/Editor/timeline-stagger.js';
 import { selectCells, offsets, retimePlan } from '../src/FlashStudio/Editor/timeline-selection.js';
 import { movePoint, splitNear, poseSampler } from '../src/FlashStudio/Editor/timeline-path.js';
 import { panelRect } from '../src/FlashStudio/Editor/timeline-docks.js';
@@ -293,6 +293,24 @@ import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effect
   assert.equal(build([...steps,{...invert,mode:'loop',cycles:65535}]),null);
   assert.equal(build([...steps,{...invert,mode:'loop',cycles:0}]),null);
   console.log('Independent step reversal, collapsed transforms, nested loops and local playback bounds passed.');
+
+  const scrubPlan=build(local,{mode:'pingpong',cycles:2,reverse:true});
+  const preview=prepareSequence(first,2,scrubPlan), saved=play(scrubPlan);
+  assert.ok(preview.maxScale>=2);
+  const lines=preview.traces();
+  assert.equal(lines.length,3);
+  assert.deepEqual(lines[0].at(-1),lines[1].at(-1));
+  assert.deepEqual(lines[1].at(-1),lines[2][0]);
+  // Seek across returns in arbitrary order, then compare every frame.
+  for (const n of [12,0,6,saved.length-1,12,...saved.keys()]) {
+    const {pose,style,endpoint,step}=preview.sample(n);
+    assert.deepEqual([pose.x,pose.y,pose.matrix,style,endpoint],
+      [saved[n].x,saved[n].y,saved[n].matrix,saved[n].effects,saved[n].endpoint]);
+    assert.ok(step>=0 && step<local.length);
+  }
+  assert.equal(preview.sample(0).step,2);
+  assert.equal(preview.sample(17).step,0);
+  console.log('Scrubbing and automatic preview match all written transforms, FX and turnarounds.');
 }
 
 {

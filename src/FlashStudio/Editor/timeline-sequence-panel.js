@@ -1,4 +1,5 @@
 import { motionSchedule } from './timeline-stagger.js';
+import { sequencePreview } from './timeline-sequence-preview.js';
 
 const $=id=>document.getElementById('preset-'+id);
 
@@ -14,8 +15,9 @@ function command(icon,label,action,disabled=false) {
 
 // Only the order and playback settings are mutable. A step keeps its own
 // duration and FX switch, even for several uses of the same preset.
-export function sequencePanel({labels,items,first,select}) {
+export function sequencePanel({labels,items,first,select,preview}) {
   const steps=[],single=items.length===1;
+  const player=sequencePreview(labels,preview,single);
   let active=0,cycles=2;
   $('gap').parentElement.hidden=$('order').parentElement.hidden=single;
   $('gap').value=single?0:2;
@@ -40,6 +42,7 @@ export function sequencePanel({labels,items,first,select}) {
     $('status').textContent='';
     $('status').classList.remove('error');
     const plan=schedule();
+    player.update(plan);
     $('apply').disabled=!plan;
     $('summary').textContent=plan?labels.staggerRange(first,plan.last):steps.length?labels.presetBounds:'';
     const ranges=$('steps').querySelectorAll('small');
@@ -133,6 +136,7 @@ export function sequencePanel({labels,items,first,select}) {
       return pair;
     },
     close() {
+      player.close();
       $('detail').oninput=$('sequence').oninput=null;
       $('steps').replaceChildren();
       $('bars').replaceChildren();

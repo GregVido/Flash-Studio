@@ -312,9 +312,18 @@
     </form>
     <section id="preset-workspace">
       <section>
-        <strong class="sequence-label" data-label="presets"></strong>
+        <strong class="sequence-label" id="preset-heading" data-label="presets"></strong>
         <section id="preset-list" aria-labelledby="preset-title"></section>
+        <section id="preset-view" hidden>
+          <svg id="preset-stage" viewBox="0 0 360 136"></svg>
+          <section>
+            <button type="button" id="preset-play"></button>
+            <input id="preset-seek" type="range" min="0" step="1" value="0" data-title="frame">
+            <output id="preset-counter" for="preset-seek"></output>
+          </section>
+        </section>
         <section id="preset-controls">
+          <button type="button" id="preset-preview" data-label="previewMotion" aria-controls="preset-view" hidden></button>
           <button id="preset-rename" data-label="renamePreset"></button>
           <button id="preset-update" data-label="updatePreset"></button>
           <button id="preset-export" data-label="exportMotion"></button>
