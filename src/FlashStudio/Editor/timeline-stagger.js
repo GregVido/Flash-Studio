@@ -25,9 +25,11 @@ export function motionSchedule(items,first,steps,gap,order,playback) {
   const spans=[];
   for (const step of steps) {
     const clock=motionPlayback(step.length,step);
-    if (!clock) return null;
-    spans.push({...step,clock,offset:length-1});
-    length+=clock.frames-1;
+    const pause=step.pause??0;
+    if (!clock || !Number.isInteger(pause) || pause<0) return null;
+    spans.push({...step,pause,clock,offset:length-1});
+    // Hold the final sample after all local cycles, before global playback.
+    length+=clock.frames-1+pause;
   }
   const timing=motionPlayback(length,playback);
   if (!timing || !items.length || ![first,gap].every(Number.isInteger) || first<1 || gap<0) return null;
@@ -108,7 +110,8 @@ export function prepareSequence({x,y,matrix,effects},start,{spans,timing}) {
     if (curve.profile.effects) hasEffects=true;
   }
   const cache=timing.frames>timing.length ? [] : null;
-  const plain=parts.length===1 && !timing.reverse && !cache && !spans[0].reverse && spans[0].clock.frames===spans[0].length;
+  const plain=parts.length===1 && !timing.reverse && !cache && !spans[0].reverse && !spans[0].pause &&
+    spans[0].clock.frames===spans[0].length;
   return {hasEffects,profile:plain ? parts[0].curve.profile : null,
     get maxScale() {
       let size=0;
@@ -133,8 +136,9 @@ export function prepareSequence({x,y,matrix,effects},start,{spans,timing}) {
         if (parts[mid].offset<index) a=mid; else b=mid;
       }
       const part=parts[a], local=index-part.offset;
-      const sample=local===spans[a].clock.frames-1 ? part.end : part.at(local);
-      const value={...sample,step:a};
+      const last=spans[a].clock.frames-1;
+      const sample=local>=last ? part.end : part.at(local);
+      const value={...sample,step:a,paused:local>last,endpoint:local<=last && sample.endpoint};
       if (cache) cache[index]=value;
       return value;
     }};
@@ -167,15 +171,17 @@ export function staggerMotion(plan,{read,original,overwrite,refining,capacity=10
       // Keep the original last frame for native timeline extension.
       if (frame<start && !reverse && frame<original && source?.[1] && !changedStart && !overwrite) continue;
       if (!prior && --capacity<0) return {error:'staggerLarge'};
-      const hold=frame<start || frame>end;
+      const waiting=frame<start || frame>end;
+      let paused=false;
       // Reuse the endpoint across holds without solving the curves or
       // re-encoding the filter stack for every waiting frame.
-      if (!hold || (reverse && frame===first)) {
-        ({pose,style,endpoint}=sequence.sample(Math.max(0,frame-start)));
+      if (!waiting || (reverse && frame===first)) {
+        ({pose,style,endpoint,paused}=sequence.sample(Math.max(0,frame-start)));
         if (![pose.x,pose.y].every(v=>v>=-1073741824 && v<=1073741823) ||
             !pose.matrix.every(v=>Number.isFinite(v) && Math.abs(v)<16384))
           return {error:'invalidTransform',frame,depth};
       }
+      const hold=waiting || paused;
       const edit={...prior,depth,frame,...pose,motion:true,hold,endpoint:!hold && endpoint};
       delete edit.effectTween;
       delete edit.tween;

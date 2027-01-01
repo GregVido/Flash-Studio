@@ -311,6 +311,23 @@ import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effect
   assert.equal(preview.sample(0).step,2);
   assert.equal(preview.sample(17).step,0);
   console.log('Scrubbing and automatic preview match all written transforms, FX and turnarounds.');
+
+  const timed=[{...steps[0],pause:3},{...invert,length:3,pause:1}];
+  const pausedPlan=build(timed);
+  assert.deepEqual(pausedPlan.spans.map(p=>p.offset),[0,7]);
+  const held=play(pausedPlan);
+  assert.deepEqual(held.filter(e=>e.hold).map(e=>e.frame),[7,8,9,12]);
+  assert.deepEqual(held.filter(e=>e.endpoint).map(e=>e.frame),[2,6,11]);
+  assert.deepEqual(values(held.slice(5,8)),Array(3).fill(forward.at(-1)));
+  assert.deepEqual(values(held.slice(-2)),[forward[0],forward[0]]);
+  assert.deepEqual(values(play(build(timed,{reverse:true}))),values(held).reverse());
+  assert.deepEqual(values(play(build(timed,{mode:'pingpong'}))),[...values(held),...values(held).reverse().slice(1)]);
+  assert.equal(play(build([{...steps[0],pause:4}]))[0].tween,undefined);
+  for (const pause of [-1,.5,Infinity,NaN,65530]) assert.equal(build([{...steps[0],pause}]),null);
+  assert.equal(build([{...steps[0],pause:65529}]).last,65535);
+  const nested=play(build([{...steps[0],mode:'loop',cycles:2,pause:2},invert]));
+  assert.deepEqual(nested.filter(e=>e.hold).map(e=>e.frame),[12,13]);
+  console.log('Step pauses retain the complete pose across reversed, repeated and nested motion.');
 }
 
 {

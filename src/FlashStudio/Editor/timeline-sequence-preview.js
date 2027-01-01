@@ -36,7 +36,7 @@ function scene(sequence,stage,source) {
   svg(group,'circle',{r:1.75,fill:'var(--text)'});
   let current;
   return index=>{
-    const {pose,style,step}=sequence.sample(index);
+    const {pose,style,step,paused}=sequence.sample(index);
     if (step!==current) {
       lines[current]?.setAttribute('stroke','var(--muted)');
       $('steps').children[current]?.classList.remove('playing');
@@ -47,6 +47,7 @@ function scene(sequence,stage,source) {
     group.setAttribute('transform','translate('+place([pose.x,pose.y])+')');
     shape.setAttribute('transform','matrix('+[...pose.matrix,0,0]+')');
     paint(fx,style);
+    return paused;
   };
 }
 
@@ -66,8 +67,8 @@ export function sequencePreview(labels,{base,source,fps},single) {
   }
   function show(index) {
     seek.value=index;
-    draw(index);
-    $('counter').textContent=(plan.first+index)+' / '+plan.rows[0].end;
+    const paused=draw(index);
+    $('counter').textContent=(paused?'Ⅱ ':'')+(plan.first+index)+' / '+plan.rows[0].end;
   }
   function update(next) {
     pause();

@@ -50,9 +50,9 @@ export function sequencePanel({labels,items,first,select,preview}) {
       const span=plan?.spans[i];
       const offset=span && (plan.timing.reverse ? plan.timing.length-span.offset-span.clock.frames : span.offset);
       const frames=span ? (first+offset)+' → '+(first+offset+span.clock.frames-1) : '—';
-      const {mode,cycles,withEffects,reverse}=steps[i];
+      const {mode,cycles,withEffects,reverse,pause}=steps[i];
       const playback=mode==='once'?'':(mode==='loop'?'↻':'⇄')+' × '+(cycles||'—');
-      range.textContent=[reverse?'←':'',playback,withEffects?'FX':'',frames].filter(Boolean).join(' · ');
+      range.textContent=[reverse?'←':'',playback,withEffects?'FX':'',frames,pause?'Ⅱ '+pause:''].filter(Boolean).join(' · ');
     }
     if (!plan || single) return;
     const span=plan.last-first+1;
@@ -74,6 +74,8 @@ export function sequencePanel({labels,items,first,select,preview}) {
     select(step?.preset);
     $('length').disabled=!step;
     $('length').value=Number.isInteger(step?.length)?step.length:'';
+    $('pause').disabled=!step;
+    $('pause').value=Number.isInteger(step?.pause)?step.pause:'';
     $('fx').checked=!!step?.withEffects;
     $('local').hidden=!step || (steps.length===1 && !step.reverse && step.mode==='once');
     $('step-reverse').checked=!!step?.reverse;
@@ -111,13 +113,15 @@ export function sequencePanel({labels,items,first,select,preview}) {
     if (!preset) { render(active);return; }
     if (!append && preset===steps[active]?.preset) return;
     const index=append?steps.length:active;
-    steps[index]={mode:'once',cycles:2,reverse:false,preset,length:preset.duration+1,withEffects:!!preset.finish};
+    steps[index]={mode:'once',cycles:2,reverse:false,preset,length:preset.duration+1,
+      pause:steps[index]?.pause??0,withEffects:!!preset.finish};
     render(index);
   }
   $('detail').oninput=event=>{
     const step=steps[active];
     if (!step) return;
     step.length=$('length').valueAsNumber;
+    step.pause=$('pause').valueAsNumber;
     step.withEffects=$('fx').checked;
     step.reverse=$('step-reverse').checked;
     step.mode=$('step-mode').value;
