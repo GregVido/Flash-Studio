@@ -1,6 +1,7 @@
 import { loadPresets, storePreset, makePreset, presetName, placePreset } from './timeline-presets.js';
 import { importPresetFiles, exportPresetFile } from './timeline-preset-files.js';
 import { sequencePanel } from './timeline-sequence-panel.js';
+import { sequenceLibrary } from './timeline-sequence-library.js';
 import { pathPoint, pathSampler, timingAt } from './timeline-motion.js';
 
 const $=id=>document.getElementById('preset-'+id);
@@ -34,6 +35,22 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
   const dialog=$('dialog'),name=$('name'),list=$('list'),status=$('status');
   let selected,confirm;
   const sequence=items && sequencePanel({labels,items,first,select,preview});
+  let loaded;
+  const presets=new WeakMap();
+  $('library').hidden=$('store').hidden=!sequence;
+  if (sequence) {
+    const open=saving=>{
+      sequence.pause();
+      sequenceLibrary({labels,saving,active:loaded,remember:title=>{loaded=title;},draft:$('store').disabled?null:sequence.draft(),
+        apply:(title,data)=>{
+          loaded=title;
+          render(null,data);
+          status.textContent=labels.sequenceLoaded+' · '+title;
+        }});
+    };
+    $('library').onclick=()=>open(false);
+    $('store').onclick=()=>open(true);
+  }
   const single=items?.length===1;
   dialog.classList.toggle('multi',!!sequence);
   dialog.classList.toggle('single',single);
@@ -54,7 +71,7 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
   function select(preset) {
     selected=preset;cancel();
     for (const btn of list.querySelectorAll('button[data-name]'))
-      btn.setAttribute('aria-pressed',btn.dataset.name===preset?.name && btn.hasAttribute('data-current')===(preset===currentPreset));
+      btn.setAttribute('aria-pressed',presets.get(btn)===preset);
     name.value=preset?.name??'';
     for (const id of ['rename','remove','update','export','export-all']) $(id).disabled=!preset;
     $('fx').disabled=!preset?.finish;
@@ -82,21 +99,40 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
     }
     dialog.close();
   }
-  function render(active) {
+  function render(active,data) {
     list.replaceChildren();
     let items;
     try {items=loadPresets(localStorage);}
     catch {choose(null);status.textContent=labels.presetError;return;}
-    $('export-all').hidden=!!currentPreset && !items.length;
+    $('export-all').hidden=!!sequence && !items.length;
     if (currentPreset) items.unshift(currentPreset);
+    // Keep saved snapshots usable even if their original library entries
+    // were renamed, changed or deleted. Do not write them to that library.
+    const embedded=new Set();
+    if (sequence) {
+      const known=new Map(items.map(p=>[JSON.stringify(p),p])),resolved=new Map();
+      for (const step of (data??sequence.draft()).steps) {
+        const {preset}=step;
+        if (!resolved.has(preset)) {
+          const match=known.get(JSON.stringify(preset));
+          resolved.set(preset,match??preset);
+          if (!match) {
+            embedded.add(preset);
+            items.push(preset);
+          }
+        }
+        step.preset=resolved.get(preset);
+      }
+    }
     if (!items.length) list.textContent=sequence?labels.staggerEmpty:labels.presetEmpty;
     for (const p of items) {
       const row=document.createElement('button');
+      presets.set(row,p);
       row.type='button';row.dataset.name=p.name;
       row.toggleAttribute('data-current',p===currentPreset);
       const title=document.createElement('b'),info=document.createElement('small');
       title.textContent=title.title=p.name;
-      info.textContent=[(p.duration+1)+' '+labels.presetFrames,
+      info.textContent=[embedded.has(p)?labels.sequenceTitle:'',(p.duration+1)+' '+labels.presetFrames,
         labels.presetCurves(1+Object.keys(p.guide.curves??{}).length),
         p.orient?labels.orientPath:'',p.finish?'FX':''].filter(Boolean).join(' · ');
       row.append(thumbnail(p.guide),title,info);
@@ -104,7 +140,8 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
       if (!sequence) row.ondblclick=apply;
       list.append(sequence?sequence.entry(p,row):row);
     }
-    choose(items.find(p=>p!==currentPreset && p.name===active)??items[0],!!active);
+    if (data) sequence.restore(data);
+    else choose(items.find(p=>p!==currentPreset && p.name===active)??items[0],!!active);
     list.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
   }
   function save(before,after) {
@@ -176,7 +213,7 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
   $('close').onclick=()=>dialog.close();
   dialog.onclose=()=>{
     list.replaceChildren();
-    for (const id of ['update','rename','remove','yes','no','apply','close','import','export','export-all']) $(id).onclick=null;
+    for (const id of ['update','rename','remove','yes','no','apply','close','import','export','export-all','store','library']) $(id).onclick=null;
     $('files').onchange=null;
     sequence?.close();
     $('form').onsubmit=name.oninput=dialog.onclose=null;

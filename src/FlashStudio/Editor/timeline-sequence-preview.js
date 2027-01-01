@@ -111,7 +111,7 @@ export function sequencePreview(labels,{base,source,fps},single) {
     raf=requestAnimationFrame(tick);
   };
   visible(false);
-  return {update,close() {
+  return {update,pause,close() {
     visible(false);
     toggle.onclick=play.onclick=seek.oninput=null;
   }};

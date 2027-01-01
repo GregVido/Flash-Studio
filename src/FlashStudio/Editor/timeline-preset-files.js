@@ -6,7 +6,7 @@ const version=1;
 const maxBytes=16*1024*1024;
 
 // Keep the portable schema separate from the editor's undo and document data.
-function portable(p) {
+export function portable(p) {
   if (!validPreset(p) || typeof p.orient!=='boolean' || /[\u0000-\u001f]/.test(p.name) ||
       (p.finish!==null && (!p.finish || !p.finish.filters))) throw new TypeError('Invalid motion');
   const {name,duration,factor,rotation,turn,scale,scaleY,skew,orient,offset,at,finish}=p;

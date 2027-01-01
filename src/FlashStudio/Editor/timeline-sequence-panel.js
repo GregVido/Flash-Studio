@@ -1,4 +1,4 @@
-import { motionSchedule } from './timeline-stagger.js';
+import { motionSchedule, sequenceTiming } from './timeline-stagger.js';
 import { sequencePreview } from './timeline-sequence-preview.js';
 
 const $=id=>document.getElementById('preset-'+id);
@@ -29,8 +29,12 @@ export function sequencePanel({labels,items,first,select,preview}) {
   $('detail').append($('fx').parentElement);
   $('step-mode').replaceChildren(...Array.from($('mode').options,o=>o.cloneNode(true)));
 
-  const schedule=()=>motionSchedule(items,first,steps,$('gap').valueAsNumber,$('order').value,
-    {mode:$('mode').value,cycles:$('cycles').valueAsNumber,reverse:$('reverse').checked});
+  const draft=()=>({steps,gap:$('gap').valueAsNumber,order:$('order').value,
+    playback:{mode:$('mode').value,cycles:$('cycles').valueAsNumber,reverse:$('reverse').checked}});
+  const schedule=()=>{
+    const {gap,order,playback}=draft();
+    return motionSchedule(items,first,steps,gap,order,playback);
+  };
   function refresh() {
     const once=$('mode').value==='once';
     if (once!==$('cycles').disabled) {
@@ -43,6 +47,7 @@ export function sequencePanel({labels,items,first,select,preview}) {
     $('status').classList.remove('error');
     const plan=schedule();
     player.update(plan);
+    $('store').disabled=!plan && !(sequenceTiming(steps,draft().playback) && $('gap').validity.valid);
     $('apply').disabled=!plan;
     $('summary').textContent=plan?labels.staggerRange(first,plan.last):steps.length?labels.presetBounds:'';
     const ranges=$('steps').querySelectorAll('small');
@@ -133,7 +138,20 @@ export function sequencePanel({labels,items,first,select,preview}) {
     refresh();
   };
   $('sequence').oninput=refresh;
-  return {choose,schedule,refresh,
+  return {choose,schedule,refresh,draft,pause:player.pause,
+    restore(data) {
+      steps.length=0;
+      for (const step of data.steps) steps.push(step);
+      $('gap').value=data.gap;
+      $('order').value=data.order;
+      $('mode').value=data.playback.mode;
+      $('reverse').checked=data.playback.reverse;
+      cycles=data.playback.mode==='once'?2:data.playback.cycles;
+      $('cycles').disabled=data.playback.mode==='once';
+      $('cycles').value=$('cycles').disabled?1:cycles;
+      $('overwrite').checked=false;
+      render(0);
+    },
     entry(preset,button) {
       const pair=document.createElement('article');
       pair.append(button,command('+',labels.addStep+' · '+preset.name,()=>choose(preset,true)));

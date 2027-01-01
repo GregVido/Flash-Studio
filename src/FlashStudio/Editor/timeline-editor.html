@@ -301,6 +301,7 @@
   <dialog id="preset-dialog" aria-labelledby="preset-title">
     <header id="preset-toolbar">
       <strong id="preset-title" data-label="presets"></strong>
+      <button id="preset-library" data-label="sequenceLibrary" hidden></button>
       <input id="preset-files" type="file" accept=".json,application/json" multiple hidden>
       <button id="preset-import" data-label="importMotions"></button>
       <button id="preset-export-all" data-label="exportMotions"></button>
@@ -377,8 +378,35 @@
       <label class="overwrite"><input type="checkbox" id="preset-overwrite"><span data-label="staggerOverwrite"></span></label>
     </section>
     <p id="preset-status" role="status"></p>
-    <footer><button id="preset-close" data-label="cancel"></button>
+    <footer><button id="preset-store" data-label="saveSequence" hidden></button>
+      <button id="preset-close" data-label="cancel"></button>
       <button id="preset-apply" class="primary" data-label="usePreset"></button></footer>
+  </dialog>
+  <dialog id="sequence-dialog" aria-labelledby="sequence-title">
+    <header>
+      <strong id="sequence-title" data-label="sequenceLibrary"></strong>
+    </header>
+    <p class="hint" data-label="sequenceNote"></p>
+    <form id="sequence-form">
+      <input id="sequence-name" maxlength="64" required autocomplete="off" data-title="sequenceName">
+      <button id="sequence-save" type="submit" data-label="saveCopy"></button>
+    </form>
+    <section id="sequence-list" aria-labelledby="sequence-title"></section>
+    <section id="sequence-actions">
+      <button id="sequence-rename" data-label="renamePreset"></button>
+      <button id="sequence-update" data-label="replaceSequence"></button>
+      <button id="sequence-remove" data-label="removePreset"></button>
+    </section>
+    <section id="sequence-confirm" hidden>
+      <b></b>
+      <button id="sequence-no" data-label="cancel"></button>
+      <button id="sequence-yes" data-label="apply"></button>
+    </section>
+    <p id="sequence-status" role="status"></p>
+    <footer>
+      <button id="sequence-close" data-label="close"></button>
+      <button id="sequence-load" class="primary" data-label="loadSequence"></button>
+    </footer>
   </dialog>
   <dialog id="motion">
     <form id="motion-form">

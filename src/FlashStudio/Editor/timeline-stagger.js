@@ -18,9 +18,9 @@ export function motionPlayback(length,{mode='once',cycles=1,reverse=false}={}) {
   }};
 }
 
-// Items arrive in visible layer order. A stable sort preserves this order for
-// equal registration coordinates. Consecutive steps share their joining key.
-export function motionSchedule(items,first,steps,gap,order,playback) {
+// A portable sequence has no start frame or target layers. Consecutive
+// steps share their joining key, including after a hold.
+export function sequenceTiming(steps,playback) {
   let length=1;
   const spans=[];
   for (const step of steps) {
@@ -32,7 +32,15 @@ export function motionSchedule(items,first,steps,gap,order,playback) {
     length+=clock.frames-1+pause;
   }
   const timing=motionPlayback(length,playback);
-  if (!timing || !items.length || ![first,gap].every(Number.isInteger) || first<1 || gap<0) return null;
+  return timing && {timing,spans};
+}
+
+// Items arrive in visible layer order. A stable sort preserves this order for
+// equal registration coordinates.
+export function motionSchedule(items,first,steps,gap,order,playback) {
+  const sequence=sequenceTiming(steps,playback);
+  if (!sequence || !items.length || ![first,gap].every(Number.isInteger) || first<1 || gap<0) return null;
+  const {timing,spans}=sequence;
   const last=first+timing.frames-1+gap*(items.length-1);
   if (last>65535) return null;
   const sorted=items.slice();

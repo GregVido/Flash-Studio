@@ -9,6 +9,7 @@ import { validProfile, matchesProfile, destinationMatrix, motionSampler, pathHea
 import { loadPresets, storePreset, makePreset, placePreset, validPreset } from '../src/FlashStudio/Editor/timeline-presets.js';
 import { importPresetFiles, presetFile } from '../src/FlashStudio/Editor/timeline-preset-files.js';
 import { motionSchedule, prepareSequence, staggerMotion } from '../src/FlashStudio/Editor/timeline-stagger.js';
+import { captureSequence, restoreSequence, loadSequences, storeSequence, sequenceStorage } from '../src/FlashStudio/Editor/timeline-sequences.js';
 import { selectCells, offsets, retimePlan } from '../src/FlashStudio/Editor/timeline-selection.js';
 import { movePoint, splitNear, poseSampler } from '../src/FlashStudio/Editor/timeline-path.js';
 import { panelRect } from '../src/FlashStudio/Editor/timeline-docks.js';
@@ -328,6 +329,33 @@ import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effect
   const nested=play(build([{...steps[0],mode:'loop',cycles:2,pause:2},invert]));
   assert.deepEqual(nested.filter(e=>e.hold).map(e=>e.frame),[12,13]);
   console.log('Step pauses retain the complete pose across reversed, repeated and nested motion.');
+
+  const memory=new Map();
+  const storage={getItem:k=>memory.get(k),setItem:(k,v)=>memory.set(k,v)};
+  const settings={mode:'pingpong',cycles:2,reverse:true};
+  const draft={steps:[{...collapsed,mode:'once',cycles:2,reverse:false,pause:3},
+    {...collapsed,mode:'loop',cycles:2,reverse:true,pause:1}],playback:settings,
+    gap:4,order:'left',overwrite:true,first:18};
+  const blueprint=captureSequence('  Retour  ',draft);
+  assert.equal(blueprint.name,'Retour');
+  assert.equal(blueprint.motions.length,1);
+  assert.ok(!('overwrite' in blueprint) && !('first' in blueprint));
+  assert.equal(storeSequence(storage,null,blueprint),null);
+  assert.deepEqual([...memory.keys()],[sequenceStorage]);
+  assert.equal(storeSequence(storage,null,{...blueprint,name:'RETOUR'}),'duplicate');
+  const reopened=loadSequences(storage)[0],copy=restoreSequence(reopened);
+  assert.equal(copy.steps[0].preset,copy.steps[1].preset);
+  const animate=({steps,playback,gap,order})=>play(motionSchedule(items,2,steps,gap,order,playback));
+  assert.deepEqual(animate(copy),animate(draft));
+  copy.steps[0].preset.guide.path[1][0]+=100;
+  assert.deepEqual(loadSequences(storage)[0],reopened);
+  assert.equal(storeSequence(storage,reopened,{...reopened,name:'Reprise'}),null);
+  assert.equal(storeSequence(storage,reopened,null),'stale');
+  assert.throws(()=>storeSequence({...storage,setItem:()=>{throw Error('quota');}},null,blueprint),/quota/);
+  assert.equal(loadSequences(storage)[0].name,'Reprise');
+  assert.equal(storeSequence(storage,loadSequences(storage)[0],null),null);
+  assert.deepEqual(loadSequences(storage),[]);
+  console.log('Reusable sequences retain shared motions, timing and layer order across library changes.');
 }
 
 {

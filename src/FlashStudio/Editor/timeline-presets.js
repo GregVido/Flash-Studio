@@ -77,12 +77,16 @@ export function loadPresets(storage) {
 // libraries. A failed quota check leaves both the stored and displayed list intact.
 export function storePreset(storage,previous,next) {
   const items=loadPresets(storage);
+  if (next && !validPreset(next)) return 'invalid';
+  return storeNamedPreset(storage,presetStorage,items,previous,next);
+}
+
+export function storeNamedPreset(storage,key,items,previous,next) {
   const index=previous ? items.findIndex(p=>p.name===previous.name) : -1;
   if (previous && (index<0 || JSON.stringify(items[index])!==JSON.stringify(previous))) return 'stale';
-  if (next && !validPreset(next)) return 'invalid';
   if (next && items.some((p,i)=>i!==index && sameName(p.name,next.name))) return 'duplicate';
   if (previous) items.splice(index,1);
   if (next) items.push(next);
-  storage.setItem(presetStorage,JSON.stringify(items));
+  storage.setItem(key,JSON.stringify(items));
   return null;
 }
