@@ -152,6 +152,7 @@
             <button id="group-toggle"></button>
             <button id="make-symbol" data-label="makeSymbol"></button>
             <button id="make-layers" data-label="distribute"></button>
+            <button id="group-motion" data-label="staggerTitle"></button>
           </div>
           <div class="commands" id="align-tools">
             <button data-align="x0" data-title="leftEdge">⇤</button><button data-align="x1" data-title="centerX">↔</button><button data-align="x2" data-title="rightEdge">⇥</button>
@@ -303,7 +304,7 @@
       <button id="preset-import" data-label="importMotions"></button>
       <button id="preset-export-all" data-label="exportMotions"></button>
     </header>
-    <p class="hint" data-label="presetHint"></p>
+    <p class="hint" id="preset-hint" data-label="presetHint"></p>
     <form id="preset-form">
       <input id="preset-name" data-title="presetName" maxlength="64" required autocomplete="off">
       <button id="preset-save" type="submit" data-label="savePreset"></button>
@@ -323,6 +324,23 @@
     <section id="preset-options">
       <label><input id="preset-fit" type="checkbox"><span data-label="keepDuration"></span></label>
       <label><input id="preset-fx" type="checkbox" checked><span data-label="usePresetFx"></span></label>
+    </section>
+    <section id="preset-sequence" hidden>
+      <section class="sequence-controls">
+        <label><span data-label="staggerGap"></span><input id="preset-gap" type="number" min="0" max="65533" step="1" value="2" required></label>
+        <label><span data-label="staggerLength"></span><input id="preset-length" type="number" min="2" max="65535" step="1" required></label>
+        <label><span data-label="staggerOrder"></span><select id="preset-order">
+          <option value="layers" data-label="layersDown"></option>
+          <option value="reverse" data-label="layersUp"></option>
+          <option value="right" data-label="fromLeft"></option>
+          <option value="left" data-label="fromRight"></option>
+          <option value="down" data-label="fromTop"></option>
+          <option value="up" data-label="fromBottom"></option>
+        </select></label>
+      </section>
+      <p id="preset-summary"></p>
+      <ol id="preset-bars"></ol>
+      <label class="overwrite"><input type="checkbox" id="preset-overwrite"><span data-label="staggerOverwrite"></span></label>
     </section>
     <p id="preset-status" role="status"></p>
     <footer><button id="preset-close" data-label="cancel"></button>

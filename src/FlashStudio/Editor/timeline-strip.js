@@ -208,7 +208,7 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
           cellNode.classList.add('movable');
           cellNode.dataset.key = n;
         }
-        if (edit?.motion) cellNode.classList.add('motion', edit.endpoint ? 'endpoint' : 'between');
+        if (edit?.motion && !edit.hold) cellNode.classList.add('motion', edit.endpoint ? 'endpoint' : 'between');
         if (layer && occupied && (edit?.effects || (!edit?.character && key?.[7]))) cellNode.classList.add('has-effects');
         if (edit?.target || (occupied && symbols.get(occupied)?.type?.startsWith('DefineMorphShape'))) cellNode.classList.add('morph');
         if (layer && controls.cells.has(n + ':' + depth)) cellNode.classList.add('range');

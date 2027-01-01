@@ -1,5 +1,6 @@
 import { loadPresets, storePreset, makePreset, presetName, placePreset } from './timeline-presets.js';
 import { importPresetFiles, exportPresetFile } from './timeline-preset-files.js';
+import { motionSchedule } from './timeline-stagger.js';
 import { pathPoint, pathSampler, timingAt } from './timeline-motion.js';
 
 const $=id=>document.getElementById('preset-'+id);
@@ -29,13 +30,48 @@ function thumbnail(guide) {
   return icon;
 }
 
-export function presetLibrary({labels,start,first,until,existing,locked,read,accept,version}) {
+export function presetLibrary({labels,start,first,until,existing,locked,read,accept,version,items}) {
   const dialog=$('dialog'),name=$('name'),list=$('list'),status=$('status');
   let selected,confirm;
+  const many=!!items;
+  dialog.classList.toggle('multi',many);
+  $('title').textContent=many?labels.staggerTitle:labels.presets;
+  $('hint').textContent=many?labels.staggerHint:labels.presetHint;
+  $('apply').textContent=many?labels.staggerApply(items.length):labels.usePreset;
+  for (const id of ['form','rename','remove','update']) $(id).hidden=many;
+  $('fit').parentElement.hidden=many;
+  $('sequence').hidden=!many;
+  $('gap').value=2;
+  $('order').value='layers';
+  $('overwrite').checked=false;
+  const schedule=()=>motionSchedule(items,first,$('length').valueAsNumber,$('gap').valueAsNumber,$('order').value);
+  function showSequence() {
+    if (!many) return;
+    $('bars').replaceChildren();
+    status.textContent='';
+    status.classList.remove('error');
+    const plan=selected && schedule();
+    $('apply').disabled=!plan;
+    $('summary').textContent=plan?labels.staggerRange(first,plan.last):selected?labels.presetBounds:'';
+    if (!plan) return;
+    const span=plan.last-first+1;
+    for (const {item,start,end} of plan.rows) {
+      const row=document.createElement('li'),title=document.createElement('span');
+      const bar=document.createElement('i'),range=document.createElement('b');
+      title.textContent=title.title=item.depth+' · '+item.label;
+      range.textContent=start+' → '+end;
+      bar.style.setProperty('--start',(start-first)*100/span+'%');
+      bar.style.setProperty('--length',(end-start+1)*100/span+'%');
+      row.append(title,bar,range);
+      $('bars').append(row);
+    }
+  }
+  $('sequence').oninput=showSequence;
   function cancel() {
     confirm=null;$('confirm').hidden=true;$('controls').hidden=false;
     $('apply').disabled=!selected;
     status.textContent='';
+    status.classList.remove('error');
   }
   function choose(preset) {
     selected=preset;cancel();
@@ -45,15 +81,26 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
     for (const id of ['rename','remove','update','export','export-all']) $(id).disabled=!preset;
     $('fx').disabled=!preset?.finish;
     $('fx').checked=!!preset?.finish;
+    if (many) {
+      $('length').value=preset?preset.duration+1:'';
+      showSequence();
+    }
   }
   function apply() {
     if (!selected || confirm) return;
-    const draft=placePreset(selected,first,start,$('fit').checked?until:null,$('fx').checked);
-    if (!draft) { status.textContent=labels.presetBounds;return; }
-    if (version<8 && draft.finish && (draft.finish.blend>1 || draft.finish.filters!=='AA==')) {
+    const withEffects=$('fx').checked,fx=selected.finish;
+    status.classList.add('error');
+    if (version<8 && withEffects && fx && (fx.blend>1 || fx.filters!=='AA==')) {
       status.textContent=labels.legacyFx;return;
     }
-    accept(draft);
+    if (many) {
+      const issue=accept(selected,schedule(),withEffects,$('overwrite').checked);
+      if (issue) { status.textContent=issue;return; }
+    } else {
+      const draft=placePreset(selected,first,start,$('fit').checked?until:null,withEffects);
+      if (!draft) { status.textContent=labels.presetBounds;return; }
+      accept(draft);
+    }
     dialog.close();
   }
   function render(active) {
@@ -61,7 +108,7 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
     let items;
     try {items=loadPresets(localStorage);}
     catch {choose(null);status.textContent=labels.presetError;return;}
-    if (!items.length) list.textContent=labels.presetEmpty;
+    if (!items.length) list.textContent=many?labels.staggerEmpty:labels.presetEmpty;
     for (const p of items) {
       const row=document.createElement('button');
       row.type='button';row.dataset.name=p.name;
@@ -72,7 +119,7 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
         p.orient?labels.orientPath:'',p.finish?'FX':''].filter(Boolean).join(' · ');
       row.append(thumbnail(p.guide),title,info);
       row.onclick=()=>choose(p);
-      row.ondblclick=apply;
+      if (!many) row.ondblclick=apply;
       list.append(row);
     }
     choose(items.find(p=>p.name===active)??items[0]);
@@ -148,9 +195,12 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
     list.replaceChildren();
     for (const id of ['update','rename','remove','yes','no','apply','close','import','export','export-all']) $(id).onclick=null;
     $('files').onchange=null;
+    $('sequence').oninput=null;
+    $('bars').replaceChildren();
     $('form').onsubmit=name.oninput=dialog.onclose=null;
   };
   dialog.showModal();
   render();
-  name.focus();name.select();
+  if (many) { $('gap').focus();$('gap').select(); }
+  else { name.focus();name.select(); }
 }

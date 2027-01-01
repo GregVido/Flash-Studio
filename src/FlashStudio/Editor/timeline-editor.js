@@ -5,6 +5,7 @@ import { timelineStrip, keyAt, authoredAt, snapshotKey } from './timeline-strip.
 import { angleBetween, timingAt } from './timeline-motion.js';
 import { motionSampler, validProfile, matchesProfile } from './timeline-profiles.js';
 import { presetLibrary } from './timeline-preset-panel.js';
+import { staggerMotion } from './timeline-stagger.js';
 import { selectCells, offsets, retimePlan } from './timeline-selection.js';
 import { movePoint, splitNear, poseSampler, pathHandles } from './timeline-path.js';
 import { curveEditor, geometry, validGuide } from './timeline-curves.js';
@@ -91,6 +92,16 @@ const messages = {
     presetImported:'Ajouts · {added}   Noms adaptés · {renamed}', presetExported:'Export terminé',
     presetImportFailed:'Fichier de préréglages invalide, incompatible ou trop volumineux. Bibliothèque inchangée.',
     presetWriteFailed:'Impossible d’enregistrer le fichier de préréglages.',
+    staggerTitle:'Mouvement en série', staggerApply:n=>'Animer les '+n+' occurrences',
+    staggerHint:'Chaque occurrence part de sa position, attend son tour puis garde sa pose finale. Mets le décalage à 0 pour un départ simultané.',
+    staggerEmpty:'Importe un préréglage ou enregistre un mouvement depuis l’interpolation d’une seule occurrence.',
+    staggerGap:'Décalage (images)', staggerLength:'Durée (images)', staggerOrder:'Ordre de départ',
+    layersDown:'Calques · haut vers bas', layersUp:'Calques · bas vers haut',
+    fromLeft:'Scène · gauche vers droite', fromRight:'Scène · droite vers gauche',
+    fromTop:'Scène · haut vers bas', fromBottom:'Scène · bas vers haut',
+    staggerRange:(a,b)=>'Images '+a+' → '+b+' · '+(b-a+1)+' images au total',
+    staggerOverwrite:'Remplacer les clés existantes des mêmes occurrences sur toute la plage',
+    staggerLarge:'Trop de données pour cette timeline. Réduis la durée, le décalage ou la sélection.',
     skew:'Inclinaison relative', timingTitle:'Courbes de mouvement', linkScale:'Lier les échelles X et Y', compareCurves:'Superposer les courbes',
     finishFx:'Effets de fin…', timeAdd:'+ Point', timeX:'Temps %', timeY:'Valeur %', copyCurve:'Copier', pasteCurve:'Coller',
     timeHelp:'Double-clique pour ajouter un point. Glisse les poignées pour ajuster la progression. Les propriétés sans courbe suivent leur parent.',
@@ -212,6 +223,16 @@ const messages = {
     presetImported:'Added · {added}   Renamed · {renamed}', presetExported:'Export complete',
     presetImportFailed:'Invalid, unsupported or oversized preset file. Your library is unchanged.',
     presetWriteFailed:'Could not save the motion preset file.',
+    staggerTitle:'Stagger motion', staggerApply:n=>'Animate '+n+' instances',
+    staggerHint:'Each instance waits at its current position and holds its final pose. Set the delay to 0 to start all instances together.',
+    staggerEmpty:'Import a preset or save one from the tween editor on a single instance.',
+    staggerGap:'Delay (frames)', staggerLength:'Length (frames)', staggerOrder:'Start order',
+    layersDown:'Layers · top to bottom', layersUp:'Layers · bottom to top',
+    fromLeft:'Stage · left to right', fromRight:'Stage · right to left',
+    fromTop:'Stage · top to bottom', fromBottom:'Stage · bottom to top',
+    staggerRange:(a,b)=>'Frames '+a+' → '+b+' · '+(b-a+1)+' frames in total',
+    staggerOverwrite:'Replace existing keys on the same instances across the full range',
+    staggerLarge:'Too much data for this timeline. Reduce the length, delay or selection.',
     skew:'Relative skew', timingTitle:'Motion curves', linkScale:'Link X and Y scale', compareCurves:'Overlay curves',
     finishFx:'End effects…', timeAdd:'+ Point', timeX:'Time %', timeY:'Value %', copyCurve:'Copy', pasteCurve:'Paste',
     timeHelp:'Double-click to add a point. Drag handles to shape the progression. Properties without a curve follow their parent.',
@@ -581,9 +602,12 @@ function toolState() {
   $('drop-layer').disabled = !editable || index < 0;
   $('add-key').disabled = buttonMode || !editable || (!item() && !previousPose()) || !!instances.get(key(selected)) ||
     keyAt(timeline.track(selected)?.keys ?? [], frame)?.[0] === frame;
-  const canTween = !buttonMode && editable && frame < 65535 && !!activeItem && group.size<2;
+  const canTween = !buttonMode && editable && frame < 65535 && !!activeItem;
   $('tween').disabled = !canTween || !!edit?.target;
-  $('morph').disabled = !canTween || !activeItem.editable || isMask(selected) || (!!edit?.target && !edit.tween?.morph);
+  $('group-motion').hidden=buttonMode;
+  $('group-motion').disabled=$('tween').disabled;
+  $('tween').title=$('tween').ariaLabel=group.size>1?labels.staggerTitle:labels.tweenHint;
+  $('morph').disabled = !canTween || group.size>1 || !activeItem.editable || isMask(selected) || (!!edit?.target && !edit.tween?.morph);
 }
 
 function changed(changes = []) {
@@ -2531,7 +2555,32 @@ function moveKey(depth, from, to) {
   else request(to);
 }
 let motion;
-$('tween').onclick = () => openMotion(false);
+function openSequence() {
+  const targets=selectedItems();
+  if (buttonMode || saving || gesture || targets.length<2 || targets.length!==group.size) return;
+  setPlaying(false);
+  const byDepth=new Map(targets.map(i=>[i.depth,i]));
+  const items=timeline.depths().filter(d=>byDepth.has(d)).map(depth=>{
+    const i=byDepth.get(depth),[x,y]=position(i),name=nameOf(i);
+    return {depth,x,y,character:i.character,name,matrix:matrixOf(i),effects:appearance(depth,frame),
+      label:name||layerNames.get(depth)||symbols.get(i.character)?.name||'#'+i.character};
+  });
+  presetLibrary({labels,first:frame,items,version:swfVersion,accept:(preset,plan,withEffects,overwrite)=>{
+    if (items.some(i=>blocked(i.depth))) return labels.blocked;
+    const result=staggerMotion(plan,preset,{withEffects,overwrite,original:originalTotal,
+      capacity:100000-instances.size,
+      read:(depth,n)=>({source:baseKey(depth,n),prior:instances.get(key(depth,n))})});
+    if (result.error) return [result.depth && labels.depth+' '+result.depth,
+      result.frame && labels.frame+' '+result.frame,labels[result.error]].filter(Boolean).join(' · ');
+    const changes=result.edits.map(edit=>change(instances,key(edit.depth,edit.frame),edit));
+    if (result.last>total) changes.push(change(frameEdits,'added',result.last-originalTotal));
+    batch(changes);
+    updateFrameCount();
+    present(current,false);
+  }});
+}
+$('group-motion').onclick=openSequence;
+$('tween').onclick = () => group.size>1?openSequence():openMotion(false);
 $('morph').onclick = () => openMotion(true);
 function editGuide(depth) {
   if (!depth || saving || buttonMode || blocked(depth)) return;
@@ -2776,6 +2825,7 @@ $('motion-form').onsubmit = event => {
     const t=(n-frame)/(last-frame), progress=timingAt(guide,t);
     const pose=sample(t,progress);
     const edit = { ...prior, frame: n, depth, ...pose, motion: true, endpoint: n === frame || n === last };
+    delete edit.hold;
     if (sampler) {
       edit.effects=sampler(progress(''),t,progress);
     } else if (!authored?.[1] && !prior?.effects && startFx) edit.effects=startFx;

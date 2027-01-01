@@ -8,6 +8,7 @@ import { insertTimeKey, moveTimeKey } from '../src/FlashStudio/Editor/timeline-t
 import { validProfile, matchesProfile, destinationMatrix, motionSampler, pathHeading } from '../src/FlashStudio/Editor/timeline-profiles.js';
 import { loadPresets, storePreset, makePreset, placePreset, validPreset } from '../src/FlashStudio/Editor/timeline-presets.js';
 import { importPresetFiles, presetFile } from '../src/FlashStudio/Editor/timeline-preset-files.js';
+import { motionSchedule, staggerMotion } from '../src/FlashStudio/Editor/timeline-stagger.js';
 import { selectCells, offsets, retimePlan } from '../src/FlashStudio/Editor/timeline-selection.js';
 import { movePoint, splitNear, poseSampler } from '../src/FlashStudio/Editor/timeline-path.js';
 import { panelRect } from '../src/FlashStudio/Editor/timeline-docks.js';
@@ -168,6 +169,55 @@ import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effect
   assert.equal(presetFile([{...preset,depth:25,name:'Test',character:122}]).includes('"depth"'),false);
   console.log('Motion file round trip, version checks, atomic imports, duplicate and conflict handling passed.');
   console.log('Reusable presets, independent axes, heading, rest, reversal and local library checks passed.');
+}
+
+{
+  const first={depth:8,character:10,x:250,y:200,matrix:[1,0,0,1],name:'Right'};
+  const second={depth:6,character:11,x:50,y:400,matrix:[0,-2,1,0],name:'Left'};
+  const items=[first,second];
+  const guide={path:[[250,200],[350,200],[450,200],[550,200]],easing:'linear'};
+  const preset=makePreset('Slide',1,first,{guide,last:5,rotation:0,turn:0,scale:2,scaleY:1,
+    at:.5,effects:true,orient:false,offset:0},{...emptyEffects,color:[256,256,256,128,0,0,0,0]});
+  for (const [order,leading] of Object.entries({layers:8,reverse:6,right:6,left:8,down:8,up:6})) {
+    const plan=motionSchedule(items,2,5,8,order);
+    assert.equal(plan.rows[0].item.depth,leading);
+    assert.deepEqual(plan.rows.map(r=>[r.start,r.end]),[[2,6],[10,14]]);
+  }
+  assert.equal(motionSchedule(items,65532,3,2,'layers'),null);
+  assert.equal(motionSchedule(items,1,4,1.5,'layers'),null);
+  assert.equal(motionSchedule(items,1,4,-1,'layers'),null);
+  const plan=motionSchedule(items,2,5,8,'layers');
+  const read=(depth,n)=>({source:n<=8?[1,depth===8?10:11]:undefined});
+  const result=staggerMotion(plan,preset,{read,original:8,withEffects:true});
+  const get=(depth,n)=>result.edits.find(e=>e.depth===depth && e.frame===n);
+  assert.equal(result.last,14);
+  assert.equal(get(6,7),undefined);
+  assert.equal(get(6,8).hold,true);
+  assert.equal(get(6,9).name,'Left');
+  assert.equal(get(6,9).x,50);
+  assert.equal(get(6,12).x,200);
+  assert.equal(get(6,12).effects.color[3],192);
+  assert.deepEqual(get(6,14).matrix,[0,-4,1,0]);
+  assert.equal(get(8,14).x,550);
+  assert.equal(get(8,14).effects.color[3],128);
+  for (const {item,start} of plan.rows)
+    assert.ok(matchesProfile(get(item.depth,start).tween,start,n=>get(item.depth,n)));
+  const simultaneous=motionSchedule(items,2,3,0,'layers');
+  const both=staggerMotion(simultaneous,preset,{read,original:8,withEffects:false});
+  assert.ok(both.edits.every(e=>!e.effects && !e.hold && e.spanStart===2));
+  assert.equal(staggerMotion(plan,preset,{read,original:8,capacity:4}).error,'staggerLarge');
+  for (const obstacle of [{source:[4,0]},{prior:{remove:true}},{source:[4,99]},{prior:{target:42}}]) {
+    const conflict=staggerMotion(plan,preset,{original:8,overwrite:true,
+      read:(d,n)=>d===6&&n===4?obstacle:read(d,n)});
+    assert.deepEqual(conflict,{error:'limit',frame:4,depth:6});
+  }
+  const options={original:8,read:(d,n)=>d===6&&n===4?{source:[4,11]}:read(d,n)};
+  assert.equal(staggerMotion(plan,preset,options).error,'limit');
+  assert.ok(staggerMotion(plan,preset,{...options,overwrite:true}).edits.length);
+  const shifted=staggerMotion(plan,preset,{original:8,read:(d,n)=>
+    d===6&&n===2?{...read(d,n),prior:{x:50,y:400}}:read(d,n)});
+  assert.equal(shifted.edits.find(e=>e.depth===6 && e.frame===7).x,50);
+  console.log('Staggered starts, layer and spatial order, holds, extension, conflicts and independent poses passed.');
 }
 
 {
