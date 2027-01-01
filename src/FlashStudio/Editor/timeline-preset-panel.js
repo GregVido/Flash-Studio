@@ -1,4 +1,5 @@
 import { loadPresets, storePreset, makePreset, presetName, placePreset } from './timeline-presets.js';
+import { importPresetFiles, exportPresetFile } from './timeline-preset-files.js';
 import { pathPoint, pathSampler, timingAt } from './timeline-motion.js';
 
 const $=id=>document.getElementById('preset-'+id);
@@ -30,7 +31,6 @@ function thumbnail(guide) {
 
 export function presetLibrary({labels,start,first,until,existing,locked,read,accept,version}) {
   const dialog=$('dialog'),name=$('name'),list=$('list'),status=$('status');
-  name.placeholder=labels.presetName;
   let selected,confirm;
   function cancel() {
     confirm=null;$('confirm').hidden=true;$('controls').hidden=false;
@@ -42,7 +42,7 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
     for (const btn of list.querySelectorAll('button'))
       btn.setAttribute('aria-pressed',btn.dataset.name===preset?.name);
     name.value=preset?.name??'';
-    for (const id of ['rename','remove','update']) $(id).disabled=!preset;
+    for (const id of ['rename','remove','update','export','export-all']) $(id).disabled=!preset;
     $('fx').disabled=!preset?.finish;
     $('fx').checked=!!preset?.finish;
   }
@@ -68,7 +68,7 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
       const title=document.createElement('b'),info=document.createElement('small');
       title.textContent=title.title=p.name;
       info.textContent=[(p.duration+1)+' '+labels.presetFrames,
-        (1+Object.keys(p.guide.curves??{}).length)+' '+labels.presetCurves,
+        labels.presetCurves(1+Object.keys(p.guide.curves??{}).length),
         p.orient?labels.orientPath:'',p.finish?'FX':''].filter(Boolean).join(' · ');
       row.append(thumbnail(p.guide),title,info);
       row.onclick=()=>choose(p);
@@ -102,6 +102,33 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
     const {profile,finishFx}=read();
     return makePreset(title,first,start,profile,finishFx);
   };
+  async function transfer(operation,errorMessage) {
+    cancel();
+    dialog.inert=true;
+    dialog.oncancel=event=>event.preventDefault();
+    try { await operation(); }
+    catch (error) {
+      if (error.name!=='AbortError') status.textContent=error.name==='QuotaExceededError'?labels.presetError:errorMessage;
+    } finally { dialog.inert=false;dialog.oncancel=null; }
+  }
+  async function readFiles() {
+    const files=[...$('files').files];
+    $('files').value='';
+    if (!files.length) return;
+    const result=await importPresetFiles(localStorage,files);
+    render(result.active);
+    status.textContent=labels.presetImported.replace('{added}',result.added).replace('{renamed}',result.renamed);
+  }
+  function write(all) {
+    return transfer(async()=>{
+      await exportPresetFile(all?loadPresets(localStorage):[selected]);
+      status.textContent=labels.presetExported;
+    },labels.presetWriteFailed);
+  }
+  $('import').onclick=()=>$('files').click();
+  $('files').onchange=()=>transfer(readFiles,labels.presetImportFailed);
+  $('export').onclick=()=>write(false);
+  $('export-all').onclick=()=>write(true);
   name.placeholder=labels.presetName;
   name.oninput=cancel;
   $('fit').checked=existing;
@@ -119,7 +146,8 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
   $('close').onclick=()=>dialog.close();
   dialog.onclose=()=>{
     list.replaceChildren();
-    for (const id of ['update','rename','remove','yes','no','apply','close']) $(id).onclick=null;
+    for (const id of ['update','rename','remove','yes','no','apply','close','import','export','export-all']) $(id).onclick=null;
+    $('files').onchange=null;
     $('form').onsubmit=name.oninput=dialog.onclose=null;
   };
   dialog.showModal();

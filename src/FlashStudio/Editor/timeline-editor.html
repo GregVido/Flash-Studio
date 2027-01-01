@@ -297,7 +297,12 @@
     <div><button id="timing-cancel" data-label="cancel"></button><button id="timing-apply" class="primary" data-label="apply"></button></div>
   </dialog>
   <dialog id="preset-dialog" aria-labelledby="preset-title">
-    <strong id="preset-title" data-label="presets"></strong>
+    <header id="preset-toolbar">
+      <strong id="preset-title" data-label="presets"></strong>
+      <input id="preset-files" type="file" accept=".json,application/json" multiple hidden>
+      <button id="preset-import" data-label="importMotions"></button>
+      <button id="preset-export-all" data-label="exportMotions"></button>
+    </header>
     <p class="hint" data-label="presetHint"></p>
     <form id="preset-form">
       <input id="preset-name" data-title="presetName" maxlength="64" required autocomplete="off">
@@ -307,6 +312,7 @@
     <section id="preset-controls">
       <button id="preset-rename" data-label="renamePreset"></button>
       <button id="preset-update" data-label="updatePreset"></button>
+      <button id="preset-export" data-label="exportMotion"></button>
       <button id="preset-remove" data-label="removePreset"></button>
     </section>
     <section id="preset-confirm" hidden>

@@ -7,6 +7,7 @@ import { timingAt, curveFor, validEase } from '../src/FlashStudio/Editor/timelin
 import { insertTimeKey, moveTimeKey } from '../src/FlashStudio/Editor/timeline-timing.js';
 import { validProfile, matchesProfile, destinationMatrix, motionSampler, pathHeading } from '../src/FlashStudio/Editor/timeline-profiles.js';
 import { loadPresets, storePreset, makePreset, placePreset, validPreset } from '../src/FlashStudio/Editor/timeline-presets.js';
+import { importPresetFiles, presetFile } from '../src/FlashStudio/Editor/timeline-preset-files.js';
 import { selectCells, offsets, retimePlan } from '../src/FlashStudio/Editor/timeline-selection.js';
 import { movePoint, splitNear, poseSampler } from '../src/FlashStudio/Editor/timeline-path.js';
 import { panelRect } from '../src/FlashStudio/Editor/timeline-docks.js';
@@ -146,6 +147,26 @@ import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effect
   assert.equal(storePreset(storage,saved,null),'stale');
   assert.equal(storePreset(storage,loadPresets(storage)[0],null),null);
   assert.deepEqual(loadPresets(storage),[]);
+  const file=items=>new Blob([presetFile(items)]);
+  const archive=file([preset,imported]);
+  assert.deepEqual(await importPresetFiles(storage,[archive]),{added:2,renamed:0,active:'Envol'});
+  const [restored]=loadPresets(storage);
+  assert.deepEqual(placePreset(restored,100,other),placePreset(preset,100,other));
+  const variant=file([{...preset,name:'ENVOL',offset:-90}]);
+  assert.deepEqual(await importPresetFiles(storage,[archive,variant]),{added:1,renamed:1,active:'Envol'});
+  assert.equal((await importPresetFiles(storage,[variant])).added,0);
+  const before=loadPresets(storage);
+  assert.equal(before.find(p=>p.name==='ENVOL (2)').offset,-90);
+  const more=file([{...preset,name:'Loop'}]);
+  for (const invalid of ['{}','{',presetFile([preset]).replace('"version":1','"version":2'),
+    presetFile([preset]).replace('"duration":4','"duration":0'),presetFile([preset]).replace('"offset":15','"offset":900')]) {
+    await assert.rejects(importPresetFiles(storage,[more,new Blob([invalid])]));
+    assert.deepEqual(loadPresets(storage),before);
+  }
+  await assert.rejects(importPresetFiles(storage,[{size:1024**3}]),RangeError);
+  await assert.rejects(importPresetFiles({getItem:()=>null,setItem:()=>{throw new Error('quota');}},[archive]),/quota/);
+  assert.equal(presetFile([{...preset,depth:25,name:'Test',character:122}]).includes('"depth"'),false);
+  console.log('Motion file round trip, version checks, atomic imports, duplicate and conflict handling passed.');
   console.log('Reusable presets, independent axes, heading, rest, reversal and local library checks passed.');
 }
 
