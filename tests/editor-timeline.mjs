@@ -178,17 +178,18 @@ import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effect
   const guide={path:[[250,200],[350,200],[450,200],[550,200]],easing:'linear'};
   const preset=makePreset('Slide',1,first,{guide,last:5,rotation:0,turn:0,scale:2,scaleY:1,
     at:.5,effects:true,orient:false,offset:0},{...emptyEffects,color:[256,256,256,128,0,0,0,0]});
+  const slide=length=>[{preset,length,withEffects:true}];
   for (const [order,leading] of Object.entries({layers:8,reverse:6,right:6,left:8,down:8,up:6})) {
-    const plan=motionSchedule(items,2,5,8,order);
+    const plan=motionSchedule(items,2,slide(5),8,order);
     assert.equal(plan.rows[0].item.depth,leading);
     assert.deepEqual(plan.rows.map(r=>[r.start,r.end]),[[2,6],[10,14]]);
   }
-  assert.equal(motionSchedule(items,65532,3,2,'layers'),null);
-  assert.equal(motionSchedule(items,1,4,1.5,'layers'),null);
-  assert.equal(motionSchedule(items,1,4,-1,'layers'),null);
-  const plan=motionSchedule(items,2,5,8,'layers');
+  assert.equal(motionSchedule(items,65532,slide(3),2,'layers'),null);
+  assert.equal(motionSchedule(items,1,slide(4),1.5,'layers'),null);
+  assert.equal(motionSchedule(items,1,slide(4),-1,'layers'),null);
+  const plan=motionSchedule(items,2,slide(5),8,'layers');
   const read=(depth,n)=>({source:n<=8?[1,depth===8?10:11]:undefined});
-  const result=staggerMotion(plan,preset,{read,original:8,withEffects:true});
+  const result=staggerMotion(plan,{read,original:8});
   const get=(depth,n)=>result.edits.find(e=>e.depth===depth && e.frame===n);
   assert.equal(result.last,14);
   assert.equal(get(6,7),undefined);
@@ -202,28 +203,29 @@ import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effect
   assert.equal(get(8,14).effects.color[3],128);
   for (const {item,start} of plan.rows)
     assert.ok(matchesProfile(get(item.depth,start).tween,start,n=>get(item.depth,n)));
-  const simultaneous=motionSchedule(items,2,3,0,'layers');
-  const both=staggerMotion(simultaneous,preset,{read,original:8,withEffects:false});
+  const simultaneous=motionSchedule(items,2,[{preset,length:3,withEffects:false}],0,'layers');
+  const both=staggerMotion(simultaneous,{read,original:8});
   assert.ok(both.edits.every(e=>!e.effects && !e.hold && e.spanStart===2));
-  assert.equal(staggerMotion(plan,preset,{read,original:8,capacity:4}).error,'staggerLarge');
+  assert.equal(staggerMotion(plan,{read,original:8,capacity:4}).error,'staggerLarge');
   for (const obstacle of [{source:[4,0]},{prior:{remove:true}},{source:[4,99]},{prior:{target:42}}]) {
-    const conflict=staggerMotion(plan,preset,{original:8,overwrite:true,
+    const conflict=staggerMotion(plan,{original:8,overwrite:true,
       read:(d,n)=>d===6&&n===4?obstacle:read(d,n)});
     assert.deepEqual(conflict,{error:'limit',frame:4,depth:6});
   }
   const options={original:8,read:(d,n)=>d===6&&n===4?{source:[4,11]}:read(d,n)};
-  assert.equal(staggerMotion(plan,preset,options).error,'limit');
-  assert.ok(staggerMotion(plan,preset,{...options,overwrite:true}).edits.length);
-  const shifted=staggerMotion(plan,preset,{original:8,read:(d,n)=>
+  assert.equal(staggerMotion(plan,options).error,'limit');
+  assert.ok(staggerMotion(plan,{...options,overwrite:true}).edits.length);
+  const shifted=staggerMotion(plan,{original:8,read:(d,n)=>
     d===6&&n===2?{...read(d,n),prior:{x:50,y:400}}:read(d,n)});
   assert.equal(shifted.edits.find(e=>e.depth===6 && e.frame===7).x,50);
   console.log('Staggered starts, layer and spatial order, holds, extension, conflicts and independent poses passed.');
 
-  const playback=(mode,cycles,reverse=false)=>motionSchedule([first],2,5,0,'layers',{mode,cycles,reverse});
   const animated={...preset,orient:true,offset:30,rotation:90,
     guide:{path:[[0,0],[110,200],[230,300],[300,100]],easing:'in'},
     finish:{...preset.finish,blend:4,filters:encodeFilters([newFilter(1)])}};
-  const play=plan=>staggerMotion(plan,animated,{read,original:8,withEffects:true}).edits;
+  const steps=[{preset:animated,length:5,withEffects:true}];
+  const playback=(mode,cycles,reverse=false)=>motionSchedule([first],2,steps,0,'layers',{mode,cycles,reverse});
+  const play=plan=>staggerMotion(plan,{read,original:8}).edits;
   const values=rows=>rows.map(({x,y,matrix,effects})=>({x,y,matrix,effects}));
   const forward=values(play(playback('once',1))),reverse=forward.slice().reverse();
   assert.deepEqual(values(play(playback('once',1,true))),reverse);
@@ -232,15 +234,44 @@ import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effect
   assert.deepEqual(values(bounce),[reverse[0],...reverse.slice(1),...forward.slice(1),...reverse.slice(1),...forward.slice(1)]);
   assert.deepEqual(bounce.filter(e=>e.endpoint).map(e=>e.frame),[2,6,10,14,18]);
   assert.ok(bounce.every(e=>!e.tween && !e.hold));
-  const delayed=play(motionSchedule(items,2,5,4,'layers',{mode:'loop',cycles:2,reverse:true}));
+  const delayed=play(motionSchedule(items,2,steps,4,'layers',{mode:'loop',cycles:2,reverse:true}));
   const other=delayed.filter(e=>e.depth===6);
   assert.deepEqual(values(other.slice(0,4)),Array(4).fill(values(other)[4]));
   assert.ok(other.slice(0,4).every(e=>e.hold && !e.endpoint && e.effects.blend===4));
   for (const bad of [0,1.5,NaN,Infinity,8192]) assert.equal(playback('pingpong',bad),null);
   assert.equal(playback('unknown',1),null);
-  assert.equal(motionSchedule(items,65526,5,1,'layers',{mode:'pingpong'}).last,65535);
-  assert.equal(motionSchedule(items,65527,5,1,'layers',{mode:'pingpong'}),null);
+  assert.equal(motionSchedule(items,65526,steps,1,'layers',{mode:'pingpong'}).last,65535);
+  assert.equal(motionSchedule(items,65527,steps,1,'layers',{mode:'pingpong'}),null);
   console.log('Reverse, looping and ping-pong match the exact transforms and FX of the original motion.');
+
+  const rise={...preset,name:'Rise',scale:.5,scaleY:2,rotation:90,
+    guide:{path:[[0,0],[0,-100],[0,-200],[0,-300]],easing:'linear'}};
+  const chain=[...steps,{preset:rise,length:3,withEffects:false},...slide(4)];
+  const queue=(controls,targets=[first])=>motionSchedule(targets,2,chain,2,'layers',controls);
+  const compiled=play(queue());
+  assert.deepEqual(compiled.filter(e=>e.endpoint).map(e=>[e.frame,e.x,e.y]),
+    [[2,250,200],[6,550,300],[8,550,0],[11,850,0]]);
+  assert.deepEqual(values(compiled.slice(0,5)),forward);
+  assert.deepEqual(compiled[6].effects,compiled[4].effects);
+  assert.deepEqual(compiled[6].matrix,rotate(compiled[4].matrix.map((v,i)=>v*(i<2 ? .5 : 2)),90));
+  assert.deepEqual(values(play(queue({reverse:true}))),values(compiled).reverse());
+  const chained=play(queue({mode:'pingpong',cycles:2},items));
+  const left=chained.filter(e=>e.depth===6 && !e.hold);
+  assert.equal(left.length,37);
+  assert.deepEqual(values(left.slice(0,1)),values(left.slice(-1)));
+  assert.deepEqual([left[9].x,left[9].y],[650,200]);
+  // An obstacle in the last step of the last pass must reject the entire batch.
+  const late=staggerMotion(queue({mode:'loop',cycles:2},items),{original:8,overwrite:true,
+    read:(d,n)=>d===6 && n===23 ? {prior:{remove:true}} : read(d,n)});
+  assert.deepEqual(late,{error:'limit',frame:23,depth:6});
+  assert.equal(motionSchedule(items,1,[],0,'layers'),null);
+  assert.equal(motionSchedule(items,1,[...steps,...slide(1)],0,'layers'),null);
+  const big={...preset,scale:100};
+  const tooBig=motionSchedule([first],2,Array(3).fill({preset:big,length:3}),0,'layers');
+  assert.equal(staggerMotion(tooBig,{read,original:8}).error,'invalidTransform');
+  assert.equal(staggerMotion(motionSchedule([first],2,[...steps,{preset:null,length:2}],0,'layers'),
+    {read,original:8}).error,'presetBounds');
+  console.log('Chained poses, FX carry, shared keys, staggered returns and late conflicts passed.');
 }
 
 {

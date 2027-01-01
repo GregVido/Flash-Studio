@@ -1,6 +1,6 @@
 import { loadPresets, storePreset, makePreset, presetName, placePreset } from './timeline-presets.js';
 import { importPresetFiles, exportPresetFile } from './timeline-preset-files.js';
-import { motionSchedule } from './timeline-stagger.js';
+import { sequencePanel } from './timeline-sequence-panel.js';
 import { pathPoint, pathSampler, timingAt } from './timeline-motion.js';
 
 const $=id=>document.getElementById('preset-'+id);
@@ -33,77 +33,46 @@ function thumbnail(guide) {
 export function presetLibrary({labels,start,first,until,existing,locked,read,accept,version,items,currentPreset}) {
   const dialog=$('dialog'),name=$('name'),list=$('list'),status=$('status');
   let selected,confirm;
-  const many=!!items;
+  const sequence=items && sequencePanel({labels,items,first,select});
   const single=items?.length===1;
-  dialog.classList.toggle('multi',many);
+  dialog.classList.toggle('multi',!!sequence);
   dialog.classList.toggle('single',single);
-  $('title').textContent=single?labels.sequenceTitle:many?labels.staggerTitle:labels.presets;
-  $('hint').textContent=single?labels.sequenceHint:many?labels.staggerHint:labels.presetHint;
-  $('apply').textContent=single?labels.applySequence:many?labels.staggerApply(items.length):labels.usePreset;
-  for (const id of ['form','rename','remove','update']) $(id).hidden=many;
-  $('fit').parentElement.hidden=many;
-  $('sequence').hidden=!many;
-  $('gap').parentElement.hidden=$('order').parentElement.hidden=single;
-  $('gap').value=single?0:2;
-  $('order').value='layers';
-  $('mode').value='once';
-  $('cycles').value=2;
-  $('reverse').checked=false;
-  $('overwrite').checked=false;
-  const schedule=()=>motionSchedule(items,first,$('length').valueAsNumber,$('gap').valueAsNumber,$('order').value,
-    {mode:$('mode').value,cycles:$('cycles').valueAsNumber,reverse:$('reverse').checked});
-  function showSequence() {
-    if (!many) return;
-    $('cycles').disabled=$('mode').value==='once';
-    $('bars').replaceChildren();
-    status.textContent='';
-    status.classList.remove('error');
-    const plan=selected && schedule();
-    $('apply').disabled=!plan;
-    $('summary').textContent=plan?labels.staggerRange(first,plan.last):selected?labels.presetBounds:'';
-    if (!plan || single) return;
-    const span=plan.last-first+1;
-    for (const {item,start,end} of plan.rows) {
-      const row=document.createElement('li'),title=document.createElement('span');
-      const bar=document.createElement('i'),range=document.createElement('b');
-      title.textContent=title.title=item.depth+' · '+item.label;
-      range.textContent=start+' → '+end;
-      bar.style.setProperty('--start',(start-first)*100/span+'%');
-      bar.style.setProperty('--length',(end-start+1)*100/span+'%');
-      row.append(title,bar,range);
-      $('bars').append(row);
-    }
-  }
-  $('sequence').oninput=showSequence;
+  $('title').textContent=single?labels.sequenceTitle:sequence?labels.staggerTitle:labels.presets;
+  $('hint').textContent=sequence?labels.sequenceHint+(single?'':' '+labels.staggerHint):labels.presetHint;
+  $('apply').textContent=single?labels.applySequence:sequence?labels.staggerApply(items.length):labels.usePreset;
+  for (const id of ['form','rename','remove','update']) $(id).hidden=!!sequence;
+  $('fit').parentElement.hidden=!!sequence;
+  $('track').hidden=$('sequence').hidden=!sequence;
+
   function cancel() {
     confirm=null;$('confirm').hidden=true;$('controls').hidden=false;
     $('apply').disabled=!selected;
     status.textContent='';
     status.classList.remove('error');
-    if (many) showSequence();
   }
-  function choose(preset) {
+  function select(preset) {
     selected=preset;cancel();
-    for (const btn of list.querySelectorAll('button'))
+    for (const btn of list.querySelectorAll('button[data-name]'))
       btn.setAttribute('aria-pressed',btn.dataset.name===preset?.name && btn.hasAttribute('data-current')===(preset===currentPreset));
     name.value=preset?.name??'';
     for (const id of ['rename','remove','update','export','export-all']) $(id).disabled=!preset;
     $('fx').disabled=!preset?.finish;
     $('fx').checked=!!preset?.finish;
-    if (many) {
-      $('length').value=preset?preset.duration+1:'';
-      showSequence();
-    }
   }
+  const choose=sequence?.choose??select;
   function apply() {
     if (!selected || confirm) return;
-    const withEffects=$('fx').checked,fx=selected.finish;
+    const withEffects=$('fx').checked;
+    const plan=sequence?.schedule();
     status.classList.add('error');
-    if (version<8 && withEffects && fx && (fx.blend>1 || fx.filters!=='AA==')) {
+    if (sequence && !plan) {status.textContent=labels.presetBounds;return;}
+    const steps=plan?.spans??[{preset:selected,withEffects}];
+    if (version<8 && steps.some(({preset:{finish:fx},withEffects})=>
+        withEffects && fx && (fx.blend>1 || fx.filters!=='AA=='))) {
       status.textContent=labels.legacyFx;return;
     }
-    if (many) {
-      const issue=accept(selected,schedule(),withEffects,$('overwrite').checked);
+    if (sequence) {
+      const issue=accept(plan,$('overwrite').checked);
       if (issue) { status.textContent=issue;return; }
     } else {
       const draft=placePreset(selected,first,start,$('fit').checked?until:null,withEffects);
@@ -119,7 +88,7 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
     catch {choose(null);status.textContent=labels.presetError;return;}
     $('export-all').hidden=!!currentPreset && !items.length;
     if (currentPreset) items.unshift(currentPreset);
-    if (!items.length) list.textContent=many?labels.staggerEmpty:labels.presetEmpty;
+    if (!items.length) list.textContent=sequence?labels.staggerEmpty:labels.presetEmpty;
     for (const p of items) {
       const row=document.createElement('button');
       row.type='button';row.dataset.name=p.name;
@@ -131,10 +100,10 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
         p.orient?labels.orientPath:'',p.finish?'FX':''].filter(Boolean).join(' · ');
       row.append(thumbnail(p.guide),title,info);
       row.onclick=()=>choose(p);
-      if (!many) row.ondblclick=apply;
-      list.append(row);
+      if (!sequence) row.ondblclick=apply;
+      list.append(sequence?sequence.entry(p,row):row);
     }
-    choose(items.find(p=>p.name===active)??items[0]);
+    choose(items.find(p=>p!==currentPreset && p.name===active)??items[0],!!active);
     list.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
   }
   function save(before,after) {
@@ -163,6 +132,7 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
   };
   async function transfer(operation,errorMessage) {
     cancel();
+    sequence?.refresh();
     dialog.inert=true;
     dialog.oncancel=event=>event.preventDefault();
     try { await operation(); }
@@ -207,13 +177,12 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
     list.replaceChildren();
     for (const id of ['update','rename','remove','yes','no','apply','close','import','export','export-all']) $(id).onclick=null;
     $('files').onchange=null;
-    $('sequence').oninput=null;
-    $('bars').replaceChildren();
+    sequence?.close();
     $('form').onsubmit=name.oninput=dialog.onclose=null;
   };
   dialog.showModal();
   render();
   if (single) $('mode').focus();
-  else if (many) { $('gap').focus();$('gap').select(); }
+  else if (sequence) { $('gap').focus();$('gap').select(); }
   else { name.focus();name.select(); }
 }

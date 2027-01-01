@@ -1,0 +1,125 @@
+import { motionSchedule } from './timeline-stagger.js';
+
+const $=id=>document.getElementById('preset-'+id);
+
+function command(icon,label,action,disabled=false) {
+  const button=document.createElement('button');
+  button.type='button';
+  button.textContent=icon;
+  button.title=button.ariaLabel=label;
+  button.onclick=action;
+  button.disabled=disabled;
+  return button;
+}
+
+// Only the order and playback settings are mutable. A step keeps its own
+// duration and FX switch, even for several uses of the same preset.
+export function sequencePanel({labels,items,first,select}) {
+  const steps=[],single=items.length===1;
+  let active=0,cycles=2;
+  $('gap').parentElement.hidden=$('order').parentElement.hidden=single;
+  $('gap').value=single?0:2;
+  $('order').value='layers';
+  $('mode').value='once';
+  $('cycles').value=1;
+  $('cycles').disabled=true;
+  $('reverse').checked=$('overwrite').checked=false;
+  $('detail').append($('fx').parentElement);
+
+  const schedule=()=>motionSchedule(items,first,steps,$('gap').valueAsNumber,$('order').value,
+    {mode:$('mode').value,cycles:$('cycles').valueAsNumber,reverse:$('reverse').checked});
+  function refresh() {
+    const once=$('mode').value==='once';
+    if (once!==$('cycles').disabled) {
+      if (once) cycles=$('cycles').valueAsNumber||2;
+      $('cycles').value=once?1:cycles;
+      $('cycles').disabled=once;
+    }
+    $('bars').replaceChildren();
+    $('status').textContent='';
+    $('status').classList.remove('error');
+    const plan=schedule();
+    $('apply').disabled=!plan;
+    $('summary').textContent=plan?labels.staggerRange(first,plan.last):steps.length?labels.presetBounds:'';
+    const ranges=$('steps').querySelectorAll('small');
+    for (const [i,range] of ranges.entries()) {
+      const span=plan?.spans[i];
+      const offset=span && (plan.timing.reverse ? plan.timing.length-span.offset-span.length : span.offset);
+      const frames=span ? (first+offset)+' → '+(first+offset+span.length-1) : '—';
+      range.textContent=(steps[i].withEffects?'FX · ':'')+frames;
+    }
+    if (!plan || single) return;
+    const span=plan.last-first+1;
+    for (const {item,start,end} of plan.rows) {
+      const row=document.createElement('li'),title=document.createElement('span');
+      const bar=document.createElement('i'),range=document.createElement('b');
+      title.textContent=title.title=item.depth+' · '+item.label;
+      range.textContent=start+' → '+end;
+      bar.style.setProperty('--start',(start-first)*100/span+'%');
+      bar.style.setProperty('--length',(end-start+1)*100/span+'%');
+      row.append(title,bar,range);
+      $('bars').append(row);
+    }
+  }
+
+  function focusStep(index) {
+    active=index;
+    const step=steps[index];
+    select(step?.preset);
+    $('length').disabled=!step;
+    $('length').value=Number.isInteger(step?.length)?step.length:'';
+    $('fx').checked=!!step?.withEffects;
+    for (const [i,row] of Array.from($('steps').children).entries())
+      row.firstElementChild.setAttribute('aria-pressed',i===active);
+    $('steps').children[active]?.scrollIntoView({block:'nearest'});
+    refresh();
+  }
+  function move(from,to) {
+    steps.splice(to,0,steps.splice(from,1)[0]);
+    render(to);
+  }
+  function render(index) {
+    const list=$('steps');
+    list.replaceChildren();
+    steps.forEach((step,i)=>{
+      const row=document.createElement('li'),title=(i+1)+' · '+step.preset.name;
+      const button=command('',title,()=>focusStep(i));
+      const text=document.createElement('b');
+      text.textContent=title;
+      button.append(text,document.createElement('small'));
+      row.append(button,
+        command('↑',labels.upStep,()=>move(i,i-1),i===0),
+        command('↓',labels.downStep,()=>move(i,i+1),i===steps.length-1),
+        command('⧉',labels.copyStep,()=>{steps.splice(i+1,0,{...step});render(i+1);}),
+        command('×',labels.dropStep,()=>{steps.splice(i,1);render(Math.min(i,steps.length-1));},steps.length===1));
+      list.append(row);
+    });
+    focusStep(index);
+  }
+  function choose(preset,append=false) {
+    if (!preset) { render(active);return; }
+    if (!append && preset===steps[active]?.preset) return;
+    const index=append?steps.length:active;
+    steps[index]={preset,length:preset.duration+1,withEffects:!!preset.finish};
+    render(index);
+  }
+  $('detail').oninput=()=>{
+    if (!steps[active]) return;
+    steps[active].length=$('length').valueAsNumber;
+    steps[active].withEffects=$('fx').checked;
+    refresh();
+  };
+  $('sequence').oninput=refresh;
+  return {choose,schedule,refresh,
+    entry(preset,button) {
+      const pair=document.createElement('article');
+      pair.append(button,command('+',labels.addStep+' · '+preset.name,()=>choose(preset,true)));
+      return pair;
+    },
+    close() {
+      $('detail').oninput=$('sequence').oninput=null;
+      $('steps').replaceChildren();
+      $('bars').replaceChildren();
+      $('options').append($('fx').parentElement);
+    }};
+}

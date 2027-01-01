@@ -310,24 +310,36 @@
       <input id="preset-name" data-title="presetName" maxlength="64" required autocomplete="off">
       <button id="preset-save" type="submit" data-label="savePreset"></button>
     </form>
-    <section id="preset-list" aria-labelledby="preset-title"></section>
-    <section id="preset-controls">
-      <button id="preset-rename" data-label="renamePreset"></button>
-      <button id="preset-update" data-label="updatePreset"></button>
-      <button id="preset-export" data-label="exportMotion"></button>
-      <button id="preset-remove" data-label="removePreset"></button>
-    </section>
-    <section id="preset-confirm" hidden>
-      <b></b>
-      <button id="preset-no" data-label="cancel"></button>
-      <button id="preset-yes" data-label="apply"></button>
-    </section>
-    <section id="preset-options">
-      <label><input id="preset-fit" type="checkbox"><span data-label="keepDuration"></span></label>
-      <label><input id="preset-fx" type="checkbox" checked><span data-label="usePresetFx"></span></label>
+    <section id="preset-workspace">
+      <section>
+        <strong class="sequence-label" data-label="presets"></strong>
+        <section id="preset-list" aria-labelledby="preset-title"></section>
+        <section id="preset-controls">
+          <button id="preset-rename" data-label="renamePreset"></button>
+          <button id="preset-update" data-label="updatePreset"></button>
+          <button id="preset-export" data-label="exportMotion"></button>
+          <button id="preset-remove" data-label="removePreset"></button>
+        </section>
+        <section id="preset-confirm" hidden>
+          <b></b>
+          <button id="preset-no" data-label="cancel"></button>
+          <button id="preset-yes" data-label="apply"></button>
+        </section>
+        <section id="preset-options">
+          <label><input id="preset-fit" type="checkbox"><span data-label="keepDuration"></span></label>
+          <label><input id="preset-fx" type="checkbox" checked><span data-label="usePresetFx"></span></label>
+        </section>
+      </section>
+      <section id="preset-track" hidden>
+        <strong class="sequence-label" data-label="sequenceSteps"></strong>
+        <ol id="preset-steps"></ol>
+        <section id="preset-detail">
+          <label><span data-label="stepLength"></span><input id="preset-length" type="number" min="2" max="65535" step="1" required></label>
+        </section>
+      </section>
     </section>
     <section id="preset-sequence" hidden>
-      <section class="playback-controls">
+      <section class="sequence-controls">
         <label><span data-label="playbackMode"></span><select id="preset-mode">
           <option value="once" data-label="playOnce"></option>
           <option value="loop" data-label="playLoop"></option>
@@ -335,10 +347,7 @@
         </select></label>
         <label><span data-label="playCycles"></span><input id="preset-cycles" type="number" min="1" max="32767" step="1" value="1" required></label>
         <label class="direction"><input type="checkbox" id="preset-reverse"><span data-label="reverseMotion"></span></label>
-      </section>
-      <section class="sequence-controls">
         <label><span data-label="staggerGap"></span><input id="preset-gap" type="number" min="0" max="65533" step="1" value="2" required></label>
-        <label><span data-label="staggerLength"></span><input id="preset-length" type="number" min="2" max="65535" step="1" required></label>
         <label><span data-label="staggerOrder"></span><select id="preset-order">
           <option value="layers" data-label="layersDown"></option>
           <option value="reverse" data-label="layersUp"></option>
