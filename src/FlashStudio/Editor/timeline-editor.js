@@ -7,7 +7,7 @@ import { motionSampler, validProfile, matchesProfile } from './timeline-profiles
 import { presetLibrary } from './timeline-preset-panel.js';
 import { makePreset } from './timeline-presets.js';
 import { staggerMotion } from './timeline-stagger.js';
-import { clipPlan, clipData, readClip, copyBlocks, pastePlan } from './timeline-clips.js';
+import { clipPlan, clipData, readClip, copyBlocks, pastePlan, takeBlocks } from './timeline-clips.js';
 import { selectCells, offsets, retimePlan } from './timeline-selection.js';
 import { movePoint, splitNear, poseSampler, pathHandles } from './timeline-path.js';
 import { curveEditor, geometry, validGuide } from './timeline-curves.js';
@@ -29,6 +29,7 @@ const messages = {
   fr: {
     motionLane:'Mouvements', holdLane:'Pause', editLane:'Clic pour sélectionner · Ctrl ou Maj pour étendre · Ctrl+C pour copier\nGlisser pour déplacer · Bord pour régler la durée · Maj pour décaler la séquence · Double-clic pour modifier',
     copyBlocks:'Copier les mouvements (Ctrl+C)', pasteBlocks:'Coller les mouvements (Ctrl+V)',
+    moveHere:'Déplacer', copyHere:'Copier', dropHint:'Glisser sur un autre calque · Ctrl pour copier',
     blocksCopied:n=>n+' mouvement(s) copié(s) · Choisis une image sur un autre calque puis tape Ctrl+V.',
     effects:'Effets et fusion', clearFx:'Réinitialiser', filters:'Filtres', colorFx:'Effet de couleur',
     blend:'Mode de fusion', animateFx:'Animer jusqu’à une image', motionFx:'Interpoler les effets des deux poses',
@@ -179,6 +180,7 @@ const messages = {
   en: {
     motionLane:'Motions', holdLane:'Pause', editLane:'Click to select · Ctrl or Shift to extend · Ctrl+C to copy\nDrag to move · Drag edge to resize · Shift to slide sequence · Double-click to edit',
     copyBlocks:'Copy motions (Ctrl+C)', pasteBlocks:'Paste motions (Ctrl+V)',
+    moveHere:'Move', copyHere:'Copy', dropHint:'Drag to another layer · Ctrl to copy',
     blocksCopied:n=>n+' motion(s) copied · Select a frame on another layer and press Ctrl+V.',
     effects:'Effects and blending', clearFx:'Reset', filters:'Filters', colorFx:'Color effect',
     blend:'Blend mode', animateFx:'Animate to frame', motionFx:'Tween effects between poses',
@@ -351,7 +353,7 @@ const isMask = d => masks.has(d) ? !!masks.get(d).end : nativeMasks.has(d);
 const blocked = depth => hidden.has(depth) || locked.has(depth);
 const motionClips=new Map();
 const controls = { cells:new Map(), selectionVersion:0, order, hidden, locked, blocked, toggle: toggleLayer, reorder: moveLayer,
-  motionClips, retimeClip, openClip, stop:()=>setPlaying(false), fail:message=>state(message??labels.presetBounds,true),
+  motionClips, retimeClip, openClip, dropMotion, stop:()=>setPlaying(false), fail:message=>state(message??labels.presetBounds,true),
   pickBlocks:selection=>{controls.blocks=selection;toolState();},
   folders, guides, folded, hiddenGuides, layerNames, isMask, folderAction, guideAction, editGuide,
   allFlagged: (folder, flags) => members(folder).every(d => flags.has(d)) };
@@ -2393,12 +2395,8 @@ $('paste-keys').onclick = () => {
   if (!clipboard || blocked(selected) || saving) return;
   setPlaying(false);
   if (clipboard.draft) {
-    if (isMask(selected)) return state(labels.pasteMask,true);
-    const plan=pastePlan(clipboard,selected,frame,copyPose(selected,frame));
-    if (!plan) return state(labels.presetBounds,true);
-    for (const clip of motionClips.values()) {
-      if (clip.item.depth===selected && clip.first<=plan.last && clip.last>=frame) return state(labels.limit,true);
-    }
+    const {plan,error:conflict}=checkDrop(clipboard,selected,frame);
+    if (conflict) return state(conflict,true);
     const error=applySequence(plan,clipboard.draft,false);
     if (error) state(error,true);
     return;
@@ -2703,22 +2701,58 @@ function openSequence(currentPreset) {
     return applySequence(plan,data,overwrite,active && draft,currentPreset);
   }});
 }
-function applySequence(plan,data,overwrite,draft,currentPreset) {
+function checkDrop(payload,depth,start) {
+  if (saving || gesture || buttonMode || blocked(depth) || !timeline.track(depth)) return {error:labels.blocked};
+  if (isMask(depth)) return {error:labels.pasteMask};
+  const plan=pastePlan(payload,depth,start,copyPose(depth,start));
+  if (!plan) return {error:labels.presetBounds};
+  for (const clip of motionClips.values()) {
+    if (clip.item.depth===depth && clip.first<=plan.last && clip.last>=start) return {error:labels.limit,plan};
+  }
+  return {plan};
+}
+function dropMotion({clip,indices,payload,depth,start,copy},commit=false) {
+  const source=clip.item.depth, id=key(source,clip.first);
+  if (source===depth || blocked(source) || motionClips.get(id)!==clip) return {error:labels.blocked};
+  const check=checkDrop(payload,depth,start);
+  if (!commit || check.error) return check;
+  const changes=[];
+  if (!copy) {
+    const taken=takeBlocks(clip,indices,{original:originalTotal,capacity:100000-instances.size,
+      read:(d,n)=>({source:baseKey(d,n),prior:instances.get(key(d,n))})});
+    if (taken.error) return {error:labels[taken.error]};
+    for (const edit of taken.edits)
+      changes.push(change(instances,key(source,edit.frame),edit.reset?undefined:edit));
+    changes.push(change(motionClips,id,taken.remaining));
+    for (const [k,p] of savedProfiles)
+      if (p.depth===source && p.frame>=clip.first && p.frame<=clip.last) changes.push(change(savedProfiles,k));
+  }
+  const error=applySequence(check.plan,payload.draft,false,null,null,changes,depth);
+  if (!error) {
+    select(depth);
+    request(start);
+  }
+  return {error};
+}
+function applySequence(plan,data,overwrite,draft,currentPreset,changes=[],destination) {
+  let capacity=100000-instances.size;
+  for (const c of changes) if (c.target===instances) capacity+=Number(!!c.before)-Number(!!c.after);
+  if (capacity<0) return labels.staggerLarge;
   const result=staggerMotion(plan,{overwrite,original:originalTotal,
     refining:(n,prior)=>draft && n<=draft.last && (draft.restored || prior?.spanStart===frame),
-    capacity:100000-instances.size,
+    capacity,
     read:(depth,n)=>({source:baseKey(depth,n),prior:instances.get(key(depth,n))})});
   if (result.error) return [result.depth && labels.depth+' '+result.depth,
     result.frame && labels.frame+' '+result.frame,labels[result.error]].filter(Boolean).join(' · ');
-  const changes=result.edits.map(edit=>change(instances,key(edit.depth,edit.frame),edit));
+  for (const edit of result.edits) changes.push(change(instances,key(edit.depth,edit.frame),edit));
   const snapshot=structuredClone(data);
   for (const {item,start} of plan.rows) changes.push(change(motionClips,key(item.depth,start),
     {item,start,first:start,last:plan.last,draft:snapshot}));
   if (currentPreset) $('motion').close();
   if (result.last>total) changes.push(change(frameEdits,'added',result.last-originalTotal));
-  batch(changes);
+  batch(changes,destination?[destination]:undefined);
   updateFrameCount();
-  present(current,false);
+  if (current?.frame===frame) present(current,false);
 }
 $('group-motion').onclick=$('instance-sequence').onclick=()=>openSequence();
 $('motion-playback').onclick=()=>{

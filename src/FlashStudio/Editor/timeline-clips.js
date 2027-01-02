@@ -1,4 +1,4 @@
-import { motionSchedule, prepareSequence, sequenceTiming } from './timeline-stagger.js';
+import { motionSchedule, prepareSequence, sequenceTiming, staggerMotion } from './timeline-stagger.js';
 import { captureSequence, restoreSequence } from './timeline-sequences.js';
 import { emptyEffects } from './timeline-effects.js';
 import { validPreset } from './timeline-presets.js';
@@ -16,6 +16,36 @@ export function copyBlocks({item,draft},indices) {
 export function pastePlan({seed,draft},depth,frame,target) {
   const {character,x,y,matrix,effects,name}=target??seed;
   return motionSchedule([{depth,character,x,y,matrix,effects,name}],frame,draft.steps,0,'layers',draft.playback);
+}
+
+// Removing a motion must also work on reopened SWFs: their keys already
+// contain the animated poses. Restore the original placement, not a blank.
+export function takeBlocks(clip, indices, context) {
+  const {item,first,last,draft}=clip;
+  const steps=draft.steps.filter((_,i)=>!indices.has(i));
+  if (steps.length) {
+    const remaining={...clip,draft:{...draft,steps}};
+    const result=staggerMotion(clipPlan(remaining),{...context,retime:true,refining:()=>true});
+    return {...result,remaining};
+  }
+  const {depth,character,x,y,matrix,effects,name}=item, edits=[];
+  for (let frame=first;frame<=last;frame++) {
+    const {prior,source}=context.read(depth,frame);
+    const edit={...prior,depth,frame,x,y,matrix};
+    for (const k of ['motion','hold','endpoint','tween','effectTween','spanStart']) delete edit[k];
+    if (!source?.[1]) {
+      edit.character=character;
+      if (name) edit.name=name;
+    }
+    if (effects || source?.[7]) edit.effects=effects??emptyEffects;
+    else delete edit.effects;
+    // Drop redundant generated edits so untouched holds remain available.
+    const base=source?.[4];
+    const unchanged=base && x===base[4] && y===base[5] && matrix.every((v,i)=>v===base[i]) &&
+      Object.keys(edit).every(k=>['depth','frame','x','y','matrix'].includes(k));
+    edits.push(unchanged?{depth,frame,reset:true}:edit);
+  }
+  return {edits};
 }
 
 // An occurrence owns its playback independently, even after a staggered batch.

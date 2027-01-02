@@ -9,7 +9,7 @@ import { validProfile, matchesProfile, destinationMatrix, motionSampler, pathHea
 import { loadPresets, storePreset, makePreset, placePreset, validPreset } from '../src/FlashStudio/Editor/timeline-presets.js';
 import { importPresetFiles, presetFile } from '../src/FlashStudio/Editor/timeline-preset-files.js';
 import { motionSchedule, prepareSequence, staggerMotion } from '../src/FlashStudio/Editor/timeline-stagger.js';
-import { clipPlan, clipData, readClip, clipBlocks, editClip, copyBlocks, pastePlan } from '../src/FlashStudio/Editor/timeline-clips.js';
+import { clipPlan, clipData, readClip, clipBlocks, editClip, copyBlocks, pastePlan, takeBlocks } from '../src/FlashStudio/Editor/timeline-clips.js';
 import { captureSequence, restoreSequence, loadSequences, storeSequence, sequenceStorage,
   sequenceFile, importSequenceFiles } from '../src/FlashStudio/Editor/timeline-sequences.js';
 import { selectCells, offsets, retimePlan } from '../src/FlashStudio/Editor/timeline-selection.js';
@@ -419,6 +419,19 @@ import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effect
     assert.notEqual(all.draft.steps[0].preset,forwardStep.preset);
     assert.equal(pastePlan(all,7,65535,null),null);
     const single=copyBlocks(clip,new Set([0]));
+    const source={original:11,read:(_,n)=>({source:[1,10,0,'Right',[1,0,0,1,250,200]],
+      prior:{frame:n,depth:8,x:n*25,y:0,motion:true,hold:false,spanStart:2,effects:emptyEffects}})};
+    const part=takeBlocks(clip,new Set([0]),source);
+    assert.equal(part.remaining.draft.steps.length,1);
+    assert.equal(part.edits.length,10);
+    assert.ok(part.edits.at(-1).hold);
+    const taken=takeBlocks(clip,new Set([0,1]),source);
+    assert.ok(taken.edits.every(e=>e.reset));
+    assert.equal(taken.remaining,undefined);
+    const baked=takeBlocks(clip,new Set([0,1]),{original:11,read:(_,n)=>({
+      source:[n,10,0,'Right',[1,0,0,1,n*30,40]]})});
+    assert.ok(baked.edits.every(e=>e.x===250 && e.y===200 && !e.motion && !e.tween));
+    assert.equal(clip.draft.steps.length,2);
     const intoBlank=pastePlan(single,7,22,null);
     const blank=staggerMotion(intoBlank,{original:1,read:()=>({})});
     assert.equal(blank.last,29);

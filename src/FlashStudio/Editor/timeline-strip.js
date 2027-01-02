@@ -113,7 +113,13 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
   let original, total, labels, frame, selected, source, activeTick, states;
   let rows = [], all = [], changed, cues, cell = 23, view = '', drag;
   const layerIndex = new Map();
-  const paintClips=clipStrip(host,gutter,controls,()=>{view='';render();});
+  const paintClips=clipStrip(host,gutter,controls,()=>{view='';render();},y=>{
+    const index=Math.floor((y+host.scrollTop-ruler)/height);
+    const row=rows[index];
+    if (y<ruler || y>=host.clientHeight) return {};
+    return {depth:row?.kind==='sequence'?row.owner:row?.kind==='layer'?row.depth:undefined,
+      top:ruler+index*height};
+  });
   const symbolName = (id, name) => {
     const symbol = symbols.get(id);
     return ((name || symbol?.name || symbol?.type?.replace(/^Define/, '') || '') + ' #' + id).trim();

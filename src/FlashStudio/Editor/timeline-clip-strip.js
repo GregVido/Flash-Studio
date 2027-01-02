@@ -1,6 +1,6 @@
-import {clipBlocks,editClip} from './timeline-clips.js';
+import {clipBlocks,editClip,copyBlocks} from './timeline-clips.js';
 
-export function clipStrip(host,gutter,controls,refresh) {
+export function clipStrip(host,gutter,controls,refresh,laneAt) {
   let drag,tip,timer=0;
   const targets=new WeakMap();
   let selection;
@@ -41,7 +41,7 @@ export function clipStrip(host,gutter,controls,refresh) {
         node.style.left=gutter+(b.from-.5)*cell+'px';
         node.style.width=(b.to-b.from)*cell+'px';
         const text=b.pause?'Ⅱ '+(b.to-b.from):(reverse!==b.back?'← ':'→ ')+preset.name;
-        node.title=node.ariaLabel=(b.pause?labels.holdLane+' · ':'')+text+'   '+b.from+' – '+b.to+'\n'+labels.editLane;
+        node.title=node.ariaLabel=(b.pause?labels.holdLane+' · ':'')+text+'   '+b.from+' – '+b.to+'\n'+labels.editLane+'\n'+labels.dropHint;
         node.textContent=text;
         node.append(handle);
         targets.set(node,{clip:original,block:b,cell,labels});
@@ -64,14 +64,45 @@ export function clipStrip(host,gutter,controls,refresh) {
     const {x,y,clip,block,action,start,cell,labels}=drag;
     const rect=host.getBoundingClientRect();
     const speed=x>rect.right-12?1:x<rect.left+gutter?-1:0;
-    const scroll=host.scrollLeft;
+    const scroll=host.scrollLeft, oldTop=host.scrollTop;
     if (speed) host.scrollLeft+=speed*cell/2;
-    if (scroll!==host.scrollLeft) timer=requestAnimationFrame(preview);
+    const transfer=action!=='resize' && !block.pause;
+    if (transfer && Math.abs(y-drag.y0)>10) {
+      if (y<rect.top+32) host.scrollTop-=8;
+      else if (y>rect.bottom-8) host.scrollTop+=8;
+    }
+    if (scroll!==host.scrollLeft || oldTop!==host.scrollTop) timer=requestAnimationFrame(preview);
     const delta=Math.round((x+host.scrollLeft-start)/cell);
-    if (!delta && !drag.moved) return;
+    const {depth,top}=laneAt(y-rect.top);
+    const across=transfer && depth!==clip.item.depth;
+    if (!delta && !drag.moved && !across) return;
     drag.moved=true;
     tip.style.left=Math.max(0,Math.min(innerWidth-tip.offsetWidth-12,x+12))+'px';
     tip.style.top=Math.max(0,y-38)+'px';
+    if (across) {
+      if (drag.next) {drag.next=null;refresh();}
+      drag.delta=undefined;
+      const {indices,copy,marker}=drag;
+      drag.payload??=copyBlocks(clip,indices);
+      const first=Math.max(1,drag.anchor+delta);
+      const drop=drag.drop={clip,indices,depth,start:first,copy,payload:drag.payload};
+      const valid=depth && x>=rect.left && x<rect.right;
+      const {plan,error}=valid ? controls.dropMotion(drop) : {error:labels.blocked};
+      drop.error=error;
+      marker.hidden=!valid;
+      marker.classList.toggle('error',!!error);
+      marker.style.top=top+'px';
+      const left=gutter+(first-1)*cell;
+      marker.style.left=left+'px';
+      marker.style.width=Math.max(0,Math.min(marker.parentNode.clientWidth-left,(plan?plan.last-first+1:1)*cell))+'px';
+      tip.hidden=false;
+      tip.classList.toggle('error',!!error);
+      tip.textContent=error || (copy?labels.copyHere:labels.moveHere)+' · '+labels.layer+' '+depth+
+        ' · '+labels.frame+' '+first+' – '+plan.last;
+      return;
+    }
+    drag.marker.hidden=true;
+    drag.drop=null;
     if (delta===drag.delta) return;
     drag.delta=delta;
     const next=drag.next=editClip(clip,block,action,delta);
@@ -84,16 +115,23 @@ export function clipStrip(host,gutter,controls,refresh) {
     refresh();
   }
   function finish(apply) {
-    const {clip,next,moved,id}=drag;
+    const {clip,next,moved,id,marker,drop}=drag;
     drag=null;
     cancelAnimationFrame(timer);
     tip.remove();
+    marker.remove();
     host.classList.remove('editing-clip');
     if (host.hasPointerCapture(id)) host.releasePointerCapture(id);
     if (!moved) return;
     controls.clearBlocks();
     refresh();
     if (!apply) return;
+    if (drop) {
+      if (!drop.depth) return;
+      const error=drop.error || controls.dropMotion(drop,true).error;
+      if (error) controls.fail(error);
+      return;
+    }
     if (!next) return controls.fail();
     if (next!==clip) {
       const error=controls.retimeClip(clip,next);
@@ -106,7 +144,16 @@ export function clipStrip(host,gutter,controls,refresh) {
     const {clip,block,cell,labels}=targets.get(node);
     controls.stop();
     const action=e.shiftKey?'shift':e.target===node?'move':'resize';
-    drag={clip,block,cell,labels,action,id:e.pointerId,start:e.clientX+host.scrollLeft};
+    const indices=action==='shift' ? new Set(clip.draft.steps.keys()) :
+      picked(clip,block.i)?new Set(selection.indices):new Set([block.i]);
+    const anchor=indices.size>1 ? Math.min(...clipBlocks(clip,block.origin,block.to)
+      .filter(b=>b.origin===block.origin && indices.has(b.i)).map(b=>b.from)) : block.from;
+    const marker=document.createElement('div');
+    marker.className='motion-drop';
+    marker.hidden=true;
+    host.querySelector('.sheet').append(marker);
+    drag={clip,block,cell,labels,action,id:e.pointerId,start:e.clientX+host.scrollLeft,
+      y0:e.clientY,marker,anchor,indices,copy:e.ctrlKey};
     tip=document.createElement('output');
     tip.className='clip-tip';
     tip.hidden=true;
@@ -117,14 +164,22 @@ export function clipStrip(host,gutter,controls,refresh) {
   });
   host.addEventListener('pointermove',e=>{
     if (e.pointerId!==drag?.id || !(e.buttons&1)) return;
-    drag.x=e.clientX;drag.y=e.clientY;
-    if (Math.abs(drag.x+host.scrollLeft-drag.start)<4 && !drag.moved) return;
+    drag.x=e.clientX;drag.y=e.clientY;drag.copy=e.ctrlKey;
+    if (Math.hypot(drag.x+host.scrollLeft-drag.start,drag.y-drag.y0)<4 && !drag.moved) return;
     host.setPointerCapture(e.pointerId);
     host.classList.add('editing-clip');
     cancelAnimationFrame(timer);
     preview();
   });
-  host.addEventListener('pointerup',e=>{if (e.pointerId===drag?.id) finish(true);});
+  host.addEventListener('pointerup',e=>{
+    if (e.pointerId!==drag?.id) return;
+    if (drag.moved) {
+      drag.x=e.clientX;drag.y=e.clientY;drag.copy=e.ctrlKey;
+      cancelAnimationFrame(timer);
+      preview();
+    }
+    finish(true);
+  });
   host.addEventListener('pointercancel',e=>{if (e.pointerId===drag?.id) finish(false);});
   host.addEventListener('lostpointercapture',e=>{
     if (drag?.id===e.pointerId && !host.hasPointerCapture(e.pointerId)) finish(false);
