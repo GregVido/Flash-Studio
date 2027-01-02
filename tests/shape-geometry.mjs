@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { lassoTest, shiftNodes, roundCorners, removeAnchor } from "../src/FlashStudio/Editor/shape-paths.js";
 import { combineShapes } from "../src/FlashStudio/Editor/shape-regions.js";
 import { eraseShapes } from "../src/FlashStudio/Editor/shape-eraser.js";
+import { cutShapes } from "../src/FlashStudio/Editor/shape-knife.js";
 import {
     around, bendEdge, bounds, closestEdge, components, fillPath, penEdges, pencilEdges, primitive,
     solid, splitEdge, transform, transformAffine
@@ -15,6 +16,36 @@ const makeBox = (x, y, width, height) => primitive("rectangle", [x, y], [x + wid
     .map(edge => [...edge, 1, 0, 0, 0]);
 
 const area = edges => Math.abs(edges.reduce((sum, [[x,y],[a,b]]) => sum + x*b - y*a, 0) / 2);
+{
+    const shape = { version:4, flags:0, fills:[null,paint], strokes:[null], edges:makeBox(0,0,500,500) };
+    const groups = components(shape.edges);
+    const original = structuredClone(shape);
+    const freehand = [[-50,250],[80,140],[165,360],[300,50],[550,280]];
+    const result = cutShapes(shape,groups,freehand);
+    assert.equal(area(result.edges),250000);
+    assert.equal(components(result.edges).length,2);
+    assert.ok([...result.selection].every(e=>e[6]===1));
+    const closed = [[90,90],[410,90],[410,410],[90,410],[90,90]];
+    const loop = cutShapes(shape,groups,closed);
+    assert.equal(area([...loop.selection]),320*320);
+    assert.equal(area(loop.edges),250000);
+    assert.equal(components(loop.edges).length,2);
+    const hole = {...shape,edges:loop.edges.filter(e=>!e[6])};
+    const through = cutShapes(hole,components(hole.edges),[[250,-10],[250,510]]);
+    assert.equal(area(through.edges),250000-320*320);
+    assert.equal(components(through.edges).length,2);
+    assert.equal(cutShapes(shape,groups,[[200,200],[600,200]]),undefined);
+    assert.equal(cutShapes(shape,groups,[[0,0],[500,0]]),undefined);
+    assert.equal(cutShapes({...shape,version:1},groups,freehand),undefined);
+    assert.deepEqual(shape,original);
+    const line = {...shape,edges:[[[0,200],[500,200],null,0,0,1,0]],
+        strokes:[null,{paint:solid(),width:80,flags:0,miter:1024}]};
+    const parts = cutShapes(line,components(line.edges),[[250,0],[250,400]]);
+    assert.equal(components(parts.edges).length,2);
+    assert.equal(area([...parts.selection]),area(parts.edges)/2);
+    assert.equal(parts.fills.at(-1).outlinedStroke,true);
+    console.log("OK — knife paths, closed loops, shared seams, holes, open strokes and rejected partial cuts");
+}
 {
     const erase = (model, points, mode = "all", selectionOnly = false, diameter = 40) =>
         eraseShapes(model, components(model.edges), new Set([0]), points, {diameter, mode, selectionOnly});

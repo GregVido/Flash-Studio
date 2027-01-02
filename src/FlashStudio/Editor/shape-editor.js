@@ -5,6 +5,7 @@ import {
 import { icon, locale, tools } from "./shape-ui.js";
 import { combineShapes } from "./shape-regions.js";
 import { acceptsEraser, eraseShapes } from "./shape-eraser.js";
+import { cutShapes } from "./shape-knife.js";
 import { lassoTest, shiftNodes, roundCorners, removeAnchor } from "./shape-paths.js";
 import {
     bakeWidthProfiles, measureStroke, nearestStrokePoint, outlinePath, strokeOutline, strokePoint,
@@ -19,6 +20,7 @@ const shortcuts = Object.fromEntries(tools.flatMap(([, set]) => Object.entries(s
 const drawnTools = new Set(["pen", "pencil", "brush", "line", "rectangle", "rounded", "ellipse", "polygon", "star"]);
 const options = { fill: solid(), stroke: solid([25, 75, 81, 255]), thickness: 20, brushSize: 120, sides: 5, radius: 160, grid: 200 };
 const eraser = { diameter:240, mode:"all", selectionOnly:false };
+let knifeSelection = false;
 let language = locale.fr;
 let model, textures, groups = [], selected, selectedIds = new Set(), currentFill, currentStroke, clipboard;
 let view, tool = "select", gesture, anchors = [], space = false, saving = false;
@@ -789,6 +791,10 @@ function renderToolOptions() {
             bar.append(input(language[tool === "star" ? "branches" : "sides"], "number", options.sides, value => { options.sides = value; },
                 { min: 3, max: 32, step: 1 }));
     }
+    if (tool === "knife") {
+        bar.append(input(language.selectionOnly,"checkbox","",value=>{knifeSelection=value;hint();},
+            {checked:knifeSelection}));
+    }
     if (tool === "erase") {
         const modes = ["all", "fills", "strokes"];
         bar.append(input(language.diameter, "number", inPixels(eraser.diameter),
@@ -1233,12 +1239,20 @@ function beginErase(event, from) {
     eraserCursor(from);
 }
 
-function erasePoint(drag, at) {
+function sampleToolPath(drag, at) {
     if (drag.straight) drag.points.length = 1;
     if (!equalPoint(at, drag.points.at(-1))) {
         if (drag.points.length >= 4096) drag.points = drag.points.filter((_, i) => i%2 === 0);
         drag.points.push(at);
     }
+}
+
+function knifePath(drag, at) {
+    sampleToolPath(drag,at);
+    const points=drag.points;
+    if (points.length>3 && Math.hypot(at[0]-drag.from[0],at[1]-drag.from[1])<=7*scaleUnit())
+        return [...points.slice(0,-1),drag.from];
+    return points;
 }
 
 canvas.addEventListener("pointerleave", () => {
@@ -1254,6 +1268,10 @@ canvas.addEventListener("pointerdown", event => {
     if (space || tool === "pan" || event.button === 1) {
         canvas.dataset.panning = "true";
         capture(event, { mode: "pan", x: event.clientX, y: event.clientY, startView: [...view] });
+    } else if (tool==="knife") {
+        if (model.version<2) return notice(language.knifeVersion,true);
+        if (knifeSelection && !selectedIds.size) return notice(language.pickToErase,true);
+        capture(event,{mode:"knife",from:raw,points:[raw],straight:event.shiftKey});
     } else if (tool==="lasso") {
         capture(event,{mode:"lasso",from:raw,points:[raw],subtract:event.altKey,
             existing:new Set(event.shiftKey || event.altKey?selectedIds:[])});
@@ -1331,7 +1349,7 @@ const rectangleBounds = (from, to) => [Math.min(from[0], to[0]), Math.min(from[1
 
 canvas.addEventListener("pointermove", event => {
     if (!model || !view) return;
-    const at = location(event, tool !== "erase");
+    const at = location(event, tool !== "erase" && tool !== "knife");
     $("cursor").textContent = `X ${inPixels(at[0])}  Y ${inPixels(at[1])}`;
     if (!gesture) {
         if (tool === "erase") eraserCursor(at);
@@ -1354,8 +1372,16 @@ canvas.addEventListener("pointermove", event => {
     const drag = gesture;
     if (drag.pointer !== event.pointerId) return;
     switch (drag.mode) {
+    case "knife": {
+        const points=knifePath(drag,at);
+        const closed=points.length>3 && equalPoint(points[0],points.at(-1));
+        transient.replaceChildren(svg("path",{d:"M"+points.join("L"),class:"preview",fill:closed?"#ff9a4238":"none",
+            "stroke-width":2,"stroke-dasharray":"5 3","vector-effect":"non-scaling-stroke"}),
+            svg("circle",{cx:drag.from[0],cy:drag.from[1],r:scaleUnit()*5,class:"guide-handle"}));
+        break;
+    }
     case "erase":
-        erasePoint(drag,at);
+        sampleToolPath(drag,at);
         eraserCursor(at);
         drag.path.setAttribute("d","M"+drag.points.join("L"));
         break;
@@ -1459,9 +1485,15 @@ canvas.addEventListener("pointerup", event => {
     if (!gesture || gesture.pointer !== event.pointerId) return;
     const drag = gesture, at = location(event, true);
     cancelGesture();
+    if (drag.mode === "knife") {
+        const points=knifePath(drag,location(event));
+        editRegions(()=>cutShapes(model,knifeSelection ? selectedGroups() : groups,points,
+            Math.max(.5,scaleUnit()*.6)),language.knifeMiss);
+        return;
+    }
     if (drag.mode === "erase") {
         const end = location(event);
-        erasePoint(drag,end);
+        sampleToolPath(drag,end);
         editRegions(() => eraseShapes(model, groups, selectedIds, drag.points, eraser), null);
         eraserCursor(end);
         return;

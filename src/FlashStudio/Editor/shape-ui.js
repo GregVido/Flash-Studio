@@ -1,5 +1,5 @@
 export const tools = [
-    ["editTools", { select: "V", nodes: "A", transform: "Q", lasso: "C", pan: "H", split: "K", bend: "J", erase: "E" }],
+    ["editTools", { select: "V", nodes: "A", transform: "Q", lasso: "C", pan: "H", split: "K", bend: "J", erase: "E", knife: "X" }],
     ["drawTools", { pen: "P", pencil: "B", brush: "D", line: "L", rectangle: "R", rounded: "U", ellipse: "O", polygon: "N", star: "S" }],
     ["paintTools", { eyedropper: "I", bucket: "F", gradient: "G", variableWidth: "W" }],
 ];
@@ -12,6 +12,9 @@ export const locale = {
         erase: "Gomme", rectangle: "Rectangle", rounded: "Rectangle arrondi", ellipse: "Ellipse",
         diameter: "Diamètre (px)", eraseMode: "Effacer", all: "Tout", fills: "Remplissages", strokes: "Traits",
         selectionOnly: "Sélection seule", pickToErase: "Choisissez un élément ou désactivez « Sélection seule ».",
+        knife: "Couteau", knifeHint: "Traversez la forme ou dessinez une boucle · Maj pour une coupe droite · V pour déplacer les morceaux.",
+        knifeMiss: "Traversez entièrement la surface ou fermez le tracé pour détacher une pièce.",
+        knifeVersion: "Le couteau nécessite DefineShape 2 ou supérieur pour séparer les morceaux.",
         polygon: "Polygone régulier", star: "Étoile", line: "Ligne", pen: "Plume", pencil: "Crayon",
         eyedropper: "Pipette", bucket: "Pot de peinture", gradient: "Transformer le remplissage",
         brush: "Pinceau vectoriel", variableWidth: "Largeur du trait", widthProfile: "Profil",
@@ -72,6 +75,9 @@ export const locale = {
         erase: "Eraser", rectangle: "Rectangle", rounded: "Rounded rectangle", ellipse: "Ellipse",
         diameter: "Diameter (px)", eraseMode: "Erase", all: "All", fills: "Fills", strokes: "Strokes",
         selectionOnly: "Selection only", pickToErase: "Select an element or turn off Selection only.",
+        knife: "Knife", knifeHint: "Cut across a shape or draw a loop · Shift for a straight cut · V to move the pieces.",
+        knifeMiss: "Cut all the way through the surface or close the path to detach a piece.",
+        knifeVersion: "The knife needs DefineShape 2 or later to separate the pieces.",
         polygon: "Regular polygon", star: "Star", line: "Line", pen: "Pen", pencil: "Pencil",
         eyedropper: "Eyedropper", bucket: "Paint bucket", gradient: "Fill transform",
         brush: "Vector brush", variableWidth: "Stroke width", widthProfile: "Profile",
@@ -129,6 +135,7 @@ export const locale = {
 
 const paths = {
     select: "M5 3l14 11-7 1-3 6z",
+    knife: "M3 21l3-7L17 3q2-2 4 0t0 4L10 18zM6 14l4 4m3-11 4 4M3 21l6-6",
     merge: "M3 3h12v6h6v12H9v-6H3z",
     punch: "M3 3h12v6H9v6H3zM18 9h3v3m0 4v5h-5m-4 0H9v-3",
     intersect: "M3 3h12v12H3zM9 9h12v12H9zM9 13l4-4m-2 6 4-4",

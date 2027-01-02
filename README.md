@@ -113,6 +113,7 @@ Use **Panel layout** to move the library, tags, members or preview timeline to a
 | **C** · Lasso | Enclose shape anchors to select their shapes. Hold **Shift** to add or **Alt** to subtract. |
 | **V** · Shapes | **Shift-click** multiple filled shapes. **Merge** uses the bottom style, **Subtract** punches the upper shapes out of the bottom one, and **Intersect** keeps their common area. **Divide** selects the detached piece so you can move it immediately (DefineShape 2 and later). |
 | **E** · Vector eraser | Set the diameter and erase everything, fills or strokes. **Selection only** protects other objects. Start with **Shift** for straight cuts, press **Escape** to cancel, or **Alt-click** to delete a whole object. Partially erased strokes become filled outlines in the SWF. |
+| **X** · Knife | Slice across a shape or draw a closed loop to detach a piece without leaving a gap. Start with **Shift** for a straight cut. **Selection only** protects other objects. Press **V** to move the cut piece. Requires DefineShape 2 or later. |
 | **A** · Nodes | **Shift-click** several anchors and move them together with the mouse or arrow keys. Set a radius and choose **Round corners** at straight joins with matching styles. **Straighten** flattens curves. **Delete** removes a single compatible anchor. |
 | **Q** · Transform | Drag the round pivot before rotating. Hold **Shift** to rotate in 15° increments or **Ctrl** while dragging a side handle to skew. |
 

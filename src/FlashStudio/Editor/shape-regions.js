@@ -1,5 +1,6 @@
 import C from "./vendor/clipper.js";
 import { fillContours, paintEdges } from "./shape-geometry.js";
+import { measureStroke, strokeOutline } from "./shape-strokes.js";
 
 const { ctUnion, ctDifference, ctIntersection } = C.ClipType;
 const { pftEvenOdd, pftNonZero } = C.PolyFillType;
@@ -23,6 +24,15 @@ export function clipPaths(subject, other, operation, rule = pftNonZero) {
 
 export const sharedArea = (a, b) => clipPaths(a, b, ctIntersection);
 export const subtractArea = (a, b) => clipPaths(a, b, ctDifference);
+
+// Work on the painted area, even for an asymmetric variable-width brush.
+export function strokeArea(model, run) {
+    const path = measureStroke(model, run);
+    if (!path) throw new RangeError();
+    const style = model.strokes[run.style];
+    const contours = strokeOutline(path, style, style.profile ?? []);
+    return clipPaths(contours.map(c => c.map(point)), [], ctUnion, pftEvenOdd);
+}
 
 // Sample at most half a twip away from the original quadratic before
 // rounding. Remember complete runs in both directions so an uncut curve

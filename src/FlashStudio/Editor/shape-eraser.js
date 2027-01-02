@@ -1,7 +1,7 @@
 import C from "./vendor/clipper.js";
 import { bounds, paintEdges } from "./shape-geometry.js";
-import { measureStroke, strokeOutline, strokeRuns } from "./shape-strokes.js";
-import { Regions, clipPaths, sharedArea, subtractArea } from "./shape-regions.js";
+import { strokeRuns } from "./shape-strokes.js";
+import { Regions, strokeArea, sharedArea, subtractArea } from "./shape-regions.js";
 
 const point = ([x,y]) => ({ X:Math.round(x), Y:Math.round(y) });
 
@@ -12,16 +12,6 @@ function sweep(points, radius) {
     brush.AddPath(points.map(point), C.JoinType.jtRound, C.EndType.etOpenRound);
     brush.Execute(paths, radius);
     return paths;
-}
-
-function ink(model, run) {
-    const path = measureStroke(model, run);
-    if (!path) throw new RangeError();
-    const style = model.strokes[run.style];
-    // Clip the actual footprint, not the centreline. A narrow brush can
-    // remove just one side of a thick or asymmetrical stroke.
-    const contours = strokeOutline(path, style, style.profile ?? []);
-    return clipPaths(contours.map(c => c.map(point)), [], C.ClipType.ctUnion, C.PolyFillType.pftEvenOdd);
 }
 
 export function acceptsEraser(mode, stroke) {
@@ -73,7 +63,7 @@ export function eraseShapes(model, groups, selected, points, { diameter, mode, s
                 for (const p of style.profile ?? []) extent = Math.max(extent,p.left,p.right);
                 const pad = extent * Math.max(3, style.miter/256);
                 if (!touches(group.bounds,pad) || !touches(bounds(run.indices.map(i=>model.edges[i])),pad)) continue;
-                const shape = ink(model,run);
+                const shape = strokeArea(model,run);
                 if (!sharedArea(shape,cut).length) continue;
                 for (const i of run.indices) lines.add(i);
                 const rest = subtractArea(shape,cut);

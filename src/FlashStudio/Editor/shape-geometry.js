@@ -300,7 +300,7 @@ export function penEdges(anchors, closed, tolerance) {
     return edges;
 }
 
-export function pencilEdges(points, tolerance) {
+export function simplifyPath(points, tolerance) {
     if (points.length < 2) return [];
     const keep = new Set([0, points.length - 1]), stack = [[0, points.length - 1]];
     while (stack.length) {
@@ -316,7 +316,11 @@ export function pencilEdges(points, tolerance) {
         }
         if (next >= 0) { keep.add(next); stack.push([start, next], [next, end]); }
     }
-    const outline = points.filter((_, i) => keep.has(i));
+    return points.filter((_, i) => keep.has(i));
+}
+
+export function pencilEdges(points, tolerance) {
+    const outline = simplifyPath(points, tolerance);
     let from = outline[0];
     return outline.slice(1).map((point, i) => {
         const next = outline[i + 2];
