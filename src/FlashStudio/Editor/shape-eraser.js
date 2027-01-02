@@ -26,10 +26,17 @@ export function eraseShapes(model, groups, selected, points, { diameter, mode, s
         right = Math.max(right,x); bottom = Math.max(bottom,y);
     }
     const radius = diameter/2;
-    const touches = ([x,y,r,b], pad = 0) => x <= right+radius+pad && y <= bottom+radius+pad &&
-        r >= left-radius-pad && b >= top-radius-pad;
     const cut = sweep(points, radius);
+    return subtractPaint(model, groups, cut, [left-radius,top-radius,right+radius,bottom+radius],
+        { mode, selectionOnly, selected });
+}
+
+// Merge drawing and erasing share the same clipping rules on existing ink.
+export function subtractPaint(model, groups, cut, [left,top,right,bottom],
+    { mode="all", selectionOnly=false, selected=new Set() } = {}) {
     if (!cut.length) return;
+    const touches = ([x,y,r,b], pad = 0) => x <= right+pad && y <= bottom+pad &&
+        r >= left-pad && b >= top-pad;
     const fills = model.fills.slice(), selection = new Set(), edges = [];
     // Rebuild only affected paint channels. In SWF the same edge may carry
     // two different fills and a line, any of which can survive the gesture.

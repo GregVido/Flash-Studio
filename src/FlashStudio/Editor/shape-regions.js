@@ -41,28 +41,33 @@ export class Regions {
     curves = new Map();
     remaining = 240000;
 
+    flatten(edges) {
+        const path = [point(edges[0][0])];
+        for (const [a, b, c] of edges) {
+            const count = c ? Math.ceil(Math.sqrt(Math.hypot(
+                a[0] + b[0] - 2*c[0], a[1] + b[1] - 2*c[1]) / 2)) : 1;
+            this.remaining -= Math.max(1, count);
+            if (this.remaining < 0) throw new RangeError();
+            const first = path.length - 1;
+            for (let k = 1; k < count; k++) {
+                const t = k/count, u = 1-t;
+                const p = point([u*u*a[0]+2*u*t*c[0]+t*t*b[0], u*u*a[1]+2*u*t*c[1]+t*t*b[1]]);
+                if (!same(path.at(-1), p)) path.push(p);
+            }
+            if (!same(path.at(-1), point(b))) path.push(point(b));
+            if (c && path.length > first+2) {
+                const run = path.slice(first);
+                this.curves.set(segment(run[0],run[1]), { run, control:c });
+                this.curves.set(segment(run.at(-1),run.at(-2)), { run:run.slice().reverse(), control:c });
+            }
+        }
+        return path;
+    }
+
     fill(edges, flags) {
         const paths = [];
         for (const contour of fillContours(edges)) {
-            const path = [point(contour[0][0])];
-            for (const [a, b, c] of contour) {
-                const count = c ? Math.ceil(Math.sqrt(Math.hypot(
-                    a[0] + b[0] - 2*c[0], a[1] + b[1] - 2*c[1]) / 2)) : 1;
-                this.remaining -= Math.max(1, count);
-                if (this.remaining < 0) throw new RangeError();
-                const first = path.length - 1;
-                for (let k = 1; k < count; k++) {
-                    const t = k/count, u = 1-t;
-                    const p = point([u*u*a[0]+2*u*t*c[0]+t*t*b[0], u*u*a[1]+2*u*t*c[1]+t*t*b[1]]);
-                    if (!same(path.at(-1), p)) path.push(p);
-                }
-                if (!same(path.at(-1), point(b))) path.push(point(b));
-                if (c && path.length > first+2) {
-                    const run = path.slice(first);
-                    this.curves.set(segment(run[0],run[1]), { run, control:c });
-                    this.curves.set(segment(run.at(-1),run.at(-2)), { run:run.slice().reverse(), control:c });
-                }
-            }
+            const path = this.flatten(contour);
             if (path.length >= 3) paths.push(path);
         }
         return clipPaths(paths, [], ctUnion, flags & 4 ? pftNonZero : pftEvenOdd);

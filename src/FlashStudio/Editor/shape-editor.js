@@ -6,6 +6,7 @@ import { icon, locale, tools } from "./shape-ui.js";
 import { combineShapes } from "./shape-regions.js";
 import { acceptsEraser, eraseShapes } from "./shape-eraser.js";
 import { cutShapes } from "./shape-knife.js";
+import { drawShape } from "./shape-drawing.js";
 import { lassoTest, shiftNodes, roundCorners, removeAnchor } from "./shape-paths.js";
 import {
     bakeWidthProfiles, measureStroke, nearestStrokePoint, outlinePath, strokeOutline, strokePoint,
@@ -21,6 +22,7 @@ const drawnTools = new Set(["pen", "pencil", "brush", "line", "rectangle", "roun
 const options = { fill: solid(), stroke: solid([25, 75, 81, 255]), thickness: 20, brushSize: 120, sides: 5, radius: 160, grid: 200 };
 const eraser = { diameter:240, mode:"all", selectionOnly:false };
 let knifeSelection = false;
+let mergeDrawing = false;
 let language = locale.fr;
 let model, textures, groups = [], selected, selectedIds = new Set(), currentFill, currentStroke, clipboard;
 let view, tool = "select", gesture, anchors = [], space = false, saving = false;
@@ -727,11 +729,18 @@ function editRegions(operation, emptyMessage = language.noOverlap) {
     commit(() => {
         model.edges = result.edges;
         if (result.fills) model.fills = result.fills;
+        if (result.strokes) model.strokes = result.strokes;
         selectedIds = new Set();
         model.edges.forEach((edge,i) => { if (result.selection.has(edge)) selectedIds.add(i); });
         selected = currentFill = currentStroke = pivot = undefined;
         pickedNodes.clear();
     });
+}
+
+function toggleDrawing() {
+    mergeDrawing = !mergeDrawing;
+    renderToolOptions();
+    notice(mergeDrawing ? language.mergeDrawingHint : language.objectDrawingHint);
 }
 
 function renderToolOptions() {
@@ -767,6 +776,16 @@ function renderToolOptions() {
         option("removeAnchor",deleteNode,group && pickedNodes.size===1);
     }
     if (tool==="transform") option("resetPivot",()=>{pivot=undefined;drawSelection();renderToolOptions();},pivot);
+    if (drawnTools.has(tool)) {
+        const button = actionButton("merge",toggleDrawing);
+        button.dataset.command = "merge-drawing";
+        button.append(language.mergeDrawing);
+        button.title = language.mergeDrawingHint;
+        button.setAttribute("aria-label",language.mergeDrawing);
+        button.setAttribute("aria-keyshortcuts","M");
+        setToggle(button,mergeDrawing);
+        bar.append(button);
+    }
     if (drawnTools.has(tool) || tool === "bucket" || tool === "eyedropper") {
         const open = tool === "line" || tool === "pencil" || tool === "brush";
         if (!open) {
@@ -842,24 +861,16 @@ function styleForShape(paint, area) {
 function addShape(edges, open, brush = false) {
     const valid = edges.filter(edge => !equalPoint(edge[0], edge[1]) || (edge[2] && !equalPoint(edge[0], edge[2])));
     if (!valid.length || (!open && !options.fill && !options.thickness)) return;
-    if (model.edges.length + valid.length > 60000) { notice(language.limitReached, true); return; }
+    if (valid.length + (mergeDrawing ? 0 : model.edges.length) > 60000) return notice(language.limitReached,true);
     const area = bounds(valid);
-    commit(() => {
-        const fill = !open && options.fill ? model.fills.push(styleForShape(options.fill, area)) - 1 : 0;
-        const stroke = open || options.thickness ? model.strokes.push({
-            width: Math.max(1, brush ? options.brushSize : options.thickness),
-            flags: model.version === 4 && options.stroke.type ? 0x0800 : 0,
-            miter: 1024, paint: styleForShape(options.stroke, area),
-            ...(brush ? { profile: [{ at: .5, left: options.brushSize / 2, right: options.brushSize / 2 }] } : {})
-        }) - 1 : 0;
-        const previous = model.edges.at(-1)?.[6] ?? 0;
-        const layer = model.version === 1 || !model.edges.length ? previous : previous + 1;
-        selected = model.edges.length;
-        selectedIds = new Set([selected]);
-        currentFill = fill;
-        currentStroke = stroke;
-        for (const edge of valid) model.edges.push([...edge, fill, 0, stroke, layer]);
-    });
+    const fill = !open && options.fill ? styleForShape(options.fill,area) : null;
+    const line = open || options.thickness ? {
+        width: Math.max(1, brush ? options.brushSize : options.thickness),
+        flags: model.version === 4 && options.stroke.type ? 0x0800 : 0,
+        miter: 1024, paint: styleForShape(options.stroke,area),
+        ...(brush ? { profile: [{ at:.5, left:options.brushSize/2, right:options.brushSize/2 }] } : {})
+    } : null;
+    editRegions(()=>drawShape(model,groups,valid,fill,line,mergeDrawing),language.invalid);
 }
 
 function previewLines(edges, close = false) {
@@ -1678,6 +1689,11 @@ window.addEventListener("keydown", event => {
     if (gesture && key !== "escape") return;
     if (command && key === "s") { event.preventDefault(); save(); return; }
     if (event.target.matches("input, select, textarea")) return;
+    if (!command && key === "m" && drawnTools.has(tool)) {
+        event.preventDefault();
+        if (!event.repeat) toggleDrawing();
+        return;
+    }
     if (!command && tool === "erase" && (key === "[" || key === "]")) {
         event.preventDefault();
         eraser.diameter = Math.max(20, Math.min(10240, eraser.diameter + (key === "[" ? -20 : 20)));

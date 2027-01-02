@@ -50,12 +50,14 @@ function blade(points, paths) {
 
 export function cutShapes(model, groups, raw, tolerance = 0) {
     if (model.version < 2) return;
-    const points = simplifyPath(raw,tolerance);
+    const points = tolerance > 0 ? simplifyPath(raw,tolerance) : raw;
     if (points.length < 2) return;
     const fills = model.fills.slice(), selection = new Set(), cuts = new Map(), split = new Set();
     const removed = new Set();
-    const xs=points.map(p=>p[0]), ys=points.map(p=>p[1]);
-    const l=Math.min(...xs), r=Math.max(...xs), t=Math.min(...ys), b=Math.max(...ys);
+    let l=Infinity, r=-Infinity, t=Infinity, b=-Infinity;
+    for (const [x,y] of points) {
+        l=Math.min(l,x); r=Math.max(r,x); t=Math.min(t,y); b=Math.max(b,y);
+    }
     for (const group of groups) {
         const [x,y,right,bottom] = group.bounds;
         if (l>right || r<x || t>bottom || b<y) continue;

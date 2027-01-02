@@ -3,6 +3,7 @@ import { lassoTest, shiftNodes, roundCorners, removeAnchor } from "../src/FlashS
 import { combineShapes } from "../src/FlashStudio/Editor/shape-regions.js";
 import { eraseShapes } from "../src/FlashStudio/Editor/shape-eraser.js";
 import { cutShapes } from "../src/FlashStudio/Editor/shape-knife.js";
+import { drawShape } from "../src/FlashStudio/Editor/shape-drawing.js";
 import {
     around, bendEdge, bounds, closestEdge, components, fillPath, penEdges, pencilEdges, primitive,
     solid, splitEdge, transform, transformAffine
@@ -16,6 +17,49 @@ const makeBox = (x, y, width, height) => primitive("rectangle", [x, y], [x + wid
     .map(edge => [...edge, 1, 0, 0, 0]);
 
 const area = edges => Math.abs(edges.reduce((sum, [[x,y],[a,b]]) => sum + x*b - y*a, 0) / 2);
+{
+    const empty = {version:4,flags:0,fills:[null],strokes:[null],edges:[]};
+    const teal = solid(), orange = solid([255,146,61,255]);
+    const outline = { width:20, paint:orange, flags:0, miter:1024 };
+    const draw = (model, path, paint, line=null, merge=true) =>
+        ({ ...model, ...drawShape(model,components(model.edges),path,paint,line,merge) });
+    const box = (x,y) => primitive("rectangle",[x,y],[x+400,y+300]);
+    const back = draw(empty,box(0,0),teal);
+    const snapshot = structuredClone(back);
+    const independent = draw(back,box(200,100),teal,null,false);
+    assert.equal(components(independent.edges).length,2);
+    assert.equal(area(independent.edges),240000);
+    const united = draw(back,box(200,100),structuredClone(teal));
+    assert.equal(area(united.edges),200000);
+    assert.equal(components(united.edges).length,1);
+    assert.equal(united.fills.length,2);
+    const adjoining = draw(back,box(400,0),teal);
+    assert.equal(components(adjoining.edges).length,1);
+    assert.equal(area(adjoining.edges),240000);
+    const traced = draw(draw(empty,box(0,0),teal,outline),box(200,100),teal,structuredClone(outline));
+    assert.ok(traced.edges.every(e=>e[5]===1));
+    assert.equal(traced.edges.length,8);
+    const punched = draw(back,box(200,100),orange);
+    assert.equal(area(punched.edges.filter(e=>e[3]===1)),80000);
+    assert.equal(area([...punched.selection]),120000);
+    const transparent = draw(back,box(200,100),solid([...teal.color.slice(0,3),100]));
+    assert.equal(transparent.fills.length,3);
+    const gradient = draw(empty,box(0,0),paint);
+    const shifted = draw(gradient,box(200,100),{...paint,matrix:[1,0,0,1,80,40]});
+    assert.equal(shifted.fills.length,3);
+    const path = primitive("line",[220,-50],[220,400]);
+    const divided = draw(back,path,null,outline);
+    assert.equal(components(divided.edges).length,3);
+    assert.equal(area(divided.edges.filter(e=>!e[5])),120000);
+    assert.ok([...divided.selection].every(e=>e[5]));
+    const brush = {...outline,profile:[{at:.5,left:20,right:20}]};
+    const ink = draw(empty,path,null,brush);
+    const joined = draw(ink,primitive("line",[0,170],[410,170]),null,brush);
+    assert.equal(components(joined.edges).length,1);
+    assert.equal(joined.strokes.length,1);
+    assert.deepEqual(back,snapshot);
+    console.log("OK — separate objects, adjacent and overlapping paint, borders, opacity, gradients, lines and brush union");
+}
 {
     const shape = { version:4, flags:0, fills:[null,paint], strokes:[null], edges:makeBox(0,0,500,500) };
     const groups = components(shape.edges);
