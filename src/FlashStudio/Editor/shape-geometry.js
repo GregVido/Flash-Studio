@@ -111,7 +111,7 @@ function segment(edge) {
     return edge[2] ? `Q${edge[2].join(" ")} ${edge[1].join(" ")}` : `L${edge[1].join(" ")}`;
 }
 
-export function fillPath(edges) {
+export function* fillContours(edges) {
     const starts = new Map();
     const used = new Set();
     edges.forEach((edge, index) => {
@@ -119,21 +119,29 @@ export function fillPath(edges) {
         if (!starts.has(key)) starts.set(key, []);
         starts.get(key).push(index);
     });
-    let path = "";
-    edges.forEach(([from], index) => {
-        if (used.has(index)) return;
-        path += "M" + from.join(" ");
+    for (let index = 0; index < edges.length; index++) {
+        if (used.has(index)) continue;
+        const from = edges[index][0], contour = [];
         for (let next = index; next !== undefined;) {
             const edge = edges[next];
             used.add(next);
-            path += segment(edge);
+            contour.push(edge);
             if (equalPoint(from, edge[1])) break;
             const pool = starts.get(pointKey(edge[1]));
             while (pool?.length && used.has(pool[0])) pool.shift();
             next = pool?.[0];
         }
+        yield contour;
+    }
+}
+
+export function fillPath(edges) {
+    let path = "";
+    for (const contour of fillContours(edges)) {
+        path += "M" + contour[0][0].join(" ");
+        for (const edge of contour) path += segment(edge);
         path += "Z";
-    });
+    }
     return path;
 }
 

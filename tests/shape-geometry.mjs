@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { lassoTest, shiftNodes, roundCorners, removeAnchor } from "../src/FlashStudio/Editor/shape-paths.js";
+import { combineShapes } from "../src/FlashStudio/Editor/shape-regions.js";
 import {
     around, bendEdge, bounds, closestEdge, components, fillPath, penEdges, pencilEdges, primitive,
     solid, splitEdge, transform, transformAffine
@@ -11,6 +12,40 @@ import {
 const paint = { ...solid(), type: 16 };
 const makeBox = (x, y, width, height) => primitive("rectangle", [x, y], [x + width, y + height])
     .map(edge => [...edge, 1, 0, 0, 0]);
+
+const area = edges => Math.abs(edges.reduce((sum, [[x,y],[a,b]]) => sum + x*b - y*a, 0) / 2);
+{
+    const base = makeBox(0,0,100,100);
+    const top = makeBox(40,20,90,120).map(([a,b]) => [b,a,null,0,2,0,1]);
+    const model = { edges:[...base,...top], version:4, flags:0, fills:[null,paint,solid()] };
+    const original = structuredClone(model);
+    const apply = op => combineShapes(model, components(model.edges).reverse(), op);
+    assert.equal(area(apply("merge").edges), 16000);
+    assert.equal(area(apply("intersect").edges), 4800);
+    assert.equal(area(apply("punch").edges), 5200);
+    const split = apply("divide");
+    assert.equal(area([...split.selection]),4800);
+    assert.equal(components(split.edges).length,2);
+    assert.ok(split.edges.every(e => e[3]===1));
+    assert.deepEqual(model,original);
+    model.version=1;
+    assert.equal(apply("divide"),undefined);
+    model.version=4;
+    const oval = primitive("ellipse",[0,0],[1500,1500]).map(e=>[...e,1,0,0,0]);
+    const hole = makeBox(600,600,300,300).map(e=>[...e.slice(0,6),1]);
+    model.edges=[...oval,...hole];
+    for (const flags of [0,4]) {
+        model.flags=flags;
+        const punched=apply("punch").edges;
+        assert.equal(punched.filter(e=>e[2]).length,8);
+        assert.equal(components(punched).length,1);
+        assert.ok(area(punched)<area(oval));
+    }
+    model.edges=[...makeBox(0,0,500,500),...hole];
+    assert.equal(apply("intersect"),undefined);
+    assert.equal(apply("punch"),undefined);
+    console.log("OK — filled unions, subtraction, intersections, separate cutouts, holes and uncut quadratics");
+}
 
 {
     const inside = lassoTest([[0,0],[80,0],[80,80],[40,40],[0,80]]);

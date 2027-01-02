@@ -3,6 +3,7 @@ import {
     penEdges, pencilEdges, pointKey, primitive, replaceStyle, solid, splitEdge, strokePath, transformAffine
 } from "./shape-geometry.js";
 import { icon, locale, tools } from "./shape-ui.js";
+import { combineShapes } from "./shape-regions.js";
 import { lassoTest, shiftNodes, roundCorners, removeAnchor } from "./shape-paths.js";
 import {
     bakeWidthProfiles, measureStroke, nearestStrokePoint, outlinePath, strokeOutline, strokePoint,
@@ -676,7 +677,7 @@ function renderSelection() {
     drawSelection();
     renderList();
     updateActions();
-    if (tool==="nodes" || tool==="transform") renderToolOptions();
+    if (["nodes", "transform", "select", "lasso"].includes(tool)) renderToolOptions();
 }
 
 function select(id, fill, stroke, extend = false) {
@@ -707,6 +708,26 @@ function render() {
 
 function setToggle(button, value) { button.setAttribute("aria-pressed", value); }
 
+function editRegions(operation) {
+    if (!model || gesture || saving) return;
+    let result;
+    try { result = operation(); }
+    catch (error) {
+        console.error(error);
+        notice(error instanceof RangeError ? language.limitReached : language.invalid, true);
+        return;
+    }
+    if (!result) return notice(language.noOverlap, true);
+    hint();
+    commit(() => {
+        model.edges = result.edges;
+        selectedIds = new Set();
+        model.edges.forEach((edge,i) => { if (result.selection.has(edge)) selectedIds.add(i); });
+        selected = currentFill = currentStroke = pivot = undefined;
+        pickedNodes.clear();
+    });
+}
+
 function renderToolOptions() {
     const bar = $("tool-options");
     $("tool-label").textContent = language[tool];
@@ -718,6 +739,18 @@ function renderToolOptions() {
         button.onclick=click;
         bar.append(button);
     };
+    if (["select", "lasso", "transform"].includes(tool)) {
+        const items = selectedGroups();
+        const filled = items.length > 1 && items.every(g => g.fills.size);
+        for (const name of ["merge", "punch", "intersect", "divide"]) {
+            const enabled = filled && (name !== "divide" || model.version >= 2);
+            const button = actionButton(name, () => editRegions(() => combineShapes(model, selectedGroups(), name)), enabled);
+            button.dataset.command = name;
+            button.append(language[name]);
+            button.title = filled ? language[name + "Hint"] : language.needFills;
+            bar.append(button);
+        }
+    }
     if (tool==="nodes") {
         const group=findGroup();
         if (group) bar.append(html("span",pickedNodes.size?pickedNodes.size+" "+language.anchorCount:language.allCorners,"anchor-count"));

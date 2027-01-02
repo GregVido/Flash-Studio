@@ -111,6 +111,7 @@ Dans **Disposition des panneaux**, détache la bibliothèque, les tags, les memb
 | Touche | Dans l’éditeur de formes |
 | --- | --- |
 | **C** · Lasso | Entoure les sommets des formes à sélectionner. Maintiens **Maj** pour ajouter ou **Alt** pour retirer. |
+| **V** · Formes | Sélectionne plusieurs surfaces avec **Maj + clic**. **Fusionner** reprend le style du fond, **Soustraire** y creuse les formes du dessus et **Intersection** garde la zone commune. **Découper** sélectionne le morceau détaché pour le déplacer (DefineShape 2 et suivants). |
 | **A** · Sommets | Sélectionne plusieurs sommets avec **Maj + clic**, puis déplace-les à la souris ou avec les flèches. Règle le rayon et clique sur **Arrondir** aux jonctions droites de même style. **Redresser** aplatit les courbes. **Suppr** retire un sommet compatible. |
 | **Q** · Transformation | Déplace le pivot rond avant de tourner. Maintiens **Maj** pour tourner par pas de 15° ou **Ctrl** en faisant glisser une poignée latérale pour incliner. |
 

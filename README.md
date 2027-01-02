@@ -111,6 +111,7 @@ Use **Panel layout** to move the library, tags, members or preview timeline to a
 | Key | In the shape editor |
 | --- | --- |
 | **C** · Lasso | Enclose shape anchors to select their shapes. Hold **Shift** to add or **Alt** to subtract. |
+| **V** · Shapes | **Shift-click** multiple filled shapes. **Merge** uses the bottom style, **Subtract** punches the upper shapes out of the bottom one, and **Intersect** keeps their common area. **Divide** selects the detached piece so you can move it immediately (DefineShape 2 and later). |
 | **A** · Nodes | **Shift-click** several anchors and move them together with the mouse or arrow keys. Set a radius and choose **Round corners** at straight joins with matching styles. **Straighten** flattens curves. **Delete** removes a single compatible anchor. |
 | **Q** · Transform | Drag the round pivot before rotating. Hold **Shift** to rotate in 15° increments or **Ctrl** while dragging a side handle to skew. |
 
