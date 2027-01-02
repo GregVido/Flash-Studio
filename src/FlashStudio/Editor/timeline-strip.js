@@ -1,5 +1,6 @@
 import { organizeRows } from './timeline-panels.js';
 import { inSpan } from './timeline-batch.js';
+import { clipStrip } from './timeline-clip-strip.js';
 
 // The SWF display list persists until another placement or removal at the same
 // depth. Keys are [frame, character, mask|hidden, name or cue, transform?, mask end?, ratio?].
@@ -112,6 +113,7 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
   let original, total, labels, frame, selected, source, activeTick, states;
   let rows = [], all = [], changed, cues, cell = 23, view = '', drag;
   const layerIndex = new Map();
+  const paintClips=clipStrip(host,gutter,controls,()=>{view='';render();});
   const symbolName = (id, name) => {
     const symbol = symbols.get(id);
     return ((name || symbol?.name || symbol?.type?.replace(/^Define/, '') || '') + ' #' + id).trim();
@@ -144,6 +146,10 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
       const { depth, kind, keys } = rows[i];
       const row = make(body, 'div', 'track');
       row.style.top = (ruler + i * height) + 'px';
+      if (kind==='sequence') {
+        paintClips(row,rows[i],left,right,cell,labels);
+        continue;
+      }
       row.style.setProperty('--tone', ['#ffb767', '#79cebf', '#9cbbff', '#e2a3dd', '#b9cc82'][depth % 5]);
       const layer = kind === 'layer';
       let name = labels[kind];
@@ -374,6 +380,16 @@ export function timelineStrip(host, symbols, edits, sounds, jump, layout, added,
       layerIndex.clear();
       for (const row of all) if (row.kind === 'layer') layerIndex.set(row.depth,row);
       rows = organizeRows(all, controls.folders, controls.folded, controls.guides);
+      if (controls.motionClips?.size) {
+        const byLayer=new Map();
+        for (const clip of controls.motionClips.values()) {
+          const d=clip.item.depth;
+          if (!byLayer.has(d)) byLayer.set(d,[]);
+          byLayer.get(d).push(clip);
+        }
+        rows=rows.flatMap(row=>row.kind==='layer' && byLayer.has(row.depth)?
+          [row,{kind:'sequence',owner:row.depth,clips:byLayer.get(row.depth)}]:[row]);
+      }
       view = '';
       resize();
       show(n, depth);

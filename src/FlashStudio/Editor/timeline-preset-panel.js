@@ -32,7 +32,7 @@ function thumbnail(guide) {
   return icon;
 }
 
-export function presetLibrary({labels,start,first,until,existing,locked,read,accept,version,items,currentPreset,preview}) {
+export function presetLibrary({labels,start,first,until,existing,locked,read,accept,version,items,currentPreset,preview,initial,step=0}) {
   const dialog=$('dialog'),name=$('name'),list=$('list'),status=$('status');
   let selected,confirm;
   const sequence=items && sequencePanel({labels,items,first,select,preview});
@@ -104,7 +104,7 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
       status.textContent=labels.legacyFx;return;
     }
     if (sequence) {
-      const issue=accept(plan,$('overwrite').checked);
+      const issue=accept(plan,$('overwrite').checked,sequence.draft());
       if (issue) { status.textContent=issue;return; }
     } else {
       const draft=placePreset(selected,first,start,$('fit').checked?until:null,withEffects);
@@ -157,7 +157,7 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
       if (!sequence) row.ondblclick=apply;
       list.append(sequence?sequence.entry(p,row):row);
     }
-    if (data) sequence.restore(data);
+    if (data) sequence.restore(data,data===initial?step:0);
     else choose(items.find(p=>p!==currentPreset && p.name===active)??items[0],!!active);
     list.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
   }
@@ -238,7 +238,7 @@ export function presetLibrary({labels,start,first,until,existing,locked,read,acc
     $('form').onsubmit=name.oninput=dialog.onclose=null;
   };
   dialog.showModal();
-  render();
+  render(null,initial);
   if (single) $('mode').focus();
   else if (sequence) { $('gap').focus();$('gap').select(); }
   else { name.focus();name.select(); }

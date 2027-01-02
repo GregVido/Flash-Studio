@@ -152,6 +152,24 @@ main {
 .track[data-muted] .cells { opacity: .35; }
 .track.drop-before { box-shadow: inset 0 2px var(--accent); }
 .track.drop-after { box-shadow: inset 0 -2px var(--accent); }
+.sequence-lane { background:var(--base); }
+.frame-strip .sequence-lane .track-name { display:inline-flex; align-items:center; padding-left:22px; color:var(--muted); font-size:11px; cursor:help; }
+.frame-strip .motion-block {
+  position:absolute; top:1px; height:21px; min-width:0; border-radius:5px;
+  border:1px solid var(--base); background:var(--accent); color:var(--on-accent);
+  overflow:hidden; padding:0 6px; white-space:nowrap; text-overflow:ellipsis;
+  font-size:11px; font-weight:600; text-align:left; cursor:grab; touch-action:none;
+}
+.frame-strip .motion-block[data-hold] {
+  color:#092e29; background:repeating-linear-gradient(120deg,#80d8be 0 5px,#93dfcb 5px 8px);
+}
+.frame-strip .motion-block:is([data-active],:hover:enabled) { box-shadow:inset 0 0 0 1px var(--text); }
+.motion-block i { position:absolute; inset:0 0 0 auto; width:min(35%,9px); cursor:ew-resize; }
+.motion-block i::after { content:''; position:absolute; right:2px; top:4px; bottom:4px; border-right:2px solid currentColor; opacity:.65; }
+.motion-block[data-back] i { left:0; right:auto; transform:scaleX(-1); }
+.frame-strip.editing-clip { cursor:grabbing; }
+.clip-tip { position:fixed; z-index:999; max-width:80vw; padding:5px 10px; border-radius:6px; background:var(--panel); border:1px solid var(--accent); pointer-events:none; }
+.clip-tip.error { color:var(--danger); border-color:currentColor; }
 .track .cells .range { outline: 1px solid var(--accent); outline-offset: -1px; }
 .ruler .track-name button { width: 22px; background: var(--panel); border-radius: 4px; font-size: 14px; }
 .ticks, .cells { position: absolute; display: flex; top: 0; height: 100%; }

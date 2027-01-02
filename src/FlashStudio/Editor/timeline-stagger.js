@@ -154,7 +154,7 @@ export function prepareSequence({x,y,matrix,effects},start,{spans,timing}) {
 
 // Build the whole edit against the unchanged display list. A conflict on
 // the last layer must leave the other layers and the undo stack untouched.
-export function staggerMotion(plan,{read,original,overwrite,refining,capacity=100000}) {
+export function staggerMotion(plan,{read,original,overwrite,refining,retime=false,capacity=100000}) {
   if (!plan) return {error:'presetBounds'};
   const {first,last,rows,timing}=plan;
   const reverse=timing.reverse || plan.spans[0].reverse;
@@ -177,7 +177,7 @@ export function staggerMotion(plan,{read,original,overwrite,refining,capacity=10
         return {error:'limit',frame,depth};
       // Existing, unmodified holds already play correctly before takeoff.
       // Keep the original last frame for native timeline extension.
-      if (frame<start && !reverse && frame<original && source?.[1] && !changedStart && !overwrite) continue;
+      if (frame<start && !reverse && frame<original && source?.[1] && !changedStart && !overwrite && !retime) continue;
       if (!prior && --capacity<0) return {error:'staggerLarge'};
       const waiting=frame<start || frame>end;
       let paused=false;
@@ -203,7 +203,7 @@ export function staggerMotion(plan,{read,original,overwrite,refining,capacity=10
         edit.character=character;
         if (name) edit.name=name;
       }
-      if (sequence.hasEffects) edit.effects=style??emptyEffects;
+      if (sequence.hasEffects || (retime && (prior?.effects || source?.[7]))) edit.effects=style??emptyEffects;
       else if (style && (changedStart || !source?.[1]) && !prior?.effects) edit.effects=style;
       // The WebView host accepts 12 MiB including the rest of the document.
       bytes+=JSON.stringify(edit).length;

@@ -9,6 +9,7 @@ import { validProfile, matchesProfile, destinationMatrix, motionSampler, pathHea
 import { loadPresets, storePreset, makePreset, placePreset, validPreset } from '../src/FlashStudio/Editor/timeline-presets.js';
 import { importPresetFiles, presetFile } from '../src/FlashStudio/Editor/timeline-preset-files.js';
 import { motionSchedule, prepareSequence, staggerMotion } from '../src/FlashStudio/Editor/timeline-stagger.js';
+import { clipPlan, clipData, readClip, clipBlocks, editClip } from '../src/FlashStudio/Editor/timeline-clips.js';
 import { captureSequence, restoreSequence, loadSequences, storeSequence, sequenceStorage,
   sequenceFile, importSequenceFiles } from '../src/FlashStudio/Editor/timeline-sequences.js';
 import { selectCells, offsets, retimePlan } from '../src/FlashStudio/Editor/timeline-selection.js';
@@ -397,6 +398,35 @@ import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effect
     steps:blueprint.steps.map(s=>({...s,sourceFrame:4,character:86}))}]);
   assert.doesNotMatch(sanitized,/"(depth|overwrite|sourceFrame|character)"/);
   console.log('Portable sequence libraries, isolated imports, malformed data, conflicts and quota checks passed.');
+  {
+    const forwardStep={...slide(5)[0],mode:'once',cycles:1,reverse:false,pause:3};
+    const clip={item:first,start:2,first:2,last:11,draft:{steps:[forwardStep,{...forwardStep,length:3,pause:0}],
+      playback:{mode:'once',cycles:1,reverse:false},gap:0,order:'layers'}};
+    const blocks=clipBlocks(clip,1,11);
+    assert.deepEqual(blocks.map(b=>[b.from,b.to,b.pause]),[[2,6,false],[6,9,true],[9,11,false]]);
+    const resize=editClip(clip,blocks[0],'resize',4);
+    assert.equal(clipPlan(resize).rows[0].end,15);
+    assert.equal(clipPlan(editClip(clip,blocks[1],'resize',-7)).rows[0].end,8);
+    assert.equal(clipPlan(editClip(clip,blocks[1],'shift',2)).rows[0].start,4);
+    assert.equal(editClip(clip,blocks[1],'resize',65535),null);
+    assert.deepEqual(editClip(clip,blocks[1],'move',4).draft.steps.map(s=>s.pause),[0,3]);
+    assert.deepEqual(editClip(clip,blocks[0],'move',6).draft.steps.map(s=>s.length),[3,5]);
+    const loop={...clip,draft:{...clip.draft,playback:settings}};
+    const back=clipBlocks(loop,1,39);
+    assert.equal(back.length,12);
+    assert.equal(back[0].back,true);
+    assert.equal(editClip(loop,back[0],'resize',-1).draft.steps[0].length,6);
+    const row=JSON.parse(JSON.stringify(clipData(resize,8)));
+    const poses=play(clipPlan(resize));
+    const read=(d,n)=>({character:first.character,...poses[n-2]});
+    assert.ok(readClip(row,15,read));
+    assert.ok(!readClip(row,15,(d,n)=>({...read(d,n),x:0})));
+    assert.ok(!readClip(row,14,read));
+    const conflict=staggerMotion(clipPlan(resize),{retime:true,original:15,refining:n=>n<=clip.last,
+      read:(d,n)=>({source:[n===13?13:1,first.character]})});
+    assert.equal(conflict.frame,13);
+    console.log('Direct motion and pause retiming, mirrored handles, stale metadata and key conflicts passed.');
+  }
 }
 
 {

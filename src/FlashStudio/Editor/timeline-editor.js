@@ -7,6 +7,7 @@ import { motionSampler, validProfile, matchesProfile } from './timeline-profiles
 import { presetLibrary } from './timeline-preset-panel.js';
 import { makePreset } from './timeline-presets.js';
 import { staggerMotion } from './timeline-stagger.js';
+import { clipPlan, clipData, readClip } from './timeline-clips.js';
 import { selectCells, offsets, retimePlan } from './timeline-selection.js';
 import { movePoint, splitNear, poseSampler, pathHandles } from './timeline-path.js';
 import { curveEditor, geometry, validGuide } from './timeline-curves.js';
@@ -26,6 +27,7 @@ const canvas = $('canvas');
 const ns = 'http://www.w3.org/2000/svg';
 const messages = {
   fr: {
+    motionLane:'Mouvements', holdLane:'Pause', editLane:'Glisser pour déplacer · Bord pour régler la durée · Maj pour décaler la séquence · Double-clic pour modifier',
     effects:'Effets et fusion', clearFx:'Réinitialiser', filters:'Filtres', colorFx:'Effet de couleur',
     blend:'Mode de fusion', animateFx:'Animer jusqu’à une image', motionFx:'Interpoler les effets des deux poses',
     switchFx:'Bascule (%)', fxHint:'Réglez la pose finale. La bascule détermine quand changer de mode de fusion. Le curseur prévisualise les effets sur la pose actuelle.',
@@ -173,6 +175,7 @@ const messages = {
       t && `${t} texte${t > 1 ? 's modifiés' : ' modifié'}`].filter(Boolean).join(' · '),
   },
   en: {
+    motionLane:'Motions', holdLane:'Pause', editLane:'Drag to move · Drag edge to resize · Shift to slide sequence · Double-click to edit',
     effects:'Effects and blending', clearFx:'Reset', filters:'Filters', colorFx:'Color effect',
     blend:'Blend mode', animateFx:'Animate to frame', motionFx:'Tween effects between poses',
     switchFx:'Switch (%)', fxHint:'Set the final appearance. Switch sets when the blend mode changes. Scrub to preview effects on the current pose.',
@@ -342,7 +345,9 @@ let initialDesign = '', designDirty = false;
 const nativeMasks = new Set();
 const isMask = d => masks.has(d) ? !!masks.get(d).end : nativeMasks.has(d);
 const blocked = depth => hidden.has(depth) || locked.has(depth);
+const motionClips=new Map();
 const controls = { cells:new Map(), selectionVersion:0, order, hidden, locked, blocked, toggle: toggleLayer, reorder: moveLayer,
+  motionClips, retimeClip, openClip, stop:()=>setPlaying(false), fail:message=>state(message??labels.presetBounds,true),
   folders, guides, folded, hiddenGuides, layerNames, isMask, folderAction, guideAction, editGuide,
   allFlagged: (folder, flags) => members(folder).every(d => flags.has(d)) };
 let clipboard, onion = false;
@@ -405,7 +410,7 @@ const savedProfiles = new Map();
 const rulers = new Map();
 let rulerId=0;
 const scopeState = [instances, frameEdits, layout, newLayers, sounds, order, hidden, locked, rulers,
-  folders, guides, folded, hiddenGuides, masks, objectGroups, layerNames, savedProfiles];
+  folders, guides, folded, hiddenGuides, masks, objectGroups, layerNames, savedProfiles, motionClips];
 let pendingNavigation, plane = stage, stageRect;
 const scope = () => trail.at(-1);
 const canEnter = i => i && ['MovieClip','DefineSprite','DefineButton','DefineButton2']
@@ -552,7 +557,7 @@ function loadScope(data, initial) {
     original.set(row.depth,row.keys);
     if (row.keys.some(k=>k[5]>row.depth)) nativeMasks.add(row.depth);
   }
-  if (!restored) restoreDesign(data.design);
+  if (!restored) restoreDesign(data.design,data.count);
   $('mask').hidden=$('guide').hidden=buttonMode;
   for (const id of ['add-frame','add-key','tween','morph','onion-tools','track-tip','play']) $(id).hidden=buttonMode;
   $('name').parentElement.hidden=document.querySelector('[data-label="renameHint"]').hidden=buttonMode;
@@ -680,6 +685,19 @@ function batch(changes, afterSelection) {
   if (objectGroups.size && !changes.some(c=>c.target===objectGroups)) pruneGroups(changes);
   changes = changes.filter(c => JSON.stringify(c.before) !== JSON.stringify(c.after));
   if (!changes.length) return;
+  // An ordinary key edit breaks the link only for the affected range. Undo
+  // restores both the keys and their editable sequence, including in symbols.
+  if (motionClips.size) {
+    const updated=new Set(changes.filter(c=>c.target===motionClips).map(c=>c.id));
+    for (const [id,{item,first,last}] of motionClips) {
+      if (updated.has(id)) continue;
+      if (changes.some(c=>{
+        const value=c.after??c.before;
+        return value?.depth===item.depth && (c.target===layout ||
+          c.target===instances && value.frame>=first && value.frame<=last);
+      })) changes.push(change(motionClips,id,undefined));
+    }
+  }
   for (const c of changes) apply(c, c.after);
   undo.push({ changes, frame, selected, group:[...group], afterSelection });
   let retained = 0;
@@ -1766,6 +1784,13 @@ function designData(depths) {
     }
     // Leave room for number formatting in the native JSON writer (1 MiB).
     let budget=900000-new TextEncoder().encode(JSON.stringify(design)).length;
+    for (const clip of motionClips.values()) if (depths.has(clip.item.depth)) {
+      const row=clipData(clip,depths.get(clip.item.depth));
+      const size=new TextEncoder().encode(JSON.stringify(row)).length+1;
+      if (size>budget) continue;
+      budget-=size;
+      (design.sequences??=[]).push(row);
+    }
     const rows=[];
     for (const {depth,frame,curve} of profiles.values()) if (depths.has(depth)) {
       const row=[depths.get(depth),frame,curve];
@@ -1778,7 +1803,16 @@ function designData(depths) {
   }
   return design;
 }
-function restoreDesign(data) {
+function restoreDesign(data,count) {
+  motionClips.clear();
+  let remaining=100000;
+  if (!buttonMode && Array.isArray(data?.sequences)) for (const row of data.sequences) {
+    if (!original.has(row?.depth) || !Number.isInteger(row.first) || !Number.isInteger(row.last) ||
+        row.first>=row.last || row.last-row.first+1>remaining) continue;
+    remaining-=row.last-row.first+1;
+    const clip=readClip(row,count,(d,n)=>snapshotKey(d,keyAt(original.get(d),n)));
+    if (clip) motionClips.set(key(row.depth,row.first),clip);
+  }
   savedProfiles.clear();
   if (!buttonMode && Array.isArray(data?.tweens)) for (const row of data.tweens) {
     if (!Array.isArray(row)) continue;
@@ -2589,6 +2623,39 @@ function moveKey(depth, from, to) {
   else if (frame === to) present(current, false);
   else request(to);
 }
+function retimeClip(old,next,overwrite=false) {
+  const {depth}=old.item;
+  const id=key(depth,old.first);
+  if (saving || gesture || blocked(depth) || motionClips.get(id)!==old) return labels.blocked;
+  const plan=clipPlan(next);
+  if (!plan) return labels.presetBounds;
+  for (let n=next.first;n<old.first;n++) {
+    const pose=copyPose(depth,n);
+    if (!pose || pose.character!==old.item.character || instances.has(key(depth,n)) || baseKey(depth,n)?.[0]===n)
+      return labels.limit;
+  }
+  const result=staggerMotion(plan,{overwrite,retime:true,original:originalTotal,
+    capacity:100000-instances.size,refining:n=>n<=old.last,
+    read:(d,n)=>({source:baseKey(d,n),prior:instances.get(key(d,n))})});
+  if (result.error) return [result.frame && labels.frame+' '+result.frame,labels[result.error]].filter(Boolean).join(' · ');
+  const changes=result.edits.map(edit=>change(instances,key(depth,edit.frame),edit));
+  const nextId=key(depth,next.first);
+  if (nextId!==id) changes.push(change(motionClips,id,undefined));
+  changes.push(change(motionClips,nextId,{...next,last:plan.last}));
+  if (result.last>total) changes.push(change(frameEdits,'added',result.last-originalTotal));
+  batch(changes);
+  updateFrameCount();
+  if (current?.frame===frame) present(current,false);
+  select(depth);
+}
+function openClip(clip,index) {
+  if (saving || gesture || blocked(clip.item.depth)) return;
+  setPlaying(false);
+  const {item,start,draft}=clip;
+  presetLibrary({labels,items:[item],first:start,initial:structuredClone(draft),step:index,version:swfVersion,
+    preview:{fps,source:d=>layers.get(d)?.firstElementChild,base:()=>item},
+    accept:(_,overwrite,data)=>retimeClip(clip,{...clip,draft:structuredClone(data)},overwrite)});
+}
 let motion;
 function openSequence(currentPreset) {
   const targets=selectedItems();
@@ -2604,7 +2671,7 @@ function openSequence(currentPreset) {
   const fromDraft=plan=>currentPreset && plan.spans[0].preset===currentPreset;
   const preview={fps,source:depth=>layers.get(depth)?.firstElementChild,
     base:plan=>fromDraft(plan)?{...items[0],...motion.start}:plan.rows[0].item};
-  presetLibrary({labels,first:frame,items,currentPreset,preview,version:swfVersion,accept:(plan,overwrite)=>{
+  presetLibrary({labels,first:frame,items,currentPreset,preview,version:swfVersion,accept:(plan,overwrite,data)=>{
     if (items.some(i=>blocked(i.depth))) return labels.blocked;
     const active=fromDraft(plan);
     if (active) plan.rows[0].item=preview.base(plan);
@@ -2615,6 +2682,9 @@ function openSequence(currentPreset) {
     if (result.error) return [result.depth && labels.depth+' '+result.depth,
       result.frame && labels.frame+' '+result.frame,labels[result.error]].filter(Boolean).join(' · ');
     const changes=result.edits.map(edit=>change(instances,key(edit.depth,edit.frame),edit));
+    const snapshot=structuredClone(data);
+    for (const {item,start} of plan.rows) changes.push(change(motionClips,key(item.depth,start),
+      {item,start,first:start,last:plan.last,draft:snapshot}));
     if (currentPreset) $('motion').close();
     if (result.last>total) changes.push(change(frameEdits,'added',result.last-originalTotal));
     batch(changes);

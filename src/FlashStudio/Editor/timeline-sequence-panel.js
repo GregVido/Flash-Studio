@@ -139,7 +139,7 @@ export function sequencePanel({labels,items,first,select,preview}) {
   };
   $('sequence').oninput=refresh;
   return {choose,schedule,refresh,draft,pause:player.pause,
-    restore(data) {
+    restore(data,index=0) {
       steps.length=0;
       for (const step of data.steps) steps.push(step);
       $('gap').value=data.gap;
@@ -150,7 +150,7 @@ export function sequencePanel({labels,items,first,select,preview}) {
       $('cycles').disabled=data.playback.mode==='once';
       $('cycles').value=$('cycles').disabled?1:cycles;
       $('overwrite').checked=false;
-      render(0);
+      render(index);
     },
     entry(preset,button) {
       const pair=document.createElement('article');
