@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { lassoTest, shiftNodes, roundCorners, removeAnchor } from "../src/FlashStudio/Editor/shape-paths.js";
 import { combineShapes } from "../src/FlashStudio/Editor/shape-regions.js";
+import { eraseShapes } from "../src/FlashStudio/Editor/shape-eraser.js";
 import {
     around, bendEdge, bounds, closestEdge, components, fillPath, penEdges, pencilEdges, primitive,
     solid, splitEdge, transform, transformAffine
@@ -14,6 +15,49 @@ const makeBox = (x, y, width, height) => primitive("rectangle", [x, y], [x + wid
     .map(edge => [...edge, 1, 0, 0, 0]);
 
 const area = edges => Math.abs(edges.reduce((sum, [[x,y],[a,b]]) => sum + x*b - y*a, 0) / 2);
+{
+    const erase = (model, points, mode = "all", selectionOnly = false, diameter = 40) =>
+        eraseShapes(model, components(model.edges), new Set([0]), points, {diameter, mode, selectionOnly});
+    const square = makeBox(0,0,500,500);
+    const shape = { edges:square, version:4, flags:0, fills:[null,paint], strokes:[null] };
+    const original = structuredClone(shape);
+    const tap = erase(shape,[[150,150]]);
+    assert.ok(area(tap.edges) > 248700 && area(tap.edges) < 248850);
+    assert.equal(components(tap.edges).length,1);
+    assert.equal(erase(shape, [[5000,40]]),undefined);
+    assert.equal(erase({...shape,...tap}, [[150,150]],"all",false,10),undefined);
+    const stroke = [[250,-100],[250,600]];
+    const split = erase(shape,stroke);
+    assert.equal(components(split.edges).length,2);
+    assert.equal(area(split.edges),230000);
+    assert.deepEqual(erase(shape,[[250,250]],"all",false,900).edges,[]);
+    assert.equal(area(erase(shape,[...stroke,...stroke.slice().reverse()]).edges),230000);
+    const rear = square.map(e=>[...e.slice(0,6),1]);
+    const protectedShape = erase({...shape,edges:[...square,...rear]},stroke,"all",true);
+    assert.deepEqual(protectedShape.edges.slice(-4),rear);
+    assert.equal(area([...protectedShape.selection]),230000);
+    assert.deepEqual(shape,original);
+    const outline = { width:80, flags:0, miter:1024, paint:solid() };
+    const lined = { ...shape, edges:square.map(e=>[...e.slice(0,5),1,0]), strokes:[null,outline] };
+    const fills = erase(lined,stroke,"fills");
+    assert.equal(fills.edges.filter(e=>e[5]).length,4);
+    assert.equal(area(fills.edges.filter(e=>e[3])),230000);
+    const ink = erase(lined,stroke,"strokes");
+    assert.deepEqual(ink.edges.filter(e=>e[3]===1),square);
+    assert.equal(ink.fills.length,3);
+    assert.deepEqual(ink.fills[2].color,outline.paint.color);
+    assert.equal(erase({...lined,...ink},[[90,0]],"fills",false,20).edges.filter(e=>e[3]===2).length,
+        ink.edges.filter(e=>e[3]===2).length);
+    assert.ok(erase({...lined,...ink},[[90,0]],"strokes"));
+    // Erase a hole away from the centre of a wide variable-width stroke.
+    const brush = { ...shape, edges:[[[0,0],[1000,0],null,0,0,1,0]],
+        strokes:[null,{...outline,profile:[{at:.5,left:150,right:50}]}] };
+    const notch = erase(brush,[[500,90]],"strokes");
+    assert.ok(notch.edges.every(e=>!e[5]));
+    assert.equal(components(notch.edges).length,1);
+    assert.equal(erase(brush,[[500,-90]],"strokes"),undefined);
+    console.log("OK — eraser taps, sweeping, backtracking, protected layers, fills, strokes and asymmetric brushes");
+}
 {
     const base = makeBox(0,0,100,100);
     const top = makeBox(40,20,90,120).map(([a,b]) => [b,a,null,0,2,0,1]);

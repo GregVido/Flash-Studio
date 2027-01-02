@@ -112,6 +112,7 @@ Dans **Disposition des panneaux**, détache la bibliothèque, les tags, les memb
 | --- | --- |
 | **C** · Lasso | Entoure les sommets des formes à sélectionner. Maintiens **Maj** pour ajouter ou **Alt** pour retirer. |
 | **V** · Formes | Sélectionne plusieurs surfaces avec **Maj + clic**. **Fusionner** reprend le style du fond, **Soustraire** y creuse les formes du dessus et **Intersection** garde la zone commune. **Découper** sélectionne le morceau détaché pour le déplacer (DefineShape 2 et suivants). |
+| **E** · Gomme vectorielle | Règle le diamètre et gomme tout, les remplissages ou les traits. **Sélection seule** protège les autres éléments. Maintiens **Maj** au départ pour gommer en ligne droite, **Échap** pour annuler le geste ou **Alt + clic** pour supprimer un élément entier. Les traits entamés deviennent des contours remplis dans le SWF. |
 | **A** · Sommets | Sélectionne plusieurs sommets avec **Maj + clic**, puis déplace-les à la souris ou avec les flèches. Règle le rayon et clique sur **Arrondir** aux jonctions droites de même style. **Redresser** aplatit les courbes. **Suppr** retire un sommet compatible. |
 | **Q** · Transformation | Déplace le pivot rond avant de tourner. Maintiens **Maj** pour tourner par pas de 15° ou **Ctrl** en faisant glisser une poignée latérale pour incliner. |
 

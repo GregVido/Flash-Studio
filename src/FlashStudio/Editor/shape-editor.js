@@ -4,6 +4,7 @@ import {
 } from "./shape-geometry.js";
 import { icon, locale, tools } from "./shape-ui.js";
 import { combineShapes } from "./shape-regions.js";
+import { acceptsEraser, eraseShapes } from "./shape-eraser.js";
 import { lassoTest, shiftNodes, roundCorners, removeAnchor } from "./shape-paths.js";
 import {
     bakeWidthProfiles, measureStroke, nearestStrokePoint, outlinePath, strokeOutline, strokePoint,
@@ -17,6 +18,7 @@ const bridge = window.chrome?.webview;
 const shortcuts = Object.fromEntries(tools.flatMap(([, set]) => Object.entries(set).map(([name, key]) => [key.toLowerCase(), name])));
 const drawnTools = new Set(["pen", "pencil", "brush", "line", "rectangle", "rounded", "ellipse", "polygon", "star"]);
 const options = { fill: solid(), stroke: solid([25, 75, 81, 255]), thickness: 20, brushSize: 120, sides: 5, radius: 160, grid: 200 };
+const eraser = { diameter:240, mode:"all", selectionOnly:false };
 let language = locale.fr;
 let model, textures, groups = [], selected, selectedIds = new Set(), currentFill, currentStroke, clipboard;
 let view, tool = "select", gesture, anchors = [], space = false, saving = false;
@@ -209,6 +211,7 @@ function drawSelection() {
     const group = findGroup();
     selection.removeAttribute("transform");
     selection.replaceChildren();
+    if (tool === "erase" && !eraser.selectionOnly) return;
     if (view && tool === "variableWidth") {
         drawWidthControls();
         return;
@@ -708,7 +711,7 @@ function render() {
 
 function setToggle(button, value) { button.setAttribute("aria-pressed", value); }
 
-function editRegions(operation) {
+function editRegions(operation, emptyMessage = language.noOverlap) {
     if (!model || gesture || saving) return;
     let result;
     try { result = operation(); }
@@ -717,10 +720,11 @@ function editRegions(operation) {
         notice(error instanceof RangeError ? language.limitReached : language.invalid, true);
         return;
     }
-    if (!result) return notice(language.noOverlap, true);
+    if (!result) return emptyMessage ? notice(emptyMessage, true) : hint();
     hint();
     commit(() => {
         model.edges = result.edges;
+        if (result.fills) model.fills = result.fills;
         selectedIds = new Set();
         model.edges.forEach((edge,i) => { if (result.selection.has(edge)) selectedIds.add(i); });
         selected = currentFill = currentStroke = pivot = undefined;
@@ -784,6 +788,18 @@ function renderToolOptions() {
         if (tool === "polygon" || tool === "star")
             bar.append(input(language[tool === "star" ? "branches" : "sides"], "number", options.sides, value => { options.sides = value; },
                 { min: 3, max: 32, step: 1 }));
+    }
+    if (tool === "erase") {
+        const modes = ["all", "fills", "strokes"];
+        bar.append(input(language.diameter, "number", inPixels(eraser.diameter),
+            value => { eraser.diameter = toTwips(value); }, { min:1, max:512, step:.5 }),
+        choice(language.eraseMode, modes.map((name,i) => [i,language[name]]), modes.indexOf(eraser.mode),
+            i => { eraser.mode = modes[i]; }),
+        input(language.selectionOnly, "checkbox", "", value => {
+            eraser.selectionOnly = value;
+            drawSelection();
+            hint();
+        }, { checked:eraser.selectionOnly }));
     }
     if (tool === "variableWidth") widthOptions(bar);
     if (showGrid || snap)
@@ -1184,6 +1200,51 @@ function capture(event, data) {
     canvas.setPointerCapture(event.pointerId);
 }
 
+function eraserCursor(at) {
+    let ring = transient.querySelector(".eraser-ring");
+    if (!ring) {
+        ring = svg("g", {class:"eraser-ring", fill:"none"});
+        for (const [stroke, width] of [["#151515",3],["white",1.3]]) {
+            ring.append(svg("circle", {stroke, "stroke-width":width, "vector-effect":"non-scaling-stroke"}));
+        }
+        transient.replaceChildren(ring);
+    }
+    ring.setAttribute("transform", "translate(" + at.join(" ") + ")");
+    for (const circle of ring.children) circle.setAttribute("r", eraser.diameter/2);
+}
+
+function beginErase(event, from) {
+    if (eraser.selectionOnly && !selectedIds.size) return notice(language.pickToErase,true);
+    // The mask is only a drag preview. Commit one vector difference on
+    // release, or remove the mask without touching the model on Escape.
+    const [x,y,width,height] = view;
+    const mask = svg("mask", { id:"eraser-mask", maskUnits:"userSpaceOnUse", x,y,width,height });
+    const path = svg("path", { stroke:"black", fill:"none", "stroke-width":eraser.diameter,
+        "stroke-linecap":"round", "stroke-linejoin":"round" });
+    mask.append(svg("rect",{x,y,width,height,fill:"white"}),
+        svg("circle",{cx:from[0],cy:from[1],r:eraser.diameter/2,fill:"black"}),path);
+    definitions.append(mask);
+    const targets = eraser.mode === "all" && !eraser.selectionOnly ? [drawing] :
+        [...drawing.children].filter(({dataset:d}) =>
+            (!eraser.selectionOnly || selectedIds.has(+d.group)) &&
+            acceptsEraser(eraser.mode, d.stroke || model.fills[d.fill]?.outlinedStroke));
+    for (const node of targets) node.setAttribute("mask","url(#eraser-mask)");
+    capture(event, { mode:"erase", from, points:[from], mask, path, targets, straight:event.shiftKey });
+    eraserCursor(from);
+}
+
+function erasePoint(drag, at) {
+    if (drag.straight) drag.points.length = 1;
+    if (!equalPoint(at, drag.points.at(-1))) {
+        if (drag.points.length >= 4096) drag.points = drag.points.filter((_, i) => i%2 === 0);
+        drag.points.push(at);
+    }
+}
+
+canvas.addEventListener("pointerleave", () => {
+    if (tool === "erase" && !gesture) transient.replaceChildren();
+});
+
 canvas.addEventListener("pointerdown", event => {
     if (!model || !view || saving || gesture || event.button > 1) return;
     const from = location(event, true), raw = location(event);
@@ -1214,7 +1275,8 @@ canvas.addEventListener("pointerdown", event => {
     }
     else if (tool === "eyedropper") pickStyle(hit);
     else if (tool === "erase") {
-        if (hit) removeSelection(new Set([hitId]));
+        if (!event.altKey) beginErase(event,raw);
+        else if (hit && (!eraser.selectionOnly || selectedIds.has(hitId))) removeSelection(new Set([hitId]));
     } else if (tool === "bucket") {
         if (hit) applyFill(groups.find(group => group.id === hitId), Number(hit.dataset.fill) || 0);
     } else if (tool === "split") {
@@ -1269,9 +1331,10 @@ const rectangleBounds = (from, to) => [Math.min(from[0], to[0]), Math.min(from[1
 
 canvas.addEventListener("pointermove", event => {
     if (!model || !view) return;
-    const at = location(event, true);
+    const at = location(event, tool !== "erase");
     $("cursor").textContent = `X ${inPixels(at[0])}  Y ${inPixels(at[1])}`;
     if (!gesture) {
+        if (tool === "erase") eraserCursor(at);
         if (tool === "pen" && anchors.length) previewPen([...anchors, { point: at }]);
         if (tool === "variableWidth") {
             const node = event.target.closest("[data-run]");
@@ -1291,6 +1354,11 @@ canvas.addEventListener("pointermove", event => {
     const drag = gesture;
     if (drag.pointer !== event.pointerId) return;
     switch (drag.mode) {
+    case "erase":
+        erasePoint(drag,at);
+        eraserCursor(at);
+        drag.path.setAttribute("d","M"+drag.points.join("L"));
+        break;
     case "pivot":
         pivot=at;
         drawSelection();
@@ -1365,6 +1433,10 @@ function cancelGesture() {
     transient.replaceChildren();
     delete canvas.dataset.panning;
     if (!previous) return;
+    if (previous.mode === "erase") {
+        for (const node of previous.targets) node.removeAttribute("mask");
+        previous.mask.remove();
+    }
     if (previous.mode === "node") {
         cancelAnimationFrame(previous.raf);
         for (const [node, path] of previous.originals ?? []) node.setAttribute("d", path);
@@ -1387,6 +1459,13 @@ canvas.addEventListener("pointerup", event => {
     if (!gesture || gesture.pointer !== event.pointerId) return;
     const drag = gesture, at = location(event, true);
     cancelGesture();
+    if (drag.mode === "erase") {
+        const end = location(event);
+        erasePoint(drag,end);
+        editRegions(() => eraseShapes(model, groups, selectedIds, drag.points, eraser), null);
+        eraserCursor(end);
+        return;
+    }
     if (drag.mode==="pivot") {
         pivot=at;
         drawSelection();
@@ -1567,6 +1646,13 @@ window.addEventListener("keydown", event => {
     if (gesture && key !== "escape") return;
     if (command && key === "s") { event.preventDefault(); save(); return; }
     if (event.target.matches("input, select, textarea")) return;
+    if (!command && tool === "erase" && (key === "[" || key === "]")) {
+        event.preventDefault();
+        eraser.diameter = Math.max(20, Math.min(10240, eraser.diameter + (key === "[" ? -20 : 20)));
+        for (const circle of transient.querySelectorAll(".eraser-ring circle")) circle.setAttribute("r", eraser.diameter/2);
+        renderToolOptions();
+        return;
+    }
     if (command) {
         const actions = {
             z: () => event.shiftKey ? changeHistory(redo, undo) : changeHistory(undo, redo), y: () => changeHistory(redo, undo),
