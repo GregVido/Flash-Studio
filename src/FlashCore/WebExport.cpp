@@ -11626,6 +11626,7 @@ struct Packages
     };
     Visuals* visuals{};
     WebBackend backend{};
+    bool english{};
 };
 
 struct WorkspaceMovie
@@ -11889,11 +11890,50 @@ std::filesystem::path film_wasm(std::filesystem::path page)
     return page.replace_extension(".wasm");
 }
 
+// A host substitution is actionable even when all methods converted. Keep
+// these notes separate from omissions and from the CLI failure exit code.
+void report_adaptations(ExportReport& report, const web::WasmProgram& wasm, bool english)
+{
+    const auto note = [&](std::initializer_list<std::string_view> names, const char* en, const char* fr)
+    {
+        std::string used;
+        for (const auto name : names)
+            if (wasm.platform_types.contains(name))
+            {
+                if (!used.empty()) used += ", ";
+                used += name;
+            }
+        if (!used.empty()) report.adaptations.push_back((english ? "[Browser adaptation] " : "[Adaptation web] ") +
+            used + " → " + (english ? en : fr));
+    };
+    note({"Socket", "XMLSocket"},
+        "WebSocket. Map the host and port in __flashstudio/network.json (sockets) to a WebSocket endpoint or TCP bridge.",
+        "WebSocket. Associez l’hôte et le port dans __flashstudio/network.json (sockets) à un serveur WebSocket ou à une passerelle TCP.");
+    note({"SecureSocket"}, "WebSocket Secure. Configure a wss:// route in __flashstudio/network.json.",
+        "WebSocket sécurisé. Configurez une route wss:// dans __flashstudio/network.json.");
+    note({"LocalConnection"}, "BroadcastChannel. Pages must share the same browser origin and storage partition.",
+        "BroadcastChannel. Les pages doivent partager la même origine et la même partition de stockage.");
+    note({"SharedObject"}, "Browser storage for local data. Saves are scoped to this site and browser profile.",
+        "Stockage du navigateur pour les données locales. Les sauvegardes dépendent du site et du profil utilisé.");
+    note({"NetConnection"}, "RTMP connections require a WebSocket bridge. Check __flashstudio/network.json if using RTMP.",
+        "Les connexions RTMP nécessitent une passerelle WebSocket. Vérifiez __flashstudio/network.json si vous utilisez RTMP.");
+    note({"URLLoader", "URLStream"}, "Browser HTTP requests. Cross-origin servers must allow CORS or use a configured proxy.",
+        "Requêtes HTTP du navigateur. Les serveurs externes doivent autoriser CORS ou passer par un proxy configuré.");
+    note({"Camera", "Microphone"}, "Browser media capture. Use HTTPS or localhost and allow device access.",
+        "Capture multimédia du navigateur. Utilisez HTTPS ou localhost et autorisez le périphérique.");
+    note({"FileReference", "FileReferenceList"}, "Browser file picker and downloads. Start them from a user gesture.",
+        "Sélecteur de fichiers et téléchargements du navigateur. Déclenchez-les depuis une action de l’utilisateur.");
+    note({"ExternalInterface"}, "JavaScript bridge. Provide the expected callbacks in the host page.",
+        "Passerelle JavaScript. Fournissez les fonctions attendues dans la page hôte.");
+}
+
 std::string export_notes(const ExportReport& report)
 {
     std::string notes;
     for (const auto& error : report.errors)
         notes += "• " + error + '\n';
+    for (const auto& warning : report.adaptations)
+        notes += "• " + warning + '\n';
     return notes;
 }
 
@@ -11951,6 +11991,8 @@ ExportReport write_package(const Movie& movie, const std::filesystem::path& sour
                         packages.destination / film_wasm(film_page(path.lexically_relative(packages.root)));
                     const auto converted = write_package(child, path, target, packages, child_module);
                     report.files += converted.files;
+                    for (const auto& warning : converted.adaptations)
+                        report.adaptations.push_back(reference + " · " + warning);
                     if (converted.failed)
                         web::omission(report, std::format("Dépendance {} : {} points de portage.", reference, converted.failed));
                 }
@@ -12121,6 +12163,7 @@ ExportReport write_package(const Movie& movie, const std::filesystem::path& sour
         script += "document.currentScript.dispatchEvent(new CustomEvent(\"flashstudio-movie\", {detail: {actions, definitions}}));\n})();\n";
         std::filesystem::create_directories(module.parent_path());
         write_file(module, wasm.movie(scene, script));
+        report_adaptations(report, wasm, packages.english);
         ++report.files;
     }
     return report;
@@ -12451,7 +12494,7 @@ ExportReport export_html5_movie(const Movie* provided, std::string_view title, c
         opened.emplace(Movie::open_for_conversion(input));
     const auto& movie = provided ? *provided : *opened;
     log.step = log.english ? "Convert movie and dependencies" : "Convertir le film et ses dépendances";
-    Packages packages{std::move(root), log.destination, {}, 0, 0, nullptr, log.backend};
+    Packages packages{std::move(root), log.destination, {}, 0, 0, nullptr, log.backend, log.english};
     const std::filesystem::path main_bundle = "__flashstudio/movies/00001";
     packages.expanded = movie.header().expanded_size;
     if (!input.empty())
@@ -12481,6 +12524,11 @@ ExportReport export_html5_movie(const Movie* provided, std::string_view title, c
     write_web_catalog(packages.destination, entry, routes, runtime.project_routes);
     const auto summary = std::format("{} {}.\n", report.failed, log.english ? "porting notes" : "points de portage signalés");
     auto details = summary;
+    for (const auto& warning : report.adaptations)
+    {
+        details += "- " + warning + '\n';
+        log.details += utf8_path(entry) + " · " + warning + '\n';
+    }
     if (!log.english)
         for (const auto& error : report.errors)
             details += "- " + error + '\n';
@@ -12509,7 +12557,8 @@ ExportReport export_html5(const Movie& movie, const std::filesystem::path& desti
     if (details)
     {
         const auto notes = export_notes(report);
-        details({0, report.failed ? WebExportStage::partial : WebExportStage::finished, 100, notes, report.failed});
+        const auto issues = report.failed + report.adaptations.size();
+        details({0, issues ? WebExportStage::partial : WebExportStage::finished, 100, notes, issues});
     }
     return report;
 }
@@ -12689,7 +12738,7 @@ WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::spa
                 }
                 const auto write = [&]
                 {
-                    Packages packages{plan.project, shared, {}, 0, 0, &visuals, log.backend};
+                    Packages packages{plan.project, shared, {}, 0, 0, &visuals, log.backend, english};
                     const auto module = log.backend == WebBackend::webassembly ? output / film_wasm(job.page) : std::filesystem::path{};
                     return write_package(*movie, job.path, job.package, packages, module, url_path(job.url), digest_text(signature), update);
                 };
@@ -12724,8 +12773,9 @@ WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::spa
                 const auto& report = result.reused ? *result.reused : result.conversion;
                 const auto failed = !result.error.empty();
                 const auto notes = failed ? result.error : export_notes(report);
-                updates({index, failed ? WebExportStage::failed : report.failed ? WebExportStage::partial : WebExportStage::finished,
-                    100, notes, report.failed});
+                const auto issues = report.failed + report.adaptations.size();
+                updates({index, failed ? WebExportStage::failed : issues ? WebExportStage::partial : WebExportStage::finished,
+                    100, notes, issues});
             }
             if (progress)
             {
@@ -12786,6 +12836,16 @@ WebWorkspaceReport export_html5_selection(const WebWorkspacePlan& plan, std::spa
                 (jobs[start].path != selected && std::ranges::distance(job.page) < std::ranges::distance(jobs[start].page)))
                 start = index;
             ++report.converted;
+            if (!conversion.adaptations.empty())
+            {
+                if (!conversion.failed) ++report.adapted_only;
+                for (const auto& warning : conversion.adaptations)
+                {
+                    const auto line = utf8_path(job.page) + " · " + warning + '\n';
+                    details += "- " + line;
+                    log.details += line;
+                }
+            }
             if (conversion.failed)
             {
                 ++report.partial;

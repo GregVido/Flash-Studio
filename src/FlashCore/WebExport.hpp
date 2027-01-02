@@ -62,6 +62,7 @@ struct WebFunction
 
 struct WebScope
 {
+    WasmProgram* wasm{};
     std::set<std::string, std::less<>> fields, methods, statics, types;
     std::string owner, package;
     bool constructor{}, static_method{}, lowered_flow{};

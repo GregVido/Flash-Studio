@@ -209,6 +209,7 @@ struct ExportReport
     std::size_t failed = 0;
     std::vector<std::string> errors;
     std::filesystem::path log_file;
+    std::vector<std::string> adaptations;
 };
 
 unsigned frame_count(const Movie& movie, std::optional<std::size_t> sprite = {});
@@ -250,6 +251,7 @@ struct WebWorkspaceReport
 {
     std::size_t converted{}, partial{}, failed{};
     std::filesystem::path log_file;
+    std::size_t adapted_only{};
 };
 using WebMovieOverrides = std::vector<std::pair<std::filesystem::path, std::shared_ptr<const Movie>>>;
 struct WebWorkspaceMovie

@@ -2822,7 +2822,7 @@ fire_and_forget Workspace::export_folder_html5()
     else
     {
         auto message = format_message(L"Espace HTML5 exporté dans {} · {} films · {} avec avertissements · {} échecs",
-            target.wstring(), report.converted, report.partial, report.failed);
+            target.wstring(), report.converted, report.partial + report.adapted_only, report.failed);
         if (!report.log_file.empty())
         {
             const auto& log = report.log_file;
@@ -2931,7 +2931,8 @@ fire_and_forget Workspace::export_all(ExportKind kind, std::wstring visual_forma
     }
     else if (html5)
     {
-        auto message = format_message(L"Projet HTML5 exporté dans {} · {} avertissements", target.wstring(), report.failed);
+        auto message = format_message(L"Projet HTML5 exporté dans {} · {} avertissements", target.wstring(),
+            report.failed + report.adaptations.size());
         if (report.log_file.empty())
             message += L" · LISEZ-MOI.txt";
         else

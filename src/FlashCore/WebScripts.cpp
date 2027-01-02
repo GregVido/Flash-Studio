@@ -100,6 +100,9 @@ WebClass compile_class(const AbcModule& abc, const AbcClass& type, WebScope scop
     ExportReport& report, std::set<unsigned>& translated, WasmProgram* wasm)
 {
     WebClass output;
+    scope.wasm = wasm;
+    if (wasm && type.base.starts_with("flash."))
+        wasm->platform_types.insert(type.base.substr(type.base.find_last_of('.') + 1));
     output.base = type.base;
     output.sealed = type.sealed;
     output.interfaces = type.interfaces;

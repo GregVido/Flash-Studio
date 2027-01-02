@@ -153,6 +153,8 @@ Folder names and saved guides stay on this PC, keyed by file path and symbol. Th
 
 Set language and theme in **Settings**. For connected HTML5 projects, keep `flashstudio-network.json` in the source folder. The export’s readme and `export-html5.log` describe setup and porting notes.
 
+Select a WASM movie in **HTML5 builds** to see its **browser adaptations**. For example, `Socket` and `XMLSocket` use WebSocket. Configure the route in `__flashstudio/network.json`. The log distinguishes these warnings from incomplete conversions. Adaptations alone keep the CLI exit code at zero.
+
 </details>
 
 <a id="animate"></a>

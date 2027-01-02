@@ -213,6 +213,14 @@ class Compiler
 {
     std::vector<std::string_view> tokens_;
     const WebScope& scope_;
+    std::set<std::string, std::less<>> platform_types_;
+    std::string platform_name(std::string_view name)
+    {
+        // Record only resolved platform bindings, never string constants,
+        // local identifiers or user-defined classes with a matching name.
+        if (scope_.wasm) platform_types_.emplace(name.substr(name.find_last_of('.') + 1));
+        return json_string(name);
+    }
     std::map<std::string_view, std::string_view> locals_;
     std::size_t cursor_{};
     unsigned depth_{}, loops_{}, switches_{}, indent_{};
@@ -437,7 +445,7 @@ class Compiler
                 std::string_view(type_name).starts_with("adobe.utils.")))
             {
                 auto args = arguments(")");
-                return {"clip.native(" + json_string(native) + (args.empty() ? "" : ", " + args) + ')'};
+                return {"clip.native(" + platform_name(native) + (args.empty() ? "" : ", " + args) + ')'};
             }
             fail(std::format("Construction de {} à porter", type_name));
         }
@@ -544,7 +552,7 @@ class Compiler
                 if (const auto platform = flash_constant_type(qualified); !platform.empty())
                 {
                     for (std::size_t i = 0; i < offset + 2; ++i) take();
-                    return {"clip.nativeSymbol(" + json_string(platform) + ')'};
+                    return {"clip.nativeSymbol(" + platform_name(platform) + ')'};
                 }
             }
         }
@@ -573,7 +581,7 @@ class Compiler
             "ApplicationDomain", "getDefinitionByName", "getQualifiedClassName", "describeType", "System", "Capabilities", "ExternalInterface", "BitmapDataChannel",
             "Utils3D", "SharedObject", "Context3DRenderMode", "Context3DProfile", "Context3DClearMask",
             "Context3DTriangleFace", "Context3DVertexBufferFormat", "EventPhase", "Accessibility", "TextRenderer"}))
-            return {"clip.nativeSymbol(" + json_string(id) + ')'};
+            return {"clip.nativeSymbol(" + platform_name(id) + ')'};
         if (id == "Function" && peek() != "(")
             return {"clip.nativeSymbol(\"Function\")"};
         if (in(id, {"XML", "XMLList"}) && peek() == "(")
@@ -616,7 +624,7 @@ class Compiler
         if (scope_.statics.contains(id))
             return {"clip.staticView[" + json_string(id) + ']', {}, true};
         if (const auto platform = flash_constant_type(id); !platform.empty())
-            return {"clip.nativeSymbol(" + json_string(platform) + ')'};
+            return {"clip.nativeSymbol(" + platform_name(platform) + ')'};
         fail(std::format("Référence {} à porter", id));
     }
 
@@ -1083,6 +1091,7 @@ public:
         name();
         auto compiled = function(true);
         if (!peek().empty()) fail("Source supplémentaire après la fonction");
+        if (scope_.wasm) scope_.wasm->platform_types.merge(platform_types_);
         return compiled;
     }
 };

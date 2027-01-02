@@ -17,11 +17,24 @@ std::string number(double value)
     return std::format("{:.17g}", value);
 }
 
-std::string read_value(Reader& args)
+struct Bindings
 {
-    switch (args.u8())
+    std::span<const std::string> pool;
+    std::vector<std::string> owned;
+    std::string pushed;
+};
+
+std::string read_value(Reader& args, Bindings& bindings)
+{
+    bindings.pushed.clear();
+    const auto kind = args.u8();
+    switch (kind)
     {
-    case 0: return json_string(args.cstring());
+    case 0:
+    {
+        bindings.pushed = args.cstring();
+        return json_string(bindings.pushed);
+    }
     case 1: return number(std::bit_cast<float>(args.u32()));
     case 2: return "null";
     case 3: return "undefined";
@@ -33,16 +46,30 @@ std::string read_value(Reader& args)
         return number(std::bit_cast<double>((std::uint64_t{high} << 32) | args.u32()));
     }
     case 7: return std::to_string(std::bit_cast<std::int32_t>(args.u32()));
-    case 8: return std::format("e.constants[{}]", args.u8());
-    case 9: return std::format("e.constants[{}]", args.u16());
+    case 8: case 9:
+    {
+        const unsigned index = kind == 8 ? args.u8() : args.u16();
+        if (index < bindings.pool.size() && bindings.pool[index].size() <= 64)
+            bindings.pushed = bindings.pool[index];
+        return std::format("e.constants[{}]", index);
+    }
     default: throw std::runtime_error("Type de valeur AVM1 inconnu.");
     }
 }
 
-std::string compile(ByteView bytes, unsigned depth, WasmProgram* wasm, bool shared_stack = false, std::size_t catchSize = 0);
+std::string compile(ByteView bytes, unsigned depth, WasmProgram* wasm, std::span<const std::string> pool = {},
+    bool shared_stack = false, std::size_t catchSize = 0);
 
-std::string instruction(const script::Avm1Action& action, unsigned depth, WasmProgram* wasm)
+std::string instruction(const script::Avm1Action& action, unsigned depth, WasmProgram* wasm, Bindings& bindings)
 {
+    // A name consumed by GetVariable or NewObject is a potential host binding.
+    // A literal in a trace or an unused entry in the constant pool is not.
+    const auto& binding = bindings.pushed;
+    if (wasm && (action.code == 0x1C || action.code == 0x40) &&
+        (binding == "XMLSocket" || binding == "LocalConnection" || binding == "NetConnection" ||
+         binding == "SharedObject" || binding == "Camera" || binding == "Microphone" || binding == "FileReference"))
+        wasm->platform_types.insert(binding);
+    bindings.pushed.clear();
     Reader args(action.args);
     const auto binary = [](std::string_view op, std::string_view cast = "")
     {
@@ -151,11 +178,15 @@ std::string instruction(const script::Avm1Action& action, unsigned depth, WasmPr
     {
         std::string result = "e.constants = [";
         const auto count = args.u16();
+        bindings.owned.clear();
         for (unsigned i = 0; i < count; ++i)
         {
             if (i) result += ", ";
-            result += json_string(args.cstring());
+            auto text = args.cstring();
+            result += json_string(text);
+            if (wasm) bindings.owned.push_back(std::move(text));
         }
+        bindings.pool = bindings.owned;
         return result + "];\n";
     }
     case 0x89: return std::format("e.strict = {};\n", args.u8() ? "true" : "false");
@@ -172,14 +203,14 @@ std::string instruction(const script::Avm1Action& action, unsigned depth, WasmPr
         }
         parameters += ']';
         auto value = std::format("e.function({}, {}, {}, e => {{\n{}}})",
-            parameters, fn.flags, action.code == 0x8E ? "true" : "false", compile(fn.body, depth + 1, wasm));
+            parameters, fn.flags, action.code == 0x8E ? "true" : "false", compile(fn.body, depth + 1, wasm, bindings.pool));
         if (fn.name.empty()) return "s.push(" + value + ");\n";
         return "e.define(" + json_string(fn.name) + ", " + value + ");\n";
     }
     case 0x8F:
     {
         const auto& handler = *action.handler;
-        auto result = "try {\n" + compile(action.nested, depth + 1, wasm, true,
+        auto result = "try {\n" + compile(action.nested, depth + 1, wasm, bindings.pool, true,
             handler.caught ? handler.caught->size() : 0) + '}';
         if (handler.caught)
         {
@@ -188,24 +219,24 @@ std::string instruction(const script::Avm1Action& action, unsigned depth, WasmPr
                 result += std::format("e.registers[{}] = caught;\n", *handler.reg);
             else
                 result += "e.define(" + json_string(handler.name) + ", caught);\n";
-            result += compile(*handler.caught, depth + 1, wasm, true) + '}';
+            result += compile(*handler.caught, depth + 1, wasm, bindings.pool, true) + '}';
         }
         if (handler.cleanup || !handler.caught)
-            result += " finally {\n" + (handler.cleanup ? compile(*handler.cleanup, depth + 1, wasm, true) : "") + '}';
+            result += " finally {\n" + (handler.cleanup ? compile(*handler.cleanup, depth + 1, wasm, bindings.pool, true) : "") + '}';
         return result + '\n';
     }
     case 0x94:
-        return "e.pushScope(s.pop());\ntry {\n" + compile(action.nested, depth + 1, wasm, true) +
+        return "e.pushScope(s.pop());\ntry {\n" + compile(action.nested, depth + 1, wasm, bindings.pool, true) +
             "} finally { e.popScope(); }\n";
     case 0x96:
     {
         std::string result;
         while (args.remaining())
         {
-            result += "s.push(" + read_value(args);
+            result += "s.push(" + read_value(args, bindings);
             // Bound the JS argument list independently of the size of the Push record.
             for (unsigned count = 1; count < 32 && args.remaining(); ++count)
-                result += ", " + read_value(args);
+                result += ", " + read_value(args, bindings);
             result += ");\n";
         }
         return result;
@@ -227,7 +258,8 @@ std::string instruction(const script::Avm1Action& action, unsigned depth, WasmPr
     }
 }
 
-std::string compile(ByteView bytes, unsigned depth, WasmProgram* wasm, bool shared_stack, std::size_t catchSize)
+std::string compile(ByteView bytes, unsigned depth, WasmProgram* wasm, std::span<const std::string> pool,
+    bool shared_stack, std::size_t catchSize)
 {
     if (depth > 32)
         throw std::runtime_error("Trop de fonctions AVM1 imbriquées.");
@@ -240,6 +272,7 @@ std::string compile(ByteView bytes, unsigned depth, WasmProgram* wasm, bool shar
         indices.emplace(actions[i].offset, i);
     std::set<std::size_t> blocks{0, end};
     std::map<std::size_t, std::size_t> branches;
+    Bindings bindings{pool, {}, {}};
     for (std::size_t i = 0; i < actions.size() && actions[i].code; ++i)
     {
         const auto& item = actions[i];
@@ -267,7 +300,7 @@ std::string compile(ByteView bytes, unsigned depth, WasmProgram* wasm, bool shar
     if (branches.empty())
     {
         for (const auto& item : actions)
-            if (item.code) output.add(instruction(item, depth, wasm));
+            if (item.code) output.add(instruction(item, depth, wasm, bindings));
         return std::move(output).take();
     }
     // A JavaScript case is emitted per basic block. The browser never reads or decodes AVM1 bytecode.
@@ -277,6 +310,7 @@ std::string compile(ByteView bytes, unsigned depth, WasmProgram* wasm, bool shar
     {
         output.add(std::format("case {}:\n", *start));
         bool terminal = false;
+        bindings.pushed.clear();
         for (auto i = indices.at(*start); i < actions.size() && actions[i].offset < *next; ++i)
         {
             const auto& item = actions[i];
@@ -297,7 +331,7 @@ std::string compile(ByteView bytes, unsigned depth, WasmProgram* wasm, bool shar
             }
             else
             {
-                output.add(instruction(item, depth, wasm));
+                output.add(instruction(item, depth, wasm, bindings));
                 terminal = item.code == 0x3E || item.code == 0x2A;
             }
         }

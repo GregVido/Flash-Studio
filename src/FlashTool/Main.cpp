@@ -450,6 +450,7 @@ int wmain(int argc, wchar_t** argv)
             const auto report = flash::export_html5_file(argv[2], argv[3], options.context,
                 flash::WebLanguage::french, options.backend);
             std::cout << std::format("Projet HTML5 : {} fichiers et {} points de portage (LISEZ-MOI.txt).\n", report.files, report.failed);
+            for (const auto& warning : report.adaptations) std::cout << warning << '\n';
             if (!report.log_file.empty())
                 std::cout << "Journal d’export : " << utf8(report.log_file.wstring()) << '\n';
             return report.failed ? 3 : 0;
@@ -464,6 +465,8 @@ int wmain(int argc, wchar_t** argv)
                 }, flash::WebLanguage::french, options.backend);
             std::cout << std::format("{} SWF exportés, {} avec des points de portage, {} échecs.\n",
                 report.converted, report.partial, report.failed);
+            if (report.adapted_only)
+                std::cout << std::format("{} SWF avec adaptations web uniquement. Consultez le journal.\n", report.adapted_only);
             if (!report.log_file.empty())
                 std::cout << "Journal d’export : " << utf8(report.log_file.wstring()) << '\n';
             return report.failed ? 3 : 0;
