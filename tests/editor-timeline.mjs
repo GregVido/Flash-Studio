@@ -9,7 +9,7 @@ import { validProfile, matchesProfile, destinationMatrix, motionSampler, pathHea
 import { loadPresets, storePreset, makePreset, placePreset, validPreset } from '../src/FlashStudio/Editor/timeline-presets.js';
 import { importPresetFiles, presetFile } from '../src/FlashStudio/Editor/timeline-preset-files.js';
 import { motionSchedule, prepareSequence, staggerMotion } from '../src/FlashStudio/Editor/timeline-stagger.js';
-import { clipPlan, clipData, readClip, clipBlocks, editClip } from '../src/FlashStudio/Editor/timeline-clips.js';
+import { clipPlan, clipData, readClip, clipBlocks, editClip, copyBlocks, pastePlan } from '../src/FlashStudio/Editor/timeline-clips.js';
 import { captureSequence, restoreSequence, loadSequences, storeSequence, sequenceStorage,
   sequenceFile, importSequenceFiles } from '../src/FlashStudio/Editor/timeline-sequences.js';
 import { selectCells, offsets, retimePlan } from '../src/FlashStudio/Editor/timeline-selection.js';
@@ -412,6 +412,24 @@ import { identity, emptyEffects, encodeFilters, decodeFilters, newFilter, effect
     assert.deepEqual(editClip(clip,blocks[1],'move',4).draft.steps.map(s=>s.pause),[0,3]);
     assert.deepEqual(editClip(clip,blocks[0],'move',6).draft.steps.map(s=>s.length),[3,5]);
     const loop={...clip,draft:{...clip.draft,playback:settings}};
+    const all=copyBlocks(loop,new Set([1,0]));
+    assert.deepEqual(all.draft.playback,settings);
+    assert.deepEqual(all.draft.steps.map(s=>s.length),[5,3]);
+    assert.equal(all.draft.steps[0].preset,all.draft.steps[1].preset);
+    assert.notEqual(all.draft.steps[0].preset,forwardStep.preset);
+    assert.equal(pastePlan(all,7,65535,null),null);
+    const single=copyBlocks(clip,new Set([0]));
+    const intoBlank=pastePlan(single,7,22,null);
+    const blank=staggerMotion(intoBlank,{original:1,read:()=>({})});
+    assert.equal(blank.last,29);
+    assert.ok(blank.edits.every(e=>e.depth===7 && e.character===first.character && !e.name));
+    const target={...first,x:-200,name:'Other',character:9};
+    const onto=pastePlan(single,5,4,target);
+    const moved=staggerMotion(onto,{original:18,read:()=>({source:[1,9]})});
+    assert.equal(moved.edits[0].x,target.x);
+    assert.equal(moved.edits.at(-1).x-blank.edits.at(-1).x,target.x-first.x);
+    assert.equal(moved.edits.filter(e=>e.hold).length,3);
+    assert.equal(staggerMotion(onto,{original:18,read:(_,n)=>({source:[n===7?7:1,9]})}).error,'limit');
     const back=clipBlocks(loop,1,39);
     assert.equal(back.length,12);
     assert.equal(back[0].back,true);

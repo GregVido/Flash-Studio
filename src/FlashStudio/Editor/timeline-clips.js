@@ -3,6 +3,21 @@ import { captureSequence, restoreSequence } from './timeline-sequences.js';
 import { emptyEffects } from './timeline-effects.js';
 import { validPreset } from './timeline-presets.js';
 
+// Copy authored steps, not rendered keys or duplicate passes of a loop.
+// Clone in one pass so adjacent steps can still share a reversible preset.
+export function copyBlocks({item,draft},indices) {
+  const steps=draft.steps.filter((_,i)=>indices.has(i));
+  if (!steps.length) return;
+  const {character,x,y,matrix,effects}=item;
+  return structuredClone({seed:{character,x,y,matrix,effects},
+    draft:{steps,playback:draft.playback,gap:0,order:'layers'}});
+}
+
+export function pastePlan({seed,draft},depth,frame,target) {
+  const {character,x,y,matrix,effects,name}=target??seed;
+  return motionSchedule([{depth,character,x,y,matrix,effects,name}],frame,draft.steps,0,'layers',draft.playback);
+}
+
 // An occurrence owns its playback independently, even after a staggered batch.
 // Keep the original basis: reversing, orienting or collapsing an axis can make
 // the authored start pose impossible to recover from the first rendered key.

@@ -3,6 +3,20 @@ import {clipBlocks,editClip} from './timeline-clips.js';
 export function clipStrip(host,gutter,controls,refresh) {
   let drag,tip,timer=0;
   const targets=new WeakMap();
+  let selection;
+  const picked=(clip,i)=>selection?.clip===clip && selection.indices.has(i);
+  function choose(next) {
+    selection=next;
+    for (const node of host.querySelectorAll('.motion-block')) {
+      const {clip,block}=targets.get(node);
+      node.setAttribute('aria-pressed',picked(clip,block.i));
+    }
+    controls.pickBlocks(next);
+  }
+  controls.clearBlocks=()=>{if (selection) choose();};
+  document.addEventListener('pointerdown',e=>{
+    if (selection && !e.target.closest('.motion-block,#copy-keys')) choose();
+  },true);
   function paint(row,{clips,owner},left,right,cell,labels) {
     row.classList.add('sequence-lane');
     const caption=document.createElement('span');
@@ -20,6 +34,7 @@ export function clipStrip(host,gutter,controls,refresh) {
         node.className='motion-block';
         node.disabled=controls.blocked(owner);
         node.dataset.step=b.i;
+        node.setAttribute('aria-pressed',picked(original,b.i));
         node.toggleAttribute('data-back',b.back);
         node.toggleAttribute('data-hold',b.pause);
         node.toggleAttribute('data-active',drag?.clip===original && drag.block.i===b.i && drag.block.pause===b.pause);
@@ -31,7 +46,15 @@ export function clipStrip(host,gutter,controls,refresh) {
         node.append(handle);
         targets.set(node,{clip:original,block:b,cell,labels});
         node.ondblclick=()=>controls.openClip(original,b.i);
-        node.onclick=e=>{if (!e.detail) controls.openClip(original,b.i);};
+        node.onclick=e=>{
+          if (!e.detail && !e.ctrlKey && !e.shiftKey) return controls.openClip(original,b.i);
+          const same=selection?.clip===original;
+          const indices=new Set(same && e.ctrlKey ? selection.indices : []);
+          const anchor=same && e.shiftKey ? selection.anchor : b.i;
+          if (e.ctrlKey && indices.has(b.i)) indices.delete(b.i);
+          else for (let i=Math.min(anchor,b.i);i<=Math.max(anchor,b.i);i++) indices.add(i);
+          choose(indices.size?{clip:original,indices,anchor}:undefined);
+        };
         row.append(node);
       }
     }
@@ -68,6 +91,7 @@ export function clipStrip(host,gutter,controls,refresh) {
     host.classList.remove('editing-clip');
     if (host.hasPointerCapture(id)) host.releasePointerCapture(id);
     if (!moved) return;
+    controls.clearBlocks();
     refresh();
     if (!apply) return;
     if (!next) return controls.fail();

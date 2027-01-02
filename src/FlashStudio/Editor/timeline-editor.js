@@ -7,7 +7,7 @@ import { motionSampler, validProfile, matchesProfile } from './timeline-profiles
 import { presetLibrary } from './timeline-preset-panel.js';
 import { makePreset } from './timeline-presets.js';
 import { staggerMotion } from './timeline-stagger.js';
-import { clipPlan, clipData, readClip } from './timeline-clips.js';
+import { clipPlan, clipData, readClip, copyBlocks, pastePlan } from './timeline-clips.js';
 import { selectCells, offsets, retimePlan } from './timeline-selection.js';
 import { movePoint, splitNear, poseSampler, pathHandles } from './timeline-path.js';
 import { curveEditor, geometry, validGuide } from './timeline-curves.js';
@@ -27,7 +27,9 @@ const canvas = $('canvas');
 const ns = 'http://www.w3.org/2000/svg';
 const messages = {
   fr: {
-    motionLane:'Mouvements', holdLane:'Pause', editLane:'Glisser pour déplacer · Bord pour régler la durée · Maj pour décaler la séquence · Double-clic pour modifier',
+    motionLane:'Mouvements', holdLane:'Pause', editLane:'Clic pour sélectionner · Ctrl ou Maj pour étendre · Ctrl+C pour copier\nGlisser pour déplacer · Bord pour régler la durée · Maj pour décaler la séquence · Double-clic pour modifier',
+    copyBlocks:'Copier les mouvements (Ctrl+C)', pasteBlocks:'Coller les mouvements (Ctrl+V)',
+    blocksCopied:n=>n+' mouvement(s) copié(s) · Choisis une image sur un autre calque puis tape Ctrl+V.',
     effects:'Effets et fusion', clearFx:'Réinitialiser', filters:'Filtres', colorFx:'Effet de couleur',
     blend:'Mode de fusion', animateFx:'Animer jusqu’à une image', motionFx:'Interpoler les effets des deux poses',
     switchFx:'Bascule (%)', fxHint:'Réglez la pose finale. La bascule détermine quand changer de mode de fusion. Le curseur prévisualise les effets sur la pose actuelle.',
@@ -175,7 +177,9 @@ const messages = {
       t && `${t} texte${t > 1 ? 's modifiés' : ' modifié'}`].filter(Boolean).join(' · '),
   },
   en: {
-    motionLane:'Motions', holdLane:'Pause', editLane:'Drag to move · Drag edge to resize · Shift to slide sequence · Double-click to edit',
+    motionLane:'Motions', holdLane:'Pause', editLane:'Click to select · Ctrl or Shift to extend · Ctrl+C to copy\nDrag to move · Drag edge to resize · Shift to slide sequence · Double-click to edit',
+    copyBlocks:'Copy motions (Ctrl+C)', pasteBlocks:'Paste motions (Ctrl+V)',
+    blocksCopied:n=>n+' motion(s) copied · Select a frame on another layer and press Ctrl+V.',
     effects:'Effects and blending', clearFx:'Reset', filters:'Filters', colorFx:'Color effect',
     blend:'Blend mode', animateFx:'Animate to frame', motionFx:'Tween effects between poses',
     switchFx:'Switch (%)', fxHint:'Set the final appearance. Switch sets when the blend mode changes. Scrub to preview effects on the current pose.',
@@ -348,6 +352,7 @@ const blocked = depth => hidden.has(depth) || locked.has(depth);
 const motionClips=new Map();
 const controls = { cells:new Map(), selectionVersion:0, order, hidden, locked, blocked, toggle: toggleLayer, reorder: moveLayer,
   motionClips, retimeClip, openClip, stop:()=>setPlaying(false), fail:message=>state(message??labels.presetBounds,true),
+  pickBlocks:selection=>{controls.blocks=selection;toolState();},
   folders, guides, folded, hiddenGuides, layerNames, isMask, folderAction, guideAction, editGuide,
   allFlagged: (folder, flags) => members(folder).every(d => flags.has(d)) };
 let clipboard, onion = false;
@@ -536,7 +541,7 @@ function loadScope(data, initial) {
     if (!enter && draft) view=draft.view;
     $('search').value=draft?.query??'';
     picked=-1; setPathTool(false); setCells(); clearGroup();
-    clipboard=null; activeSound?.pause(); pendingSound=undefined;
+    clipboard=null; controls.clearBlocks(); activeSound?.pause(); pendingSound=undefined;
     cache.clear(); cacheSize=0; current=null;
     pendingGhosts.clear(); requestedGhosts.clear(); waitingSymbols.clear();
     const pinned=enter && new Set([...scope().backdrop.querySelectorAll('image')].map(img=>img.getAttribute('href')));
@@ -620,7 +625,9 @@ function toolState() {
   $('crumbs').inert = saving;
   $('raise').disabled = !editable || index < 1;
   $('lower').disabled = !editable || index < 0 || index === depths.length - 1;
-  $('copy-keys').disabled = !active || index < 0 || (!item() && !controls.cells.size);
+  $('copy-keys').disabled = !active || (!controls.blocks && (index < 0 || (!item() && !controls.cells.size)));
+  $('copy-keys').title=$('copy-keys').ariaLabel=controls.blocks?labels.copyBlocks:labels.copyKeys;
+  $('paste-keys').title=$('paste-keys').ariaLabel=clipboard?.draft?labels.pasteBlocks:labels.pasteKeys;
   $('paste-keys').disabled = !editable || index < 0 || !clipboard;
   $('new-layer').disabled = !active;
   $('folder').disabled = !active || index < 0;
@@ -1545,6 +1552,7 @@ function showFields() {
 }
 
 function select(depth, reveal = false, revealTrack = true, preserve = false, multi = []) {
+  controls.clearBlocks();
   clearGroup();
   if (multi.length>1) group=new Set(multi);
   if (!preserve) {
@@ -2367,6 +2375,12 @@ function copyPose(depth, n) {
 
 $('copy-keys').onclick = () => {
   setPlaying(false);
+  if (controls.blocks) {
+    const {clip,indices}=controls.blocks;
+    if (motionClips.get(key(clip.item.depth,clip.first))!==clip) return controls.clearBlocks();
+    clipboard=copyBlocks(clip,indices);
+    return state(labels.blocksCopied(indices.size));
+  }
   const cells = controls.cells.size ? [...controls.cells.values()] : [{depth:selected,frame}];
   const rows = timeline.depths();
   if (cells.some(c => !timeline.track(c.depth))) return state(labels.conflict,true);
@@ -2378,6 +2392,17 @@ $('copy-keys').onclick = () => {
 $('paste-keys').onclick = () => {
   if (!clipboard || blocked(selected) || saving) return;
   setPlaying(false);
+  if (clipboard.draft) {
+    if (isMask(selected)) return state(labels.pasteMask,true);
+    const plan=pastePlan(clipboard,selected,frame,copyPose(selected,frame));
+    if (!plan) return state(labels.presetBounds,true);
+    for (const clip of motionClips.values()) {
+      if (clip.item.depth===selected && clip.first<=plan.last && clip.last>=frame) return state(labels.limit,true);
+    }
+    const error=applySequence(plan,clipboard.draft,false);
+    if (error) state(error,true);
+    return;
+  }
   const rows = timeline.depths(), top = rows.indexOf(selected);
   const changes = [], cells = new Map();
   let last = frame;
@@ -2675,22 +2700,25 @@ function openSequence(currentPreset) {
     if (items.some(i=>blocked(i.depth))) return labels.blocked;
     const active=fromDraft(plan);
     if (active) plan.rows[0].item=preview.base(plan);
-    const result=staggerMotion(plan,{overwrite,original:originalTotal,
-      refining:(n,prior)=>active && draft && n<=draft.last && (draft.restored || prior?.spanStart===frame),
-      capacity:100000-instances.size,
-      read:(depth,n)=>({source:baseKey(depth,n),prior:instances.get(key(depth,n))})});
-    if (result.error) return [result.depth && labels.depth+' '+result.depth,
-      result.frame && labels.frame+' '+result.frame,labels[result.error]].filter(Boolean).join(' · ');
-    const changes=result.edits.map(edit=>change(instances,key(edit.depth,edit.frame),edit));
-    const snapshot=structuredClone(data);
-    for (const {item,start} of plan.rows) changes.push(change(motionClips,key(item.depth,start),
-      {item,start,first:start,last:plan.last,draft:snapshot}));
-    if (currentPreset) $('motion').close();
-    if (result.last>total) changes.push(change(frameEdits,'added',result.last-originalTotal));
-    batch(changes);
-    updateFrameCount();
-    present(current,false);
+    return applySequence(plan,data,overwrite,active && draft,currentPreset);
   }});
+}
+function applySequence(plan,data,overwrite,draft,currentPreset) {
+  const result=staggerMotion(plan,{overwrite,original:originalTotal,
+    refining:(n,prior)=>draft && n<=draft.last && (draft.restored || prior?.spanStart===frame),
+    capacity:100000-instances.size,
+    read:(depth,n)=>({source:baseKey(depth,n),prior:instances.get(key(depth,n))})});
+  if (result.error) return [result.depth && labels.depth+' '+result.depth,
+    result.frame && labels.frame+' '+result.frame,labels[result.error]].filter(Boolean).join(' · ');
+  const changes=result.edits.map(edit=>change(instances,key(edit.depth,edit.frame),edit));
+  const snapshot=structuredClone(data);
+  for (const {item,start} of plan.rows) changes.push(change(motionClips,key(item.depth,start),
+    {item,start,first:start,last:plan.last,draft:snapshot}));
+  if (currentPreset) $('motion').close();
+  if (result.last>total) changes.push(change(frameEdits,'added',result.last-originalTotal));
+  batch(changes);
+  updateFrameCount();
+  present(current,false);
 }
 $('group-motion').onclick=$('instance-sequence').onclick=()=>openSequence();
 $('motion-playback').onclick=()=>{
@@ -3289,6 +3317,7 @@ document.addEventListener('keydown', event => {
   }
   if (pathMode && event.key === 'Escape') { setPathTool(false); return; }
   if (event.key==='Escape') {
+    if (controls.blocks) return controls.clearBlocks();
     if (group.size>1 || freeMode) { setFree(false); select(selected); }
     else if (trail.length>1) navigate(trail.length-2);
     else select(null);
