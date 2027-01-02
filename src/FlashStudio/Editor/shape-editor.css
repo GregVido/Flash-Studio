@@ -60,6 +60,8 @@ button:disabled { opacity: .44; cursor: default; }
 #tool-label { flex: none; font-weight: 600; }
 #tool-options { flex: 1; gap: 9px; overflow-x: auto; padding: 2px; }
 #tool-options:empty { padding: 0; }
+#tool-options button { flex:none; white-space:nowrap; }
+#tool-options .anchor-count { font-size:11px; color:var(--muted); white-space:nowrap; }
 #tool-options label { flex: none; grid-auto-flow: column; align-items: center; gap: 5px; white-space: nowrap; }
 #tool-options input[type=number] { width: 58px; }
 #tool-options input[type=color] { width: 38px; }
@@ -88,6 +90,9 @@ main[data-inspector=off] { grid-template-columns: 102px minmax(0, 1fr); }
 #selection { pointer-events: none; }
 #selection .handle { pointer-events: all; cursor: move; }
 #selection .handle[data-rotate] { cursor: crosshair; }
+#selection .handle[data-pivot] { stroke:var(--panel); stroke-width:2; fill:var(--accent); cursor:grab; }
+#selection .handle[data-picked] { fill:var(--accent); stroke:var(--panel); }
+#canvas[data-tool=lasso] { cursor:crosshair; }
 #selection .width-handle[data-width-side]:not([data-width-side=center]) { cursor: ns-resize; }
 #selection .width-handle[data-active=true] { fill: var(--guide); }
 #selection .handle[data-resize="0,1"] { cursor: ns-resize; }

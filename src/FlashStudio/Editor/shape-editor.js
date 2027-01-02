@@ -3,6 +3,7 @@ import {
     penEdges, pencilEdges, pointKey, primitive, replaceStyle, solid, splitEdge, strokePath, transformAffine
 } from "./shape-geometry.js";
 import { icon, locale, tools } from "./shape-ui.js";
+import { lassoTest, shiftNodes, roundCorners, removeAnchor } from "./shape-paths.js";
 import {
     bakeWidthProfiles, measureStroke, nearestStrokePoint, outlinePath, strokeOutline, strokePoint,
     strokeRuns, updateWidthPoint, widthAt
@@ -21,6 +22,7 @@ let view, tool = "select", gesture, anchors = [], space = false, saving = false;
 let showGrid = false, snap = false, inspectorTab = "geometry";
 let revision = 0, nextRevision = 0, reportedDirty = false;
 let runs = new Map(), widthRun, widthPoint, widthHover;
+let pickedNodes=new Set(), pivot, cornerRadius=100;
 const undo = [], redo = [];
 const namespace = "http://www.w3.org/2000/svg";
 const rgba = ([r, g, b, a]) => `rgba(${r},${g},${b},${a / 255})`;
@@ -74,17 +76,21 @@ function updateActions() {
 }
 
 function snapshot(value) {
-    return { model: value, selected, selectedIds: new Set(selectedIds), revision };
+    return { model: value, selected, selectedIds: new Set(selectedIds), revision, pivot, pickedNodes:new Set(pickedNodes) };
 }
 
 function commit(change) {
     const previous = snapshot(structuredClone(model));
     change();
+    if (selected !== previous.selected || selectedIds.size !== previous.selectedIds.size) {
+        pickedNodes.clear();
+        pivot = undefined;
+    }
     const limit = (1 << 29) - 1;
     if (model.edges.length > 60000 || model.fills.length > 65536 || model.strokes.length > 65536 ||
         model.edges.some(edge => edge[6] > 65535 ||
             edge.slice(0, 3).some(point => point?.some(value => !Number.isInteger(value) || Math.abs(value) > limit)))) {
-        ({ model, selected, selectedIds, revision } = previous);
+        ({ model, selected, selectedIds, revision, pivot, pickedNodes } = previous);
         currentFill = currentStroke = undefined;
         render();
         notice(language.invalid, true);
@@ -100,7 +106,7 @@ function commit(change) {
 function changeHistory(source, target) {
     if (!source.length || saving) return;
     target.push(snapshot(model));
-    ({ model, selected, selectedIds, revision } = source.pop());
+    ({ model, selected, selectedIds, revision, pivot, pickedNodes } = source.pop());
     currentFill = currentStroke = undefined;
     render();
 }
@@ -230,6 +236,9 @@ function drawSelection() {
             selection.append(handle([px, py], { "data-resize": [ux, uy], "data-edge": [x - 1, y - 1] }));
         selection.append(svg("path", { ...neutral, d: `M${cx} ${y0} L${cx} ${rotate}` }),
             handle([cx, rotate], { "data-rotate": "" }, true));
+        const [px,py]=pivot??[cx,cy];
+        selection.append(handle([px,py],{"data-pivot":""},true),
+            svg("path",{...neutral,d:`M${px-9*size} ${py}h${18*size}M${px} ${py-9*size}v${18*size}`}));
         return;
     }
     if (tool === "gradient" && currentFill && model.fills[currentFill].type) {
@@ -257,8 +266,11 @@ function drawSelection() {
         }
     }
     selection.append(...controls);
-    for (const [key, point] of [...points].slice(0, 1300))
-        selection.append(handle(point, { "data-node": key }));
+    for (const [key, point] of [...points].slice(0, 1300)) {
+        const node=handle(point, { "data-node": key });
+        node.toggleAttribute("data-picked",pickedNodes.has(key));
+        selection.append(node);
+    }
 }
 
 function setView(value) {
@@ -354,7 +366,14 @@ function actionButton(key, action, enabled = true) {
 function transformSelection(matrix) {
     if (!selectedIds.size) return;
     const items = selectedGroups();
-    commit(() => items.forEach(item => transformAffine(model, item, matrix)));
+    commit(() => {
+        items.forEach(item => transformAffine(model, item, matrix));
+        if (pivot) {
+            const [a,b,c,d,tx,ty]=matrix,[x,y]=pivot;
+            pivot=[Math.round(a*x+c*y+tx),Math.round(b*x+d*y+ty)];
+        }
+        pickedNodes.clear();
+    });
 }
 
 function translateSelection(dx, dy) {
@@ -657,9 +676,12 @@ function renderSelection() {
     drawSelection();
     renderList();
     updateActions();
+    if (tool==="nodes" || tool==="transform") renderToolOptions();
 }
 
 function select(id, fill, stroke, extend = false) {
+    if (selected!==id || extend || selectedIds.size>1) pivot=undefined;
+    pickedNodes.clear();
     if (!extend) selectedIds.clear();
     if (id !== undefined) {
         if (extend && selectedIds.has(id)) selectedIds.delete(id);
@@ -689,6 +711,23 @@ function renderToolOptions() {
     const bar = $("tool-options");
     $("tool-label").textContent = language[tool];
     bar.replaceChildren();
+    const option=(id,click,enabled)=>{
+        const button=html("button",language[id]);
+        button.dataset.command=id;
+        button.disabled=!enabled;
+        button.onclick=click;
+        bar.append(button);
+    };
+    if (tool==="nodes") {
+        const group=findGroup();
+        if (group) bar.append(html("span",pickedNodes.size?pickedNodes.size+" "+language.anchorCount:language.allCorners,"anchor-count"));
+        bar.append(input(language.radius,"number",inPixels(cornerRadius),value=>{cornerRadius=toTwips(value);},
+            {min:.05,max:9999,step:.05}));
+        option("soften",roundSelection,group);
+        option("straighten",straightenSelection,group);
+        option("removeAnchor",deleteNode,group && pickedNodes.size===1);
+    }
+    if (tool==="transform") option("resetPivot",()=>{pivot=undefined;drawSelection();renderToolOptions();},pivot);
     if (drawnTools.has(tool) || tool === "bucket" || tool === "eyedropper") {
         const open = tool === "line" || tool === "pencil" || tool === "brush";
         if (!open) {
@@ -721,6 +760,7 @@ function renderToolOptions() {
 
 function switchTool(value) {
     cancelGesture();
+    if (value !== "nodes") pickedNodes.clear();
     tool = value;
     anchors = [];
     widthHover = undefined;
@@ -793,13 +833,84 @@ function finishPen(closed) {
     transient.replaceChildren();
 }
 
+function roundSelection() {
+    const group=findGroup();
+    if (!group) return;
+    const result=roundCorners(model.edges,group.indices,pickedNodes,cornerRadius);
+    if (!result) return notice(language.cornersOnly,true);
+    commit(()=>{
+        model.edges=result.edges;
+        selected=result.remap.get(group.id);
+        selectedIds=new Set([selected]);
+        pickedNodes.clear();
+    });
+}
+
+function straightenSelection() {
+    const indices=findGroup()?.indices.filter(i=>{
+        const [a,b,c]=model.edges[i];
+        return c && (!pickedNodes.size || pickedNodes.has(pointKey(a)) || pickedNodes.has(pointKey(b)));
+    });
+    if (indices?.length) commit(()=>indices.forEach(i=>{model.edges[i][2]=null;}));
+}
+
+function deleteNode() {
+    const group=findGroup();
+    if (!group) return;
+    const edges=removeAnchor(model.edges,group.indices,pickedNodes);
+    if (!edges) return notice(language.keepAnchor,true);
+    commit(()=>{model.edges=edges;pickedNodes.clear();});
+}
+
+function moveNodes(group,delta) {
+    const result=shiftNodes(model.edges,group.indices,pickedNodes,delta);
+    commit(()=>{
+        group.indices.forEach((index,i)=>{model.edges[index]=result[i];});
+        pickedNodes=new Set([...pickedNodes].map(key=>key.split(",").map((v,i)=>Number(v)+delta[i]).join(",")));
+    });
+}
+
 function draftNode(group, drag, to) {
+    if (drag.node) return shiftNodes(model.edges,group.indices,pickedNodes,to.map((v,i)=>v-drag.from[i]));
     return group.indices.map(index => {
         const original = model.edges[index];
-        if (drag.curve !== undefined)
-            return index === drag.curve ? [original[0], original[1], to] : original;
-        return [pointKey(original[0]) === drag.node ? to : original[0], pointKey(original[1]) === drag.node ? to : original[1], original[2]];
+        return index === drag.curve ? [original[0], original[1], to] : original;
     });
+}
+
+// Update only the selected contour. Reuse its paint servers, bitmap clips
+// and stroke runs. Pointer cancellation restores the paths without an edit.
+function previewNode(drag, at) {
+    const { group } = drag;
+    if (!drag.preview) {
+        drag.preview = { edges: [], strokes: model.strokes };
+        drag.paths = drawing.querySelectorAll(`[data-group="${group.id}"]`);
+        drag.originals = new Map();
+    }
+    const edges = draftNode(group, drag, at);
+    group.indices.forEach((index, i) => { drag.preview.edges[index] = edges[i]; });
+    const { fills } = paintEdges(drag.preview, group);
+    const update = (node, path) => {
+        if (!drag.originals.has(node)) drag.originals.set(node, node.getAttribute("d"));
+        node.setAttribute("d", path);
+    };
+    for (const node of drag.paths) {
+        const fill = Number(node.dataset.fill);
+        if (fill) {
+            const path = fillPath(fills.get(fill));
+            if (node.localName === "path") update(node, path);
+            else {
+                update(node.firstElementChild, path);
+                update($(`clip-${group.id}-${fill}`).firstElementChild, path);
+            }
+        } else {
+            const run = runs.get(Number(node.dataset.run)), style = model.strokes[run.style];
+            const path = style.profile?.length && measureStroke(drag.preview, run);
+            update(node, path ? outlinePath(strokeOutline(path, style, style.profile)) :
+                strokePath(run.indices.map(index => drag.preview.edges[index]), style.flags & 4));
+        }
+    }
+    previewLines(edges);
 }
 
 function insertNode(group, point) {
@@ -812,13 +923,13 @@ function insertNode(group, point) {
 
 function rotateSelection(angle) {
     const cos = Math.cos(angle), sin = Math.sin(angle);
-    transformSelection(around(center(selectionBounds()), [cos, sin, -sin, cos]));
+    transformSelection(around(pivot??center(selectionBounds()), [cos, sin, -sin, cos]));
 }
 
 function transformGesture(drag, at, constrained) {
     if (drag.mode === "move") return [1, 0, 0, 1, at[0] - drag.from[0], at[1] - drag.from[1]];
     if (drag.mode === "rotate") {
-        const [x, y] = center(drag.bounds);
+        const [x, y] = pivot??center(drag.bounds);
         let angle = Math.atan2(at[1] - y, at[0] - x) - Math.atan2(drag.from[1] - y, drag.from[0] - x);
         if (constrained) angle = Math.round(angle / (Math.PI / 12)) * Math.PI / 12;
         const cos = Math.cos(angle), sin = Math.sin(angle);
@@ -826,6 +937,11 @@ function transformGesture(drag, at, constrained) {
     }
     const [left, top, right, bottom] = drag.bounds, [hx, hy] = drag.edge;
     const dx = at[0] - drag.from[0], dy = at[1] - drag.from[1];
+    if (drag.skew) {
+        const [cx,cy]=center(drag.bounds);
+        const origin=[hx?(hx<0?right:left):cx,hy?(hy<0?bottom:top):cy];
+        return around(origin,[1,hx*dy/(right-left||1),hy*dx/(bottom-top||1),1]);
+    }
     let x = hx ? Math.max(.001, 1 + hx * dx / (right - left || 1)) : 1;
     let y = hy ? Math.max(.001, 1 + hy * dy / (bottom - top || 1)) : 1;
     if (constrained) x = y = !hx ? y : !hy || Math.abs(x - 1) > Math.abs(y - 1) ? x : y;
@@ -1044,6 +1160,9 @@ canvas.addEventListener("pointerdown", event => {
     if (space || tool === "pan" || event.button === 1) {
         canvas.dataset.panning = "true";
         capture(event, { mode: "pan", x: event.clientX, y: event.clientY, startView: [...view] });
+    } else if (tool==="lasso") {
+        capture(event,{mode:"lasso",from:raw,points:[raw],subtract:event.altKey,
+            existing:new Set(event.shiftKey || event.altKey?selectedIds:[])});
     } else if (tool === "variableWidth") beginWidth(event, handle, hit, raw);
     else if (tool === "bend") {
         const group = groups.find(group => group.id === hitId);
@@ -1083,13 +1202,24 @@ canvas.addEventListener("pointerdown", event => {
             select(hitId, Number(hit?.dataset.fill) || undefined, Number(hit?.dataset.stroke) || undefined);
         }
     } else if (tool === "nodes") {
-        if (handle && findGroup())
+        if (handle && findGroup()) {
+            const node=handle.dataset.node;
+            if (node) {
+                if (event.shiftKey && pickedNodes.delete(node)) {drawSelection();renderToolOptions();return;}
+                if (!event.shiftKey && !pickedNodes.has(node)) pickedNodes.clear();
+                pickedNodes.add(node);
+                drawSelection();
+                renderToolOptions();
+            }
             capture(event, { mode: "node", from, group: findGroup(), node: handle.dataset.node,
                 curve: handle.dataset.curve === undefined ? undefined : Number(handle.dataset.curve) });
-        else select(hitId, Number(hit?.dataset.fill) || undefined, Number(hit?.dataset.stroke) || undefined);
+        } else select(hitId, Number(hit?.dataset.fill) || undefined, Number(hit?.dataset.stroke) || undefined);
+    } else if (handle?.hasAttribute("data-pivot")) {
+        capture(event,{mode:"pivot",from,previous:pivot});
     } else if (handle && selectedIds.size) {
+        const edge=handle.dataset.edge?.split(",").map(Number);
         capture(event, { mode: handle.hasAttribute("data-rotate") ? "rotate" : "resize", from,
-            bounds: selectionBounds(), edge: handle.dataset.edge?.split(",").map(Number) });
+            bounds: selectionBounds(), edge, skew:event.ctrlKey && edge?.includes(0) });
     } else if (hit) {
         if (event.shiftKey || !selectedIds.has(hitId))
             select(hitId, Number(hit.dataset.fill) || undefined, Number(hit.dataset.stroke) || undefined, event.shiftKey);
@@ -1128,6 +1258,19 @@ canvas.addEventListener("pointermove", event => {
     const drag = gesture;
     if (drag.pointer !== event.pointerId) return;
     switch (drag.mode) {
+    case "pivot":
+        pivot=at;
+        drawSelection();
+        break;
+    case "lasso": {
+        const point=location(event),prev=drag.points.at(-1);
+        if (Math.hypot(point[0]-prev[0],point[1]-prev[1])<scaleUnit()*2) break;
+        if (drag.points.length>=2048) drag.points=drag.points.filter((_,i)=>!(i%2));
+        drag.points.push(point);
+        transient.replaceChildren(svg("polygon",{points:drag.points.join(" "),class:"preview",fill:"#ff9a4226",
+            "fill-rule":"evenodd","stroke-dasharray":"4 3","vector-effect":"non-scaling-stroke"}));
+        break;
+    }
     case "width":
         previewWidth(drag, location(event), event.altKey);
         break;
@@ -1144,7 +1287,11 @@ canvas.addEventListener("pointermove", event => {
         previewTransform(transformGesture(drag, at, event.shiftKey));
         break;
     case "node":
-        previewLines(draftNode(drag.group, drag, at));
+        drag.to = at;
+        if (!drag.raf) drag.raf = requestAnimationFrame(() => {
+            drag.raf = 0;
+            previewNode(drag, drag.to);
+        });
         break;
     case "gradient": {
         const matrix = gradientGesture(drag, at, event.shiftKey), [a, b, , , x, y] = matrix, length = fillAxisLength(drag.paint);
@@ -1185,6 +1332,11 @@ function cancelGesture() {
     transient.replaceChildren();
     delete canvas.dataset.panning;
     if (!previous) return;
+    if (previous.mode === "node") {
+        cancelAnimationFrame(previous.raf);
+        for (const [node, path] of previous.originals ?? []) node.setAttribute("d", path);
+    }
+    if (previous.mode==="pivot") {pivot=previous.previous;drawSelection();}
     if (["move", "rotate", "resize"].includes(previous.mode)) {
         drawing.querySelectorAll("[data-group][transform]").forEach(item => item.removeAttribute("transform"));
         selection.removeAttribute("transform");
@@ -1202,6 +1354,26 @@ canvas.addEventListener("pointerup", event => {
     if (!gesture || gesture.pointer !== event.pointerId) return;
     const drag = gesture, at = location(event, true);
     cancelGesture();
+    if (drag.mode==="pivot") {
+        pivot=at;
+        drawSelection();
+        renderToolOptions();
+        return;
+    }
+    if (drag.mode==="lasso") {
+        const inside=lassoTest([...drag.points,location(event)]);
+        for (const group of groups) {
+            if (!group.indices.some(i=>inside(model.edges[i][0]) || inside(model.edges[i][1]))) continue;
+            if (drag.subtract) drag.existing.delete(group.id);
+            else drag.existing.add(group.id);
+        }
+        selectedIds=drag.existing;
+        selected=[...selectedIds].at(-1);
+        currentFill=currentStroke=pivot=undefined;
+        pickedNodes.clear();
+        renderSelection();
+        return;
+    }
     if (drag.mode === "width") {
         const sample = updateWidthGesture(drag, location(event), event.altKey);
         widthPoint = sample.at;
@@ -1243,6 +1415,7 @@ canvas.addEventListener("pointerup", event => {
         commit(() => drag.matching.forEach(index => { model.edges[index][2] = control; }));
     }
     else if (drag.mode === "node") {
+        if (drag.node) return moveNodes(drag.group,at.map((v,i)=>v-drag.from[i]));
         const updated = draftNode(drag.group, drag, at);
         commit(() => drag.group.indices.forEach((index, offset) => model.edges[index].splice(0, 3, ...updated[offset].slice(0, 3))));
     } else if (drag.mode === "gradient") {
@@ -1258,7 +1431,7 @@ canvas.addEventListener("pointercancel", cancelGesture);
 canvas.addEventListener("lostpointercapture", event => { if (gesture?.pointer === event.pointerId) cancelGesture(); });
 canvas.addEventListener("dblclick", event => {
     if (saving) return;
-    if (tool === "nodes") insertNode(findGroup(), location(event));
+    if (tool === "nodes" && !event.target.closest(".handle")) insertNode(findGroup(), location(event));
     else if (tool === "pen") finishPen(false);
 });
 canvas.addEventListener("wheel", event => {
@@ -1358,6 +1531,7 @@ $("inspect").onclick = () => {
 window.addEventListener("keydown", event => {
     if (!model || saving || document.querySelector("dialog[open]")) return;
     const key = event.key.toLowerCase(), command = event.ctrlKey || event.metaKey;
+    if (gesture && key !== "escape") return;
     if (command && key === "s") { event.preventDefault(); save(); return; }
     if (event.target.matches("input, select, textarea")) return;
     if (command) {
@@ -1365,6 +1539,8 @@ window.addEventListener("keydown", event => {
             z: () => event.shiftKey ? changeHistory(redo, undo) : changeHistory(undo, redo), y: () => changeHistory(redo, undo),
             c: copySelection, v: pasteSelection, d: duplicateSelection, x: () => { copySelection(); removeSelection(); },
             a: () => {
+                pivot=undefined;
+                pickedNodes.clear();
                 selectedIds = new Set(groups.map(group => group.id));
                 selected = groups.at(-1)?.id;
                 renderSelection();
@@ -1378,18 +1554,22 @@ window.addEventListener("keydown", event => {
         const active = Boolean(gesture || anchors.length);
         cancelGesture();
         anchors = [];
-        if (!active) select(undefined);
+        if (!active && pickedNodes.size) {pickedNodes.clear();drawSelection();renderToolOptions();}
+        else if (!active) select(undefined);
     } else if (key === "delete" || key === "backspace") {
         event.preventDefault();
         if (tool === "variableWidth") removeWidthPoint();
+        else if (tool==="nodes" && pickedNodes.size) deleteNode();
         else removeSelection();
     }
     else if (key === "enter" && tool === "pen" && anchors.length) { event.preventDefault(); finishPen(false); }
     else if (["arrowleft", "arrowright", "arrowup", "arrowdown"].includes(key) && selectedIds.size) {
         event.preventDefault();
         const step = (snap ? options.grid : 20) * (event.shiftKey ? 10 : 1);
-        translateSelection(key === "arrowleft" ? -step : key === "arrowright" ? step : 0,
-            key === "arrowup" ? -step : key === "arrowdown" ? step : 0);
+        const delta=[key === "arrowleft" ? -step : key === "arrowright" ? step : 0,
+            key === "arrowup" ? -step : key === "arrowdown" ? step : 0];
+        if (tool==="nodes" && pickedNodes.size && findGroup()) moveNodes(findGroup(),delta);
+        else translateSelection(...delta);
     } else if (Object.hasOwn(shortcuts, key) && !event.altKey) switchTool(shortcuts[key]);
 });
 window.addEventListener("keyup", event => { if (event.key === " ") space = false; });

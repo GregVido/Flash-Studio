@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { lassoTest, shiftNodes, roundCorners, removeAnchor } from "../src/FlashStudio/Editor/shape-paths.js";
 import {
     around, bendEdge, bounds, closestEdge, components, fillPath, penEdges, pencilEdges, primitive,
     solid, splitEdge, transform, transformAffine
@@ -10,6 +11,39 @@ import {
 const paint = { ...solid(), type: 16 };
 const makeBox = (x, y, width, height) => primitive("rectangle", [x, y], [x + width, y + height])
     .map(edge => [...edge, 1, 0, 0, 0]);
+
+{
+    const inside = lassoTest([[0,0],[80,0],[80,80],[40,40],[0,80]]);
+    assert.ok(inside([20,30]) && inside([65,60]));
+    assert.ok(!inside([40,65]) && !inside([90,40]));
+    assert.ok(!lassoTest([[0,0],[50,0]])([1,0]));
+    const shape = makeBox(0,0,100,100), indices=[0,1,2,3], both=new Set(["0,0","100,0"]);
+    const rounded = roundCorners(shape,indices,both,10);
+    assert.equal(rounded.edges.length,6);
+    assert.ok(fillPath(rounded.edges).endsWith("Z"));
+    assert.deepEqual(rounded.edges.filter(e=>e[2]).map(e=>e[2]),[[100,0],[0,0]]);
+    assert.ok(rounded.edges.every(e=>e[3]===1 && !e[4]));
+    assert.equal(shape.length,4);
+    const changed = shiftNodes(shape,indices,both,[10,20]);
+    assert.deepEqual(changed[0].slice(0,2),[[10,20],[110,20]]);
+    assert.deepEqual(changed[3][1],changed[0][0]);
+    assert.deepEqual(changed[1][0],changed[0][1]);
+    assert.deepEqual(changed[2],shape[2]);
+    const single=new Set(["0,0"]);
+    const triangle=removeAnchor(shape,indices,single);
+    assert.equal(triangle.length,3);
+    assert.ok(fillPath(triangle).endsWith("Z"));
+    assert.equal(removeAnchor(triangle,[0,1,2],new Set(["100,0"])),null);
+    const hole=[...shape,...makeBox(20,20,60,60)];
+    const all=roundCorners(hole,components(hole)[0].indices,new Set(),500);
+    assert.equal(all.edges.length,16);
+    assert.equal(components(all.edges).length,1);
+    assert.equal(fillPath(all.edges).match(/Z/g).length,2);
+    shape[0][3]=2;
+    assert.equal(roundCorners(shape,indices,single,4),null);
+    assert.equal(removeAnchor(shape,indices,single),null);
+    console.log("OK — lasso, shared anchors, rounded joins, style boundaries, holes and anchor removal");
+}
 const model = { fills: [solid(), paint], strokes: [null], edges: [
     ...makeBox(0, 0, 100, 100), ...makeBox(25, 25, 25, 25), ...makeBox(200, 200, 100, 100)
 ] };

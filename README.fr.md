@@ -108,6 +108,12 @@ Ces commandes sont aussi dans **Objets** et au clic droit sur une instance. **F8
 
 Dans **Disposition des panneaux**, détache la bibliothèque, les tags, les membres ou la timeline de l’aperçu pour les installer sur un autre écran. Ferme la fenêtre pour rattacher le panneau. Dans l’éditeur de timeline, fais glisser la poignée à six points pour faire flotter un panneau dans l’espace de travail. Dépose-le sur un bord en surbrillance pour l’ancrer. Le bouton de réinitialisation en haut rétablit la disposition initiale.
 
+| Touche | Dans l’éditeur de formes |
+| --- | --- |
+| **C** · Lasso | Entoure les sommets des formes à sélectionner. Maintiens **Maj** pour ajouter ou **Alt** pour retirer. |
+| **A** · Sommets | Sélectionne plusieurs sommets avec **Maj + clic**, puis déplace-les à la souris ou avec les flèches. Règle le rayon et clique sur **Arrondir** aux jonctions droites de même style. **Redresser** aplatit les courbes. **Suppr** retire un sommet compatible. |
+| **Q** · Transformation | Déplace le pivot rond avant de tourner. Maintiens **Maj** pour tourner par pas de 15° ou **Ctrl** en faisant glisser une poignée latérale pour incliner. |
+
 | Action | Dans la timeline |
 | --- | --- |
 | Ajouter un calque | Clique sur **＋ Calque**, puis place une ressource. Le SWF conserve les calques occupés, chacun à sa propre profondeur. Supprimer le calque laisse les ressources en bibliothèque. |

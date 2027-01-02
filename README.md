@@ -108,6 +108,12 @@ Open **Objects** or right-click an instance for the same commands. **F8** conver
 
 Use **Panel layout** to move the library, tags, members or preview timeline to a separate window on another monitor. Close that window to dock it again. In the timeline editor, drag a six-dot grip to float a panel inside the workspace. Drop it on a highlighted edge to dock it. The reset button at the top restores the original layout.
 
+| Key | In the shape editor |
+| --- | --- |
+| **C** · Lasso | Enclose shape anchors to select their shapes. Hold **Shift** to add or **Alt** to subtract. |
+| **A** · Nodes | **Shift-click** several anchors and move them together with the mouse or arrow keys. Set a radius and choose **Round corners** at straight joins with matching styles. **Straighten** flattens curves. **Delete** removes a single compatible anchor. |
+| **Q** · Transform | Drag the round pivot before rotating. Hold **Shift** to rotate in 15° increments or **Ctrl** while dragging a side handle to skew. |
+
 | Action | In the timeline |
 | --- | --- |
 | Add a layer | Choose **＋ Layer**, then place an asset. SWF stores occupied layers at separate display depths. Deleting a layer keeps its assets in the library. |
